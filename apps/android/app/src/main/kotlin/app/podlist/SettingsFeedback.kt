@@ -16,7 +16,7 @@ internal fun Change.showEditConfirmation(previous: Change?): Boolean = when (thi
 }
 
 private fun Context.onOff(value: Boolean) = getString(if (value) R.string.m4_on else R.string.m4_off)
-private fun Context.seconds(value: Double) = if (value == 0.0) getString(R.string.m4_off) else getString(R.string.m4_seconds, value.toLong())
+private fun Context.seconds(value: Double) = if (value == 0.0) getString(R.string.m4_off) else resources.getQuantityString(R.plurals.m4_seconds, value.toInt(), value.toLong())
 private fun Context.speed(value: Double) = getString(R.string.speed_value, java.text.NumberFormat.getNumberInstance(resources.configuration.locales[0]).apply {
         minimumFractionDigits = 1; maximumFractionDigits = 2; isGroupingUsed = false
     }.format(value))
@@ -32,6 +32,9 @@ private fun SettingKey.title(): Int = when (this) {
     SettingKey.SwipeRight -> R.string.episode_swipe_right
     SettingKey.SwipeLeft -> R.string.episode_swipe_left
     SettingKey.ResumeContext -> R.string.context_resume
+    SettingKey.TrueBlack -> R.string.true_black
+    SettingKey.ViewsLayout -> R.string.views_layout
+    SettingKey.PlaylistsLayout -> R.string.playlists_layout
     SettingKey.ClearOnPlayed -> R.string.clear_on_played
     SettingKey.DownloadRule -> R.string.m4_download_rule
     SettingKey.KeepAtMost -> R.string.download_limit
@@ -121,7 +124,7 @@ internal fun AppModel.restoredSettingsMessage(before: State, after: State, chang
             SettingKey.SkipIntro -> context.seconds(after.playbackSettings.skipIntro)
             SettingKey.SkipOutro -> context.seconds(after.playbackSettings.skipOutro)
             SettingKey.VolumeBoost -> context.onOff(after.playbackSettings.volumeBoost)
-            SettingKey.TrashRetention -> context.getString(R.string.m4_days, after.trashDays ?: 30)
+            SettingKey.TrashRetention -> (after.trashDays ?: 30).let { context.resources.getQuantityString(R.plurals.m4_days, it.toInt(), it) }
             SettingKey.FeedRefresh -> context.getString(feedCheckLabel(FeedPolling.minutesOf(after)))
             else -> error("Not a global State setting")
         })
@@ -154,7 +157,7 @@ internal fun AppModel.restoredSettingsMessage(before: State, after: State, chang
                 SettingKey.SkipIntro -> inherited(overrides.skipIntro, context.seconds(overrides.skipIntro ?: global.skipIntro))
                 SettingKey.SkipOutro -> inherited(overrides.skipOutro, context.seconds(overrides.skipOutro ?: global.skipOutro))
                 SettingKey.VolumeBoost -> inherited(overrides.volumeBoost, context.onOff(overrides.volumeBoost ?: global.volumeBoost))
-                SettingKey.PlayedThreshold -> inherited(change.playedThreshold, context.getString(R.string.m4_seconds, (change.playedThreshold ?: 30.0).toLong()))
+                SettingKey.PlayedThreshold -> inherited(change.playedThreshold, (change.playedThreshold ?: 30.0).toLong().let { context.resources.getQuantityString(R.plurals.m4_seconds, it.toInt(), it) })
                 else -> error("Not a Subscription override")
             }, route, name) }
         }

@@ -163,7 +163,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, nameFocu
                 }) },
                 modifier = Modifier.fillMaxWidth().padding(NamePadding)
                     .onFocusChanged { if (!it.isFocused) model.finishTyping() }
-                    .then(FocusedInputModifier(initialFocusHandled = nameFocusHandled)),
+                    .focusedInput(initialFocusHandled = nameFocusHandled),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 onKeyboardAction = { finish() },
@@ -178,7 +178,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, nameFocu
             Section(stringResource(R.string.m4_conditions))
             Text(stringResource(if (creating) R.string.new_view_draft_kept else R.string.draft_kept), Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        item { ValueRow(stringResource(R.string.m4_published), when(val p = draft.filter.published) { is PublishedFilter.LastDays -> stringResource(R.string.published_days, p.days); is PublishedFilter.Between -> stringResource(R.string.published_between, p.from?.let(::date) ?: any, p.to?.let(::date) ?: any); null -> any }, draft.filter.published != initial.filter.published, compact = true) { sheet = 0 } }
+        item { ValueRow(stringResource(R.string.m4_published), when(val p = draft.filter.published) { is PublishedFilter.LastDays -> pluralStringResource(R.plurals.published_days, p.days.toInt(), p.days); is PublishedFilter.Between -> stringResource(R.string.published_between, p.from?.let(::date) ?: any, p.to?.let(::date) ?: any); null -> any }, draft.filter.published != initial.filter.published, compact = true) { sheet = 0 } }
         item { ValueRow(stringResource(R.string.m4_podcasts), draft.filter.podcasts?.let { f -> stringResource(if (f.mode == PodcastMode.Include) R.string.podcasts_include else R.string.podcasts_exclude, f.subscriptionIds.joinToString(", ") { id -> data.subscriptionsById[id]?.get("title") as? String ?: id }) } ?: any, draft.filter.podcasts != initial.filter.podcasts, compact = true) { sheet = 1 } }
         item { ValueRow(stringResource(R.string.m4_mentions), draft.filter.text ?: any, draft.filter.text != initial.filter.text, compact = true) { sheet = 2 } }
         item { ValueRow(stringResource(R.string.played), stringResource(when(draft.filter.played) { PlayedFilter.Played -> R.string.played; PlayedFilter.Unplayed -> R.string.unplayed; PlayedFilter.InProgress -> R.string.in_progress_condition; null -> R.string.any }), draft.filter.played != initial.filter.played, compact = true) { sheet = 3 } }
@@ -188,7 +188,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, nameFocu
         if (problem != null) item { InlineError(stringResource(if (problem == ViewEdits.Problem.LengthRange) R.string.m4_length_range_error else R.string.m4_date_range_error), Modifier.padding(16.dp)) }
         item { Section(stringResource(R.string.m4_then)) }
         item { ValueRow(stringResource(R.string.m4_sort), sortLabel(draft.sort), compact = true) { sheet = 7 } }
-        item { ValueRow(stringResource(R.string.m4_show), draft.limit?.let { stringResource(R.string.show_limit, it) } ?: stringResource(R.string.m4_all_matches), compact = true) { sheet = 8 } }
+        item { ValueRow(stringResource(R.string.m4_show), draft.limit?.let { pluralStringResource(R.plurals.show_limit, it.toInt(), it) } ?: stringResource(R.string.m4_all_matches), compact = true) { sheet = 8 } }
         if (!creating) item { ContentActionButton(destructive = true, onClick = { if (recorded) model.changeWithUndo(listOf(Change.DeleteView(draft.id)), R.string.m4_view_deleted, formatArgs = listOf(saved.name)) { before -> before.views.find { it.id == draft.id }?.let { listOf(Change.SaveView(it)) }.orEmpty() }; drafts.clear(draftPrefix); drafts.clear(renamePrefix); deleted() }, modifier = Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.m4_delete_view), color = MaterialTheme.colorScheme.error) }
             Text(stringResource(R.string.delete_view_help), Modifier.padding(horizontal = 16.dp).padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -226,7 +226,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, nameFocu
             when (which) {
                 0 -> {
                     val choices = listOf<PublishedFilter?>(null, PublishedFilter.LastDays(7), PublishedFilter.LastDays(14), PublishedFilter.LastDays(30), PublishedFilter.Between(null, null))
-                    ChoiceRows(choices.map { it to when(it) { is PublishedFilter.LastDays -> stringResource(R.string.published_days, it.days); is PublishedFilter.Between -> stringResource(R.string.m4_between_dates); null -> any } }, if (f.published is PublishedFilter.Between) PublishedFilter.Between(null, null) else f.published) { update(draft.copy(filter = f.copy(published = it))) }
+                    ChoiceRows(choices.map { it to when(it) { is PublishedFilter.LastDays -> pluralStringResource(R.plurals.published_days, it.days.toInt(), it.days); is PublishedFilter.Between -> stringResource(R.string.m4_between_dates); null -> any } }, if (f.published is PublishedFilter.Between) PublishedFilter.Between(null, null) else f.published) { update(draft.copy(filter = f.copy(published = it))) }
                     (f.published as? PublishedFilter.Between)?.let { between ->
                         DateBoundary(R.string.m4_from, between.from, false) { update(draft.copy(filter = draft.filter.copy(published = between.copy(from = it)))) }
                         DateBoundary(R.string.m4_to, between.to, true) { update(draft.copy(filter = draft.filter.copy(published = between.copy(to = it)))) }
@@ -243,7 +243,7 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, nameFocu
                 }
                 2 -> {
                     var fieldValue by rememberDraftFieldValue(draftPrefix + "mentions", mentions)
-                    OutlinedTextField(fieldValue, { fieldValue = it; mentions = it.text; update(draft.copy(filter = f.copy(text = it.text.takeUnless(String::isBlank))), "view-mentions:${view.id}") }, label = { Text(stringResource(R.string.m4_mentions)) }, modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()).onFocusChanged { if (!it.isFocused) model.finishTyping() })
+                    OutlinedTextField(fieldValue, { fieldValue = it; mentions = it.text; update(draft.copy(filter = f.copy(text = it.text.takeUnless(String::isBlank))), "view-mentions:${view.id}") }, label = { Text(stringResource(R.string.m4_mentions)) }, modifier = Modifier.fillMaxWidth().focusedInput().onFocusChanged { if (!it.isFocused) model.finishTyping() })
                 }
                 3 -> ChoiceRows(listOf(null to any, PlayedFilter.Unplayed to stringResource(R.string.unplayed), PlayedFilter.InProgress to stringResource(R.string.in_progress_condition), PlayedFilter.Played to stringResource(R.string.played)), f.played) { update(draft.copy(filter = f.copy(played = it))) }
                 4 -> ChoiceRows(listOf(null to any, true to stringResource(R.string.starred), false to stringResource(R.string.m4_not_starred)), f.starred) { update(draft.copy(filter = f.copy(starred = it))) }

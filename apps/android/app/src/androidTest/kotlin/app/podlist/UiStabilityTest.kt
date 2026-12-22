@@ -180,7 +180,7 @@ class UiStabilityTest {
             CompositionLocalProvider(LocalAppModel provides model, LocalAddEpisode provides {}, LocalEntryDrag provides drag) {
                 PodListTheme(Appearance.Light) {
                     Box(Modifier.width(width).testTag("entryBounds")) {
-                        EpisodeRow(row, data, session, seconds, playlist.id, entryLabel = label,
+                        EpisodeRow(row, data, session, position = seconds, entryPlaylist = playlist.id, entryLabel = label,
                             pauseEntry = if (label == resources.getString(R.string.cursor_now)) ({ pauses++ }) else null, onClick = {})
                     }
                 }
@@ -230,7 +230,7 @@ class UiStabilityTest {
             override fun playEntry(playlist: String, episode: String) = error("Unexpected playback")
             override fun switchPlaylist(playlist: String) = error("Unexpected playback")
             override fun toggle() = error("Unexpected playback")
-            override fun seek(seconds: Double) = error("Unexpected playback")
+            override fun seek(seconds: Double, episode: String?) = error("Unexpected playback")
             override fun speed(value: Float) = error("Unexpected playback")
             override fun sleep(timer: SleepTimer?) = error("Unexpected playback")
             override fun playlistAction(affected: String?, action: suspend () -> Unit) = error("Unexpected playback")
@@ -269,7 +269,7 @@ class UiStabilityTest {
             compose.runOnIdle { model.playback.value = now.copy(playing = true) }
             assertPlatformControls("mini-player-pause", transport - resources.getString(R.string.play) + resources.getString(R.string.pause) + artwork)
             compose.runOnIdle { model.playback.value = now.copy(buffering = true) }
-            assertPlatformControls("mini-player-buffering", transport - resources.getString(R.string.play) + resources.getString(R.string.buffering) + artwork)
+            assertPlatformControls("mini-player-buffering", transport - resources.getString(R.string.play) + resources.getString(R.string.pause_buffering) + artwork)
             compose.runOnIdle { model.playback.value = now.copy(error = true) }
             assertPlatformControls("mini-player-retry", transport - resources.getString(R.string.play) + resources.getString(R.string.retry_playback) + artwork)
             compose.runOnIdle { model.playback.value = now }

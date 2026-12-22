@@ -115,7 +115,7 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
             OutlinedTextField(nameValue, { if (!saving) { nameValue = it; name = it.text; rejected = null } },
                 label = { Text(stringResource(R.string.m4_name)) }, singleLine = true, readOnly = saving,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { saveView() }),
-                modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()), isError = problem != null,
+                modifier = Modifier.fillMaxWidth().focusedInput(), isError = problem != null,
                 supportingText = problem?.let { error -> ({ InlineError(viewNameProblem(error, name, data.state.views.map { it.name }), Modifier) }) })
             CommitActions {
                 PodListTextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !saving, onClick = { drafts.clear("search-view/"); naming = false }) { Text(stringResource(R.string.cancel)) }
@@ -153,8 +153,8 @@ internal fun LibrarySearchField(text: String, saving: Boolean, searchFocus: Muta
         },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-        modifier = Modifier.fillMaxWidth().padding(16.dp).then(FocusedInputModifier(once = true, focusRequest = searchFocus) {
+        modifier = Modifier.fillMaxWidth().padding(16.dp).focusedInput(once = true, focusRequest = searchFocus) {
             // Only an explicit Search action starts a replacement. A tap or passive return keeps the caret.
             value = value.copy(selection = TextRange(0, value.text.length), composition = null)
-        }))
+        })
 }

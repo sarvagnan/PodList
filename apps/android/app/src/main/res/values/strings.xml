@@ -42,7 +42,10 @@
     <string name="response_error">Couldn’t read the server’s response. Check that the address is a PodList server.</string>
     <string name="loading">Loading local Library…</string>
     <string name="initial_sync">Syncing Library with the server…</string>
-    <string name="initial_sync_progress">Syncing Library… %1$,d Episodes received</string>
+    <plurals name="initial_sync_progress">
+        <item quantity="one">Syncing Library… %1$,d Episode received</item>
+        <item quantity="other">Syncing Library… %1$,d Episodes received</item>
+    </plurals>
     <string name="initial_sync_waiting">Still waiting for the next update. Check your connection to the server. Saved progress is safe.</string>
     <string name="retry_sync">Retry sync</string>
     <string name="offline">Server unreachable. Showing local data.</string>
@@ -80,7 +83,7 @@
     <string name="episode_published">Episode · %1$s</string>
     <string name="played">Played</string>
     <string name="unplayed">Unplayed</string>
-    <string name="in_progress">In progress · %1$s</string>
+    <string name="episode_in_progress">In progress · %1$s</string>
     <string name="length_minutes">%1$d min</string>
     <string name="length_hours">%1$d hr %2$d min</string>
     <string name="starred">Starred</string>
@@ -89,7 +92,10 @@
     <string name="playlist_position">Position %1$s</string>
     <string name="chapters">Chapters</string>
     <string name="any">Any</string>
-    <string name="published_days">Last %1$d days</string>
+    <plurals name="published_days">
+        <item quantity="one">Last %1$d day</item>
+        <item quantity="other">Last %1$d days</item>
+    </plurals>
     <string name="published_between">Published: %1$s – %2$s</string>
     <string name="podcasts_include">From %1$s</string>
     <string name="podcasts_exclude">Excluding podcasts: %1$s</string>
@@ -102,7 +108,10 @@
     <string name="oldest_first">Oldest first</string>
     <string name="shortest_first">Shortest first</string>
     <string name="longest_first">Longest first</string>
-    <string name="show_limit">Show at most %1$d Episodes</string>
+    <plurals name="show_limit">
+        <item quantity="one">Show at most %1$d Episode</item>
+        <item quantity="other">Show at most %1$d Episodes</item>
+    </plurals>
     <string name="unavailable">Unavailable</string>
     <string name="play_now">Play now</string>
     <string name="play">Play</string>
@@ -129,7 +138,6 @@
     <string name="remaining">−%1$s</string>
     <string name="speed">Speed</string>
     <string name="speed_value">%1$s×</string>
-    <string name="episode_speed">Speed for this Episode</string>
     <string name="sleep">Sleep</string>
     <string name="sleep_off_accessibility">Sleep, Off</string>
     <string name="sleep_immediate">Start immediately</string>
@@ -142,6 +150,8 @@
     <string name="playback_error">Couldn’t play the audio. Your place is kept.</string>
     <string name="retry_playback">Try again</string>
     <string name="buffering">Loading audio…</string>
+    <string name="pause_buffering">Pause, loading audio</string>
+    <string name="past_length">Longer than listed</string>
     <string name="add_to_playlist">Add to a Playlist</string>
     <string name="new_playlist">New Playlist</string>
     <string name="play_next">Play next</string>
@@ -240,7 +250,10 @@
     <string name="m4_number_error">Enter a number of %1$d or more.</string>
     <string name="m4_setting_changed">Updated setting</string>
     <string name="m4_delete_playlist">Delete Playlist</string>
-    <string name="m4_trash_help">It goes to Trash with its History and Listening Timeline, and can be restored for %1$d days.</string>
+    <plurals name="m4_trash_help">
+        <item quantity="one">It goes to Trash with its History and Listening Timeline, and can be restored for %1$d day.</item>
+        <item quantity="other">It goes to Trash with its History and Listening Timeline, and can be restored for %1$d days.</item>
+    </plurals>
     <string name="m4_playlist_deleted">Moved Playlist “%1$s” to Trash</string>
     <string name="rename">Rename</string>
     <string name="save">Save</string>
@@ -256,7 +269,10 @@
     <string name="m4_keep_at_most">Keep at most (blank for unlimited)</string>
     <string name="m4_unlimited">Unlimited</string>
     <string name="m4_played_threshold">Counts as Played</string>
-    <string name="m4_seconds">%1$d seconds</string>
+    <plurals name="m4_seconds">
+        <item quantity="one">%1$d second</item>
+        <item quantity="other">%1$d seconds</item>
+    </plurals>
     <string name="m4_default_value">Default (%1$s)</string>
     <string name="m4_threshold_help">Time before the end that counts as Played.</string>
     <string name="m4_playback_overrides">Playback settings</string>
@@ -318,7 +334,10 @@
     <string name="m4_import_failure">%1$s: %2$s</string>
     <string name="m4_retry_failed">Try again</string>
     <string name="m4_keep_deleted">Keep deleted Playlists</string>
-    <string name="m4_days">%1$d days</string>
+    <plurals name="m4_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
     <string name="m4_help">Help</string>
     <string name="m4_getting_started">Getting started</string>
     <string name="m4_getting_started_hint">Views, Playlists and adding podcasts</string>
@@ -571,9 +590,29 @@
     <string name="appearance_system">System default</string>
     <string name="appearance_light">Light</string>
     <string name="appearance_dark">Dark</string>
+    <string name="true_black">True black</string>
+    <string name="true_black_help">Use black backgrounds whenever the app is dark.</string>
+    <string name="views_layout">Views layout</string>
+    <string name="playlists_layout">Playlists layout</string>
+    <string name="views_layout_changed">Changed Views layout</string>
+    <string name="playlists_layout_changed">Changed Playlists layout</string>
+    <string name="layout_style">Style</string>
+    <string name="layout_order">Order</string>
+    <string name="layout_preview">Preview</string>
+    <string name="layout_reset">Reset to default</string>
+    <string name="layout_comfortable">Comfortable rows</string>
+    <string name="layout_compact">Compact rows</string>
+    <string name="layout_cards">Cards</string>
+    <string name="layout_order_saved">As created</string>
+    <string name="layout_order_name">By name</string>
+    <string name="layout_order_active">Active Playlist first</string>
+    <string name="layout_summary">%1$s · %2$s</string>
     <string name="playlist_settings">Playlist settings</string>
     <string name="default_playlist_limits">The Default Playlist can’t be renamed or deleted.</string>
-    <string name="empty_trash_help">Delete a Playlist in its settings to move it here with its History and Listening Timeline. Restore it within %1$d days.</string>
+    <plurals name="empty_trash_help">
+        <item quantity="one">Delete a Playlist in its settings to move it here with its History and Listening Timeline. Restore it within %1$d day.</item>
+        <item quantity="other">Delete a Playlist in its settings to move it here with its History and Listening Timeline. Restore it within %1$d days.</item>
+    </plurals>
     <string name="back_to_playlists">Back to Playlists</string>
     <string name="find_something_to_play">Find something to play</string>
     <string name="undo_setting_to">Undo: Restore %1$s to %2$s</string>
@@ -668,7 +707,10 @@
     <string name="timeline_tab">Timeline</string>
     <string name="add">Add</string>
     <string name="opml_lifecycle">Choosing a file only selects it. Closing Add podcasts or leaving Settings does not stop an import. Progress stays in Library. Keep PodList running. Unfinished imports resume on next launch. Podcasts already in the Library are skipped.</string>
-    <string name="opml_preview">%1$s: %2$d podcasts; %3$d already in the Library.</string>
+    <plurals name="opml_preview">
+        <item quantity="one">%1$s: %2$d podcast; %3$d already in the Library.</item>
+        <item quantity="other">%1$s: %2$d podcasts; %3$d already in the Library.</item>
+    </plurals>
     <string name="opml_confirm">Import</string>
     <string name="opml_result">%1$s: %2$s</string>
     <string name="opml_failed">Failed: %1$s</string>
@@ -696,7 +738,10 @@
     <string name="audio_server_update">Update your PodList server to change these settings.</string>
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>
-    <string name="trimmed_audio">Trimmed %1$d seconds of pauses in this Episode, before speed changes.</string>
+    <plurals name="trimmed_audio">
+        <item quantity="one">Trimmed %1$d second of silence in this Episode, before speed changes.</item>
+        <item quantity="other">Trimmed %1$d seconds of pauses in this Episode, before speed changes.</item>
+    </plurals>
     <string name="playback_speed">Playback speed</string>
     <string name="podcast">Podcast</string>
     <string name="speed_scope_all">All podcasts</string>

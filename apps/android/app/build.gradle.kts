@@ -44,6 +44,12 @@ android {
     sourceSets.getByName("dogfood").kotlin.directories.add("src/release/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("src/flowRun/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("../data/src/benchmark/kotlin")
+    // The playback runner clears storage. Keep opt-in recording runs in a
+    // separate install and never package the recording in the application.
+    providers.gradleProperty("podlistPlaybackFixtures").orNull?.let { fixtures ->
+        buildTypes.getByName("debug").applicationIdSuffix = ".playbacktest"
+        sourceSets.getByName("androidTest").assets.directories.add(fixtures)
+    }
     buildFeatures { compose = true; buildConfig = true }
     // Robolectric layout tests read the merged resources and the test activity's manifest.
     testOptions { unitTests.isIncludeAndroidResources = true }
@@ -67,41 +73,41 @@ composeCompiler {
 }
 dependencies {
     implementation(project(":data"))
-    implementation("net.java.dev.jna:jna:5.16.0@aar")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
     // Decode pairing invitations on-device, including on phones without Play services.
     implementation("androidx.camera:camera-camera2:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
     implementation("androidx.camera:camera-lifecycle:1.7.0")
-    implementation("com.google.zxing:core:3.5.4")
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-session:1.11.1")
+    implementation("com.google.zxing:core:3.6.0")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-session:1.11.2")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
-    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     // Shared navigation and list/detail layouts for phones, foldables and tablets.
     implementation("androidx.compose.material3:material3-adaptive-navigation-suite")
     implementation("androidx.compose.material3.adaptive:adaptive-layout")
     implementation("androidx.compose.material3.adaptive:adaptive-navigation")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("net.java.dev.jna:jna:5.16.0")
+    testImplementation("net.java.dev.jna:jna:5.19.1")
     // Phone, foldable and tablet layouts run on the JVM: Robolectric, Compose UI tests and fake folds.
-    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    testImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("org.robolectric:robolectric:4.18.1")
-    testImplementation("androidx.window:window-testing:1.5.0")
+    testImplementation("androidx.window:window-testing:1.5.1")
     testImplementation("androidx.test.espresso:espresso-core:3.7.0")
     // The UI flow run (CRITIQUE.md § Flow run) is an instrumented test against the demo server.
-    androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core-ktx:1.7.0")
     androidTestImplementation("androidx.test.ext:junit-ktx:1.3.0")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
     // Espresso before 3.7 calls InputManager.getInstance, which Android 16 removed.
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
@@ -109,7 +115,7 @@ dependencies {
 
 // JVM tests exercise the native detector and resume policy through production JNI.
 val hostAudioDir = layout.buildDirectory.dir("host-audio")
-val hostAudio by tasks.registering(Exec::class) {
+val hostAudio = tasks.register<Exec>("hostAudio") {
     val root = rootProject.projectDir.parentFile.parentFile
     inputs.files(fileTree(root.resolve("packages/audio/src")), fileTree("src/main/cpp"),
         root.resolve("apps/apple/Sources/PodListAudio/include/PodListAudio.h"), root.resolve("scripts/audio/build-jvm.sh"))
@@ -121,5 +127,5 @@ tasks.withType<Test>().configureEach {
     dependsOn(hostAudio)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     systemProperty("jna.library.path", rootProject.file("build/core-host").absolutePath)
-    systemProperty("podlist.audio.test", hostAudioDir.get().asFile.absolutePath)
+    systemProperty("java.library.path", hostAudioDir.get().asFile.absolutePath + File.pathSeparator + System.getProperty("java.library.path"))
 }

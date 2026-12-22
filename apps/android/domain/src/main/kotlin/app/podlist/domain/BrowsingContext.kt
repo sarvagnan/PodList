@@ -8,6 +8,20 @@ data class ScrollAnchor(val key: String? = null, val index: Int = 0, val offset:
 @Serializable
 data class PodcastBrowsing(val query: String = "", val expanded: Boolean = false)
 
+// Global Settings has a root and one level of pages. A null page shows the
+// main destination, whose stack stays untouched for the entire visit.
+@Serializable
+enum class SettingsPage(val route: String) {
+    Root("settings"), Server("server"), ListeningStats("listening-stats");
+
+    companion object {
+        fun fromRoute(route: String?): SettingsPage? = when (route) {
+            "appearance", "getting-started" -> Root // old snapshots
+            else -> entries.firstOrNull { it.route == route }
+        }
+    }
+}
+
 @Serializable
 data class BrowsingContext(
     val destination: String = "Views",
@@ -19,7 +33,8 @@ data class BrowsingContext(
     val podcasts: Map<String, PodcastBrowsing> = emptyMap(),
     // Keys include the destination and route: a batch must never leak into another screen.
     val selections: Map<String, Set<String>> = emptyMap(),
-    val statsDay: String? = null
+    val statsDay: String? = null,
+    val settingsPage: SettingsPage? = null
 ) {
     fun validated(views: Set<String>, playlists: Set<String>, subscriptions: Set<String>, episodes: Set<String>, draftViews: Set<String> = emptySet()): BrowsingContext {
         fun exists(route: String): Boolean {
@@ -31,14 +46,21 @@ data class BrowsingContext(
                 "episode" -> id in episodes
                 "podcast" -> id.isNotBlank()
                 "new-view" -> id in views || id in draftViews
-                "settings", "search", "listening-stats", "select-subscriptions", "server", "add-podcasts", "trash", "new-playlist" -> true
+                "search", "select-subscriptions", "add-podcasts", "trash", "new-playlist" -> true
                 else -> false
             }
         }
-        val validStacks = stacks.filterKeys { it in setOf("Views", "Playlists", "Library") }.mapValues { (_, stack) -> stack.takeWhile(::exists) }
+        // Older versions stored Settings under each tab. Only reopen it if it
+        // was actually on screen. Never resurrect a different tab's Settings.
+        val knownTabs = stacks.filterKeys { it in setOf("Views", "Playlists", "Library") }
+        val legacyPage = SettingsPage.fromRoute(knownTabs[destination]?.lastOrNull())
+        val validStacks = knownTabs.mapValues { (_, stack) ->
+            stack.filter { SettingsPage.fromRoute(it) == null }.takeWhile(::exists)
+        }
         return copy(
             destination = destination.takeIf { it in setOf("Views", "Playlists", "Library") } ?: "Views",
             stacks = validStacks,
+            settingsPage = settingsPage ?: legacyPage,
             scrolls = scrolls.mapValues { (_, anchor) -> anchor.copy(index = anchor.index.coerceAtLeast(0), offset = anchor.offset.coerceAtLeast(0)) },
             playlistTabs = playlistTabs.filterKeys { it in playlists }.mapValues { (_, tab) -> tab.coerceIn(0, 2) },
             selections = selections.filterKeys { key ->

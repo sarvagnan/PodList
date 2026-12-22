@@ -12,11 +12,7 @@ import app.podlist.domain.*
 import java.nio.ByteBuffer
 
 internal object PcmEffects {
-    val available = runCatching {
-        val host = System.getProperty("podlist.audio.test")
-        if (host == null) System.loadLibrary("podlist_audio")
-        else System.load(java.io.File(host, System.mapLibraryName("podlist_audio")).absolutePath)
-    }.isSuccess
+    val available = runCatching { System.loadLibrary("podlist_audio") }.isSuccess
     external fun window(state: DoubleArray, rms: Double, peak: Double, strength: Int): Int
     external fun resume(elapsed: Double, paused: Double, position: Double, floor: Double, boundaries: DoubleArray): Double
     external fun create(rate: Int, channels: Int): Long
@@ -64,6 +60,9 @@ internal class PodcastProcessor : BaseAudioProcessor() {
     override fun onReset() = release()
 
     override fun queueInput(input: ByteBuffer) {
+        // Media3 polls with empty input while changing speed. Leave any PCM
+        // emitted by queueEndOfStream intact until the sink reads it.
+        if (!input.hasRemaining()) return
         val trim = checkNotNull(trimmer)
         val settings = options
         val output = replaceOutputBuffer(input.remaining() + trim.capacity)
@@ -79,6 +78,10 @@ internal class PodcastProcessor : BaseAudioProcessor() {
 
     override fun onQueueEndOfStream() {
         val trim = trimmer ?: return
+        // Media3 checks outputBuffer === EMPTY_BUFFER, not remaining() == 0.
+        // Publishing a new empty buffer can leave the speed processor waiting
+        // for an upstream end signal after all the audio has already played.
+        if (!trim.hasPendingAudio) return
         val output = replaceOutputBuffer(trim.capacity)
         trim.drain(output)
         finish(output, options)

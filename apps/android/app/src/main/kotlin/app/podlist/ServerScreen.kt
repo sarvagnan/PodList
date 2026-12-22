@@ -3,6 +3,10 @@ package app.podlist
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,12 +26,12 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
     val selection by model.serverAddressSelection.collectAsStateWithLifecycle()
     val input = draft ?: current.orEmpty()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    var pairing by remember { mutableStateOf("") }
+    val pairing = remember { TextFieldState() }
     val browser = androidx.compose.ui.platform.LocalUriHandler.current
     fun checkAddress() {
         focus.clearFocus()
-        model.connect(input, pairing) { connected?.invoke() }
-        pairing = ""
+        model.connect(input, pairing.text.toString()) { connected?.invoke() }
+        pairing.clearText()
     }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -40,7 +44,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
         .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Text(stringResource(R.string.connect_help), style = MaterialTheme.typography.bodyLarge)
         ScanPairingCode(enabled = !checking) { origin, link ->
-            pairing = ""
+            pairing.clearText()
             model.setServerDraft(origin, "0,0")
             model.connect(origin, link) { connected?.invoke() }
         }
@@ -48,8 +52,9 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
         if (fieldValue.text != input) fieldValue = TextFieldValue(input, draftSelection(selection, input.length))
         OutlinedTextField(value = fieldValue, onValueChange = {
                 if (it.text.contains("#")) {
-                    pairing = it.text.trim()
-                    val origin = pairing.substringBefore("#").removeSuffix("/devices")
+                    val link = it.text.trim()
+                    pairing.setTextAndPlaceCursorAtEnd(link)
+                    val origin = link.substringBefore("#").removeSuffix("/devices")
                     fieldValue = TextFieldValue(origin)
                     model.setServerDraft(origin, "0,0")
                 } else {
@@ -68,12 +73,12 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
                 ConnectionError.Server -> R.string.server_error
                 ConnectionError.Response -> R.string.response_error
             })) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
-        OutlinedTextField(value = pairing, onValueChange = { pairing = it }, label = { Text(stringResource(R.string.pairing_code)) },
-            enabled = !checking, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }), modifier = Modifier.fillMaxWidth().focusedInput())
+        OutlinedSecureTextField(state = pairing, label = { Text(stringResource(R.string.pairing_code)) },
+            enabled = !checking, textObfuscationMode = TextObfuscationMode.Hidden,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }),
-            modifier = Modifier.fillMaxWidth().then(FocusedInputModifier()))
+            onKeyboardAction = { if (!checking && input.isNotBlank()) checkAddress() },
+            modifier = Modifier.fillMaxWidth().focusedInput())
         if (current != null) PodListTextButton(onClick = { model.devices(browser::openUri) }) { Text(stringResource(R.string.devices_panel)) }
         if (snackbar.currentSnackbarData != null) FeedbackSnackbarHost(snackbar)
         CommitActions(gap = 24.dp) {
@@ -87,7 +92,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
                 Text(stringResource(if (checking) R.string.checking else R.string.connect))
             }
         }
-        if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().then(ProgressModifier(R.string.connect_to_server)))
+        if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().progressLabel(R.string.connect_to_server))
         Text(stringResource(R.string.server_scope), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (current != null && LocalSheetFeedback.current?.showingSyncNotice != true) {
             val status by model.status.collectAsStateWithLifecycle()

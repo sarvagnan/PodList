@@ -1,0 +1,209 @@
+package app.podlist
+
+import android.content.ComponentName
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import app.podlist.data.LocalDatabase
+import app.podlist.data.PlaybackMetadata
+import app.podlist.data.saveBrowsingContext
+import app.podlist.domain.BrowsingContext
+import app.podlist.domain.DefaultPlaylistId
+import app.podlist.domain.PlaybackSettingsOverride
+import app.podlist.domain.SettingsPage
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.model.FrameworkMethod
+import org.robolectric.internal.bytecode.InstrumentationConfiguration
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+// JNI associates a library with a single class loader. Share the pure JNI bridge
+// with the audio tests while keeping Android and the rest of the app sandboxed.
+class AudioTestRunner(testClass: Class<*>) : RobolectricTestRunner(testClass) {
+    override fun createClassLoaderConfig(method: FrameworkMethod): InstrumentationConfiguration =
+        InstrumentationConfiguration.Builder(super.createClassLoaderConfig(method))
+            .doNotAcquireClass(PcmEffects::class.java)
+            .build()
+}
+
+@RunWith(AudioTestRunner::class)
+@Config(qualifiers = "w410dp-h890dp-mdpi")
+class SettingsNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private lateinit var model: AppModel
+    private lateinit var db: LocalDatabase
+
+    @After fun tearDown() {
+        compose.activityRule.scenario.close()
+        if (::db.isInitialized) db.close()
+    }
+
+    private fun launch(context: BrowsingContext = BrowsingContext()) {
+        val app = compose.activity.application
+        shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
+        model = ViewModelProvider(compose.activity)[AppModel::class.java]
+        db = LocalDatabase(":memory:", standalone = true)
+        db.ensureState()
+        db.setMeta("userCursor", "0")
+        db.saveBrowsingContext(context)
+        val session = Session(ReviewTestLibrarySource(), db, "test")
+        compose.setContent { MaterialTheme { ConnectedShell(model, session) } }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("Settings") or hasContentDescription("Back")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun settings() {
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+    }
+
+    private fun assertNoTabs() {
+        for (label in listOf("Views", "Playlists", "Library")) {
+            compose.onNode(hasText(label) and hasClickAction()).assertDoesNotExist()
+        }
+    }
+
+    private fun tab(name: String) = compose.onNode(hasText(name) and hasClickAction()).performClick()
+    private fun back() = compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+
+    @Test fun backFromPlaylistsDoesNotReopenViewsSettings() {
+        launch()
+        settings()
+        assertNoTabs()
+        back()
+        tab("Playlists")
+        compose.onNodeWithContentDescription("New Playlist").assertIsDisplayed()
+        back()
+        compose.onNodeWithText("Settings").assertDoesNotExist()
+        compose.onNodeWithContentDescription("New View").assertIsDisplayed()
+    }
+
+    @Test fun switchingFromSettingsRestoresTheOtherTabsDetail() {
+        launch(BrowsingContext(stacks = mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId"))))
+        settings()
+        assertNoTabs()
+        back()
+        tab("Playlists")
+        compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+    }
+
+    @Test fun settingsBackReturnsToItsOriginBeforeRootBack() {
+        launch(BrowsingContext(destination = "Library"))
+        settings()
+        back()
+        compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
+        back()
+        compose.onNodeWithContentDescription("New View").assertIsDisplayed()
+    }
+
+    @Test fun nestedSettingsUsesOneBackStepPerPageAndRespectsGestureCancellation() {
+        launch(BrowsingContext("Library", mapOf("Library" to listOf("settings", "listening-stats"))))
+        compose.onNodeWithText("Listening stats").assertIsDisplayed()
+        val dispatcher = compose.activity.onBackPressedDispatcher
+        fun swipe() {
+            compose.runOnIdle { dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 400f, 0f, BackEventCompat.EDGE_LEFT)) }
+            compose.runOnIdle { dispatcher.dispatchOnBackProgressed(BackEventCompat(150f, 400f, 0.6f, BackEventCompat.EDGE_LEFT)) }
+        }
+        swipe()
+        compose.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        compose.onNodeWithText("Listening stats").assertIsDisplayed()
+        swipe()
+        back()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
+    }
+
+    @Test fun returningToTabWithOldSettingsHistoryRestoresItsPlaylist() {
+        launch(BrowsingContext(stacks = mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId", "settings", "server"))))
+        tab("Playlists")
+        compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+    }
+
+    @Test fun legacyServerHistoryReturnsThroughSettingsToOriginalPlaylist() {
+        launch(BrowsingContext("Playlists", mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId", "settings", "server"))))
+        assertNoTabs()
+        back()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        back()
+        compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    fun settingsReplacesRailAndBothPanesAndRestoresOriginalDetail() {
+        launch(BrowsingContext("Playlists", mapOf("Playlists" to listOf("playlist:$DefaultPlaylistId"))))
+        compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+        settings()
+        assertNoTabs()
+        compose.onNodeWithContentDescription("New Playlist").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Playlist settings").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Playlist settings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("New Playlist").assertIsDisplayed()
+    }
+
+    @Test fun nestedPageReturnsToSameSettingsListAndThenOrigin() {
+        launch(BrowsingContext(destination = "Library"))
+        settings()
+        compose.onNodeWithTag(SettingsListTag).performScrollToNode(hasText("Listening stats"))
+        compose.onNodeWithText("Listening stats").performClick()
+        compose.onNodeWithTag(SettingsListTag).assertDoesNotExist()
+        assertNoTabs()
+        back()
+        compose.onNodeWithText("Listening stats").assertIsDisplayed()
+        back()
+        compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    fun tabletSettingsHasItsOwnListAndDetailWithOneBackAction() {
+        launch(BrowsingContext(destination = "Library", settingsPage = SettingsPage.ListeningStats))
+        assertNoTabs()
+        compose.onNodeWithTag(SettingsListTag).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        back()
+        compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
+    }
+
+    @Test fun restoringServerDraftDoesNotReplaceTheCurrentTab() {
+        launch(BrowsingContext(destination = "Playlists"))
+        compose.runOnIdle { model.requestReveal(Reveal("server")) }
+        compose.onNodeWithText("Server").assertIsDisplayed()
+        assertNoTabs()
+        back()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        back()
+        compose.onNodeWithContentDescription("New Playlist").assertIsDisplayed()
+    }
+
+    @Test fun playerRemainsAvailableAndBackCollapsesItBeforeLeavingSettings() {
+        launch()
+        val metadata = PlaybackMetadata("ep", "sub", "Episode", "Show", null,
+            600.0, null, null, emptyList(), PlaybackSettingsOverride(), null)
+        compose.runOnIdle { model.playback.value = PlaybackUi(DefaultPlaylistId, "Default", metadata, 0.0, 600.0, true, 1f, 0, null) }
+        settings()
+        val mini = compose.onNodeWithContentDescription("Now Playing:", substring = true)
+        mini.assertIsDisplayed().performClick()
+        mini.assertDoesNotExist()
+        val seek = compose.onNodeWithContentDescription("Position")
+        seek.assertRangeInfoEquals(ProgressBarRangeInfo(0f, 0f..600f))
+        compose.runOnIdle { model.playbackProgress.value = PlaybackProgress("ep", 125.0, 630.0) }
+        seek.assertRangeInfoEquals(ProgressBarRangeInfo(125f, 0f..630f))
+        back()
+        mini.assertIsDisplayed()
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        back()
+        compose.onNodeWithContentDescription("New View").assertIsDisplayed()
+    }
+}

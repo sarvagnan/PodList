@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
@@ -10,17 +11,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:name=".PodListApplication" android:usesCleartextTraffic="true" android:enableOnBackInvokedCallback="true" android:label="@string/app_name" android:theme="@style/Theme.PodList" android:allowBackup="false" android:supportsRtl="true">
+    <!-- Publishers may use HTTP for feeds and audio. ServerAddress separately requires
+         HTTPS for paired servers except the emulator host in debug builds. -->
+    <application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:name=".PodListApplication" android:usesCleartextTraffic="true" android:enableOnBackInvokedCallback="true" android:label="@string/app_name" android:theme="@style/Theme.PodList" android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true">
         <receiver android:name="androidx.media3.session.MediaButtonReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
         </receiver>
-        <service android:name=".PlaybackService" android:exported="true" android:foregroundServiceType="mediaPlayback">
+        <!-- Android Auto discovers this service across apps. Media3 checks controller
+             trust at connection time, including clients without a manifest permission. -->
+        <service android:name=".PlaybackService" android:exported="true"
+            android:foregroundServiceType="mediaPlayback" tools:ignore="ExportedService">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
-        <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" tools:node="merge" xmlns:tools="http://schemas.android.com/tools" />
+        <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" tools:node="merge" />
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
         <provider android:name=".CarArtworkProvider" android:authorities="${applicationId}.artwork" android:exported="false" android:grantUriPermissions="true" />
         <!-- Compose observes uiMode and applies the stored appearance without rebuilding the

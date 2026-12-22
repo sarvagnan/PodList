@@ -7,4 +7,4 @@ import androidx.compose.ui.semantics.semantics
 
 internal val FlowSlotKey = SemanticsPropertyKey<String>("FlowSlot")
 internal var SemanticsPropertyReceiver.flowSlot by FlowSlotKey
-internal fun flowSlot(slot: String): Modifier = Modifier.semantics { flowSlot = slot }
+internal fun Modifier.flowSlot(slot: String): Modifier = semantics { flowSlot = slot }

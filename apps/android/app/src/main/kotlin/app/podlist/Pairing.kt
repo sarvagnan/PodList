@@ -46,6 +46,8 @@ internal class Pairing(context: Context) {
         cipher.updateAAD(origin.toByteArray())
         check(cipher.iv.size == 12)
         val encrypted = cipher.iv + cipher.doFinal(result.toString().toByteArray())
+        // Pairing must fail if the credential could not be persisted. KTX edit returns Unit.
+        @Suppress("UseKtx")
         check(prefs.edit().putString(origin, Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
         cache[origin] = result
     }

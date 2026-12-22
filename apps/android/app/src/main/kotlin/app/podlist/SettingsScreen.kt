@@ -40,10 +40,11 @@ private val opmlTypes = setOf("text/xml", "text/plain", "text/x-opml", "text/opm
     "application/xml", "application/opml+xml", "application/x-opml", "application/octet-stream")
 
 @Composable
-internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -> Unit, initialAppearance: Boolean = false) {
+internal fun SettingsScreen(data: ScreenData, session: Session, open: (SettingsPage) -> Unit) {
     val model = LocalAppModel.current
     var showShortcuts by rememberSaveable { mutableStateOf(false) }
-    var showAppearance by rememberSaveable { mutableStateOf(initialAppearance) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    var layoutPage by rememberSaveable { mutableStateOf<app.podlist.data.DirectoryPage?>(null) }
     var swipeDirection by rememberSaveable { mutableStateOf<EpisodeSwipeDirection?>(null) }
     var retention by rememberSaveable { mutableStateOf(false) }
     var feedCheck by rememberSaveable { mutableStateOf(false) }
@@ -91,7 +92,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
             val recovery by model.resumeContext.collectAsStateWithLifecycle()
             SwitchRow(stringResource(R.string.context_resume), recovery, stringResource(R.string.context_resume_help), model::setResumeContext)
         }
-        item { Section(stringResource(R.string.m4_your_listening)); SettingsRow(stringResource(R.string.m4_listening_stats), stringResource(R.string.m4_stats_hint)) { open("listening-stats") } }
+        item { Section(stringResource(R.string.m4_your_listening)); SettingsRow(stringResource(R.string.m4_listening_stats), stringResource(R.string.m4_stats_hint)) { open(SettingsPage.ListeningStats) } }
         item { Section(stringResource(R.string.m4_your_podcasts)) }
         item(key = SettingKey.FeedRefresh) { ValueRow(stringResource(R.string.check_feeds), stringResource(feedCheckLabel(FeedPolling.minutesOf(data.state))), help = stringResource(R.string.check_feeds_help)) { feedCheck = true } }
         item(key = "import") { ValueRow(stringResource(R.string.m4_import_opml), stringResource(R.string.m4_import_help), enabled = !busy) { picker.launch((opmlTypes + "text/*").toTypedArray()) } }
@@ -99,7 +100,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         item { Hint(stringResource(R.string.opml_lifecycle)) }
         opml.selection?.let { selection -> item {
             Column(Modifier.padding(16.dp)) {
-                Text(stringResource(R.string.opml_preview, selection.name, selection.urls.size, selection.existing))
+                Text(pluralStringResource(R.plurals.opml_preview, selection.urls.size, selection.name, selection.urls.size, selection.existing))
                 ContentTextButton(onClick = actions::confirm, enabled = !busy && selection.urls.isNotEmpty()) { Text(stringResource(R.string.opml_confirm)) }
                 ContentTextButton(onClick = actions::cancelSelection, enabled = !busy) { Text(stringResource(R.string.cancel)) }
             }
@@ -108,9 +109,9 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
             Column(Modifier.padding(16.dp)) {
                 Text(opml.name)
                 val progress = opml.progress
-                if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth().then(ProgressModifier(R.string.opml_progress)))
+                if (progress == null) LinearProgressIndicator(Modifier.fillMaxWidth().progressLabel(R.string.opml_progress))
                 else {
-                    LinearProgressIndicator(progress = { if (progress.total == 0) 1f else progress.processed.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth().then(ProgressModifier(R.string.m4_import_opml)))
+                    LinearProgressIndicator(progress = { if (progress.total == 0) 1f else progress.processed.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth().progressLabel(R.string.m4_import_opml))
                     Text(pluralStringResource(R.plurals.import_progress, progress.total, progress.processed, progress.total))
                     ContentTextButton(onClick = actions::stop, enabled = !opml.stopping) { Text(stringResource(if (opml.stopping) R.string.import_stopping else R.string.import_stop)) }
                 }
@@ -135,9 +136,19 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
                 ContentTextButton(enabled = !busy, onClick = actions::retryFailed, modifier = Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.m4_retry_failed)) }
             }
         }
-        item(key = SettingKey.TrashRetention) { Section(stringResource(R.string.playlists)); ValueRow(stringResource(R.string.m4_keep_deleted), stringResource(R.string.m4_days, data.state.trashDays ?: 30)) { retention = true } }
-        item { Section(stringResource(R.string.this_device)); SettingsRow(stringResource(R.string.server), session.source.server?.origin ?: stringResource(R.string.server_none)) { open("server") } }
+        item(key = SettingKey.TrashRetention) { Section(stringResource(R.string.playlists)); ValueRow(stringResource(R.string.m4_keep_deleted), (data.state.trashDays ?: 30).let { pluralStringResource(R.plurals.m4_days, it.toInt(), it) }) { retention = true } }
+        item { Section(stringResource(R.string.this_device)); SettingsRow(stringResource(R.string.server), session.source.server?.origin ?: stringResource(R.string.server_none)) { open(SettingsPage.Server) } }
         item(key = SettingKey.Appearance) { SettingsRow(stringResource(R.string.appearance), stringResource(appearanceLabel(appearance))) { showAppearance = true } }
+        item(key = SettingKey.TrueBlack) {
+            val trueBlack by model.trueBlack.collectAsStateWithLifecycle()
+            SwitchRow(stringResource(R.string.true_black), trueBlack, stringResource(R.string.true_black_help), model::setTrueBlack)
+        }
+        app.podlist.data.DirectoryPage.entries.forEach { page ->
+            item(key = page.settingKey) {
+                val layouts by model.directoryLayouts.collectAsStateWithLifecycle()
+                SettingsRow(stringResource(page.layoutLabel), directoryLayoutSummary(layouts.getValue(page))) { layoutPage = page }
+            }
+        }
         EpisodeSwipeDirection.entries.forEach { direction ->
             item(key = direction.settingKey) {
                 SettingsRow(stringResource(swipeDirectionLabel(direction)), stringResource(swipeChoiceLabel(episodeSwipes[direction]))) {
@@ -148,7 +159,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         if (bringOver?.origin == session.source.key && bringOver?.job?.complete != true) item {
             SettingsRow(stringResource(R.string.bring_over_title), stringResource(if (bringOver?.job == null) R.string.bring_over_available else R.string.bring_over_in_settings)) { model.showBringOver() }
         }
-        item { Section(stringResource(R.string.m4_help)); SettingsRow(stringResource(R.string.m4_getting_started), stringResource(R.string.m4_getting_started_hint)) { open("getting-started") } }
+        item { Section(stringResource(R.string.m4_help)); SettingsRow(stringResource(R.string.m4_getting_started), stringResource(R.string.m4_getting_started_hint)) { model.showGettingStarted() } }
         item { SettingsRow(stringResource(R.string.keyboard_shortcuts), stringResource(R.string.keyboard_shortcuts_hint)) { showShortcuts = true } }
     }
     rows.RevealSetting(listState, "settings", reveal)
@@ -164,7 +175,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
     if (showShortcuts) EditorSheet(stringResource(R.string.keyboard_shortcuts), { showShortcuts = false }) {
         for (shortcut in appShortcuts) {
             ListItem(
-                headlineContent = { Text(stringResource(shortcut.label)) },
+                content = { Text(stringResource(shortcut.label)) },
                 supportingContent = { Text(shortcut.keys) },
                 colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
             )
@@ -177,6 +188,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
             if (it != appearance) model.setAppearance(it)
         }
     }
+    layoutPage?.let { page -> DirectoryLayoutSheet(page, data) { layoutPage = null } }
     swipeDirection?.let { direction ->
         EditorSheet(stringResource(swipeDirectionLabel(direction)), { swipeDirection = null }, immediateChoice = true) {
             ChoiceRows(EpisodeSwipeAction.entries.map { it to stringResource(swipeChoiceLabel(it)) }, episodeSwipes[direction]) {
@@ -192,7 +204,7 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (String) -
         }
     }
     if (retention) EditorSheet(stringResource(R.string.m4_keep_deleted), { retention = false }, immediateChoice = true) {
-        ChoiceRows(listOf(7L, 14L, 30L, 60L, 90L).map { it to stringResource(R.string.m4_days, it) }, data.state.trashDays ?: 30) {
+        ChoiceRows(listOf(7L, 14L, 30L, 60L, 90L).map { it to pluralStringResource(R.plurals.m4_days, it.toInt(), it) }, data.state.trashDays ?: 30) {
             retention = false
             if (it != (data.state.trashDays ?: 30L)) model.edit(Change.SetTrashDays(it))
         }

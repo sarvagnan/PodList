@@ -6,4 +6,8 @@
         <item name="android:windowBackground">#121318</item>
         <item name="android:windowSplashScreenBackground">#121318</item>
     </style>
+    <style name="Theme.PodList.Black">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:windowSplashScreenBackground">#000000</item>
+    </style>
 </resources>

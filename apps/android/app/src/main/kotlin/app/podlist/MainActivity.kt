@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.lerp
 import android.app.UiModeManager
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -59,18 +60,26 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIncoming(intent)
         setContent {
             val appearance by model.appearance.collectAsStateWithLifecycle()
+            val trueBlack by model.trueBlack.collectAsStateWithLifecycle()
             val dark = appearance.isDark(isSystemInDarkTheme())
             SideEffect {
                 // uiMode is handled in place. Refresh the native window too; the persisted
                 // application night mode still supplies the matching splash on the next launch.
-                window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
-                    (if (dark) DarkColors.background else LightColors.background).toArgb()))
+                window.setBackgroundDrawable(
+                    (if (!dark) LightColors else if (trueBlack) BlackColors else DarkColors).background.toArgb().toDrawable())
+                // Remembered by the system for the next cold start. Its light variant is unchanged.
+                if (!model.starting.value && splashBlack != trueBlack) {
+                    splashBlack = trueBlack
+                    splashScreen.setSplashScreenTheme(if (trueBlack) R.style.Theme_PodList_Black else android.content.res.Resources.ID_NULL)
+                }
                 val style = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
-            PodListTheme(appearance) { PodListShell(model) }
+            PodListTheme(appearance, trueBlack) { PodListShell(model) }
         }
     }
+
+    private var splashBlack: Boolean? = null
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -211,6 +220,14 @@ private val DarkColors = darkColorScheme(
     scrim = Color.Black
 )
 
+// Pages, navigation and the player sit on black. Raised surfaces keep a small step so that
+// sheets, menus and the mini player still have an edge. Text and accent roles stay as in dark.
+internal val BlackColors = DarkColors.copy(
+    background = Color.Black, surface = Color.Black, surfaceDim = Color.Black,
+    surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xff0b0c0f), surfaceContainer = Color.Black,
+    surfaceContainerHigh = Color(0xff121317), surfaceContainerHighest = Color(0xff202127), surfaceBright = Color(0xff2b2c33)
+)
+
 // Small text roles: titleSmall is a 16/24 section label; bodyMedium is 14/21 metadata
 // and supporting text; bodySmall is a quiet 12/18 annotation. Button/grid labels use
 // labelLarge (14/20 medium); smaller M3 label slots alias it rather than inventing roles.
@@ -230,7 +247,7 @@ private val PodListTypography = Typography(
 )
 
 @Composable
-fun PodListTheme(appearance: app.podlist.data.Appearance = app.podlist.data.Appearance.System, content: @Composable () -> Unit) {
+fun PodListTheme(appearance: app.podlist.data.Appearance = app.podlist.data.Appearance.System, trueBlack: Boolean = false, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(UiModeManager::class.java) }
     var contrast by remember(manager) { mutableFloatStateOf(manager.contrast) }
@@ -240,7 +257,7 @@ fun PodListTheme(appearance: app.podlist.data.Appearance = app.podlist.data.Appe
         onDispose { manager.removeContrastChangeListener(listener) }
     }
     val dark = appearance.isDark(isSystemInDarkTheme())
-    val base = if (dark) DarkColors else LightColors
+    val base = if (!dark) LightColors else if (trueBlack) BlackColors else DarkColors
     val amount = contrast.coerceIn(0f, 1f)
     val colors = base.copy(
         inversePrimary = lerp(base.inversePrimary, if (dark) Color(0xff002781) else Color(0xffe0e5ff), amount),

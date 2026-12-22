@@ -45,6 +45,22 @@ class DeviceSettingsStore(private val file: File) {
         @Synchronized get() = Appearance.entries.find { it.name == values.getProperty("appearance") } ?: Appearance.System
         @Synchronized set(value) { put("appearance", value.name) }
 
+    /** Applies whenever the app is dark, whether chosen here or by the system. */
+    var trueBlack: Boolean
+        @Synchronized get() = values.getProperty("trueBlack") == "true"
+        @Synchronized set(value) { put("trueBlack", value.toString()) }
+
+    @Synchronized fun directoryLayout(page: DirectoryPage): DirectoryLayout = DirectoryLayout(
+        DirectoryStyle.entries.find { it.name == values.getProperty("layout${page.name}Style") } ?: DirectoryLayout.Default.style,
+        DirectoryOrder.entries.find { it.name == values.getProperty("layout${page.name}Order") && it in page.orders } ?: DirectoryLayout.Default.order
+    )
+
+    /** The defaults are stored as nothing, so a later default reaches everyone who never chose. */
+    @Synchronized fun setDirectoryLayout(page: DirectoryPage, layout: DirectoryLayout) = putAll(mapOf(
+        "layout${page.name}Style" to layout.style.name.takeIf { layout.style != DirectoryLayout.Default.style },
+        "layout${page.name}Order" to layout.order.name.takeIf { layout.order != DirectoryLayout.Default.order }
+    ))
+
     val episodeSwipes: EpisodeSwipeSettings
         @Synchronized get() = EpisodeSwipeSettings(
             swipeAction(EpisodeSwipeDirection.Right, EpisodeSwipeAction.Play),
@@ -92,6 +108,17 @@ data class EpisodeSwipeSettings(
         EpisodeSwipeDirection.Right -> right
         EpisodeSwipeDirection.Left -> left
     }
+}
+
+/** How one directory page is laid out on this Device. */
+enum class DirectoryStyle { Comfortable, Compact, Cards }
+enum class DirectoryOrder { Saved, Name, ActiveFirst }
+enum class DirectoryPage(val orders: List<DirectoryOrder>) {
+    Views(listOf(DirectoryOrder.Saved, DirectoryOrder.Name)),
+    Playlists(listOf(DirectoryOrder.Saved, DirectoryOrder.Name, DirectoryOrder.ActiveFirst))
+}
+data class DirectoryLayout(val style: DirectoryStyle = DirectoryStyle.Comfortable, val order: DirectoryOrder = DirectoryOrder.Saved) {
+    companion object { val Default = DirectoryLayout() }
 }
 
 enum class Appearance {

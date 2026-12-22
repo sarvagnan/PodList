@@ -4,6 +4,49 @@ import kotlin.test.*
 import org.junit.jupiter.api.Test
 
 class ListeningReportingTest {
+    @Test fun `uneven Media3 progress at double speed counts continuous listening through a final partial interval`() {
+        val s = ListeningSession("p", "e", "s", 0.0, 2.0, 1_000.0)
+        s.accept(ListeningSession.Event.Play, 0, 0)
+        // Media3 reports a little less than one second, then catches up on the next UI tick.
+        for (i in 1..23) {
+            val position = i - if (i % 2 == 1) 0.18 else 0.0
+            s.accept(ListeningSession.Event.Position(position, 1_000.0), 500L * i, 0, periodic = true)
+        }
+        s.accept(ListeningSession.Event.Position(23.6, 1_000.0), 11_800, 0)
+        val report = s.accept(ListeningSession.Event.Pause, 11_800, 0).single() as Change.ReportPosition
+        assertEquals(11.8, report.listening!!.sumOf { it.seconds }, 0.001)
+    }
+
+    @Test fun `periodic positions stop at the last observation and never bridge a buffering gap or a seek`() {
+        val s = session()
+        fun tick(seconds: Double, at: Long) =
+            s.accept(ListeningSession.Event.Position(seconds, 1000.0), at, 0, periodic = true)
+        s.accept(ListeningSession.Event.Play, 0, 0)
+        tick(0.5, 500)
+        tick(1.0, 1000)
+        s.accept(ListeningSession.Event.Discontinuity, 1500, 0)
+        tick(1.0, 5000)
+        tick(1.5, 5500)
+        tick(100.0, 6000)
+        tick(100.5, 6500)
+        val report = s.accept(ListeningSession.Event.Pause, 7500, 0).single() as Change.ReportPosition
+        assertEquals(2.0, report.listening!!.sumOf { it.seconds }, 0.001)
+        assertEquals(100.5, report.position)
+    }
+
+    @Test fun `periodic positions split at midnight and report at the normal deadline`() {
+        val start = 86_400_000L - 7_500
+        val s = ListeningSession("p", "e", "s", 0.0, 1.0, 1000.0, initialAt = start)
+        s.accept(ListeningSession.Event.Play, start, 0)
+        val changes = (1..30).flatMap { i ->
+            s.accept(ListeningSession.Event.Position(i / 2.0, 1000.0), start + i * 500L, 0, periodic = true)
+        }
+        val report = changes.single() as Change.ReportPosition
+        assertEquals(start + 15_000, report.listenedAt)
+        assertEquals(listOf(ListeningAmount("1970-01-01", "s", 7.5),
+            ListeningAmount("1970-01-02", "s", 7.5)), report.listening)
+    }
+
     @Test fun `Played arriving from another action keeps only listening amounts for the tail`() {
         val s = session()
         s.accept(ListeningSession.Event.Play, 0, 0)

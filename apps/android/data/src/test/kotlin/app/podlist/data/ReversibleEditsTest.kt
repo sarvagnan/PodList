@@ -6,6 +6,31 @@ import kotlin.test.*
 import kotlin.coroutines.*
 
 class ReversibleEditsTest {
+    @Test fun `speed edits preserve pending overrides and the latest tap wins`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            val original = PlaybackSettingsOverride(skipOutro = 12.0)
+            db.upsertLibrary(listOf(Subscription("show", "https://example.org/feed", "Show",
+                null, null, null, 1, null, 0.9, original)), emptyList())
+            val pending = original.copy(skipIntro = 8.0)
+            db.record(Change.SetSubscriptionOverrides("show", pending, null), 2)
+            db.reversibleSpeedEdit(null, 2.0, 3)
+            db.reversibleSpeedEdit(null, 1.0, 4)
+            assertEquals(1.0, db.loadState().playbackSettings.speed)
+            db.reversibleSpeedEdit("show", 1.75, 5)
+            val beforeReset = db.pendingSubscriptionOverrides().last()
+            assertEquals(pending.copy(speed = 1.75), beforeReset.playbackSettings)
+            assertNull(beforeReset.playedThreshold)
+            val writes = db.outbox().size
+            assertTrue(db.reversibleSpeedEdit("show", 1.75, 6).second.isEmpty())
+            assertEquals(writes, db.outbox().size)
+            val undo = db.reversibleSpeedEdit("show", null, 7).second
+            assertEquals(pending, db.pendingSubscriptionOverrides().last().playbackSettings)
+            db.reversibleEdit(undo, 8)
+            assertEquals(beforeReset, db.pendingSubscriptionOverrides().last())
+        }
+    }
+
     @Test fun `audio edits from one rendered frame survive two undos and redos`() {
         for (id in listOf(null, "show")) LocalDatabase(":memory:").use { db ->
             db.ensureState()

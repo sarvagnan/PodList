@@ -48,7 +48,7 @@ class EpisodeSwipeGestureTest {
         val actions = mutableListOf<EpisodeSwipeDirection>()
         var taps = 0
         var longPresses = 0
-        var scroll = 0
+        lateinit var scroll: androidx.compose.foundation.ScrollState
         compose.setContent {
             val list = rememberScrollState()
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -62,7 +62,7 @@ class EpisodeSwipeGestureTest {
                     Spacer(Modifier.height(1000.dp))
                 }
             }
-            scroll = list.value
+            scroll = list
         }
 
         val area = compose.onNodeWithTag("gestureArea")
@@ -86,7 +86,7 @@ class EpisodeSwipeGestureTest {
             assertEquals(listOf(EpisodeSwipeDirection.Right, EpisodeSwipeDirection.Left), actions)
             assertEquals(1, taps)
             assertEquals(1, longPresses)
-            assertTrue(scroll > 0)
+            assertTrue(scroll.value > 0)
         }
     }
 

@@ -93,7 +93,7 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
                             SearchClearButton(input) { cancelSearch(); input = ""; error = null }
                             ActionIcon(R.drawable.ic_search, stringResource(R.string.find_podcasts), enabled = input.isNotBlank() && !busy) { find() }
                         }
-                    }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { find() }), modifier = Modifier.fillMaxWidth().padding(16.dp).then(FocusedInputModifier(once = true)))
+                    }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { find() }), modifier = Modifier.fillMaxWidth().padding(16.dp).focusedInput(once = true))
                 LoadingLine(busy, R.string.find_podcasts, Modifier.padding(16.dp))
             }
         }
@@ -119,12 +119,12 @@ internal fun AddPodcastsScreen(model: AppModel, session: Session, open: (String)
                     }, enabled = result.feedUrl !in subscribing, modifier = Modifier.matchParentSize()) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(stringResource(R.string.subscribe), if (result.feedUrl in subscribing) Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {} else Modifier)
-                            if (result.feedUrl in subscribing) CircularProgressIndicator(Modifier.size(24.dp).then(ProgressModifier(R.string.subscribing)), strokeWidth = 2.dp)
+                            if (result.feedUrl in subscribing) CircularProgressIndicator(Modifier.size(24.dp).progressLabel(R.string.subscribing), strokeWidth = 2.dp)
                         }
                     }
                 }
             }
-            ListItem(modifier = Modifier.clickable { open(podcastRoute(result)) }, colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(result.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { result.author?.let { Text(it) } },
+            ListItem(modifier = Modifier.clickable { open(podcastRoute(result)) }, colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), content = { Text(result.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { result.author?.let { Text(it) } },
                 leadingContent = { ArtworkImage(session, result.artworkUrl, direct = true, placeholderTitle = result.title) },
                 trailingContent = if (stacked) null else subscribeAction)
             if (stacked) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End) { subscribeAction() }

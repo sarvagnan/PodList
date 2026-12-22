@@ -25,7 +25,7 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 
-private class ReviewTestLibrarySource(override val server: ServerAddress? = null) : LibrarySource {
+internal class ReviewTestLibrarySource(override val server: ServerAddress? = null) : LibrarySource {
     override val key: String = server?.origin ?: "review-test-standalone"
     override fun refresh() = Unit
     override fun refreshAllFeeds(): RefreshSummary = error("unused")

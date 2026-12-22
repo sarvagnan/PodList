@@ -49,7 +49,7 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
         }
         items(events, key = { it.key }, contentType = { "event" }) { row ->
             val event = row.event
-            ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.clickable(onClickLabel = stringResource(if (row.canRewind) R.string.m4_rewind_here else R.string.episode)) { if (row.canRewind) target = event.moment else open("episode:${event.episodeId}") }, headlineContent = { Text(byId[event.episodeId]?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = {
+            ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.clickable(onClickLabel = stringResource(if (row.canRewind) R.string.m4_rewind_here else R.string.episode)) { if (row.canRewind) target = event.moment else open("episode:${event.episodeId}") }, content = { Text(byId[event.episodeId]?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = {
                 Column { Text(dateTime(event.at), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant); Text(when(event.kind) {
                     "listened" -> stringResource(R.string.m4_listened_stretch, TimelinePresentation.positionLabel(duration(event.from), duration(event.to)), dateTime(event.end))
                     "finished" -> stringResource(R.string.m4_finished)
@@ -72,7 +72,7 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
         }
         // Fully open from the start: Rewind and Cancel sit below the summary.
         preview?.let { preview ->
-            FeedbackSheet(modifier = historyShortcuts(model), onDismissRequest = { target = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            FeedbackSheet(modifier = Modifier.historyShortcuts(model), onDismissRequest = { target = null }) {
                 LazyColumn(Modifier.weight(1f, fill = false), contentPadding = PaddingValues(bottom = 16.dp)) {
                     item { Text(stringResource(R.string.m4_rewind_title, playlist.name, dateTime(to)), Modifier.padding(16.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge) }
                     item { Section(stringResource(R.string.m4_goes_back)) }
@@ -95,5 +95,5 @@ internal fun TimelineScreen(playlist: Playlist, data: ScreenData, session: Sessi
 }
 
 @Composable private fun RewindEpisode(row: Row?, session: Session, detail: String? = null) {
-    ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(row?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(detail ?: row?.get("podcast") as? String ?: stringResource(R.string.metadata_pending)) }, leadingContent = { ArtworkImage(session, row?.get("artwork_url") as? String ?: row?.get("podcast_artwork_url") as? String, placeholderTitle = row?.get("podcast") as? String) })
+    ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), content = { Text(row?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(detail ?: row?.get("podcast") as? String ?: stringResource(R.string.metadata_pending)) }, leadingContent = { ArtworkImage(session, row?.get("artwork_url") as? String ?: row?.get("podcast_artwork_url") as? String, placeholderTitle = row?.get("podcast") as? String) })
 }

@@ -1,7 +1,7 @@
 package app.podlist.domain
 
 enum class SettingKey { Speed, SkipIntro, SkipOutro, VolumeBoost, TrashRetention, FeedRefresh, Appearance, ClearOnPlayed, DownloadRule, KeepAtMost, PlayedThreshold,
-    TrimSilence, NormalizeVolume, EnhanceSpeech, MonoAudio, SwipeRight, SwipeLeft, ResumeContext }
+    TrimSilence, NormalizeVolume, EnhanceSpeech, MonoAudio, SwipeRight, SwipeLeft, ResumeContext, TrueBlack, ViewsLayout, PlaylistsLayout }
 
 /** Compare effective values: a reversal must explain exactly the settings it restored. */
 object SettingsFeedback {

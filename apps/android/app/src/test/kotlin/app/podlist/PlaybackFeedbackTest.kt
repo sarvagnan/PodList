@@ -21,6 +21,19 @@ class PlaybackFeedbackTest {
             context.getString(it.resource, *it.formatArgs.toTypedArray())
         }
 
+    @Test fun countsUseSingularForOneAndPluralForZeroAndMany() {
+        val resources = context.resources
+        assertEquals("1 second", resources.getQuantityString(R.plurals.m4_seconds, 1, 1L))
+        assertEquals("0 seconds", resources.getQuantityString(R.plurals.m4_seconds, 0, 0L))
+        assertEquals("2 days", resources.getQuantityString(R.plurals.m4_days, 2, 2L))
+        assertEquals("Syncing Library… 1 Episode received",
+            resources.getQuantityString(R.plurals.initial_sync_progress, 1, 1))
+        assertEquals("Syncing Library… 1,234 Episodes received",
+            resources.getQuantityString(R.plurals.initial_sync_progress, 1234, 1234))
+        assertEquals("Subscriptions: 1 podcast; 0 already in the Library.",
+            resources.getQuantityString(R.plurals.opml_preview, 1, "Subscriptions", 1, 0))
+    }
+
     @Test fun audioSwitchesShareImmediateFeedbackAndSpeedKeepsItsSheetBehavior() {
         val playback = Change.SetPlaybackSettings(State.initial().playbackSettings)
         assertTrue(playback.copy(settings = playback.settings.copy(volumeBoost = !playback.settings.volumeBoost))

@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import app.podlist.data.LibrarySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -223,7 +225,7 @@ private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
         else -> return bitmap
     }
     val config = bitmap.config ?: Bitmap.Config.ARGB_8888
-    val transformed = Bitmap.createBitmap(outW, outH, config)
+    val transformed = createBitmap(outW, outH, config)
     Canvas(transformed).drawBitmap(bitmap, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
     bitmap.recycle()
     return transformed
@@ -278,7 +280,7 @@ private fun scaleDecodedArtwork(decoded: Bitmap, pixels: Int): Bitmap {
     val scale = pixels.toDouble() / minDim.toDouble()
     val width = (decoded.width * scale).toInt().coerceAtLeast(1)
     val height = (decoded.height * scale).toInt().coerceAtLeast(1)
-    return Bitmap.createScaledBitmap(decoded, width, height, true).also { if (it !== decoded) decoded.recycle() }
+    return decoded.scale(width, height, filter = true).also { if (it !== decoded) decoded.recycle() }
 }
 
 private fun decodeArtworkFile(file: File, pixels: Int): Bitmap? = runCatching {

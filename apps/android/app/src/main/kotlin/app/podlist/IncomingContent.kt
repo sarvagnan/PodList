@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +23,7 @@ internal fun incomingContent(intent: Intent): IncomingContent? {
     val stream = if (intent.action == Intent.ACTION_SEND) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.data
     if (stream?.scheme in listOf("content", "file")) return IncomingContent.Opml(stream!!)
     val address = (if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT) else intent.dataString)?.trim() ?: return null
-    val uri = Uri.parse(address)
+    val uri = address.toUri()
     return if (uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) IncomingContent.Feed(address) else null
 }
 

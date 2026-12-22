@@ -21,6 +21,7 @@ internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset
     var skipped = 0L
         private set
     val capacity get() = ring.size
+    val hasPendingAudio get() = pending > 0
 
     private fun emit(out: ByteBuffer, size: Int) {
         val part = minOf(size, ring.size - head)

@@ -11,6 +11,7 @@ import android.net.NetworkRequest
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.core.app.NotificationCompat
+import androidx.core.net.toUri
 import androidx.work.*
 import androidx.lifecycle.viewModelScope
 import app.podlist.data.*
@@ -25,7 +26,6 @@ import java.io.File
 import java.io.IOException
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.DataSpec
-import android.net.Uri
 import java.security.MessageDigest
 
 internal enum class DownloadPhase { Queued, Transferring, Stored, Failed }
@@ -248,7 +248,7 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                                 readTimeoutMs = 20_000,
                             ).createDataSource()
                             try {
-                                val total = source.open(DataSpec(Uri.parse(url)))
+                                val total = source.open(DataSpec(url.toUri()))
                                 setForegroundAsync(foreground(0, total)).get()
                                 var received = 0L
                                 var lastProgress = 0L

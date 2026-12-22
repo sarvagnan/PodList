@@ -150,7 +150,7 @@ internal fun AppModel.offerSubscriptionHistory(current: Session, feeds: List<Str
     viewModelScope.launch { editLock.withLock { recordHistory(current, message, subscriptionStep(current, feeds, subscribe, reveal)) } }
 }
 
-internal fun historyShortcuts(model: AppModel): Modifier = Modifier.onKeyEvent { event ->
+internal fun Modifier.historyShortcuts(model: AppModel): Modifier = onKeyEvent { event ->
     if (event.type == KeyEventType.KeyDown && event.isCtrlPressed && event.key == Key.Z) {
         if (event.isShiftPressed) model.redoEdit() else model.undoEdit()
         true
@@ -159,7 +159,7 @@ internal fun historyShortcuts(model: AppModel): Modifier = Modifier.onKeyEvent {
 
 // Let the field handle text Undo first, then consume unhandled Ctrl+Z (including Redo).
 // Otherwise a field with no text history can fall through to a sheet or MainActivity's app Undo.
-internal fun textFieldHistoryShortcuts(): Modifier = Modifier.onKeyEvent { event ->
+internal fun Modifier.textFieldHistoryShortcuts(): Modifier = onKeyEvent { event ->
     event.isCtrlPressed && (event.key == Key.Z || event.key == Key.A)
 }
 

@@ -103,7 +103,7 @@ private fun PreviewEpisode(row: Row, data: ScreenData, session: Session, queue: 
             EpisodeRow(row, data, session, position = positions[episode], entryPlaylist = queue.id,
                 entryLabel = label.takeIf { current }, previewEntry = true,
                 pauseEntry = if (pause) ({ model.pauseEntry(queue.id, episode) }) else null,
-                rowModifier = if (current) Modifier.background(MaterialTheme.colorScheme.surfaceTint.copy(alpha = .05f)) else Modifier,
+                modifier = if (current) Modifier.background(MaterialTheme.colorScheme.surfaceTint.copy(alpha = .05f)) else Modifier,
                 onClick = { open("episode:$episode") })
         }
     }

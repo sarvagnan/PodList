@@ -30,6 +30,28 @@ class DeviceSettingsStoreTest {
         assertEquals(EpisodeSwipeSettings(EpisodeSwipeAction.None, EpisodeSwipeAction.Download), DeviceSettingsStore(file).episodeSwipes)
     }
 
+    @Test fun `true black and page layouts survive restart and reset to nothing stored`() {
+        val store = DeviceSettingsStore(file)
+        assertFalse(store.trueBlack)
+        for (page in DirectoryPage.entries) assertEquals(DirectoryLayout.Default, store.directoryLayout(page))
+        assertFalse(file.exists())
+
+        store.trueBlack = true
+        val cards = DirectoryLayout(DirectoryStyle.Cards, DirectoryOrder.ActiveFirst)
+        store.setDirectoryLayout(DirectoryPage.Playlists, cards)
+        val restarted = DeviceSettingsStore(file)
+        assertTrue(restarted.trueBlack)
+        assertEquals(cards, restarted.directoryLayout(DirectoryPage.Playlists))
+        assertEquals(DirectoryLayout.Default, restarted.directoryLayout(DirectoryPage.Views))
+        restarted.setDirectoryLayout(DirectoryPage.Playlists, DirectoryLayout.Default)
+        assertFalse("layout" in file.readText())
+    }
+
+    @Test fun `an unknown or unsupported saved layout falls back to the default`() {
+        file.writeText("layoutViewsStyle=Mosaic\nlayoutViewsOrder=ActiveFirst\n")
+        assertEquals(DirectoryLayout.Default, DeviceSettingsStore(file).directoryLayout(DirectoryPage.Views))
+    }
+
     @Test fun `raw address survives form removal and a fresh store without a Library session`() {
         for (raw in listOf("https://pod.example:84/", "  https://例.example/part%20typed  ", "https://", "")) {
             DeviceSettingsStore(file).serverAddressDraft = raw

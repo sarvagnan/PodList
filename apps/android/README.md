@@ -42,7 +42,7 @@ line clears the system navigation area. Names are accessible descriptions
 and system metadata; they are absent from the mini player and main Now Playing
 presentation. The persistent player sheet lives inside the navigation content
 bounds, keeping the bottom destinations reachable. It has Chapter navigation,
-Chapter ticks, 80dp skip and 112dp wide Play controls, temporary Episode speed, sleep,
+Chapter ticks, 80dp skip and 112dp wide Play controls, global and per-podcast speed, sleep,
 and nested Episode, Chapters and Entries pages. These pages use the same 592dp
 maximum column width as other detail pages. The loaded Episode uses the player’s
 media duration when available. Each Playlist keeps its own Position. Back closes Add, then a player
@@ -81,6 +81,10 @@ Rewind previews the target Entry/Position, Unplayed Episodes, restored Entries a
 kept edits in the agreed summary sheet. Rewind and Undo serialize behind the player's
 final sample and reload the target paused; they leave the permanent Listening log
 alone. Existing shared Rewind vectors still exercise the reducer.
+
+The gear opens Settings above the tabs. The mini player stays available while
+the navigation bar or rail is hidden. Back from Server or Listening stats returns
+to Settings, then Back restores the page that opened Settings.
 
 Settings contains Playback, Your listening, Your podcasts, Playlists, This Device and
 Help. Listening stats shows all three periods, the current Listening streak, 30 daily
@@ -121,12 +125,24 @@ paused without echoing an Operation. A newly observed Played fact also switches
 the loaded Episode to listening-only reporting. `PlaybackPolicy` owns target
 selection, intro position, actual-end/outro advancement, monotonic duration sleep,
 Chapter/Episode sleep, effective Subscription overrides and Artwork resolution.
-Player speed changes do not save Playback Settings. Native Volume boost uses the
+The speed slider previews the rate and remaining time while dragging and changes
+playback once on release. Presets and step buttons apply immediately. The player
+saves each choice in order and respects per-podcast overrides. Media3 drains the
+current audio processors before changing speed. An empty poll must preserve any
+pending PCM tail, and an empty drain must signal completion to the speed processor.
+Native Volume boost uses the
 platform LoudnessEnhancer with 6dB gain when supported.
 
-Sources prefer a stored file; otherwise they try the publisher and, when connected,
-the server proxy, each once per load. A Standalone Device has no proxy fallback. Fallback keeps Position and speed, including a ten-second
-loading timeout. An exhausted load exposes an error and explicit retry. Late
+The player refreshes every half second. For steady playback, Android measures listening
+over intervals of up to five seconds so that small variations in Media3's clock can cancel
+out before the wall-time cap applies. A seek, pause or buffering gap ends the interval at
+the last observed Position. The Played threshold and the final audio sample are checked
+independently of this interval.
+
+Sources prefer a stored file. Otherwise they try the publisher and, when connected,
+the server proxy, each once per load. A Standalone Device has no proxy fallback. Fallback
+keeps Position and speed, including after a 20-second buffering timeout.
+An exhausted load exposes an error and explicit retry. Late
 Library metadata fills in names, Chapters, attribution and the publisher source.
 Chapter resolution runs on Episode detail and playback, and is cached in the local
 Episode row. A Standalone Device fetches podcast:chapters JSON directly, then probes
@@ -134,6 +150,45 @@ at most 512 KiB of publisher audio for ID3v2.3/v2.4 CHAP frames if needed. Podca
 HTTP audio, so media cleartext is allowed; `ServerAddress` continues to enforce
 HTTPS for PodList origins except the debug emulator address. All HTTP adapters use
 a generic User-Agent and send no personal Device name.
+
+Played moves the Cursor before the audio ends. `PlaybackPolicy.atEnd` corrects an automatic Cursor
+that a later reorder made stale, so the Entry now next in the Playlist plays. When another Device
+finishes the loaded Entry, the player checks its History item for the original successor. It preserves
+a Cursor pointing elsewhere. Seeks name the Episode they were aimed at and are dropped
+once another one has loaded.
+
+On Android playback completion, another Episode already in the Library with the same nonempty GUID
+and exact audio URL also gets a synced Played operation. Already played and queued copies are left
+alone. There is only one listening report stream and one History item. Manual edits still target
+the selected Episode. Existing history is unchanged.
+
+`StreamCache` keeps streamed audio in the cache directory while the player service is alive, so going
+back does not fetch it again. It holds at most 200 MB or a twentieth of the free space and stops
+writing below 300 MB free. Keys hash the Library, address and audio update time; changing Library
+clears it. If a host returns different bytes for one address, that address is streamed uncached.
+Within three listening minutes of the end, with this Entry safely buffered, the service fetches the
+start of the next one. It does this only on unmetered networks, yields to playback, and skips
+stored files and Sleep timers that end first. Prefetching never writes a Position or listening report.
+
+`PlaybackQueueTest` runs these cases through the real service with generated audio from a loopback
+host. The test runner clears the debug app's data, so use a disposable emulator.
+
+For the opt-in end-of-stream regression, put an unchanged copy of the public
+[Robot or Not? 370 MP3](https://dts.podtrac.com/redirect.mp3/www.theincomparable.com/podcast/robot/robot370.mp3)
+in an otherwise empty directory outside the checkout as `robot370.mp3`. The test verifies the
+SHA-256 before playing the 348.38-second file at 2× with the player muted. It checks both feed
+identities, the transition after the Played threshold and the listening totals. From `apps/android`
+with one disposable emulator attached, run
+
+```sh
+./gradlew -PpodlistPlaybackFixtures=/absolute/path/to/fixtures \
+  -Pandroid.testInstrumentationRunnerArguments.class=app.podlist.PlaybackQueueTest \
+  :app:connectedDebugAndroidTest
+```
+
+This option isolates the install as `app.podlist.playbacktest` and packages the recording only in
+the instrumentation APK. Without it, the MP3 test skips. `ProcessorEndTest` exercises Media3's
+empty-buffer and pending-audio paths on the JVM without the recording.
 
 Downloads use foreground WorkManager jobs and app-private, origin-isolated files.
 A process-wide semaphore permits at most two transfers, with an additional lock
@@ -335,8 +390,8 @@ Artwork proxy cannot serve an unsubscribed search result.
 Connecting to a server checks `/api/health` before saving an origin. There is no login or secret.
 Use HTTPS over the tailnet. Debug builds additionally allow **only**
 `http://10.0.2.2[:port]` for the Android emulator reaching this host. Release builds
-enforce HTTPS for the PodList server address. Publisher audio can use HTTP; the
-debug Network Security Config permits media cleartext too.
+enforce HTTPS for the PodList server address. Publisher audio can use HTTP in
+all builds. The server address policy is checked separately by `ServerAddress`.
 User-Agent and registered Device name are generic `PodList Android`.
 
 The installation's opaque Device id and registration time survive process restarts.
@@ -496,9 +551,9 @@ transports; a live-server/emulator end-to-end run remains for the main session.
 
 ## Dependencies and offline validation
 
-Media3 `media3-exoplayer` and `media3-session` are pinned to **1.11.1**;
-`work-runtime-ktx` is **2.12.0**. These and their transitive dependencies resolved
-from the existing cache. The Compose BOM supplies the adaptive navigation/layout
+Media3 `media3-exoplayer` and `media3-session` are pinned to **1.11.2**.
+`work-runtime-ktx` is **2.12.0**. Run Gradle online once to populate the cache
+before using `--offline`. The Compose BOM supplies the adaptive navigation/layout
 artifacts already used in milestone 2. No jars were vendored.
 
 From the repository root, using this machine's existing cache:
@@ -713,7 +768,8 @@ No emulator checks were performed for this implementation. Check these on a Devi
    switching empty/nonempty Playlists, and both drag and discrete Entry moves.
 5. Check default/zero/custom Played thresholds, continued audio after Played,
    Clear on Played, History, actual-end/outro advancement and every sleep mode.
-   Check independent Subscription overrides and transient Episode speed.
+   Change speed several times during playback, check continuous progress, then
+   check global and per-podcast speeds after restarting the app.
 6. Play stored audio offline, publisher audio with the server stopped, host failure
    with server fallback, loading timeout, exhausted error and explicit retry.
    Check that fallback preserves Position/rate and Chapters can arrive late.

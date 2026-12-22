@@ -55,7 +55,7 @@ import java.net.URLEncoder
 
 @Composable
 internal fun PodcastSearchField(search: TextFieldState, autofocus: Boolean = false, onFocus: () -> Unit = {}) {
-    val activation = if (autofocus) FocusedInputModifier() else Modifier.touchActivatedField(search)
+    val activation = if (autofocus) Modifier.focusedInput() else Modifier.touchActivatedField(search)
     OutlinedTextField(
         state = search,
         keyboardOptions = KeyboardOptions(showKeyboardOnFocus = autofocus),
@@ -508,7 +508,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                         PodListTextButton(onClick = subscriptionAction, enabled = subscriptionEnabled, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                             contentPadding = PaddingValues(horizontal = if (armed) 12.dp else 0.dp),
                             modifier = Modifier.widthIn(min = if (armed) 96.dp else 48.dp).then(if (armed) Modifier else Modifier.width(48.dp))
-                                .heightIn(min = 48.dp).onGloballyPositioned { controlBounds = it.boundsInWindow() }.then(flowSlot("podcast-subscription"))
+                                .heightIn(min = 48.dp).onGloballyPositioned { controlBounds = it.boundsInWindow() }.flowSlot("podcast-subscription")
                                 .semantics {
                                     if (armed) stateDescription = armedAnnouncement
                                     liveRegion = LiveRegionMode.Polite
@@ -516,15 +516,15 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
                             Box(contentAlignment = Alignment.Center) {
                                 // The right edge stays anchored beside overflow; the armed label grows left over the hidden gear.
                                 if (armed && !changingSubscription) Text(stringResource(R.string.unsubscribe), Modifier.clearAndSetSemantics {})
-                                if (changingSubscription) CircularProgressIndicator(Modifier.size(24.dp).then(ProgressModifier(R.string.subscribing)), strokeWidth = 2.dp)
+                                if (changingSubscription) CircularProgressIndicator(Modifier.size(24.dp).progressLabel(R.string.subscribing), strokeWidth = 2.dp)
                                 else if (!armed) Box(Modifier.clearAndSetSemantics {}) { SubscribedIndicator() }
                             }
                         }
                     }
-                } else PodListButton(onClick = { changeSubscription(false) }, enabled = !busy && !changingSubscription, modifier = Modifier.padding(end = 12.dp).heightIn(min = 48.dp).then(flowSlot("podcast-subscription"))) {
+                } else PodListButton(onClick = { changeSubscription(false) }, enabled = !busy && !changingSubscription, modifier = Modifier.padding(end = 12.dp).heightIn(min = 48.dp).flowSlot("podcast-subscription")) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(stringResource(R.string.subscribe), if (changingSubscription) Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {} else Modifier)
-                        if (changingSubscription) CircularProgressIndicator(Modifier.size(24.dp).then(ProgressModifier(R.string.unsubscribing)), strokeWidth = 2.dp)
+                        if (changingSubscription) CircularProgressIndicator(Modifier.size(24.dp).progressLabel(R.string.unsubscribing), strokeWidth = 2.dp)
                     }
                 }
                 Box {
@@ -562,7 +562,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
             }
             val status = progressLabel?.let { stringResource(it) }
             Box(Modifier.fillMaxWidth().height(4.dp).semantics { if (status != null) { liveRegion = LiveRegionMode.Polite; contentDescription = status } }) {
-                if (progressLabel != null) LinearProgressIndicator(Modifier.fillMaxWidth().then(ProgressModifier(progressLabel)))
+                if (progressLabel != null) LinearProgressIndicator(Modifier.fillMaxWidth().progressLabel(progressLabel))
             }
             subscriptionFailure?.let { error ->
                 Column(Modifier.padding(horizontal = 16.dp)) {
@@ -580,12 +580,12 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     }, bottomBar = {
         if (selection != null && selection.ids.isNotEmpty()) SelectionActionBar(selection, data.copy(episodes = rows.orEmpty()), session, "subscription:$id")
     }, contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)) { padding ->
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(padding).paneContent().then(collapsingTitle.viewport()).imePadding().listSelectionKeys(selection).nestedScroll(pull).semantics {
+        LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(padding).paneContent().titleViewport(collapsingTitle).imePadding().listSelectionKeys(selection).nestedScroll(pull).semantics {
             customActions = listOf(CustomAccessibilityAction(detailsLabel) { toggleDetails(); true })
         }) {
             item(key = "header", contentType = "header") {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = if (short) 0.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (short) 0.dp else 12.dp)) {
-                    if (!short) Text(title, headlineVisibility(collapsingTitle).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                    if (!short) Text(title, Modifier.headlineVisibility(collapsingTitle).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                     if (!short || expanded) author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (expanded) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         ArtworkImage(session, artwork, size = 120.dp, direct = !subscribed, placeholderTitle = title, subscriptionId = id)

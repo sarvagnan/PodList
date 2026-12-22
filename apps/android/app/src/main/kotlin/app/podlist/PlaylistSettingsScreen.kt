@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,7 +56,7 @@ internal fun PlaylistSettingsScreen(playlist: Playlist, data: ScreenData, done: 
                 model.changeWithUndo(listOf(Change.DeletePlaylist(playlist.id)), R.string.m4_playlist_deleted, playbackPlaylist = playlist.id, formatArgs = listOf(playlist.name)) { before -> listOfNotNull(Change.RestorePlaylist(playlist.id), Change.SetActivePlaylist(playlist.id).takeIf { before.activePlaylistId == playlist.id }) }
                 done()
             }) { Text(stringResource(R.string.m4_delete_playlist), color = MaterialTheme.colorScheme.error) }
-            Text(stringResource(R.string.m4_trash_help, data.state.trashDays ?: 30), Modifier.padding(horizontal = 16.dp).padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text((data.state.trashDays ?: 30).let { pluralStringResource(R.plurals.m4_trash_help, it.toInt(), it) }, Modifier.padding(horizontal = 16.dp).padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -97,7 +98,7 @@ internal fun NewPlaylistScreen(model: AppModel, data: ScreenData, nameFocusHandl
         var fieldValue by rememberDraftFieldValue("new-playlist/name", name)
         OutlinedTextField(fieldValue, { if (!busy) { fieldValue = it; name = it.text; interacted = "true"; rejected = null } }, label = { Text(stringResource(R.string.m4_name)) }, singleLine = true, readOnly = busy, isError = shownProblem != null, supportingText = {
             PlaylistNameFeedback(shownProblem?.let { playlistProblem(it, name, data.state.playlists.map { it.name }) })
-        }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth().then(FocusedInputModifier(initialFocusHandled = nameFocusHandled)))
+        }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { submit() }), modifier = Modifier.fillMaxWidth().focusedInput(initialFocusHandled = nameFocusHandled))
     }) {
         if (name.isNotEmpty()) PodListTextButton(modifier = Modifier.heightIn(min = 48.dp), enabled = !busy, onClick = { model.discardDraft(drafts, "new-playlist/", restored = { model.requestReveal(Reveal("new-playlist")) }, discarded = { model.requestReveal(Reveal("playlists-root")) }) }) { Text(stringResource(R.string.discard_draft)) }
         CommitButton(enabled = !busy && problem == null, onClick = ::submit) { Text(stringResource(R.string.m4_create_playlist)) }
@@ -190,10 +191,10 @@ internal fun TrashScreen(data: ScreenData, openPlaylists: () -> Unit) {
     LazyColumn(state = rememberBrowsingListState("trash")) {
         if (trash.isEmpty()) item(key = "empty", contentType = "empty") {
             EmptyState(R.string.no_trash, R.string.back_to_playlists,
-                message = stringResource(R.string.no_trash) + ". " + stringResource(R.string.empty_trash_help, data.state.trashDays ?: 30), onAction = openPlaylists)
+                message = stringResource(R.string.no_trash) + ". " + (data.state.trashDays ?: 30).let { pluralStringResource(R.plurals.empty_trash_help, it.toInt(), it) }, onAction = openPlaylists)
         }
         items(trash, key = { it.playlist.id }, contentType = { "trash-playlist" }) { trash ->
-            ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), headlineContent = { Text(trash.playlist.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.deleted, date(trash.deletedAt))) }, trailingContent = {
+            ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), content = { Text(trash.playlist.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, supportingContent = { Text(stringResource(R.string.deleted, date(trash.deletedAt))) }, trailingContent = {
                 ContentTextButton(onClick = { model.changeWithUndo(listOf(Change.RestorePlaylist(trash.playlist.id)), R.string.m4_playlist_restored, formatArgs = listOf(trash.playlist.name)) { before -> EditUndo.inverse(before, Change.RestorePlaylist(trash.playlist.id), System.currentTimeMillis()) } }) { Text(stringResource(R.string.m4_restore)) }
             })
         }

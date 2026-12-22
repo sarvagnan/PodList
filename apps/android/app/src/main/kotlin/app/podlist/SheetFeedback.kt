@@ -109,7 +109,6 @@ internal fun Modifier.sheetPane(): Modifier {
 internal fun FeedbackSheet(
     modifier: Modifier = Modifier,
     onDismissRequest: () -> Unit,
-    sheetState: SheetState,
     dragHandle: @Composable (() -> Unit)? = { BottomSheetDefaults.DragHandle() },
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -125,6 +124,10 @@ internal fun FeedbackSheet(
     }
     // Keep the sheet inside the source pane, including either side of a book hinge.
     val sheetWidth = pane?.let { (it.width - 32.dp).coerceIn(320.dp, 640.dp) } ?: 640.dp
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     ModalBottomSheet(modifier = modifier.absoluteOffset(x = pane?.offsetIn(window) ?: 0.dp),
         sheetMaxWidth = sheetWidth, onDismissRequest = onDismissRequest, sheetState = sheetState, dragHandle = dragHandle) {
         CompositionLocalProvider(LocalSheetSnackbar provides local) {

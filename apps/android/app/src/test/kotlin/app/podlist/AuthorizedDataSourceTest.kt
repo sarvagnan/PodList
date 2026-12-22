@@ -36,15 +36,4 @@ class AuthorizedDataSourceTest {
             DeviceAuthorization.lookup = previous
         }
     }
-
-    @Test fun globalSettingsRoutesAreRecognized() {
-        assertTrue(isGlobalSettingsRoute("settings"))
-        assertTrue(isGlobalSettingsRoute("appearance"))
-        assertTrue(isGlobalSettingsRoute("server"))
-        assertTrue(isGlobalSettingsRoute("getting-started"))
-        assertTrue(isGlobalSettingsRoute("listening-stats"))
-        assertFalse(isGlobalSettingsRoute("view:starter-new-this-week"))
-        assertFalse(isGlobalSettingsRoute("playlist:default"))
-        assertFalse(isGlobalSettingsRoute(null))
-    }
 }

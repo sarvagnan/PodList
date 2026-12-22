@@ -186,7 +186,7 @@ internal fun ContentDivider() {
 @Composable
 internal fun EditorSheet(title: String, close: () -> Unit, done: (() -> Unit)? = null, doneEnabled: Boolean = true, doneLabel: Int = R.string.m4_done, immediateChoice: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val model = LocalAppModel.current
-    FeedbackSheet(modifier = historyShortcuts(model), onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    FeedbackSheet(modifier = Modifier.historyShortcuts(model), onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().imePadding()) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
@@ -241,7 +241,7 @@ internal fun NumberField(label: String, value: Double?, integer: Boolean = false
             else -> R.string.number_integer_error
         }, minimum.toLong(), Int.MAX_VALUE) else stringResource(R.string.m4_number_error, minimum.toLong())) }) else null,
         // Number requests TYPE_CLASS_NUMBER without the decimal-point flag; pasted text is still validated.
-        keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal), modifier = Modifier.fillMaxWidth().then(if (autofocus) FocusedInputModifier() else Modifier))
+        keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal), modifier = Modifier.fillMaxWidth().then(if (autofocus) Modifier.focusedInput() else Modifier))
 }
 
 private val speedNumberFormat = ThreadLocal<Pair<java.util.Locale, java.text.NumberFormat>>()
@@ -271,12 +271,12 @@ internal fun CheckRow(label: String, checked: Boolean, inset: Boolean = false, c
 @Composable
 internal fun SwitchRow(label: String, checked: Boolean, help: String? = null, changed: (Boolean) -> Unit) {
     ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = changed).semantics(mergeDescendants = true) {},
-        headlineContent = { Text(label) }, supportingContent = help?.let { { Text(it) } }, trailingContent = { Switch(checked, null) })
+        content = { Text(label) }, supportingContent = help?.let { { Text(it) } }, trailingContent = { Switch(checked, null) })
     ContentDivider()
 }
 
 @Composable
-internal fun FocusedInputModifier(
+internal fun Modifier.focusedInput(
     once: Boolean = false,
     focusRequest: MutableState<Long?>? = null,
     initialFocusHandled: MutableState<Boolean>? = null,
@@ -308,9 +308,9 @@ internal fun FocusedInputModifier(
     // Restoring a pane can focus its first text field even without a new
     // request. Once a draft has opened, require a tap on a remounted Name.
     val remounted = remember(initialFocusHandled) { initialFocusHandled?.value == true }
-    val activation = if (remounted) Modifier.touchActivatedField(focus, covered)
-        else Modifier.focusProperties { canFocus = !covered }
-    return activation.focusRequester(focus).then(textFieldHistoryShortcuts())
+    val activation = if (remounted) touchActivatedField(focus, covered)
+        else focusProperties { canFocus = !covered }
+    return activation.focusRequester(focus).textFieldHistoryShortcuts()
 }
 
 @Composable
@@ -392,13 +392,13 @@ internal fun ActionTooltip(label: String, content: @Composable () -> Unit) {
 @Composable
 internal fun DetailAction(icon: Int, label: String, action: () -> Unit) {
     ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = action),
-        leadingContent = { Icon(androidx.compose.ui.res.painterResource(icon), null) }, headlineContent = { Text(label) })
+        leadingContent = { Icon(androidx.compose.ui.res.painterResource(icon), null) }, content = { Text(label) })
 }
 
 @Composable
-internal fun ProgressModifier(label: Int): Modifier {
+internal fun Modifier.progressLabel(label: Int): Modifier {
     val name = stringResource(label)
-    return Modifier.semantics { contentDescription = name }
+    return semantics { contentDescription = name }
 }
 
 @Composable
@@ -417,6 +417,6 @@ internal fun InlineError(message: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun LoadingLine(loading: Boolean, label: Int, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(4.dp)) {
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().then(ProgressModifier(label)))
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().progressLabel(label))
     }
 }

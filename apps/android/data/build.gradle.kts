@@ -9,8 +9,8 @@ kotlin {
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 dependencies {
     api(project(":domain"))
-    compileOnly("net.java.dev.jna:jna:5.16.0")
-    testImplementation("net.java.dev.jna:jna:5.16.0")
+    compileOnly("net.java.dev.jna:jna:5.19.1")
+    testImplementation("net.java.dev.jna:jna:5.19.1")
     testImplementation(kotlin("test-junit5"))
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")

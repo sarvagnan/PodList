@@ -24,7 +24,19 @@ class BrowsingContextTest {
     @Test fun `unknown destinations and routes fall back safely without recreating drafts`() {
         val restored = validate(BrowsingContext("unknown", mapOf("Views" to listOf("settings", "new-view:draft", "episode:e"), "unknown" to listOf("settings"))))
         assertEquals("Views", restored.destination)
-        assertEquals(mapOf("Views" to listOf("settings")), restored.stacks)
+        assertEquals(mapOf("Views" to emptyList<String>()), restored.stacks)
+        assertNull(restored.settingsPage)
+    }
+
+    @Test fun `only the active legacy Settings page migrates out of tab history`() {
+        val restored = validate(BrowsingContext("Library", mapOf(
+            "Views" to listOf("view:v", "settings", "server"),
+            "Library" to listOf("subscription:s", "subscription-settings:s", "settings", "listening-stats")
+        )))
+        assertEquals(SettingsPage.ListeningStats, restored.settingsPage)
+        assertEquals(listOf("view:v"), restored.stacks["Views"])
+        assertEquals(listOf("subscription:s", "subscription-settings:s"), restored.stacks["Library"])
+        assertNull(validate(restored.copy(settingsPage = null)).settingsPage)
     }
 
     @Test fun `back trims history while switching destinations keeps other stacks`() {

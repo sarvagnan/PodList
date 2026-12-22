@@ -38,18 +38,33 @@ fun LocalDatabase.reversibleAudioEdit(
     change to if (change.settings == current) emptyList() else reversibleEdit(listOf(change), at)
 }
 
+private fun LocalDatabase.subscriptionForEdit(id: String): Subscription {
+    val row = query("SELECT * FROM subscription WHERE id = ?", listOf(id)).single()
+    val pending = pendingSubscriptionOverrides().lastOrNull { it.subscriptionId == id }
+    return Subscription(id, row["feed_url"] as String, row["title"] as String, null, null, null, 0, null,
+        if (pending != null) pending.playedThreshold else (row["played_threshold"] as? Number)?.toDouble(),
+        pending?.playbackSettings ?: ProtocolJson.decodeFromString(row["playback_settings"] as String))
+}
+
+/** Read inside the serialized edit so quick taps cannot persist out of order. */
+fun LocalDatabase.reversibleSpeedEdit(id: String?, speed: Double?, at: Long): Pair<Change, List<Change>> = transaction {
+    if (id == null) {
+        val current = loadState().playbackSettings
+        val change = Change.SetPlaybackSettings(current.copy(speed = requireNotNull(speed)))
+        change to if (change.settings == current) emptyList() else reversibleEdit(listOf(change), at)
+    } else {
+        val current = subscriptionForEdit(id)
+        val change = Change.SetSubscriptionOverrides(id, current.playbackSettings.copy(speed = speed), current.playedThreshold)
+        change to if (change.playbackSettings == current.playbackSettings) emptyList() else reversibleEdit(listOf(change), at)
+    }
+}
+
 /** Capture each inverse from current State and commit the whole edit atomically. */
 fun LocalDatabase.reversibleEdit(changes: List<Change>, at: Long): List<Change> = transaction {
     var inverse = emptyList<Change>()
     for ((index, change) in changes.withIndex()) {
         val before = loadState()
-        val subscription = (change as? Change.SetSubscriptionOverrides)?.let { c ->
-            val row = query("SELECT * FROM subscription WHERE id = ?", listOf(c.subscriptionId)).single()
-            val pending = pendingSubscriptionOverrides().lastOrNull { it.subscriptionId == c.subscriptionId }
-            Subscription(c.subscriptionId, row["feed_url"] as String, row["title"] as String, null, null, null, 0, null,
-                if (pending != null) pending.playedThreshold else (row["played_threshold"] as? Number)?.toDouble(),
-                pending?.playbackSettings ?: ProtocolJson.decodeFromString(row["playback_settings"] as String))
-        }
+        val subscription = (change as? Change.SetSubscriptionOverrides)?.let { subscriptionForEdit(it.subscriptionId) }
         // A rename immediately preceding deletion belongs to the trashed snapshot. Re-restoring
         // that snapshot must choose a free name again rather than replay an old suffix over a new owner.
         val deletedLater = change is Change.RenamePlaylist && changes.drop(index + 1).any { it is Change.DeletePlaylist && it.playlistId == change.playlistId }

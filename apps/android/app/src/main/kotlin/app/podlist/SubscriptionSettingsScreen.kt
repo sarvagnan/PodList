@@ -37,7 +37,7 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
         item(SettingKey.DownloadRule) { ValueRow(stringResource(R.string.m4_download_rule), stringResource(ruleLabels[modeIndex]), rule.mode != DownloadMode.Never) { sheet = 0 } }
         if (rule.mode == DownloadMode.AllNew) item(SettingKey.KeepAtMost) { ValueRow(stringResource(R.string.m4_keep_at_most), rule.keepAtMost?.let { pluralStringResource(R.plurals.episode_count, it.toInt(), it.toInt()) } ?: stringResource(R.string.m4_unlimited), rule.keepAtMost != null) { sheet = 0 } }
         item { Section(stringResource(R.string.played)) }
-        item(SettingKey.PlayedThreshold) { ValueRow(stringResource(R.string.m4_played_threshold), threshold?.let { stringResource(R.string.m4_seconds, it.toLong()) } ?: stringResource(R.string.m4_default_value, stringResource(R.string.m4_seconds, 30L)), threshold != null, stringResource(R.string.m4_threshold_help)) { sheet = 1 } }
+        item(SettingKey.PlayedThreshold) { ValueRow(stringResource(R.string.m4_played_threshold), threshold?.let { pluralStringResource(R.plurals.m4_seconds, it.toInt(), it.toLong()) } ?: stringResource(R.string.m4_default_value, pluralStringResource(R.plurals.m4_seconds, 30, 30L)), threshold != null, stringResource(R.string.m4_threshold_help)) { sheet = 1 } }
         item { Section(stringResource(R.string.m4_playback_overrides)); Hint(stringResource(R.string.m4_override_help)) }
         item(SettingKey.Speed) { val value = speedSetting(overrides.speed ?: global.speed); ValueRow(stringResource(R.string.speed), if (overrides.speed == null) stringResource(R.string.m4_default_value, value) else value, overrides.speed != null) { sheet = 2 } }
         item(SettingKey.SkipIntro) { val value = secondsSetting(overrides.skipIntro ?: global.skipIntro); ValueRow(stringResource(R.string.m4_skip_intro), if (overrides.skipIntro == null) stringResource(R.string.m4_default_value, value) else value, overrides.skipIntro != null) { sheet = 3 } }
@@ -64,7 +64,7 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
                 ChoiceRows(modes.mapIndexed { index, mode -> mode to stringResource(ruleLabels[index]) }, rule.mode, supporting = { explanations.getValue(it) }) { model.edit(Change.SetDownloadRule(rule.copy(mode = it))) }
                 if (rule.mode == DownloadMode.AllNew) NumberField(stringResource(R.string.m4_keep_at_most), rule.keepAtMost?.toDouble(), true, minimum = 1.0, draftKey = "subscription:$id/keep-at-most") { model.edit(Change.SetDownloadRule(rule.copy(keepAtMost = it?.toLong()))) }
             }
-            1 -> ChoiceRows(listOf(null to stringResource(R.string.m4_default_threshold)) + listOf(0.0, 10.0, 30.0, 60.0, 120.0, 300.0).map { it to stringResource(R.string.m4_seconds, it.toLong()) }, threshold) { update(played = it) }
+            1 -> ChoiceRows(listOf(null to stringResource(R.string.m4_default_threshold)) + listOf(0.0, 10.0, 30.0, 60.0, 120.0, 300.0).map { it to pluralStringResource(R.plurals.m4_seconds, it.toInt(), it.toLong()) }, threshold) { update(played = it) }
             2 -> ChoiceRows(listOf(null to stringResource(R.string.m4_default_value, speedSetting(global.speed))) + PlaybackSpeeds.map { it to speedSetting(it) }, overrides.speed) { update(overrides.copy(speed = it)) }
             3, 4 -> ChoiceRows(listOf(null to stringResource(R.string.m4_default_value, secondsSetting(if (which == 3) global.skipIntro else global.skipOutro))) + listOf(0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0).map { it to secondsSetting(it) }, if(which == 3) overrides.skipIntro else overrides.skipOutro) { update(if(which == 3) overrides.copy(skipIntro = it) else overrides.copy(skipOutro = it)) }
             5 -> ChoiceRows(listOf(null to stringResource(R.string.m4_default_value, stringResource(if(global.volumeBoost) R.string.m4_on else R.string.m4_off)), false to stringResource(R.string.m4_off), true to stringResource(R.string.m4_on)), overrides.volumeBoost) { update(overrides.copy(volumeBoost = it)) }
@@ -72,4 +72,4 @@ internal fun SubscriptionSettingsScreen(subscription: Row, data: ScreenData, ses
     } }
 }
 
-@Composable internal fun secondsSetting(value: Double): String = if (value == 0.0) stringResource(R.string.m4_off) else stringResource(R.string.m4_seconds, value.toLong())
+@Composable internal fun secondsSetting(value: Double): String = if (value == 0.0) stringResource(R.string.m4_off) else pluralStringResource(R.plurals.m4_seconds, value.toInt(), value.toLong())

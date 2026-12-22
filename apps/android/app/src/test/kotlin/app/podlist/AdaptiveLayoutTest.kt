@@ -2,6 +2,7 @@
 
 package app.podlist
 
+import app.podlist.domain.SettingsPage
 import app.podlist.domain.SettingKey
 import app.podlist.domain.AudioChoices
 import app.podlist.domain.Change
@@ -184,6 +185,22 @@ class AdaptiveLayoutTest {
             testFold(bounds, center, 0, FoldingFeature.State.HALF_OPENED, orientation))))
         compose.waitForIdle()
         return center.toFloat()
+    }
+
+    @Test fun settingsKeepsItsOwnListAndDetailClearOfBothHinges() {
+        compose.setContent {
+            Window(DpSize(880.dp, 840.dp)) {
+                SettingsPanes(SettingsPage.Server) { page, active ->
+                    Box(Modifier.fillMaxSize().track(if (active) "active" else "list")) { Text(page.route) }
+                }
+            }
+        }
+        val vertical = fold(FoldingFeature.Orientation.VERTICAL)
+        assertTrue(rects.getValue("list").right <= vertical)
+        assertTrue(rects.getValue("active").left >= vertical)
+        val horizontal = fold(FoldingFeature.Orientation.HORIZONTAL)
+        assertTrue(rects.getValue("list").bottom <= horizontal)
+        assertTrue(rects.getValue("active").top >= horizontal)
     }
 
     // Navigation: a bar or a rail.
@@ -371,7 +388,7 @@ class AdaptiveLayoutTest {
             Window(size) {
                 ViewEditorLayout(creating = true, name = {
                     OutlinedTextField(nameValue, { nameValue = it }, Modifier.fillMaxWidth().padding(16.dp)
-                        .testTag("name").then(FocusedInputModifier()), label = { Text("Name") }, singleLine = true)
+                        .testTag("name").focusedInput(), label = { Text("Name") }, singleLine = true)
                 }, conditions = {
                     item { Text("Conditions") }
                     item { Spacer(Modifier.height(600.dp)) }
@@ -445,7 +462,7 @@ class AdaptiveLayoutTest {
             CompositionLocalProvider(LocalInputModeManager provides input) {
                 if (visible) {
                     OutlinedTextField("Travel", {}, Modifier.testTag("name")
-                        .then(FocusedInputModifier(initialFocusHandled = handled)))
+                        .focusedInput(initialFocusHandled = handled))
                 }
             }
         }
@@ -469,7 +486,7 @@ class AdaptiveLayoutTest {
                 val handled = remember { mutableStateOf(false) }
                 ViewEditorLayout(creating = true, name = {
                     OutlinedTextField("Travel", {}, Modifier.testTag("name")
-                        .then(FocusedInputModifier(initialFocusHandled = handled)))
+                        .focusedInput(initialFocusHandled = handled))
                 }, conditions = {
                     items(20) { TextButton({}, Modifier.height(64.dp)) { Text("Condition $it") } }
                 }) { Text("Create View") }
@@ -491,7 +508,7 @@ class AdaptiveLayoutTest {
                     val handled = remember { mutableStateOf(false) }
                     ViewEditorLayout(creating = true, name = {
                         OutlinedTextField("Travel", {}, Modifier.padding(16.dp).testTag("name")
-                            .then(FocusedInputModifier(initialFocusHandled = handled)))
+                            .focusedInput(initialFocusHandled = handled))
                     }, conditions = {
                         items(6) { Text("Condition $it", Modifier.height(56.dp)) }
                     }) { Text("Create View", Modifier.height(24.dp)) }
@@ -605,8 +622,8 @@ class AdaptiveLayoutTest {
             val title = remember { CollapsingTitle() }
             Column {
                 Box(Modifier.height(64.dp)) { if (!title.headlineVisible) Text("Deep Field", Modifier.testTag("pinned")) }
-                Box(Modifier.fillMaxSize().then(title.viewport())) {
-                    Text("Deep Field", Modifier.offset { IntOffset(0, top.roundToPx()) }.then(headlineVisibility(title)))
+                Box(Modifier.fillMaxSize().titleViewport(title)) {
+                    Text("Deep Field", Modifier.offset { IntOffset(0, top.roundToPx()) }.headlineVisibility(title))
                 }
             }
         }
@@ -820,7 +837,11 @@ class AdaptiveLayoutTest {
 
     @Test fun movingTabFocusLeavesTheActivePlaylistTabAndItsGeometryAlone() {
         var selected = 0
-        compose.setContent { PlaylistTabs(selected) { selected = it } }
+        compose.setContent {
+            val mode = LocalInputModeManager.current
+            LaunchedEffect(Unit) { mode.requestInputMode(InputMode.Keyboard) }
+            PlaylistTabs(selected) { selected = it }
+        }
         val history = compose.onNodeWithContentDescription("History")
         val bounds = history.getUnclippedBoundsInRoot()
         history.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
@@ -1063,7 +1084,7 @@ class AdaptiveLayoutTest {
         compose.setContent {
             PlayerContent(72.dp, expanded) {
                 OutlinedTextField(query, { query = it }, Modifier.testTag("search")
-                    .then(FocusedInputModifier(once = true, focusRequest = request)))
+                    .focusedInput(once = true, focusRequest = request))
             }
         }
         val field = compose.onNodeWithTag("search")
@@ -1087,7 +1108,7 @@ class AdaptiveLayoutTest {
         var expanded by mutableStateOf(false)
         compose.setContent {
             PlayerContent(72.dp, expanded) {
-                OutlinedTextField("Voyager", {}, Modifier.testTag("search").then(FocusedInputModifier(once = true)))
+                OutlinedTextField("Voyager", {}, Modifier.testTag("search").focusedInput(once = true))
             }
         }
         val field = compose.onNodeWithTag("search")

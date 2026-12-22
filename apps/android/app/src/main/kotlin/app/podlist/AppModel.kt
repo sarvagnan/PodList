@@ -164,40 +164,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun switchPlaylist(playlist: String) = withPlayback { it.switchPlaylist(playlist) }
     fun restorePlayback() = withPlayback { it.restore() }
     fun togglePlayback() = withPlayback { it.toggle() }
-    fun seek(seconds: Double) = withPlayback { it.seek(seconds) }
+    /** Seconds only mean something in the Episode they were read from, which by default is the one shown. */
+    fun seek(seconds: Double, episode: String? = playback.value?.metadata?.episodeId) = withPlayback { it.seek(seconds, episode) }
     fun speed(value: Float) = withPlayback { it.speed(value) }
     fun setGlobalSpeed(value: Double, currentPodcastHasOverride: Boolean) {
-        val current = session.value ?: return
+        if (session.value == null) return
         val clamped = value.coerceIn(0.5, 3.0)
         if (!currentPodcastHasOverride) speed(clamped.toFloat())
-        viewModelScope.launch {
-            val state = withContext(Dispatchers.IO) { current.db.loadState() }
-            if (kotlin.math.abs(state.playbackSettings.speed - clamped) >= 0.001) {
-                edit(Change.SetPlaybackSettings(state.playbackSettings.copy(speed = clamped)))
-            }
+        submitEdit(R.string.playback_settings_changed, null) { at ->
+            reversibleSpeedEdit(null, clamped, at)
         }
     }
     fun setPodcastSpeed(subscriptionId: String, value: Double?, globalFallback: Double) {
-        val current = session.value ?: return
+        if (session.value == null) return
         val clamped = value?.coerceIn(0.5, 3.0)
         speed((clamped ?: globalFallback).toFloat())
-        viewModelScope.launch {
-            val (overrides, threshold) = withContext(Dispatchers.IO) {
-                val meta = current.db.playbackMetadata(playback.value?.metadata?.episodeId.orEmpty())
-                if (meta.subscriptionId == subscriptionId) {
-                    meta.override to meta.playedThreshold
-                } else {
-                    val row = current.db.subscriptionRows().firstOrNull { it["id"] == subscriptionId }
-                    val parsed = (row?.get("playback_settings") as? String)?.let {
-                        ProtocolJson.decodeFromString<PlaybackSettingsOverride>(it)
-                    } ?: PlaybackSettingsOverride()
-                    parsed to (row?.get("played_threshold") as? Number)?.toDouble()
-                }
-            }
-            val next = overrides.copy(speed = clamped)
-            if (next != overrides) {
-                edit(Change.SetSubscriptionOverrides(subscriptionId, next, threshold))
-            }
+        submitEdit(R.string.playback_settings_changed, null) { at ->
+            reversibleSpeedEdit(subscriptionId, clamped, at)
         }
     }
     fun sleep(timer: SleepTimer?) = withPlayback { it.sleep(timer) }
@@ -317,7 +300,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             finished?.invoke()
         } }
     }
-    fun moveEntry(playlistId: String, episode: String, destination: Int, onMoved: () -> Unit = {}) {
+    /** A list that shows the move itself passes [onMoved]. Otherwise the Playlist opens at the Entry. */
+    fun moveEntry(playlistId: String, episode: String, destination: Int, failed: () -> Unit = {}, onMoved: (() -> Unit)? = null) {
         val current = session.value ?: return
         val sheet = feedbackSheet
         viewModelScope.launch { editLock.withLock {
@@ -338,18 +322,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             } catch (error: Exception) {
                 android.util.Log.e("PodList", "Could not move Entry", error)
                 if (session.value === current) messages.trySend(AppMessage(R.string.entry_move_failed, feedbackSheet = sheet))
+                failed()
                 return@withLock
             }
             if (session.value !== current) return@withLock
             if (result == null) {
                 messages.trySend(AppMessage(R.string.entry_move_stale, feedbackSheet = sheet))
+                failed()
                 return@withLock
             }
             val (inverse, names) = result
             recordHistory(current, AppMessage(R.string.entry_moved, formatArgs = names, feedbackSheet = sheet),
                 changesStep(current, listOf(inverse)), notify = false)
-            requestReveal(Reveal("playlist:$playlistId", episode))
-            onMoved()
+            if (onMoved != null) onMoved() else requestReveal(Reveal("playlist:$playlistId", episode))
         } }
     }
 
@@ -464,6 +449,44 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         } }
     }
 
+    private val _trueBlack = MutableStateFlow(false)
+    val trueBlack = _trueBlack.asStateFlow()
+
+    internal fun setTrueBlack(enabled: Boolean) {
+        editDevicePreference(SettingKey.TrueBlack, enabled, { trueBlack.value }, { if (it) R.string.m4_on else R.string.m4_off }) { value ->
+            withContext(Dispatchers.IO) { deviceSettings.trueBlack = value }
+            _trueBlack.value = value
+        }
+    }
+
+    private val _directoryLayouts = MutableStateFlow(DirectoryPage.entries.associateWith { DirectoryLayout.Default })
+    internal val directoryLayouts = _directoryLayouts.asStateFlow()
+
+    private suspend fun applyDirectoryLayout(page: DirectoryPage, layout: DirectoryLayout) {
+        withContext(Dispatchers.IO) { deviceSettings.setDirectoryLayout(page, layout) }
+        _directoryLayouts.update { it + (page to layout) }
+    }
+
+    private fun directoryLayoutStep(page: DirectoryPage, layout: DirectoryLayout): ReversibleEdit = ReversibleEdit {
+        val before = directoryLayouts.value.getValue(page)
+        applyDirectoryLayout(page, layout)
+        settingReveal.value = SettingReveal(page.settingKey)
+        directoryLayoutStep(page, before)
+    }
+
+    internal fun setDirectoryLayout(page: DirectoryPage, layout: DirectoryLayout) {
+        val current = session.value ?: return
+        viewModelScope.launch { editLock.withLock {
+            val before = directoryLayouts.value.getValue(page)
+            if (session.value !== current || before == layout) return@withLock
+            try { applyDirectoryLayout(page, layout) } catch (_: IOException) {
+                messages.trySend(AppMessage(R.string.episode_swipe_save_failed))
+                return@withLock
+            }
+            recordHistory(current, AppMessage(page.changedLabel), directoryLayoutStep(page, before))
+        } }
+    }
+
     private val _episodeSwipes = MutableStateFlow(EpisodeSwipeSettings())
     internal val episodeSwipes = _episodeSwipes.asStateFlow()
 
@@ -539,6 +562,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 serverDraftWriter = serverWriter(revision)
                 showServerDraft(draft)
                 recoverServerDraft()
+                _trueBlack.value = withContext(Dispatchers.IO) { deviceSettings.trueBlack }
+                _directoryLayouts.value = withContext(Dispatchers.IO) { DirectoryPage.entries.associateWith(deviceSettings::directoryLayout) }
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }
                 val (saved, standalone, resume) = withContext(Dispatchers.IO) {
@@ -862,7 +887,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (drafts == null) db.close() else drafts.close(db::close)
             }
         }
-        super.onCleared()
     }
 }
 

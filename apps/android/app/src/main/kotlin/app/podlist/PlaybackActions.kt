@@ -92,7 +92,7 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
                     ListItem(
                         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                         modifier = Modifier.clickable { open("episode:${history.episodeId}") },
-                        headlineContent = { Text(episodesById[history.episodeId]?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                        content = { Text(episodesById[history.episodeId]?.get("title") as? String ?: stringResource(R.string.metadata_pending), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                         supportingContent = { Text(stringResource(R.string.finished_at, dateTime(history.finishedAt))) }
                     )
                 }
@@ -106,6 +106,8 @@ internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier =
     val model = LocalAppModel.current
     val index = if (entryIndex >= 0) entryIndex else playlist.entries.indexOfFirst { it.episodeId == episode }
     var menu by remember { mutableStateOf(false) }
+    val drag = LocalEntryDrag.current
+    val moved: (() -> Unit)? = drag?.let { { it.retained = episode } }
     Row {
         Box {
         ActionIcon(R.drawable.ic_entry_actions, stringResource(R.string.entry_actions), modifier = modifier) { menu = true }
@@ -113,8 +115,8 @@ internal fun EntryMenu(playlist: Playlist, episode: String, modifier: Modifier =
             val add = LocalAddEpisode.current
             DropdownMenuItem(text = { Text(stringResource(R.string.add_to_playlist)) }, onClick = { add(episode); menu = false })
             DropdownMenuItem(text = { Text(stringResource(R.string.remove_from_playlist)) }, onClick = { model.removeEntry(playlist.id, episode); menu = false })
-            DropdownMenuItem(text = { Text(stringResource(R.string.move_up)) }, enabled = index > 0, onClick = { model.moveEntry(playlist.id, episode, index - 1); menu = false })
-            DropdownMenuItem(text = { Text(stringResource(R.string.move_down)) }, enabled = index in 0 until playlist.entries.lastIndex, onClick = { model.moveEntry(playlist.id, episode, index + 1); menu = false })
+            DropdownMenuItem(text = { Text(stringResource(R.string.move_up)) }, enabled = index > 0, onClick = { model.moveEntry(playlist.id, episode, index - 1, onMoved = moved); menu = false })
+            DropdownMenuItem(text = { Text(stringResource(R.string.move_down)) }, enabled = index in 0 until playlist.entries.lastIndex, onClick = { model.moveEntry(playlist.id, episode, index + 1, onMoved = moved); menu = false })
         }
         }
     }
@@ -169,7 +171,7 @@ internal fun DownloadStatus(episode: String, session: Session, modifier: Modifie
             ContentTextButton(onClick = { performDownloadAction(downloads, episode, current.phase) }) { Text(stringResource(R.string.retry_download)) }
         }
         if (current.phase == DownloadPhase.Transferring) {
-            val progressModifier = Modifier.fillMaxWidth().then(ProgressModifier(R.string.download_in_progress))
+            val progressModifier = Modifier.fillMaxWidth().progressLabel(R.string.download_in_progress)
             if (current.total > 0) LinearProgressIndicator(progress = { (current.received.toFloat() / current.total).coerceIn(0f, 1f) }, modifier = progressModifier)
             else LinearProgressIndicator(modifier = progressModifier)
         }

@@ -56,7 +56,7 @@ private class MiniPlayerStubSource : LibrarySource {
 class MiniPlayerLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private fun verifyControlsWithinBar(barWidth: Dp, expectTitles: Boolean) {
+    private fun verifyControlsWithinBar(barWidth: Dp, expectTitles: Boolean, buffering: Boolean = false) {
         val model = ViewModelProvider(compose.activity)[AppModel::class.java]
         val db = LocalDatabase(":memory:")
         val session = Session(MiniPlayerStubSource(), db, "test-device")
@@ -80,6 +80,7 @@ class MiniPlayerLayoutTest {
             position = 120.0,
             duration = 3600.0,
             playing = false,
+            buffering = buffering,
             speed = 1f,
             nextCount = 4,
             sleep = null,
@@ -101,7 +102,7 @@ class MiniPlayerLayoutTest {
                 .assertIsDisplayed()
                 .getUnclippedBoundsInRoot()
             val back = compose.onNodeWithContentDescription("Back 15 seconds").assertIsDisplayed().getUnclippedBoundsInRoot()
-            val play = compose.onNodeWithContentDescription("Play").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val play = compose.onNodeWithContentDescription(if (buffering) compose.activity.getString(R.string.pause_buffering) else "Play").assertIsDisplayed().getUnclippedBoundsInRoot()
             val forward = compose.onNodeWithContentDescription("Forward 30 seconds").assertIsDisplayed().getUnclippedBoundsInRoot()
             val playlist = compose.onNodeWithContentDescription("Default", substring = true).assertIsDisplayed().getUnclippedBoundsInRoot()
 
@@ -133,4 +134,9 @@ class MiniPlayerLayoutTest {
     @Test fun `compact phone collapsed bar keeps all transport controls on screen`() {
         verifyControlsWithinBar(barWidth = 390.dp, expectTitles = false)
     }
+
+    // Waiting for audio must neither move the controls nor take Pause away.
+    @Test fun `buffering keeps every control in place on a phone`() { verifyControlsWithinBar(390.dp, false, buffering = true) }
+    @Test fun `buffering keeps every control in place on a foldable`() { verifyControlsWithinBar(600.dp, true, buffering = true) }
+    @Test fun `buffering keeps every control in place on a tablet`() { verifyControlsWithinBar(840.dp, true, buffering = true) }
 }

@@ -66,7 +66,7 @@ class SheetFeedbackTest {
                             Button(onClick = { open = true }) { Text("Open Appearance") }
                             if (feedback.openSheets == 0) FeedbackSnackbarHost(feedback.snackbar)
                         }
-                        if (open) FeedbackSheet(onDismissRequest = { open = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                        if (open) FeedbackSheet(onDismissRequest = { open = false }) {
                             Column(Modifier.fillMaxWidth().imePadding()) {
                                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp)) {
                                     Text("Appearance", style = MaterialTheme.typography.titleLarge)

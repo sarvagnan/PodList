@@ -64,7 +64,8 @@ class BrowsingStoreTest {
                 </channel></rss>""") })
             val subscription = library.subscribe("https://test/feed")
             val ids = db.query("SELECT id FROM episode").map { it["id"] as String }.toSet()
-            saved = BrowsingContext(destination = "Library", stacks = mapOf("Library" to listOf("subscription:${subscription.id}", "settings", "listening-stats")),
+            saved = BrowsingContext(destination = "Library", stacks = mapOf("Library" to listOf("subscription:${subscription.id}")),
+                settingsPage = SettingsPage.ListeningStats,
                 selections = mapOf("Library/subscription:${subscription.id}" to ids), statsDay = "2026-11-03")
             db.saveBrowsingContext(saved)
         }
@@ -97,6 +98,8 @@ class BrowsingStoreTest {
             db.setMeta("browsingContext", """{"destination":"Library","stacks":{"Library":["settings"]},"statsTable":true}""")
             val restored = db.loadBrowsingContext()
             assertEquals("Library", restored.destination)
+            assertEquals(SettingsPage.Root, restored.settingsPage)
+            assertTrue(restored.stacks["Library"].isNullOrEmpty())
             assertTrue(restored.statsTable)
             assertTrue(restored.selections.isEmpty())
             assertNull(restored.statsDay)
