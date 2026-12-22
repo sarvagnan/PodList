@@ -20,7 +20,7 @@ for (const [key, migration] of Object.entries({
   ...Database.searchMigrations,
   ...Sync.performanceMigrations,
   ...Catalogue.performanceMigrations
-}).sort()) {
+}).sort(([a], [b]) => a.localeCompare(b))) {
   const statements = []
   const sql = (parts, ...args) => {
     if (args.length) throw Error("parameterized migration requires manual port")

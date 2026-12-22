@@ -15,7 +15,14 @@ const out = { launches: rows.length, byCount: {} }
 for (const r of rows) {
   const all = [...r.trace, ...(r.extra ?? [])]
   const key = r.count + (r.seeded ? " seeded" : " fresh")
-  const g = (out.byCount[key] ??= { launches: 0, samples: 0, refreshed: [], steady: [], slow: [], refreshGaps: [] })
+  const g = (out.byCount[key] ??= {
+    launches: 0,
+    samples: 0,
+    refreshed: [],
+    steady: [],
+    slow: [],
+    refreshGaps: []
+  })
   g.launches++
   g.samples += all.length
   let prev
@@ -26,13 +33,21 @@ for (const r of rows) {
       if (prev !== undefined) g.refreshGaps.push((t.at - prev) / 1000)
       prev = t.at
     }
-    if (t.ms >= threshold)
-      g.slow.push({ started: r.started, load1: r.load?.[0]?.[0], ...t })
+    if (t.ms >= threshold) g.slow.push({ started: r.started, load1: r.load?.[0]?.[0], ...t })
   }
 }
 for (const g of Object.values(out.byCount)) {
-  g.steady = { n: g.steady.length, median: pct(g.steady, 0.5), p95: pct(g.steady, 0.95), max: Math.max(...g.steady) }
-  g.refreshed = { n: g.refreshed.length, median: pct(g.refreshed, 0.5), max: Math.max(...g.refreshed, 0) }
+  g.steady = {
+    n: g.steady.length,
+    median: pct(g.steady, 0.5),
+    p95: pct(g.steady, 0.95),
+    max: Math.max(...g.steady)
+  }
+  g.refreshed = {
+    n: g.refreshed.length,
+    median: pct(g.refreshed, 0.5),
+    max: Math.max(...g.refreshed, 0)
+  }
   g.refreshGaps = g.refreshGaps.map((n) => Number(n.toFixed(1)))
 }
 console.log(JSON.stringify(out, (_, v) => (typeof v === "number" ? Number(v.toFixed(2)) : v), 1))

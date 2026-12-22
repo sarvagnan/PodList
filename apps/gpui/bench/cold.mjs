@@ -16,7 +16,15 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  appendFileSync,
+  constants,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync
+} from "node:fs"
 import { Agent, createServer, request } from "node:http"
 import { loadavg } from "node:os"
 import { join, resolve } from "node:path"
@@ -124,9 +132,9 @@ async function serve(dir, port) {
   for (let i = 0; ; i++) {
     try {
       await fetch(`http://127.0.0.1:${port}/api/access`)
-      return { child, link: `/devices#pair=${code}&server=${serverId}` }
+      return { child, link: `/devices#pair=${code}&server=${String(serverId)}` }
     } catch (error) {
-      assert(i < 1200 && child.exitCode === null, `server did not start: ${error}`)
+      assert(i < 1200 && child.exitCode === null, `server did not start: ${String(error)}`)
       await delay(50)
     }
   }
@@ -149,7 +157,14 @@ async function proxy(target, pageDelay) {
     const arrived = performance.now()
     if (route === "/api/library/changes" && pageDelay) await delay(pageDelay)
     const upstream = request(
-      { host: "127.0.0.1", port: target, path: req.url, method: req.method, headers: req.headers, agent },
+      {
+        host: "127.0.0.1",
+        port: target,
+        path: req.url,
+        method: req.method,
+        headers: req.headers,
+        agent
+      },
       (answer) => {
         res.writeHead(answer.statusCode, answer.headers)
         answer.pipe(res)
@@ -168,7 +183,14 @@ async function proxy(target, pageDelay) {
   })
   http.on("upgrade", (_, socket) => socket.destroy())
   await new Promise((done) => http.listen(0, "127.0.0.1", done))
-  return { http, seen, port: http.address().port, setOffline(value) { offline = value } }
+  return {
+    http,
+    seen,
+    port: http.address().port,
+    setOffline(value) {
+      offline = value
+    }
+  }
 }
 
 const storeOf = (profile, link) =>
@@ -221,7 +243,11 @@ async function launch(profile, link, front, limit) {
   }
   assert(await ok, "client failed: " + errors)
   const finished = performance.now()
-  const result = { steps, unindexed: waiting(), episodes: read(store, "SELECT count(*) FROM episode") }
+  const result = {
+    steps,
+    unindexed: waiting(),
+    episodes: read(store, "SELECT count(*) FROM episode")
+  }
   if (options.index) {
     while (waiting() > 0) {
       assert(child.exitCode === null)
@@ -232,7 +258,10 @@ async function launch(profile, link, front, limit) {
   }
   if (options["offline-search"]) {
     result.offlineSearch = true
-    result.titleIndexBytes = read(store, "SELECT count(*) FROM sqlite_master WHERE name='episode_title_search_data'")
+    result.titleIndexBytes = read(
+      store,
+      "SELECT count(*) FROM sqlite_master WHERE name='episode_title_search_data'"
+    )
       ? read(store, "SELECT sum(length(block)) FROM episode_title_search_data")
       : 0
     result.databaseBytes = read(store, "PRAGMA page_count") * read(store, "PRAGMA page_size")
@@ -285,10 +314,13 @@ for (let run = 0; run < Number(options.runs); run++) {
       await launch(profile, link(), front, Number(options.saved))
       await again()
     }
-    await record(options.saved ? "interrupted" : options.profile ? "finished" : "fresh", async () => ({
-      ...(await launch(profile, link(), front)),
-      requests: { ...front.seen }
-    }))
+    await record(
+      options.saved ? "interrupted" : options.profile ? "finished" : "fresh",
+      async () => ({
+        ...(await launch(profile, link(), front)),
+        requests: { ...front.seen }
+      })
+    )
     if (options.second) {
       await again()
       await record("finished", async () => ({

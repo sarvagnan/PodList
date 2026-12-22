@@ -41,7 +41,9 @@ const measure = (mode) => {
     }
   }
   const insert = db.prepare("INSERT INTO episode VALUES (?)")
-  const batch = mode === "batch" && db.prepare(`INSERT INTO episode_title_search(rowid,title_folded)
+  const batch =
+    mode === "batch" &&
+    db.prepare(`INSERT INTO episode_title_search(rowid,title_folded)
     SELECT rowid,title_folded FROM episode WHERE rowid > ? ORDER BY rowid`)
   const start = process.cpuUsage()
   for (let offset = 0; offset < titles.length; offset += 500) {
@@ -53,10 +55,14 @@ const measure = (mode) => {
     db.exec("COMMIT")
   }
   const { user, system } = process.cpuUsage(start)
-  const bytes = mode === "plain" ? 0 :
-    db.prepare("SELECT sum(length(block)) AS n FROM episode_title_search_data").get().n
+  const bytes =
+    mode === "plain"
+      ? 0
+      : db.prepare("SELECT sum(length(block)) AS n FROM episode_title_search_data").get().n
   if (mode !== "plain") {
-    db.exec("INSERT INTO episode_title_search(episode_title_search,rank) VALUES('integrity-check',1)")
+    db.exec(
+      "INSERT INTO episode_title_search(episode_title_search,rank) VALUES('integrity-check',1)"
+    )
   }
   db.close()
   return { mode, cpuMs: Math.round((user + system) / 1000), bytes }

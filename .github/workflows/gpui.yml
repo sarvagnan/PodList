@@ -136,7 +136,7 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 4
         env:
-          PODLIST_A11Y_IME: '1'
+          PODLIST_A11Y_IME: "1"
           LANG: C.UTF-8
         run: |
           # Use the system Python with Ubuntu's GObject introspection bindings.

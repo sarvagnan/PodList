@@ -78,7 +78,9 @@ function checkAutomation() {
   )
   assert.equal(speed.speed, 1.25)
   execFileSync(cli, ["speed", "1"], { env, timeout: 5000 })
-  console.log("PASS packaged CLI reads the isolated Playlist and sets speed through its own listener")
+  console.log(
+    "PASS packaged CLI reads the isolated Playlist and sets speed through its own listener"
+  )
   console.log("PASS bundled MCP bridge and isolated Playlist read")
 }
 

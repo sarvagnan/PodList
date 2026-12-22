@@ -47,10 +47,31 @@ try {
 }
 execFileSync(
   "pnpm",
-  ["--filter", "@podlist/web", "exec", "vite", "build", "--mode", "desktop", "--outDir", join(out, "web")],
+  [
+    "--filter",
+    "@podlist/web",
+    "exec",
+    "vite",
+    "build",
+    "--mode",
+    "desktop",
+    "--outDir",
+    join(out, "web")
+  ],
   { cwd: repo, stdio: "inherit" }
 )
 const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()
-const dirty = execFileSync("git", ["status", "--porcelain", "--", "packages/web", "packages/desktop", "packages/server"], { cwd: repo, encoding: "utf8" })
-writeFileSync(join(out, "provenance.json"), JSON.stringify({ head, dirty: dirty.split("\n").filter(Boolean), created: new Date().toISOString() }, null, 1))
+const dirty = execFileSync(
+  "git",
+  ["status", "--porcelain", "--", "packages/web", "packages/desktop", "packages/server"],
+  { cwd: repo, encoding: "utf8" }
+)
+writeFileSync(
+  join(out, "provenance.json"),
+  JSON.stringify(
+    { head, dirty: dirty.split("\n").filter(Boolean), created: new Date().toISOString() },
+    null,
+    1
+  )
+)
 console.log(out)

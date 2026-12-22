@@ -83,7 +83,8 @@ async function freePort() {
   await once(socket, "close")
   return port
 }
-const quantile = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * q) - 1)]
+const quantile = (sorted, q) =>
+  sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * q) - 1)]
 
 async function trial(kind, index) {
   const dir = mkdtempSync(join(tmpdir(), "podlist-wire-bench-"))
@@ -112,10 +113,18 @@ async function trial(kind, index) {
         ]
       : []
   const server = spawn(
-    kind === "node" ? process.execPath : join(root, "packages/server-rust/target/release/podlist-server"),
+    kind === "node"
+      ? process.execPath
+      : join(root, "packages/server-rust/target/release/podlist-server"),
     args,
     {
-      env: { ...env, PORT: String(port), DATABASE_PATH: file, HOST: "127.0.0.1", PODLIST_LOG: "quiet" },
+      env: {
+        ...env,
+        PORT: String(port),
+        DATABASE_PATH: file,
+        HOST: "127.0.0.1",
+        PODLIST_LOG: "quiet"
+      },
       stdio: ["ignore", "ignore", "pipe"]
     }
   )
@@ -127,7 +136,13 @@ async function trial(kind, index) {
     const started = performance.now()
     for (;;) {
       if (server.exitCode !== null) throw Error(kind + " exited: " + stderr)
-      if (await fetch(url + "/api/health").then((r) => r.ok, () => false)) break
+      if (
+        await fetch(url + "/api/health").then(
+          (r) => r.ok,
+          () => false
+        )
+      )
+        break
       await delay(20)
     }
     const startup = performance.now() - started
@@ -253,9 +268,14 @@ for (const kind of ["node", "rust"]) {
   const rows = trials.filter((t) => t.kind === kind)
   if (!rows.length) continue
   summary[kind] = Object.fromEntries(
-    ["walkSeconds", "serverCpuSeconds", "serverReadMiB", "diskReadMiB", "peakRssMiB", "harnessParseSeconds"].map(
-      (k) => [k, median(rows.map((r) => r[k]))]
-    )
+    [
+      "walkSeconds",
+      "serverCpuSeconds",
+      "serverReadMiB",
+      "diskReadMiB",
+      "peakRssMiB",
+      "harnessParseSeconds"
+    ].map((k) => [k, median(rows.map((r) => r[k]))])
   )
 }
 console.log(JSON.stringify({ machine, summary, trials }, null, 2))

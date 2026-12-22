@@ -55,7 +55,10 @@ unimplemented = "deny"
 dbg_macro = "deny"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSAccessibility"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "NSWorkspace",
+  "NSAccessibility"
+] }
 
 # Per-run secret for the single-instance endpoint (src/client/activation.rs).
 [target.'cfg(windows)'.dependencies]

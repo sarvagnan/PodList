@@ -51,7 +51,9 @@ const id = (kind, n) => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8000-${String(n).padStart(12, "0")}`
 }
 const db = new DatabaseSync(path)
-db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-524288; PRAGMA foreign_keys=OFF")
+db.exec(
+  "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-524288; PRAGMA foreign_keys=OFF"
+)
 const now = Date.now()
 const addFeed = db.prepare(
   "INSERT INTO subscription(id,feed_url,title,title_folded,subscribed_at,playback_settings) VALUES (?,?,?,?,?,'{}')"

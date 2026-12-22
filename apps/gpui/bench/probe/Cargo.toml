@@ -6,7 +6,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-podlist-core = { path = "../../../../packages/core", default-features = false, features = ["storage"] }
+podlist-core = { path = "../../../../packages/core", default-features = false, features = [
+  "storage"
+] }
 rusqlite = "*"
 
 [workspace]

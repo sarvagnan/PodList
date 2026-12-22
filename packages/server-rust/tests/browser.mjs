@@ -49,10 +49,16 @@ const upstream = createServer((req, res) => {
       JSON.stringify({ results: [{ feedUrl, collectionName: "Fixture", artistName: "Ada" }] })
     )
   if (req.url === "/chapters")
-    return send("application/json", JSON.stringify({ chapters: [{ startTime: 0, title: "Start" }] }))
+    return send(
+      "application/json",
+      JSON.stringify({ chapters: [{ startTime: 0, title: "Start" }] })
+    )
   if (req.url === "/audio") {
     if (req.headers.range === "bytes=1-3")
-      return send("audio/mpeg", "bcd", 206, { "content-range": "bytes 1-3/6", "accept-ranges": "bytes" })
+      return send("audio/mpeg", "bcd", 206, {
+        "content-range": "bytes 1-3/6",
+        "accept-ranges": "bytes"
+      })
     return send("audio/mpeg", "abcdef", 200, { "accept-ranges": "bytes" })
   }
   if (req.url !== "/rss") return send("text/plain", "no", 404)
@@ -83,7 +89,9 @@ const origin = values.origin ?? direct
 let server
 async function start(kind) {
   server = spawn(
-    kind === "node" ? process.execPath : join(root, "packages/server-rust/target/release/podlist-server"),
+    kind === "node"
+      ? process.execPath
+      : join(root, "packages/server-rust/target/release/podlist-server"),
     kind === "node" ? [join(root, "packages/server/src/main.ts")] : [],
     {
       env: {
@@ -102,7 +110,13 @@ async function start(kind) {
   )
   for (let n = 0; n < 400; n++) {
     if (server.exitCode !== null) throw Error(kind + " failed to start")
-    if (await fetch(direct + "/api/health").then((r) => r.ok, () => false)) return
+    if (
+      await fetch(direct + "/api/health").then(
+        (r) => r.ok,
+        () => false
+      )
+    )
+      return
     await delay(25)
   }
   throw Error(kind + " did not become healthy")
@@ -125,7 +139,9 @@ try {
   await start("rust")
   browser = await chromium.launch({
     args: [
-      ...(values.origin ? [`--host-resolver-rules=MAP ${new URL(values.origin).hostname} 127.0.0.1`] : []),
+      ...(values.origin
+        ? [`--host-resolver-rules=MAP ${new URL(values.origin).hostname} 127.0.0.1`]
+        : []),
       ...(values.spki ? [`--ignore-certificate-errors-spki-list=${values.spki}`] : [])
     ]
   })
@@ -134,7 +150,8 @@ try {
   const owner = await ownerContext.newPage()
   const wasm = []
   owner.on("response", (r) => {
-    if (/\.wasm(\?|$)/.test(r.url())) wasm.push([new URL(r.url()).pathname, r.status(), r.headers()["content-type"]])
+    if (/\.wasm(\?|$)/.test(r.url()))
+      wasm.push([new URL(r.url()).pathname, r.status(), r.headers()["content-type"]])
   })
   // Browser fetches from inside the app: real cookies, Origin and Fetch Metadata.
   const call = (page, path, init = {}) =>
@@ -142,7 +159,11 @@ try {
       async ([path, init]) => {
         const r = await fetch(path, {
           ...init,
-          headers: { "x-podlist-protocol-version": "12", "content-type": "application/json", ...init.headers }
+          headers: {
+            "x-podlist-protocol-version": "12",
+            "content-type": "application/json",
+            ...init.headers
+          }
         })
         const text = await r.text()
         return { status: r.status, text, headers: Object.fromEntries(r.headers) }
@@ -150,11 +171,14 @@ try {
       [path, init]
     )
   // The app's pushes leave from a worker, so wait for their effect on the server.
-  let episode
   const starredOnServer = async (page, value) => {
     for (let n = 0; n < 150; n++) {
       const r = await call(page, "/api/sync/pull?since=0")
-      if (r.status === 200 && (JSON.parse(r.text).snapshot.episodeStates[episode.id]?.starred ?? false) === value) return
+      if (
+        r.status === 200 &&
+        (JSON.parse(r.text).snapshot.episodeStates[episode.id]?.starred ?? false) === value
+      )
+        return
       await delay(200)
     }
     await page.screenshot({ path: join(tmpdir(), "podlist-browser-failure.png") })
@@ -168,19 +192,33 @@ try {
   await owner.waitForURL(origin + "/")
   await owner.getByRole("main").waitFor()
   const cookies = await ownerContext.cookies()
-  assert.ok(cookies.some((c) => c.name === (values.origin ? "__Host-podlist" : "podlist-local") && c.httpOnly))
+  assert.ok(
+    cookies.some(
+      (c) => c.name === (values.origin ? "__Host-podlist" : "podlist-local") && c.httpOnly
+    )
+  )
   pass("setup-code pairing in the browser, HttpOnly session cookie")
 
-  await owner.waitForFunction(() => performance.getEntriesByType("resource").some((e) => /core-.*\.wasm/.test(e.name)))
+  await owner.waitForFunction(() =>
+    performance.getEntriesByType("resource").some((e) => /core-.*\.wasm/.test(e.name))
+  )
   await delay(500)
-  assert.ok(wasm.some(([p, s, t]) => /core-.*\.wasm$/.test(p) && s === 200 && t === "application/wasm"), JSON.stringify(wasm))
-  pass("web app shell loaded its WASM core from the server (" + wasm.map((w) => w[0]).join(", ") + ")")
+  assert.ok(
+    wasm.some(([p, s, t]) => /core-.*\.wasm$/.test(p) && s === 200 && t === "application/wasm"),
+    JSON.stringify(wasm)
+  )
+  pass(
+    "web app shell loaded its WASM core from the server (" + wasm.map((w) => w[0]).join(", ") + ")"
+  )
 
   const health = await call(owner, "/api/health")
   assert.equal(JSON.parse(health.text).protocolVersion, 12)
   const found = await call(owner, "/api/directory/search?q=fixture")
   assert.equal(JSON.parse(found.text)[0].feedUrl, feedUrl)
-  const sub = await call(owner, "/api/subscriptions", { method: "POST", body: JSON.stringify({ feedUrl }) })
+  const sub = await call(owner, "/api/subscriptions", {
+    method: "POST",
+    body: JSON.stringify({ feedUrl })
+  })
   assert.equal(sub.status, 200, sub.text)
   pass("directory search and subscribe from the browser origin")
 
@@ -190,7 +228,7 @@ try {
     .filter({ has: owner.getByRole("link", { name: "Qualification episode", exact: true }) })
   await row.waitFor({ timeout: 30000 })
   const catalogue = JSON.parse((await call(owner, "/api/library/changes?since=0")).text)
-  episode = catalogue.episodes.find((e) => e.title === "Qualification episode")
+  const episode = catalogue.episodes.find((e) => e.title === "Qualification episode")
   if (process.env.QUAL_DEBUG) console.log(await row.ariaSnapshot())
   await row.getByRole("button", { name: "Star", exact: true }).click()
   await starredOnServer(owner, true)
@@ -198,8 +236,14 @@ try {
 
   const etag = (await call(owner, "/api/library/changes?since=0")).headers.etag
   assert.ok(etag)
-  assert.equal((await call(owner, "/api/library/changes?since=0", { headers: { "if-none-match": etag } })).status, 304)
-  const range = await call(owner, `/api/episodes/${episode.id}/audio`, { headers: { range: "bytes=1-3" } })
+  assert.equal(
+    (await call(owner, "/api/library/changes?since=0", { headers: { "if-none-match": etag } }))
+      .status,
+    304
+  )
+  const range = await call(owner, `/api/episodes/${episode.id}/audio`, {
+    headers: { range: "bytes=1-3" }
+  })
   assert.equal(range.status, 206)
   assert.equal(range.text, "bcd")
   pass("conditional GET 304 and audio Range 206 through the browser")
@@ -234,12 +278,18 @@ try {
   await owner.goto(origin + "/search?q=" + encodeURIComponent("Qualification episode"))
   await row.getByRole("button", { name: "Star", exact: true }).click()
   await starredOnServer(owner, false)
-  await guest.waitForFunction((s) => window.__live.messages.some((m) => m.state > s), before, { timeout: 15000 })
+  await guest.waitForFunction((s) => window.__live.messages.some((m) => m.state > s), before, {
+    timeout: 15000
+  })
   pass("browser WebSocket over " + new URL(ws).protocol + " receives a peer edit announcement")
 
   await owner.goto(origin + "/devices")
   owner.on("dialog", (d) => d.accept())
-  await owner.locator("#devices .row").filter({ hasText: "Qualification phone" }).getByText("Revoke").click()
+  await owner
+    .locator("#devices .row")
+    .filter({ hasText: "Qualification phone" })
+    .getByText("Revoke")
+    .click()
   await owner.getByText("Qualification phone").waitFor({ state: "detached" })
   await guest.waitForFunction(() => window.__live.closed !== null, null, { timeout: 15000 })
   assert.equal((await call(guest, "/api/sync/pull?since=0")).status, 401)

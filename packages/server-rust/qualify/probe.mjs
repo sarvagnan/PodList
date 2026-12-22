@@ -56,7 +56,10 @@ function socket(token) {
     req.on("upgrade", (res, sock) => {
       sock.once("data", (frame) => {
         sock.destroy()
-        done({ status: 101, message: JSON.parse(frame.subarray(2, 2 + (frame[1] & 127)).toString()) })
+        done({
+          status: 101,
+          message: JSON.parse(frame.subarray(2, 2 + (frame[1] & 127)).toString())
+        })
       })
     })
     req.on("response", (res) => {
@@ -135,15 +138,23 @@ switch (command) {
     const first = await call("/api/library/changes?since=0", { token: arg })
     const etag = first.headers.get("etag")
     assert.ok(etag)
-    const again = await call("/api/library/changes?since=0", { token: arg, headers: { "if-none-match": etag } })
+    const again = await call("/api/library/changes?since=0", {
+      token: arg,
+      headers: { "if-none-match": etag }
+    })
     assert.equal(again.status, 304)
-    const range = await call(`/api/episodes/${e.id}/audio`, { token: arg, headers: { range: "bytes=1-3" } })
+    const range = await call(`/api/episodes/${e.id}/audio`, {
+      token: arg,
+      headers: { range: "bytes=1-3" }
+    })
     assert.equal(range.status, 206)
     assert.equal(range.text, "bcd")
     const live = await socket(arg)
     assert.equal(live.status, 101, JSON.stringify(live))
     assert.ok(live.message.state >= 1)
-    console.log(JSON.stringify({ release: health.release ?? null, state: live.message.state, ok: true }))
+    console.log(
+      JSON.stringify({ release: health.release ?? null, state: live.message.state, ok: true })
+    )
     break
   }
   case "denied": {

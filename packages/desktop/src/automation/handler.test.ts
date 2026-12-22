@@ -35,7 +35,12 @@ describe("Mac-compatible stateless MCP", () => {
       new URL("../../../../apps/apple/Sources/PodListUI/AutomationActions.swift", import.meta.url),
       "utf8"
     )
-    const reference = [...swift.matchAll(/tool\("([^"]+)", "([^"]+)"/g)]
+    // AutomationActions.cliTools adds commands that are unavailable to MCP clients.
+    const mcpCatalog = swift.match(
+      /static let tools: \[JSONValue\] = \{([\s\S]*?)\n    \}\(\)/
+    )?.[1]
+    if (!mcpCatalog) throw new Error("Missing Swift MCP tool catalog")
+    const reference = [...mcpCatalog.matchAll(/tool\("([^"]+)", "([^"]+)"/g)]
       .map((m) => ({ name: m[1], description: m[2] }))
       .sort((a, b) => String(a.name).localeCompare(String(b.name)))
     expect(tools.map(({ name, description }) => ({ name, description }))).toEqual(reference)

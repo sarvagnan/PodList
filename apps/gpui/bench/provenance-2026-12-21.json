@@ -1,10 +1,10 @@
 {
-"head": "0ede22c943fe1f40d776bd22111187494a5e8217",
-"created": "2026-12-21T15:25:41Z",
-"paths": "apps/gpui apps/apple apps/cli packages/core packages/core-ffi packages/audio packages/domain scripts/audio scripts/core",
-"diff_sha256": "618eee5a3bd16826c13aa78ae80219586cc0f18ac6fa35d022e8fb534861d693",
-"untracked_sha256": "ad78686444d37b51567926057a2c0cb216a1a4663bcb7734ed7800bd707bb062",
-"tree_sha256": "2bf54415e8963c75eecdde9ec8dea8f35eb3e493093f28b36394b115c8b9c8f5",
-"web_head": "fcc180c4acb3c8b9f5da0a41f3ece75103e9a36e",
-"web_dirty": 0
+  "head": "0ede22c943fe1f40d776bd22111187494a5e8217",
+  "created": "2026-12-21T15:25:41Z",
+  "paths": "apps/gpui apps/apple apps/cli packages/core packages/core-ffi packages/audio packages/domain scripts/audio scripts/core",
+  "diff_sha256": "618eee5a3bd16826c13aa78ae80219586cc0f18ac6fa35d022e8fb534861d693",
+  "untracked_sha256": "ad78686444d37b51567926057a2c0cb216a1a4663bcb7734ed7800bd707bb062",
+  "tree_sha256": "2bf54415e8963c75eecdde9ec8dea8f35eb3e493093f28b36394b115c8b9c8f5",
+  "web_head": "fcc180c4acb3c8b9f5da0a41f3ece75103e9a36e",
+  "web_dirty": 0
 }
