@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Exercise the actual Rust server and switch script with a fake service manager.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+deploy/build-server "$work"
+git archive HEAD packages/server/devices | tar -x -C "$work"
+docker buildx build --platform linux/amd64 --load -t podlist-deploy-test:local - <<'EOF'
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3 util-linux rsync
+EOF
+docker run -i --rm --platform linux/amd64 --network none \
+  -v "$work:/fixture:ro" -v "$PWD/deploy/activate:/activate:ro" \
+  podlist-deploy-test:local bash -seu <<'TEST'
+app=/opt/podlist
+mkdir -p "$app/releases" /tmp/mock
+export PATH=/tmp/mock:$PATH
+cat >/tmp/mock/systemctl <<'MOCK'
+#!/bin/bash
+echo "{ path=/opt/podlist/current/bin/podlist-server ; argv[]=/opt/podlist/current/bin/podlist-server ; }"
+MOCK
+cat >/tmp/mock/sudo <<'MOCK'
+#!/bin/bash
+set -eu
+[[ "$*" == "-n systemctl restart podlist" ]]
+cd /opt/podlist/current
+source release.env
+echo "$PODLIST_RELEASE" >>/tmp/restarts
+if [[ -e /tmp/fail-once ]]; then
+  unlink /tmp/fail-once
+  exit 1
+fi
+if [[ -f /tmp/pid ]]; then
+  kill -TERM "$(cat /tmp/pid)" || true
+  sleep 0.5
+fi
+export PODLIST_RELEASE DATABASE_PATH=/tmp/synthetic.db WEB_ROOT=$PWD/packages/web/dist
+bin/podlist-server 9>&- </dev/null >/tmp/server.log 2>&1 &
+echo $! >/tmp/pid
+MOCK
+chmod +x /tmp/mock/*
+remote() { bash -s -- "$@" </activate; }
+reject() { if remote "$@"; then echo "Unexpected success: $*" >&2; exit 1; fi; }
+prepare() {
+  local response
+  response=$(remote rust "$1" prepare)
+  read -r previous incoming <<<"$response"
+  rsync -a --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r /fixture/ "$incoming/"
+  mkdir -p "$incoming/packages/web/dist"
+  echo fixture > "$incoming/packages/web/dist/index.html"
+  echo "PODLIST_RELEASE=$1" > "$incoming/release.env"
+}
+digest=$(sha256sum /fixture/bin/podlist-server | cut -d' ' -f1)
+mkdir "$app/releases/285e263207bc"
+for n in {1..6}; do mkdir "$app/releases/10000000000$n"; done
+touch -d 2020-01-01 "$app/releases/285e263207bc" "$app/releases/100000000001"
+a=aaaaaaaaaaaa b=bbbbbbbbbbbb
+reject node "$a" prepare
+prepare "$a"
+[[ ! -x $incoming/bin/podlist-server ]]
+reject rust "$a" "$incoming" "${digest//[0-9a-f]/0}" "$previous"
+[[ ! -e /tmp/restarts ]]
+remote rust "$a" "$incoming" "$digest" "$previous"
+[[ -x $app/current/bin/podlist-server && -d $app/releases/285e263207bc && ! -d $app/releases/100000000001 ]]
+reject rust "$a" prepare
+prepare "$b"
+reject rust "$b" "$incoming" "$digest" none
+echo broken >"$incoming/packages/server/devices/index.html"
+reject rust "$b" "$incoming" "$digest" "$previous"
+[[ $(readlink "$app/current") == "$app/releases/$a" ]]
+[[ $(cat /tmp/restarts) == "$(printf '%s\n' "$a" "$b" "$a")" ]]
+curl -fsS http://127.0.0.1:8787/api/health | grep -q "$a"
+prepare "$b"
+touch /tmp/fail-once
+reject rust "$b" "$incoming" "$digest" "$previous"
+[[ $(readlink "$app/current") == "$app/releases/$a" && ! -e /tmp/fail-once ]]
+curl -fsS http://127.0.0.1:8787/api/health | grep -q "$a"
+prepare "$b"
+remote rust "$b" "$incoming" "$digest" "$previous"
+[[ $(readlink "$app/current") == "$app/releases/$b" && -d $app/releases/$a ]]
+echo "PASS: staging, mode and digest checks, retention, rollback and retry"
+TEST

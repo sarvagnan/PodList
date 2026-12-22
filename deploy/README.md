@@ -1,16 +1,16 @@
 # Deploying PodList
 
-PodList runs in its own Incus container, `podlist`, on an IncusOS host. Node serves the API and
+PodList runs in its own Incus container, `podlist`, on an IncusOS host. Rust serves the API and
 the built web app on `127.0.0.1:8787`; Tailscale Serve publishes it over HTTPS at
 `https://podlist.<your-tailnet>.ts.net`, reachable only on the tailnet. Each client must also [pair](../docs/adr/0016-device-pairing.md).
 
 | Where | What |
 |---|---|
 | `/srv/podlist` | The `podlist-data` volume: `podlist.db`, daily `backups/` (newest 14 kept), `artwork/` cache |
-| `/opt/podlist/releases/<commit>` | Releases, each a commit with its own `node_modules`; `current` points at the running one |
-| `/opt/node` | Node, pinned (26.13.0), with pnpm 12.18.0 |
+| `/opt/podlist/releases/<commit>` | Immutable release directories. Rust releases include `bin/podlist-server`. `current` points at the running release. |
+| `/opt/node` | Node 26.13.0 and pnpm 12.18.0 for fallback releases |
 | `/etc/podlist/env` | Optional settings (`env.example`), readable only by root |
-| `podlist.service` | systemd unit, from `deploy/podlist.service`; runs as `podlist` and writes only to `/srv/podlist` |
+| `podlist.service` | Base unit from `deploy/podlist.service` with the Rust override at `/etc/systemd/system/podlist.service.d/50-rust.conf` |
 
 ## Set up access
 
@@ -34,7 +34,7 @@ regular Camera app pairs the browser.
 Keep the access database (`podlist.db.access`) private. Daily Library backups
 exclude it. Restoring only a Library on a new installation requires fresh
 pairing. With no administrator or recovery code, stop the service, run
-`DATABASE_PATH=/srv/podlist/podlist.db /opt/node/bin/node packages/server/src/recover.ts --revoke-all`
+`DATABASE_PATH=/srv/podlist/podlist.db /opt/podlist/current/bin/podlist-server --revoke-all`
 as the service user from the release directory, then restart. This invalidates
 all paired devices and issues a new setup code. Do not roll back to a release
 without pairing while the server is reachable.
@@ -59,21 +59,42 @@ or set `PODLIST_HOST` in the environment. Then:
 deploy/deploy
 ```
 
-It refuses to run with uncommitted changes, so every release is a commit. It then:
+Use a clean checkout, Node and pnpm, Rust with Clippy and rustfmt, Make, rsync
+and a local Docker Buildx builder. The production guest runs Debian on amd64.
+Use `deploy/test-activate` from the repository root to rehearse in isolation.
+It builds the committed Linux binary and runs it in a container without external
+networking. The test substitutes the service manager and exercises rejection,
+restart, rollback, retry and release retention. It never connects to the deploy host.
 
-1. Runs `pnpm check` and builds the web app.
-2. Copies the server's packages and the web build to
-   `<deploy-user>@podlist:/opt/podlist/releases/<commit>/` with rsync. Unchanged files are
-   hard-linked to the running release.
-3. Installs the server's production dependencies there with pnpm. `node:sqlite` needs
-   no native build, and sharp brings its own Linux binary.
-4. Points `current` at the new release and restarts `podlist`. It waits up to
-   30 s for `/api/health` to report the new commit. If it doesn't, it prints the last log
-   lines, points `current` back at the previous release and restarts that.
-5. Keeps the five newest releases.
+1. The script checks the web workspace, builds the web app and runs the Rust
+   checks and protocol compatibility suite. `deploy/build-server` builds the
+   locked Linux amd64 binary from archived Git sources, including on Apple Silicon.
+2. The effective systemd command must match the requested engine. The default
+   is Rust. Set `PODLIST_ENGINE=node` only on a host already configured for
+   Node. The deploy user cannot change systemd overrides.
+3. The upload goes into a new staging directory. The remote activation script
+   checks the active release again under a lock, verifies the executable digest,
+   sets execute permission and checks the Linux loader. It refuses to overwrite
+   existing releases. Node deployments install dependencies with pnpm instead.
+4. Activation switches the symlink and restarts the service. It checks the
+   release, protocol 12, rejection of unpaired cursor requests and the Devices
+   page. Failed restarts or checks trigger a switch back to the previous release
+   and another health check. First installation has no previous release.
+5. Retention keeps the five newest releases plus the active release, immediate
+   predecessor and pinned Node fallback `285e263207bc`. The data volume
+   stays in place. Verify a recent backup and migration compatibility before
+   deploying schema changes.
 
-The data volume isn't touched by a deploy. To roll back by hand, point `current` at an
-older folder under `releases/` and `sudo systemctl restart podlist`.
+### Rollback
+
+For a compatible release of the same engine, atomically replace `current`
+with a symlink to that release and restart the service. For a manual return to
+Node, an administrator must stop the service, remove only `50-rust.conf`,
+switch `current` to the compatible Node release, run `systemctl daemon-reload`
+and start the service. Confirm the release at `/api/health`, a 401 for an
+unpaired `/api/live/cursors`, and sync from an existing paired device. Keep
+the same Library and access databases so edits and revocations survive.
+For the initial engine switch, follow the [Rust release guide](../packages/server-rust/README.md#release-and-rollback).
 
 Deploys log in over Tailscale SSH as the deploy user. Through
 `/etc/sudoers.d/podlist-deploy`, that user may run exactly two commands as root:
@@ -91,7 +112,7 @@ incus storage volume attach incusos:local podlist-data podlist podlist-data /srv
 
 Inside the container:
 
-- Debian packages `curl ca-certificates rsync sudo unattended-upgrades xz-utils`;
+- Debian packages `curl ca-certificates rsync sudo python3 util-linux unattended-upgrades xz-utils`;
   Tailscale from its install script; the timezone set to your own.
 - Node 26.13.0 from nodejs.org, checked against `SHASUMS256.txt`, unpacked in
   `/opt/node-v26.13.0-linux-x64` with `/opt/node` pointing at it. pnpm was installed with
@@ -99,6 +120,8 @@ Inside the container:
 - The users `podlist` (system, runs the service) and `<deploy-user>` (UID 1000, the deploy
   login, owns `/opt/podlist`). There's also the sudo rule above.
 - `deploy/podlist.service` pushed to `/etc/systemd/system/` and enabled.
+  For Rust install `packages/server-rust/podlist-rust.conf` as
+  `/etc/systemd/system/podlist.service.d/50-rust.conf` and reload systemd.
 
 Join Tailscale and publish with Serve:
 

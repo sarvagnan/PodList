@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Sent over SSH by deploy/deploy. Run as the unprivileged deployment user.
+set -euo pipefail
+app=/opt/podlist
+base=http://127.0.0.1:8787
+export PATH=/opt/node/bin:$PATH
+
+fail() { echo "$*" >&2; exit 1; }
+
+# Never install a release incompatible with the effective systemd unit.
+preflight() {
+  local cmd
+  cmd=$(systemctl show podlist --property=ExecStart --value)
+  case "$engine:$cmd" in
+    "rust:{ path=$app/current/bin/podlist-server ;"*)
+      [[ $(uname -m) == x86_64 ]] || fail "Rust deployment requires Linux amd64"
+      ;;
+    "node:{ path=/opt/node/bin/node ;"*) ;;
+    *) fail "Unexpected podlist ExecStart for $engine. Check the systemd unit and drop-ins." ;;
+  esac
+  previous=none
+  if [[ -L $app/current ]]; then
+    previous=$(readlink -e "$app/current")
+    [[ $previous =~ ^/opt/podlist/releases/[a-f0-9]{12}$ ]] || fail "Invalid current release"
+    if [[ $engine == rust ]]; then
+      [[ -x $previous/bin/podlist-server ]] || fail "Missing Rust rollback binary"
+    else
+      [[ -s $previous/packages/server/src/main.ts ]] || fail "Missing Node rollback entry point"
+    fi
+    previous=${previous##*/}
+  elif [[ -e $app/current ]]; then
+    fail "current must be a symlink"
+  fi
+  [[ ! -e $release && ! -L $release ]] || fail "Release $commit already exists. Refusing to overwrite it."
+}
+
+switch_to() {
+  ln -s "$app/releases/$1" "$app/current.$commit.next"
+  mv -Tf "$app/current.$commit.next" "$app/current"
+}
+
+healthy() {
+  local i
+  for ((i=0; i<30; i++)); do
+    if curl --max-time 2 -fs "$base/api/health" | python3 -c '
+import json, sys
+try:
+    h = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(not (h.get("release") == sys.argv[1] and h.get("status") == "ok" and h.get("protocolVersion") == 12))
+' "$1"; then
+      [[ $(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' "$base/api/live/cursors") == 401 ]] || return 1
+      curl --max-time 5 -fsS "$base/devices" | cmp - "$app/releases/$1/packages/server/devices/index.html" || return 1
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+rollback() {
+  trap - EXIT HUP INT TERM
+  if [[ $(readlink "$app/current" || true) == "$release" ]]; then
+    if [[ $previous == none ]]; then
+      echo "First deployment failed. No prior release to restart." >&2
+      unlink "$app/current"
+    else
+      echo "Rolling back to $previous" >&2
+      switch_to "$previous"
+      sudo -n systemctl restart podlist
+      healthy "$previous" || fail "Rollback health check failed. Inspect podlist.service."
+    fi
+  fi
+  # Leave the failed candidate out of the release namespace for a retry.
+  if [[ -d $release ]]; then mv -T "$release" "$incoming"; fi
+  exit 1
+}
+
+activate() {
+  local digest=$1 expected=$2
+  [[ $previous == "$expected" ]] || fail "Active release changed during upload"
+  [[ -d $incoming && ! -L $incoming ]] || fail "Missing staging directory"
+  cd "$incoming"
+  grep -Fxq "PODLIST_RELEASE=$commit" release.env || fail "Wrong release.env"
+  [[ -s packages/web/dist/index.html && -s packages/server/devices/index.html ]] || fail "Missing web assets"
+  if [[ $engine == rust ]]; then
+    [[ $digest =~ ^[a-f0-9]{64}$ && -f bin/podlist-server && ! -L bin/podlist-server ]] || fail "Missing Rust artifact"
+    echo "$digest  bin/podlist-server" | sha256sum -c -
+    chmod 755 bin/podlist-server
+    # The offline CLI prints usage before opening any library. Exercise the Linux loader.
+    local usage
+    usage=$(timeout 10 bin/podlist-server --help 2>&1 || true)
+    [[ $usage == *"usage: podlist-server "* ]] || fail "Server binary failed the Linux startup check"
+  else
+    pnpm install --prod --frozen-lockfile --filter "@podlist/server..."
+  fi
+
+  cd "$app"
+  chmod 755 "$incoming"
+  mv -T "$incoming" "$release"
+  trap rollback EXIT
+  trap 'exit 1' HUP INT TERM
+  switch_to "$commit"
+  sudo -n systemctl restart podlist
+  healthy "$commit" || fail "Release, protocol, pairing or Devices check failed"
+  trap - EXIT HUP INT TERM
+  echo "Release $commit is live ($engine)."
+
+  # Keep the five newest releases, the immediate rollback and the known Node fallback.
+  local old
+  while read -r old; do
+    [[ $old =~ ^[a-f0-9]{12}$ ]] || continue
+    [[ $old != "$commit" && $old != "$previous" && $old != 285e263207bc ]] || continue
+    rm -rf -- "$app/releases/$old" || echo "Could not prune $old" >&2
+  done < <(find "$app/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' |
+    sort -nr | awk 'length($2)==12 && $2 ~ /^[a-f0-9]+$/ && ++n>5 {print $2}')
+}
+
+main() {
+  engine=$1 commit=$2
+  [[ $commit =~ ^[a-f0-9]{12}$ ]] || fail "Invalid release ID"
+  release=$app/releases/$commit
+  exec 9>"$app/.deploy.lock"
+  flock -n 9 || fail "Another deployment is activating"
+  preflight
+  if [[ $3 == prepare ]]; then
+    incoming=$(mktemp -d "$app/releases/.incoming.XXXXXXXX")
+    echo "$previous $incoming"
+  else
+    incoming=$3
+    [[ $incoming =~ ^/opt/podlist/releases/\.incoming\.[a-zA-Z0-9]{8}$ ]] || fail "Invalid staging path"
+    activate "$4" "$5"
+  fi
+}
+main "$@" </dev/null

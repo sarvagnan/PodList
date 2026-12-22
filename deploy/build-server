@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Export only the committed Rust and embedded Devices sources to Docker.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest=${1:?Expected an output directory}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/src"
+git archive HEAD packages/{audio,core}/{Cargo.toml,src} packages/server/devices \
+    packages/server-rust/{Cargo.toml,Cargo.lock,src,schemas.json,migrations.json,openapi.json} |
+    tar -x -C "$work/src"
+docker buildx build --platform linux/amd64 --file deploy/server.Dockerfile \
+    --output "type=local,dest=$dest" "$work/src"
