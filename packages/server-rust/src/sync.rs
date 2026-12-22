@@ -253,6 +253,7 @@ mod tests {
             paging_key: [0; 32],
             announcements: Default::default(),
             prefetch: catalogue::Prefetch::new(":memory:"),
+            page_total: None,
         };
         let edit = |id: &str, change: Value| {
             serde_json::from_value::<Operation>(json!({
@@ -309,6 +310,7 @@ mod tests {
             paging_key: [0; 32],
             announcements: Default::default(),
             prefetch: catalogue::Prefetch::new(":memory:"),
+            page_total: None,
         };
         let operation: Operation = serde_json::from_value(json!({
             "id":"star","sequence":1,"recordedAt":123,"deviceId":"a",

@@ -6,7 +6,7 @@ use crate::domain::mentions;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
     ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
-    Playlist, State, Subscription, TrashedPlaylist, View, ViewFilter, ViewSort,
+    Playlist, State, Subscription, TrashedPlaylist, View,
 };
 use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use rusqlite::functions::FunctionFlags;
@@ -97,6 +97,50 @@ pub struct FeedPollRecord {
     pub last_modified: Option<String>,
 }
 
+/// Episodes and unplayed Episodes of one Podcast.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PodcastCount {
+    pub episodes: usize,
+    pub unplayed: usize,
+}
+
+/// SQLite's busy wait isn't fair: an import or index that commits and starts again
+/// can hold off an edit for as long as it runs. A connection that finds the database
+/// locked says so here, and background writers pause until it has had its turn.
+mod turns {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    /// Milliseconds since `clock` started at which someone last found a lock.
+    static WAITING: AtomicU64 = AtomicU64::new(0);
+
+    fn clock() -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        // From 1, so that 0 means never.
+        START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+    }
+
+    /// The busy handler of interactive connections: try again for about five seconds.
+    pub fn wait(attempt: i32) -> bool {
+        WAITING.store(clock(), Ordering::Release);
+        sleep(Duration::from_millis(1));
+        attempt < 4_000
+    }
+
+    /// Before a background write. Bounded, so steady edits only slow it down.
+    pub fn give_way() {
+        for _ in 0..50 {
+            let last = WAITING.load(Ordering::Acquire);
+            if last == 0 || clock().saturating_sub(last) > 8 {
+                return;
+            }
+            sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 pub struct LocalDatabase {
     conn: Connection,
     revision: AtomicI64,
@@ -108,7 +152,7 @@ impl LocalDatabase {
             std::fs::create_dir_all(parent)?;
         }
         let mut conn = Connection::open(path)?;
-        configure_connection(&conn)?;
+        configure_connection(&mut conn)?;
         schema::migrate_all(&mut conn)?;
         Ok(Self {
             conn,
@@ -118,7 +162,7 @@ impl LocalDatabase {
 
     pub fn open_in_memory() -> Result<Self, StorageError> {
         let mut conn = Connection::open_in_memory()?;
-        configure_connection(&conn)?;
+        configure_connection(&mut conn)?;
         schema::migrate_all(&mut conn)?;
         Ok(Self {
             conn,
@@ -128,7 +172,7 @@ impl LocalDatabase {
 
     /// Construct from a pre-migrated connection (for schema upgrade tests).
     pub fn from_connection(mut conn: Connection) -> Result<Self, StorageError> {
-        configure_connection(&conn)?;
+        configure_connection(&mut conn)?;
         schema::migrate_all(&mut conn)?;
         Ok(Self {
             conn,
@@ -263,6 +307,43 @@ impl LocalDatabase {
             "INSERT OR IGNORE INTO outbox (id, operation) VALUES (?, ?)",
             rusqlite::params![op.id, json],
         )?;
+        Ok(())
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn has_outbox(&self) -> Result<bool, StorageError> {
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM outbox)", [], |r| r.get(0))?)
+    }
+
+    /// Read and replace the State in one write transaction. The session records edits
+    /// while the sync thread merges a pull on its own connection, so neither may write
+    /// back a State it read before the other committed.
+    pub(crate) fn atomically<T, E: From<StorageError>>(
+        &mut self,
+        work: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(StorageError::from)?;
+        let out = work(self)?;
+        tx.commit().map_err(StorageError::from)?;
+        self.bump_revision();
+        Ok(out)
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn forget_sent<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Result<(), StorageError> {
+        let mut stmt = self.conn.prepare("DELETE FROM outbox WHERE id = ?")?;
+        for id in ids {
+            stmt.execute([id])?;
+        }
         Ok(())
     }
 
@@ -420,18 +501,19 @@ impl LocalDatabase {
     }
 
     pub fn save_state(&mut self, state: &State) -> Result<(), StorageError> {
-        self.save_state_with_edits(state, &[], None)
+        self.atomically(|db| db.write_state(state, &[], None))
     }
 
     /// Publish an edit batch, its sequence and its outbox together. A large Podcast
-    /// must never leave a partially marked Library after a failed write.
-    pub(crate) fn save_state_with_edits(
-        &mut self,
+    /// must never leave a partially marked Library after a failed write, so call this
+    /// inside [`Self::atomically`].
+    pub(crate) fn write_state(
+        &self,
         state: &State,
         edits: &[Operation],
         standalone_before: Option<&State>,
     ) -> Result<(), StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = &self.conn;
         if let Some(last) = edits.last() {
             let mut meta = tx.prepare("INSERT INTO sync_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?;
             meta.execute(["nextSequence", &(last.sequence + 1).to_string()])?;
@@ -601,8 +683,6 @@ impl LocalDatabase {
             }
         }
 
-        tx.commit()?;
-        self.bump_revision();
         Ok(())
     }
 
@@ -821,6 +901,15 @@ impl LocalDatabase {
         Ok(())
     }
 
+    /// An interactive write shouldn't be the one that copies a large import's log back
+    /// into the database. The writer that filled it does that, or closing does.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn configure_interactive(&self) -> Result<(), StorageError> {
+        self.conn
+            .execute_batch("PRAGMA wal_autocheckpoint=16384;")?;
+        Ok(())
+    }
+
     /// Dedicated desktop writer only. Keep the per-statement rollback journal
     /// in memory and avoid spilling a 500-episode page through SQLite's default
     /// 2 MiB cache. WAL durability settings are unchanged.
@@ -829,7 +918,8 @@ impl LocalDatabase {
         self.conn.execute_batch(
             "PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-49152;
-             PRAGMA wal_autocheckpoint=16384;",
+             PRAGMA wal_autocheckpoint=16384;
+             PRAGMA busy_timeout=5000;",
         )?;
         Ok(())
     }
@@ -854,6 +944,7 @@ impl LocalDatabase {
         cursor: Option<i64>,
         defer: bool,
     ) -> Result<(), StorageError> {
+        turns::give_way();
         let tx = self.conn.transaction()?;
         if !subs.is_empty() {
             Self::write_subscriptions(&tx, subs)?;
@@ -884,6 +975,7 @@ impl LocalDatabase {
 
     /// Resolve text at drain time, so updates made while waiting are included.
     pub fn index_pending_episodes(&mut self, limit: u32) -> Result<usize, StorageError> {
+        turns::give_way();
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -898,6 +990,34 @@ impl LocalDatabase {
         )?;
         tx.commit()?;
         Ok(n)
+    }
+
+    /// Episodes and unplayed Episodes per Podcast, counted as the web Library counts them.
+    pub fn count_podcasts(&self) -> Result<HashMap<String, PodcastCount>, rusqlite::Error> {
+        // Start the played count with the sparse state table. Otherwise SQLite can
+        // walk every Episode a second time just to probe for a played timestamp.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ec.subscription_id, ec.episodes, COALESCE(pc.played, 0)
+         FROM episode_totals ec
+         LEFT JOIN (
+            SELECT e.subscription_id, count(*) AS played
+            FROM episode_state st CROSS JOIN episode e ON e.id = st.episode_id
+            WHERE st.played_at IS NOT NULL
+            GROUP BY e.subscription_id
+         ) pc ON pc.subscription_id = ec.subscription_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let episodes: i64 = row.get(1)?;
+            let played: i64 = row.get(2)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                PodcastCount {
+                    episodes: episodes.max(0) as usize,
+                    unplayed: (episodes - played).max(0) as usize,
+                },
+            ))
+        })?;
+        rows.collect()
     }
 
     pub fn list_subscriptions(
@@ -1047,6 +1167,30 @@ impl LocalDatabase {
                 all_subscribed: self.all_subscribed()?,
             },
         );
+        self.read_view_ids(compiled)
+    }
+
+    /// A bounded prefix for a first screen, never a claim that the search is complete.
+    pub fn recent_search_ids(
+        &self,
+        input: &ViewQueryInput,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        let mut prefix = input.clone();
+        prefix.limit = Some(prefix.limit.unwrap_or(i64::MAX).min(limit as i64));
+        let Some(compiled) =
+            view_query::compile_recent_search(&prefix, now, self.all_subscribed()?)
+        else {
+            return Ok(Vec::new());
+        };
+        self.read_view_ids(compiled)
+    }
+
+    fn read_view_ids(
+        &self,
+        compiled: view_query::CompiledQuery,
+    ) -> Result<Vec<String>, StorageError> {
         let sql_params = to_rusqlite_params(&compiled.params);
         let mut stmt = self.conn.prepare(&compiled.sql)?;
         let rows = stmt.query_map(params_from_iter(sql_params), |r| r.get::<_, String>(0))?;
@@ -1073,63 +1217,85 @@ impl LocalDatabase {
             .query_row(&compiled.sql, params_from_iter(sql_params), |r| r.get(0))?)
     }
 
+    /// One bounded block of a View-like list, read without ordering the rest of it.
+    pub fn page_view_ids(
+        &self,
+        input: &ViewQueryInput,
+        now: i64,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        let compiled = view_query::compile_ids(
+            input,
+            now,
+            &CompileOptions {
+                use_fts5: true,
+                all_subscribed: self.all_subscribed()?,
+            },
+        );
+        let mut params = to_rusqlite_params(&compiled.params);
+        params.extend([
+            SqlValue::Integer(limit as i64),
+            SqlValue::Integer(offset as i64),
+        ]);
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT * FROM ({}) LIMIT ? OFFSET ?",
+            compiled.sql
+        ))?;
+        let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Episodes in the catalogue, from the maintained per-Podcast totals.
+    pub fn catalogue_size(&self) -> Result<usize, StorageError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COALESCE(sum(episodes), 0) FROM episode_totals",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// Whether the catalogue is missing any of these Episodes.
+    pub fn lacks_episodes(&self, ids: &[String]) -> Result<bool, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM json_each(?) j LEFT JOIN episode e ON e.id = j.value
+                 WHERE e.id IS NULL LIMIT 1",
+                [serde_json::to_string(ids)?],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// When most notes still need checking, walking the table once is cheaper
+    /// than materializing and looking up nearly every rowid in the catalogue.
+    fn mostly_unindexed(&self) -> Result<bool, StorageError> {
+        let total = self.catalogue_size()?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM episode_search_pending LIMIT 1 OFFSET ?",
+                [(total / 2) as i64],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     pub fn list_episode_ids(&self, query: &EpisodeListQuery) -> Result<Vec<String>, StorageError> {
+        if let Some((input, now)) = query.view_input() {
+            let scan = matches!(query, EpisodeListQuery::Search { .. })
+                && input.filter.text.is_some()
+                && self.mostly_unindexed()?;
+            return self.query_view_ids(&input, now, !scan);
+        }
         match query {
-            EpisodeListQuery::Search { query: text } => {
-                let filter = ViewFilter {
-                    text: (!text.trim().is_empty()).then(|| text.clone()),
-                    ..Default::default()
-                };
-                self.query_view_ids(
-                    &ViewQueryInput {
-                        filter,
-                        sort: ViewSort::PublishedDesc,
-                        limit: None,
-                    },
-                    0,
-                    true,
-                )
-            }
-            EpisodeListQuery::View { view, now, search } => {
-                let mut filter = view.filter.clone();
-                if let Some(extra) = search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    filter.text = Some(match &filter.text {
-                        Some(prev) if !prev.trim().is_empty() => format!("{prev} {extra}"),
-                        _ => extra.to_string(),
-                    });
-                }
-                self.query_view_ids(
-                    &ViewQueryInput {
-                        filter,
-                        sort: view.sort,
-                        limit: view.limit,
-                    },
-                    *now,
-                    true,
-                )
-            }
-            EpisodeListQuery::Podcast {
-                subscription_id,
-                search,
-            } => {
-                let filter = ViewFilter {
-                    podcasts: Some(crate::domain::types::PodcastFilter {
-                        mode: crate::domain::types::PodcastFilterMode::Include,
-                        subscription_ids: vec![subscription_id.clone()],
-                    }),
-                    text: (!search.trim().is_empty()).then(|| search.clone()),
-                    ..Default::default()
-                };
-                self.query_view_ids(
-                    &ViewQueryInput {
-                        filter,
-                        sort: ViewSort::PublishedDesc,
-                        limit: None,
-                    },
-                    0,
-                    true,
-                )
-            }
+            EpisodeListQuery::Search { .. }
+            | EpisodeListQuery::View { .. }
+            | EpisodeListQuery::Podcast { .. } => Ok(Vec::new()),
             EpisodeListQuery::Playlist {
                 playlist_id,
                 search,
@@ -1415,13 +1581,14 @@ fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
+fn configure_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )?;
+    conn.busy_handler(Some(turns::wait))?;
     register_podlist_functions(conn)
 }
 

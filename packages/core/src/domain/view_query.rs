@@ -63,6 +63,42 @@ fn quote_fts5_phrase(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
+/// A positionless trigram index can answer individual terms but not phrases.
+/// Use a bounded set of necessary fragments. The LIKE checks below still verify
+/// the entire word, including order, punctuation and field boundaries.
+fn episode_candidates(word: &str) -> String {
+    let chars: Vec<_> = word.chars().collect();
+    // Keep all overlapping trigrams for ordinary words. Bound the MATCH
+    // expression for pasted URLs and other unusually long search terms.
+    let fragments = chars.windows(3);
+    let stride = fragments.len().div_ceil(12).max(1);
+    let mut terms = Vec::new();
+    for fragment in fragments.step_by(stride) {
+        let term = quote_fts5_phrase(&fragment.iter().collect::<String>());
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms.join(" AND ")
+}
+
+#[cfg(all(test, feature = "storage"))]
+#[test]
+fn adjacent_fragments_filter_out_unrelated_words_before_like() -> rusqlite::Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE ft USING fts5(notes, tokenize='trigram', detail=none);
+         INSERT INTO ft VALUES ('question and reading'), ('questioning');",
+    )?;
+    let hits: i64 = db.query_row(
+        "SELECT count(*) FROM ft WHERE ft MATCH ?",
+        [episode_candidates("questioning")],
+        |row| row.get(0),
+    )?;
+    assert_eq!(hits, 1);
+    Ok(())
+}
+
 fn order_by(sort: ViewSort) -> &'static str {
     match sort {
         ViewSort::PublishedDesc => "e.published DESC, e.id",
@@ -136,7 +172,11 @@ fn build_where(
                     "e.rowid IN (\n            SELECT rowid FROM episode_search WHERE episode_search MATCH ?{pending}\n            UNION\n            SELECT e2.rowid FROM episode e2\n            WHERE e2.subscription_id IN (\n              SELECT s2.id FROM subscription s2\n              WHERE s2.rowid IN (SELECT rowid FROM subscription_search WHERE subscription_search MATCH ?)\n            )\n          )"
                         ),
                 );
-                params.push(SqlParam::Text(phrase.clone()));
+                params.push(SqlParam::Text(if local {
+                    episode_candidates(&folded)
+                } else {
+                    phrase.clone()
+                }));
                 params.push(SqlParam::Text(phrase));
             }
             clauses.push(
@@ -204,7 +244,7 @@ pub fn compile(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> Com
 }
 
 pub fn compile_count(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
-    compile_projection(view, now, options, false, true)
+    compile_projection(view, now, options, false, Projection::Count)
 }
 
 #[cfg(feature = "storage")]
@@ -213,16 +253,53 @@ pub(crate) fn compile_local_count(
     now: i64,
     options: &CompileOptions,
 ) -> CompiledQuery {
-    compile_projection(view, now, options, true, true)
+    compile_projection(view, now, options, true, Projection::Count)
 }
 
-#[cfg(feature = "storage")]
-pub(crate) fn compile_ids(
+/// ID projection for bounded server pages. A deep offset walks only the
+/// covering sort index, and the caller loads rows for one page.
+pub fn compile_page_ids(
     view: &ViewQueryInput,
     now: i64,
     options: &CompileOptions,
 ) -> CompiledQuery {
-    compile_projection(view, now, options, true, false)
+    compile_projection(view, now, options, false, Projection::Ids)
+}
+
+#[cfg(feature = "storage")]
+/// Local ID projection shared by the order reader and its query-plan probe.
+pub fn compile_ids(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
+    compile_projection(view, now, options, true, Projection::Ids)
+}
+
+#[cfg(feature = "storage")]
+pub(crate) fn compile_recent_search(
+    view: &ViewQueryInput,
+    now: i64,
+    all_subscribed: bool,
+) -> Option<CompiledQuery> {
+    // Only a prefix in the final sort order can be shown before the rest.
+    if view.filter.text.is_none() || view.sort != ViewSort::PublishedDesc {
+        return None;
+    }
+    let options = CompileOptions {
+        use_fts5: false,
+        all_subscribed,
+    };
+    Some(compile_projection(
+        view,
+        now,
+        &options,
+        true,
+        Projection::Recent,
+    ))
+}
+
+#[derive(PartialEq)]
+enum Projection {
+    Count,
+    Ids,
+    Recent,
 }
 
 // ID-only queries can use the covering sort index and skip joins exactly
@@ -232,8 +309,9 @@ fn compile_projection(
     now: i64,
     options: &CompileOptions,
     local: bool,
-    count: bool,
+    projection: Projection,
 ) -> CompiledQuery {
+    let count = projection == Projection::Count;
     let f = &view.filter;
     if count
         && options.all_subscribed
@@ -254,11 +332,26 @@ fn compile_projection(
         };
     }
 
-    let (where_clauses, mut params) = build_where(f, now, options, local);
+    let (mut where_clauses, mut params) = build_where(f, now, options, local);
+    if projection == Projection::Recent {
+        // Bound the work even for no hits. The publication index covers this
+        // subquery, including the ID tie-breaker at the boundary.
+        where_clauses.push(format!(
+            "e.rowid IN (SELECT e.rowid FROM episode AS e ORDER BY {} LIMIT 2048)",
+            order_by(view.sort)
+        ));
+    }
     let needs_subscription = !options.all_subscribed || f.text.is_some();
     let needs_episode_state = !options.all_subscribed || f.played.is_some() || f.starred.is_some();
 
-    let mut joins = vec!["FROM episode e"];
+    // A full local text scan needs the notes on every row. Walking the
+    // publication index instead causes random reads across the whole database.
+    let scan = local && projection == Projection::Ids && !options.use_fts5 && f.text.is_some();
+    let mut joins = vec![if scan {
+        "FROM episode e NOT INDEXED"
+    } else {
+        "FROM episode e"
+    }];
     if needs_subscription {
         joins.push("JOIN subscription s ON s.id = e.subscription_id");
     }

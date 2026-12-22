@@ -11,6 +11,9 @@ use std::time::Duration;
 use ureq::Agent;
 use url::Url;
 
+/// Long enough for a cold search of a very large Library.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub trait SyncTransport: Send + Sync {
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, SyncError>;
 }
@@ -21,6 +24,8 @@ pub struct HttpTransport {
     access: ServerAccess,
     user_agent: String,
     sync_agent: Agent,
+    /// Interactive list and Episode reads, on their own reused connection.
+    read_agent: Agent,
 }
 
 impl HttpTransport {
@@ -30,6 +35,7 @@ impl HttpTransport {
             access,
             user_agent: "PodList Desktop".into(),
             sync_agent: Self::agent(Duration::from_secs(15)),
+            read_agent: Self::agent(READ_TIMEOUT),
         }
     }
 
@@ -68,6 +74,7 @@ impl HttpTransport {
             {
                 Duration::from_secs(30)
             }
+            _ if route.starts_with("/api/reads/") => READ_TIMEOUT,
             _ => Duration::from_secs(5),
         }
     }
@@ -94,6 +101,8 @@ impl SyncTransport for HttpTransport {
         let timeout = Self::timeout_for(method, path);
         let agent = if timeout == Duration::from_secs(15) {
             self.sync_agent.clone()
+        } else if timeout == READ_TIMEOUT {
+            self.read_agent.clone()
         } else {
             Self::agent(timeout)
         };

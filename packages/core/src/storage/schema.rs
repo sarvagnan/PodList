@@ -238,6 +238,59 @@ pub const PORTABLE_MIGRATIONS: &[Migration] = &[
             END",
         ],
     },
+    Migration {
+        id: 6,
+        name: "lean_initial_catalogue",
+        statements: &[
+            // Both remaining publication indexes cover id, subscription and
+            // duration. SQLite can scan backwards and sort ties, or sort the
+            // covering entries by duration without reading episode notes.
+            "DROP INDEX IF EXISTS episode_published_asc",
+            "DROP INDEX IF EXISTS episode_subscription_published_asc",
+            "DROP INDEX IF EXISTS episode_duration_asc",
+            "DROP INDEX IF EXISTS episode_duration_desc",
+        ],
+    },
+    Migration {
+        id: 7,
+        name: "episode_totals_by_subscription",
+        statements: &[
+            // Backfill once on upgrade. Subsequent pages, feed updates and
+            // rollbacks update totals in the same transaction as the Episodes.
+            "CREATE TABLE episode_totals (
+                subscription_id TEXT PRIMARY KEY, episodes INTEGER NOT NULL
+            ) WITHOUT ROWID",
+            "INSERT INTO episode_totals SELECT subscription_id, count(*) FROM episode GROUP BY subscription_id",
+            "CREATE TRIGGER episode_total_insert AFTER INSERT ON episode BEGIN
+                INSERT INTO episode_totals VALUES(new.subscription_id, 1)
+                ON CONFLICT(subscription_id) DO UPDATE SET episodes=episodes+1;
+            END",
+            "CREATE TRIGGER episode_total_delete AFTER DELETE ON episode BEGIN
+                UPDATE episode_totals SET episodes=episodes-1 WHERE subscription_id=old.subscription_id;
+                DELETE FROM episode_totals WHERE subscription_id=old.subscription_id AND episodes=0;
+            END",
+            "CREATE TRIGGER episode_total_move AFTER UPDATE OF subscription_id ON episode
+             WHEN old.subscription_id IS NOT new.subscription_id BEGIN
+                UPDATE episode_totals SET episodes=episodes-1 WHERE subscription_id=old.subscription_id;
+                DELETE FROM episode_totals WHERE subscription_id=old.subscription_id AND episodes=0;
+                INSERT INTO episode_totals VALUES(new.subscription_id, 1)
+                ON CONFLICT(subscription_id) DO UPDATE SET episodes=episodes+1;
+            END",
+        ],
+    },
+    Migration {
+        id: 8,
+        name: "compact_episode_candidates",
+        statements: &[
+            // Match is only a candidate filter. No ranking, offsets, phrase positions
+            // or per-column sizes are read. Keep the external content and triggers.
+            "DROP TABLE episode_search",
+            "CREATE VIRTUAL TABLE episode_search USING fts5(
+                title_folded, description_folded, content='episode', content_rowid='rowid',
+                tokenize='trigram', detail=none, columnsize=0
+            )",
+        ],
+    },
 ];
 
 fn ensure_journal(conn: &Connection) -> rusqlite::Result<()> {
@@ -376,6 +429,13 @@ fn run_scope(conn: &mut Connection, scope: &str, migrations: &[Migration]) -> ru
             ("portable", 2) => has_column(&tx, "download_rule", "ordinal")?,
             ("portable", 3) => table_exists(&tx, "episode_search")?,
             ("portable", 4) => table_exists(&tx, "feed_poll")?,
+            // Never stall an existing user's launch freeing hundreds of MB
+            // of index pages. This optimization targets the first import.
+            // Keep populated positional indexes intact. Both index formats
+            // accept the local candidate queries, including during a resumed sync.
+            ("portable", 6 | 8) => {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM episode)", [], |r| r.get(0))?
+            }
             _ => false,
         };
         if !skip_ddl {

@@ -168,6 +168,7 @@ impl SessionActor {
             .summaries_by_ids(std::slice::from_ref(&open.id), playlist)
             .ok()
             .and_then(|mut rows| rows.pop())
+            .or_else(|| self.known_row(&open.id).cloned())
             .map_or_else(
                 || UiEpisode {
                     id: open.id.clone(),
@@ -293,7 +294,9 @@ impl SessionActor {
                 print,
             },
         );
+        let missing = pending_ids(snapshot.current.iter().chain(&snapshot.rows));
         let _ = self.events.try_send(Event::Queue(snapshot));
+        self.want_titles(missing);
     }
 
     /// Up next rows for `ids` in order, Positions from the State and titles from the
@@ -317,7 +320,7 @@ impl SessionActor {
                     .episode_states
                     .get(id)
                     .is_some_and(|s| s.played.is_some());
-                match summaries.get(id) {
+                match summaries.get(id).or_else(|| self.known_row(id)) {
                     Some(s) => QueueEntry {
                         id: id.clone(),
                         title: s.title.clone(),
@@ -371,18 +374,21 @@ impl SessionActor {
         } else {
             Vec::new()
         };
+        let missing = pending_ids(rows.iter());
         let _ = self.events.try_send(Event::QueueRows {
             role: role.to_owned(),
             generation,
             offset: start,
             rows,
         });
+        self.want_titles(missing);
     }
 
     fn entry_title(&self, episode_id: &str) -> String {
         self.db
             .as_ref()
             .and_then(|db| summaries(db, &[episode_id.to_owned()]).remove(episode_id))
+            .or_else(|| self.known_row(episode_id).cloned())
             .map_or_else(|| "Entry".into(), |s| s.title)
     }
 
@@ -586,6 +592,12 @@ impl SessionActor {
         self.emit_library();
         self.offer_restored(&entries);
     }
+}
+
+fn pending_ids<'a>(rows: impl Iterator<Item = &'a QueueEntry>) -> Vec<String> {
+    rows.filter(|r| !r.available)
+        .map(|r| r.id.clone())
+        .collect()
 }
 
 fn summaries(db: &LocalDatabase, ids: &[String]) -> HashMap<String, EpisodeSummary> {

@@ -2,7 +2,8 @@
 //! matching `EpisodeOrder.swift` and `Batch.swift`.
 
 use super::database::{EpisodeSummary, LocalDatabase, StorageError};
-use crate::domain::types::View;
+use crate::domain::types::{PodcastFilter, PodcastFilterMode, View, ViewFilter, ViewSort};
+use crate::domain::view_query::ViewQueryInput;
 use serde::{Deserialize, Serialize};
 
 pub const BLOCK_SIZE: usize = 64;
@@ -31,6 +32,61 @@ pub enum EpisodeListQuery {
     Downloads {
         episode_ids: Vec<String>,
     },
+}
+
+impl EpisodeListQuery {
+    /// The View filter behind a Search, View or Podcast list, with the clock its
+    /// relative dates use. The replica and the server's `/api/reads/filter` both
+    /// compile this input, so a list reads the same from either.
+    pub fn view_input(&self) -> Option<(ViewQueryInput, i64)> {
+        let text = |t: &str| (!t.trim().is_empty()).then(|| t.to_owned());
+        let newest = |filter| ViewQueryInput {
+            filter,
+            sort: ViewSort::PublishedDesc,
+            limit: None,
+        };
+        match self {
+            Self::Search { query } => Some((
+                newest(ViewFilter {
+                    text: text(query),
+                    ..Default::default()
+                }),
+                0,
+            )),
+            Self::View { view, now, search } => {
+                let mut filter = view.filter.clone();
+                if let Some(extra) = search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    filter.text = Some(match &filter.text {
+                        Some(prev) if !prev.trim().is_empty() => format!("{prev} {extra}"),
+                        _ => extra.to_string(),
+                    });
+                }
+                Some((
+                    ViewQueryInput {
+                        filter,
+                        sort: view.sort,
+                        limit: view.limit,
+                    },
+                    *now,
+                ))
+            }
+            Self::Podcast {
+                subscription_id,
+                search,
+            } => Some((
+                newest(ViewFilter {
+                    podcasts: Some(PodcastFilter {
+                        mode: PodcastFilterMode::Include,
+                        subscription_ids: vec![subscription_id.clone()],
+                    }),
+                    text: text(search),
+                    ..Default::default()
+                }),
+                0,
+            )),
+            Self::Playlist { .. } | Self::History { .. } | Self::Downloads { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

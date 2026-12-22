@@ -84,6 +84,8 @@ swift run --disable-sandbox -c release BenchUpsert 90000 normal index-notes
 
 In sandboxes that block Release dSYM generation, add `--build-system native` to the command. The benchmark generates 500-Episode pages with synthetic show notes of about 2.3 KB per Episode. It excludes fixture generation, HTTP, and decoding from the timed writes. JSON includes per-page and per-statement timings, first-screen query timings, and checkpointed file and live-page sizes. The `index-notes` variant also reports the time, batch latency, and space required to drain the pending Episode search index without the app's idle delay. Use `no-ascending-published` or `no-duration` to measure the corresponding covering indexes, and `inline-checkpoint` to measure SQLite's default checkpoint path. `checkpoint-after-ingest` defers checkpoints until after the timed writes to isolate their effect.
 
+Compare `index-notes` (32 Episodes per batch) with `index-notes-128` on the same input. On 22 December 2026, three runs of each at 10,000 Episodes gave median index times of 1.76 s and 1.47 s respectively. The median of the per-run 95th percentile batch times rose from 11.5 ms to 29.0 ms. A larger batch can delay edits waiting for the database. The app keeps the 32-Episode limit when idle and 16 during playback. Its search index already omits positions. These timings cover the Swift indexer alone and exclude the app's scheduling delays and network sync.
+
 ### Instruments interval names
 
 Filter Points of Interest by subsystem `app.podlist` and category `Performance`. Intervals can nest or overlap, so their durations should be compared individually.

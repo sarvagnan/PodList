@@ -39,6 +39,8 @@ struct Server {
     paging_key: [u8; 32],
     announcements: live::Announcements,
     prefetch: catalogue::Prefetch,
+    /// Last offset read: list identity, state and library cursors, and its total.
+    page_total: Option<(String, i64, i64, i64)>,
 }
 type Shared = Arc<Mutex<Server>>;
 type Result<T> = std::result::Result<T, Fault>;
@@ -214,6 +216,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         paging_key,
         announcements: Default::default(),
         prefetch: catalogue::Prefetch::new(&path),
+        page_total: None,
     }));
     let reads = Router::new()
         .route("/api/reads/filter", post(reads::filter))

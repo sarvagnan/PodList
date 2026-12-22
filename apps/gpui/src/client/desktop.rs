@@ -9,6 +9,9 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
     let origin = std::env::var("PODLIST_URL").unwrap();
     assert!(origin.starts_with("http://127.0.0.1:"));
     send("connect", "", &origin, 0.);
+    if mode == "cold" {
+        return cold(h, cx).await;
+    }
     if mode == "scale" || mode == "first" {
         return scale(h, cx).await;
     }
@@ -175,6 +178,168 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
     );
 }
 
+/// First use of a paired server's Library (bench/cold.mjs): each step's time in
+/// milliseconds from its own start, and `at` from the connect command, while the
+/// replica is still being built. Then the same steps once it is complete.
+async fn cold(h: WindowHandle<Client>, cx: &mut AsyncApp) {
+    let count: usize = std::env::var("PODLIST_SCALE").unwrap().parse().unwrap();
+    let limit = Duration::from_secs(
+        std::env::var("PODLIST_CATALOGUE_WAIT_SECONDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1800),
+    );
+    let win: AnyWindowHandle = h.into();
+    let launched = Instant::now();
+    let until = async |cx: &mut AsyncApp, step: &str, done: &dyn Fn(&Client) -> bool| {
+        let start = Instant::now();
+        // Draw as a visible window would: rows are asked for as they're laid out.
+        let mut slowest: f64 = 0.;
+        loop {
+            let drawing = Instant::now();
+            win.update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            slowest = slowest.max(drawing.elapsed().as_secs_f64() * 1000.);
+            if h.read_with(cx, |c, _| done(c)).unwrap() {
+                break;
+            }
+            let limit = if step == "replica" {
+                limit
+            } else {
+                Duration::from_secs(120)
+            };
+            if start.elapsed() > limit {
+                h.read_with(cx, |c, _| {
+                    eprintln!(
+                        "TIMEOUT {step}: total {} busy {} error {:?} message {:?}",
+                        c.library.total, c.library.busy, c.library.error, c.message
+                    );
+                })
+                .unwrap();
+                std::process::exit(2);
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(if step == "replica" {
+                    50
+                } else {
+                    4
+                }))
+                .await;
+        }
+        let (busy, total, preview) = h
+            .read_with(cx, |c, _| {
+                (c.library.busy, c.library.total, c.library.search_preview)
+            })
+            .unwrap();
+        println!(
+            "STEP {}",
+            serde_json::json!({
+                "step": step,
+                "ms": start.elapsed().as_secs_f64() * 1000.,
+                "at": launched.elapsed().as_secs_f64() * 1000.,
+                "draw": slowest,
+                "syncing": busy,
+                "preview": preview,
+                "total": total,
+            })
+        );
+    };
+    let scroll = |cx: &mut AsyncApp, index: usize| {
+        h.update(cx, |c, _, cx| {
+            c.scroll.scroll_to_item_strict(index, ScrollStrategy::Top);
+            cx.notify();
+        })
+        .unwrap();
+    };
+    // Every row is numbered by its place in the list.
+    let shown = |c: &Client, index: usize| {
+        (index..index + 8).all(|i| {
+            c.ranges
+                .get(i)
+                .is_some_and(|r| r.title.ends_with(&format!("— Episode {}", i + 1)))
+        })
+    };
+
+    until(cx, "rows", &|c| c.library.total > 0 && shown(c, 0)).await;
+    until(cx, "whole", &|c| c.library.total == count).await;
+    for (step, index) in [("scroll", 192), ("middle", count / 2), ("end", count - 60)] {
+        scroll(cx, index);
+        until(cx, step, &|c| shown(c, index)).await;
+    }
+    let steps = async |cx: &mut AsyncApp, prefix: &str| {
+        // One Episode in six matches the first. Every Episode matches a word of the
+        // second, and its other word is too short for the text index.
+        for (step, query) in [("search", "railways"), ("broad", "episode 77")] {
+            send("search", "", query, 0.);
+            until(cx, &format!("{prefix}{step}"), &|c| {
+                c.library.query == query && c.library.total > 0 && c.ranges.get(0).is_some()
+            })
+            .await;
+            // Do not count a playable first page as a finished search. During
+            // initial sync we still exercise replacement of an in-flight query.
+            if !prefix.is_empty() || h.read_with(cx, |c, _| c.library.search_preview).unwrap() {
+                let first = if step == "search" { 5 } else { 77 };
+                let suffix = format!("— Episode {first}");
+                let correct_top =
+                    |c: &Client| c.ranges.get(0).is_some_and(|r| r.title.ends_with(&suffix));
+                assert!(h.read_with(cx, |c, _| correct_top(c)).unwrap());
+                until(cx, &format!("{prefix}{step}-remaining"), &|c| {
+                    c.library.query == query
+                        && !c.library.search_preview
+                        && c.library.total > 0
+                        && correct_top(c)
+                })
+                .await;
+            }
+        }
+        send("search", "", "", 0.);
+        until(cx, &format!("{prefix}clear"), &|c| {
+            c.library.query.is_empty() && c.library.total == count && c.ranges.get(0).is_some()
+        })
+        .await;
+    };
+    let (episode, title) = h
+        .read_with(cx, |c, _| {
+            let row = c.ranges.get(count - 55).unwrap();
+            (row.id.clone(), row.title.clone())
+        })
+        .unwrap();
+    send("play", &episode, "", 0.);
+    until(cx, "play", &|c| {
+        c.player.title == title && c.player.playing && c.player.position > 0.1
+    })
+    .await;
+    steps(cx, "").await;
+    let place = count / 2;
+    scroll(cx, place);
+    until(cx, "place", &|c| shown(c, place)).await;
+    let top = |cx: &mut AsyncApp| {
+        h.read_with(cx, |c, _| {
+            f32::from(c.scroll.0.borrow().base_handle.offset().y)
+        })
+        .unwrap()
+    };
+    let before = top(cx);
+    until(cx, "replica", &|c| {
+        !c.library.busy && c.library.error.is_empty()
+    })
+    .await;
+    // Handover left the list where it was, and the Episode playing.
+    until(cx, "settled", &|c| shown(c, place)).await;
+    assert_eq!(before, top(cx));
+    h.read_with(cx, |c, _| {
+        assert_eq!(c.library.total, count);
+        assert!(c.player.title == title && c.player.playing);
+    })
+    .unwrap();
+    steps(cx, "local-").await;
+    println!("COLD_OK");
+    if std::env::var_os("PODLIST_WAIT_INDEX").is_some() {
+        // bench/cold.mjs watches the profile's own database and ends the process.
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
     let count: usize = std::env::var("PODLIST_SCALE").unwrap().parse().unwrap();
     let win: AnyWindowHandle = h.into();
@@ -197,9 +362,11 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
         let (episode, title) = h
             .read_with(cx, |c, _| {
                 assert!(c.library.busy);
-                assert_eq!(c.library.total, count);
+                // A server that answers list reads shows its whole Library here. Others
+                // show the pages that have arrived.
+                assert!(c.library.total >= count);
                 let state = c.scroll.0.borrow();
-                let size = state.last_item_size.unwrap().contents.height / count as f32;
+                let size = state.last_item_size.unwrap().contents.height / c.library.total as f32;
                 let first = f32::from(-state.base_handle.offset().y) / f32::from(size);
                 let last =
                     first + f32::from(state.base_handle.bounds().size.height) / f32::from(size);
@@ -210,7 +377,10 @@ async fn scale(h: WindowHandle<Client>, cx: &mut AsyncApp) {
                 (row.id.clone(), row.title.clone())
             })
             .unwrap();
-        println!("USABLE {count}");
+        println!(
+            "USABLE {}",
+            h.read_with(cx, |c, _| c.library.total).unwrap()
+        );
         send("play", &episode, "", 0.);
         wait(h, cx, "first playback", |c| {
             c.library.busy && c.player.title == title && c.player.playing && c.player.position > 0.1

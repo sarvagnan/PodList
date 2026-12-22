@@ -230,7 +230,7 @@ The Swift session retains a compact ordered array of row IDs for the current que
 
 Build the full clients as above. Start the local fixture with `node ../apple/Benchmarks/sync-fixture.mjs 10000` from this directory. Pass its printed origin to `node bench/run.mjs scale 10000 http://127.0.0.1:PORT` in a second terminal. Optionally append client names in launch order, for example `native gpui electron`. Stop the fixture after the clients exit. Repeat at 100000 and 1000000. The larger fixtures can take a long time to prepare and sync. Each launch uses a new profile. Results append to `target/full/scale.jsonl` unless overridden by `PODLIST_TRIALS`. Run `node bench/scale-results.mjs` to summarize the default file, or pass a file path.
 
-GPUI records two separate times from process launch. `usableSeconds` ends after the first populated block can scroll eight rows and the hidden window completes a draw. `firstRows` counts the Episodes available then. `readySeconds` waits for the complete catalogue, the sync indicator to clear, and the benchmark View to draw. Search indexing runs separately and can continue after either measurement. Search checks pending rows directly, so it may be slower while indexing catches up. During initial sync browsing and Search cover the imported portion of the Library.
+GPUI records two separate times from process launch. `usableSeconds` ends after the first populated block can scroll eight rows and the hidden window completes a draw. `firstRows` counts the Episodes available then. `readySeconds` waits for the complete catalogue, the sync indicator to clear, and the benchmark View to draw. Search indexing runs separately and can continue after either measurement. Search checks pending rows directly, so it may be slower while indexing catches up. During initial sync, a connected client lists and searches the whole Library through its server. If the server can't answer, both cover the imported portion.
 
 Set `PODLIST_CHECK_IDLE=1` for a 32-second check after the scroll measurements. With an unchanged fixture, the two live heartbeats must leave the Library generation unchanged and sync idle. Run `node bench/run.mjs partial` separately to verify that a queued Episode can stream before its page arrives. The local fixture holds the second catalogue page until the muted player advances, then verifies playback continues through sync.
 
@@ -239,6 +239,75 @@ To measure first use, run `node bench/run.mjs first 10000 http://127.0.0.1:PORT 
 The [paired first-use runs](bench/first-use-2026-12-22.jsonl) include five fresh launches per client and size. All 30 reached playback with just 498 Episodes. At 10k, 100k and 1M, median launch-to-scroll was 1.64, 1.46 and 1.58 seconds on the native Mac client and 0.48, 0.43 and 0.48 seconds on GPUI. Corresponding launch-to-playback medians were 2.83, 2.58 and 2.69 seconds on Mac and 0.68, 0.65 and 0.73 seconds on GPUI. GPUI uses a virtual audio clock under `GPUI_CHECK`, so these times cannot establish which client produces sound sooner. Native navigates to the benchmark View and GPUI uses its initial list. The test isolates first use from the cost of ingesting later pages.
 
 For a complete import, `node bench/profile-pages.mjs 100000 http://127.0.0.1:PORT native output.jsonl` records each response and the gap from the preceding response to the next request. Use a fresh output file per run. Gaps include client activity, scheduling and transport. To isolate later writes, `node bench/import-tail.mjs 100000 http://127.0.0.1:PORT full` replays 24 synthetic pages into a temporary copy of `target/interactive/seed-100000.sqlite` using the build in `target/full`. This measures time through the next request, excluding final search indexing and shutdown. Additional build directory names run the same replay on separate copies.
+
+The [SQLite measurements](bench/sqlite-2026-12-22.jsonl) used `profile-pages.mjs` with GPUI, a fresh profile for each launch, and one loopback 100k server per batch. Each build ran three times per batch under varying system load. All runs received 202 successful responses. Times are milliseconds from launch to the first populated scroll (`usable`) and full catalogue (`ready`). Full-text indexing continues separately.
+
+* In batch 1 the median catalogue time fell from 15.51 s to 10.70 s with two covering indexes instead of six. Fresh profiles can now require an extra sort for duration and oldest-first queries. Populated databases retain their existing indexes.
+* In batch 2 the build with fewer indexes and maintained per-Podcast totals took 8.56 s against a new baseline median of 13.62 s. The median first scroll took 392 ms against 469 ms with 498 Episodes available. The runs do not isolate the effect of the totals alone.
+
+The release probe in `bench/probe` also upgraded a disposable 1M seed copy. Opening it took 4.81 s including the one-time backfill. Totals matched a full count for all 2,858 Podcasts. The sidebar query took 1.4–1.8 ms across four reads, down from a first read of 3.14 s on a separate copy. Loading the ordered million IDs still took 5.79 s on first read and 207–256 ms warm. These are individual query timings on synthetic data. Run the probe on a copy inside a `.noindex` directory because opening it applies migrations.
+
+### Use during the first import
+
+While a connected client imports the catalogue, its lists and searches come from the paired server in pages of 192 rows, with edits made on this Device shown on top. When the local copy is complete it takes over in place. If a search takes the server longer than 1.5 s, matches from the local copy appear meanwhile. A server without the `offset` read extension is paged forward instead, so far jumps wait for the import. Offline and local Libraries use only the local database. Above 20,000 Episodes the full order is read in the background.
+
+While browsing the server's list, select up to 5,000 Episodes per bulk edit. If a refresh invalidates the selection before the edit runs, the client asks you to select the Episodes again. This avoids applying the edit to different Episodes at the old row numbers.
+
+`bench/cold.mjs` measures this against the real Rust server on loopback, using clones of a synthetic Library. Build the client with `build.sh --test` and the server with `make -C ../../packages/server-rust build`. From this directory:
+
+```sh
+mkdir -p target/cold
+server=../../packages/server-rust/target/release/podlist-server
+node bench/server-fixture.mjs 100000 target/cold/server-100000.db "$server"
+node bench/cold.mjs target/cold/server-100000.db "$server" target/release/podlist --runs 3 --second
+```
+
+`--page-delay`, `--saved`, `--index`, `--keep` and `--profile` cover slow pages, an interrupted import, search indexing and saved profiles. The script turns off App Nap for its hidden client. With App Nap on, indexing 100k took 182 s instead of 33 s.
+
+#### Local search indexing
+
+The client searches Podcast names, Episode titles and publisher-supplied show notes. It does not transcribe audio. Fresh GPUI Libraries store which Episodes contain each three-character fragment in SQLite FTS5, omitting fragment positions and column sizes. Existing populated Libraries keep their original index to avoid a rebuild at startup. This change leaves the server schema alone.
+
+The local search checks overlapping fragments (up to 12 per word), then verifies complete substrings against the folded text. That last check rejects fragments in the wrong order, fragments split between fields and words with too few repeated letters. Short terms and rows still awaiting indexing remain searchable. The indexer yields between 256-Episode transactions and gives waiting writers priority. The former fixed 12 ms pause per batch alone accounted for about 47 seconds per million Episodes.
+
+Run `node bench/search-index.mjs target/cold/server-100000.db` to isolate the index format in memory on the first 10k synthetic rows. The FTS block payload fell from 38,406,515 to 2,961,531 bytes. This excludes the Episode table and other database overhead. The fixture repeats most of each description, so real Libraries can see smaller savings. Both formats matched a direct scan for a common term, a less frequent one and a near miss.
+
+The [22 December indexing runs](bench/fts-2026-12-22.jsonl) used the same synthetic server database for each size. Run `bench/cold.mjs` as above with `--index --second --runs 2`. The table shows fresh launches only. Each cell lists individual runs in seconds. Indexing time is `indexed` minus `steps.replica.launch`, including any concurrent searches, with up to 0.5 s polling delay. The baseline used the earlier client with server browsing already enabled. Local builds and tests overlapped parts of the first million-row runs, so small differences in import times are inconclusive.
+
+| Episodes | Previous indexing after import | Compact indexing after import | Previous launch to indexed | Compact launch to indexed |
+| --- | ---: | ---: | ---: | ---: |
+| 10k | 2.10 / 2.08 | 0.56 / 0.56 | 3.88 / 2.75 | 1.23 / 1.22 |
+| 100k | 24.91 / 22.11 | 5.56 / 5.52 | 32.45 / 27.93 | 11.19 / 11.21 |
+| 1M | 290.25 | 68.47 / 67.70 | 403.61 | 181.34 / 179.36 |
+
+At 1M the compact client showed the first server page and full count 0.51–1.40 s after launch. The catalogue was local after 111.7–112.9 s (previously 113.4 s). A search for `railways` just after import still took 18.4–18.7 s to show all 166,666 results. The server filter requests reached 8 s while local rows were still pending. On immediate relaunch with a finished index the first search took 3.54–3.56 s and repeating it took 345–348 ms. Immediate relaunch does not establish cold-disk performance.
+
+#### First matches and complete counts
+
+Once the catalogue is local, search no longer waits for a server count while indexing continues. For newest-first searches at the top of a Library with more than 20,000 Episodes, the client checks the newest 2,048 Episodes with the same filters and shows up to 192 matching rows. It labels this first page while checking older Episodes. Select All becomes available when the count is final. An empty first page never establishes that there are no matches. Older-only matches and other sort orders still need the full query.
+
+The full Library search scans the Episode table in storage order while more than half of the rows are waiting for indexing. It avoids assembling a candidate list of nearly every row and fetching each by ID. Once more notes are indexed the regular FTS query takes over. The index and search run independently.
+
+For a fresh profile run `bench/cold.mjs` with `--index --second`. The first `search` step during import can still be a partial server fallback. After import, `local-search` measures the first populated draw for `railways`. Add `local-search-remaining` for time to the complete count. The corresponding `local-broad` steps use `episode 77`. The harness checks the first matching Episode before and after the count completes.
+
+The [22 December search measurements](bench/search-2026-12-22.jsonl) used two fresh million-Episode profiles and two immediate relaunches on the same Mac. During indexing, `railways` showed 192 matches in 57 and 35 ms and finished counting 166,666 in 13.56 and 12.28 s. Previously it showed nothing for 18.71 and 18.38 s. `episode 77` showed 38 matches in 24 and 41 ms and finished counting 64,503 in 4.68 and 4.92 s. Machine load varied. These measure a hidden GPUI window drawing against a synthetic server on loopback, excluding human input, display presentation and remote network latency.
+
+#### Earlier first-use measurements
+
+The [22 December cold runs](bench/cold-2026-12-22.jsonl) compare this build with commit 68c68d26. Values are medians. Time to the first page with the full count starts at the client's first window, and `synced` includes the bench's own steps. The 10k rows have six runs each, 100k four, and 1M one.
+
+| Fresh profile | First page with full count | First scroll | Jump to middle | Play | First search | Synced |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10k, before | 710 ms | 7 ms | 7 ms | 307 ms | 24 ms | 1.1 s |
+| 10k, now | 50 ms | 11 ms | 9 ms | 75 ms | 14 ms | 0.7 s |
+| 100k, before | 13.8 s | 8 ms | 7 ms | 439 ms | 322 ms | 15.1 s |
+| 100k, now | 53 ms | 19 ms | 18 ms | 63 ms | 63 ms | 7.4 s |
+| 1M, before | over 120 s | – | – | – | – | – |
+| 1M, now | 67 ms | 274 ms | 181 ms | 232 ms | 1.6 s, partial | 110 s |
+
+Before, every step after the listing waited for the import. Now they run during it. The 1M run before this change stopped at the bench's 120 s step limit with 510,541 Episodes, so it has no row in the file. The sync gain also includes the index and totals changes above. Search indexing finished 27.7 s after launch at 100k (41.7 s before) and 386 s at 1M, one run each.
+
+A finished, fully indexed 1M profile took a median 1.28 s to its first rows, 1.82 s to the middle and 24 ms to play over three launches. Its first search took 9.9 s from a cold disk and 0.38 s when repeated. Playback in these runs uses a virtual clock, so `play` excludes audio output.
 
 The [22 December 2026 GPUI runs](bench/interactive-2026-12-22.jsonl) used a synthetic local server and hidden release builds on a Mac under varying load. The `interactive` build introduced progressive sync. The `stream` build added on-demand Episode lookup for playback. Each row identifies the executable by SHA-256. Fresh launches drew a first scroll with 498 Episodes available in 0.46–1.23 s at 10k, 0.40–1.26 s at 100k and 2.97 s at 1M. The corresponding full catalogue times were 1.70–2.58 s, 42.4–59.6 s and 23 min. The 1M fresh run used only the first build. The smaller sizes ran once per build. All six launches with the optional idle check passed.
 

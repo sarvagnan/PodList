@@ -88,7 +88,7 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
         }
         if matches!(
             mode.as_str(),
-            "scale" | "full" | "outbound" | "return" | "partial" | "first"
+            "scale" | "full" | "outbound" | "return" | "partial" | "first" | "cold"
         ) {
             super::desktop::run(h, cx, &mode).await;
             send("quit", "", "", 0.);

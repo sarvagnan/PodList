@@ -500,6 +500,10 @@ impl Client {
     }
 
     fn select_all(&mut self) {
+        if self.library.search_preview {
+            self.message = "Wait for search to finish before selecting all Episodes.".into();
+            return;
+        }
         if self.library.total > 0 {
             self.expanded = false;
             self.inspector_hidden = false;

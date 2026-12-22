@@ -79,6 +79,19 @@ fn all_views_vectors_match_sqlite_with_and_without_fts5() {
             "SQLite FTS5 mismatch in view case '{}'",
             case.name
         );
+        let recent = active_db.recent_search_ids(&input, now, 2).unwrap();
+        if input.filter.text.is_some()
+            && input.sort == podlist_core::domain::types::ViewSort::PublishedDesc
+        {
+            assert_eq!(
+                recent,
+                &case.expected[..case.expected.len().min(2)],
+                "{}",
+                case.name
+            );
+        } else {
+            assert!(recent.is_empty(), "{}", case.name);
+        }
         let count = active_db.query_view_count(&input, now, true).unwrap();
         assert_eq!(
             count as usize,
@@ -243,6 +256,144 @@ fn migrations_json_mentions_backfill_and_catalogue_replay() {
 }
 
 #[test]
+fn initial_catalogue_keeps_only_two_covering_indexes_and_sorts_ties() {
+    use podlist_core::domain::types::ViewSort::*;
+    use podlist_core::domain::view_query::{CompileOptions, compile_ids};
+    let db = LocalDatabase::open_in_memory().unwrap();
+    let conn = db.connection();
+    // Exclude the primary key and (subscription_id, guid) uniqueness constraints.
+    let indexes: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_index_list('episode') WHERE origin='c'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexes, 2);
+    conn.execute_batch("INSERT INTO subscription(id,feed_url,title,subscribed_at) VALUES ('s','url','pod',0);
+        INSERT INTO episode(id,subscription_id,guid,title,description,published,duration,audio_url) VALUES
+          ('z','s','z','','',1,10,''),
+          ('a','s','a','','',1,10,''),
+          ('b','s','b','','',2,NULL,''),
+          ('c','s','c','','',3,5,'');").unwrap();
+    for (sort, expected) in [
+        (PublishedDesc, ["c", "b", "a", "z"]),
+        (PublishedAsc, ["a", "z", "b", "c"]),
+        (DurationAsc, ["c", "a", "z", "b"]),
+        (DurationDesc, ["a", "z", "c", "b"]),
+    ] {
+        let input = ViewQueryInput {
+            sort,
+            filter: Default::default(),
+            limit: None,
+        };
+        let sql = compile_ids(
+            &input,
+            0,
+            &CompileOptions {
+                all_subscribed: true,
+                use_fts5: true,
+            },
+        );
+        let plan: String = conn
+            .query_row(&format!("EXPLAIN QUERY PLAN {}", sql.sql), [], |r| r.get(3))
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX"), "{sort:?}: {plan}");
+        assert_eq!(db.query_view_ids(&input, 0, true).unwrap(), expected);
+        assert_eq!(
+            db.query_view_ids(
+                &ViewQueryInput {
+                    limit: Some(2),
+                    ..input
+                },
+                0,
+                true
+            )
+            .unwrap(),
+            &expected[..2]
+        );
+    }
+}
+
+#[test]
+fn sidebar_totals_follow_episode_writes_and_rollback() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    schema::migrate_shared_up_to(&mut conn, i64::MAX).unwrap();
+    conn.execute_batch(
+        "INSERT INTO subscription(id,feed_url,title,subscribed_at) VALUES ('s','url','pod',0), ('t','url2','two',0);
+         INSERT INTO episode(id,subscription_id,guid,title,description,published,audio_url)
+         VALUES ('a','s','a','','',1,'');",
+    ).unwrap();
+    schema::migrate_all(&mut conn).unwrap();
+    let verify = || {
+        let mismatch: bool = conn.query_row(
+            "WITH expected AS (SELECT subscription_id, count(*) FROM episode GROUP BY subscription_id)
+             SELECT EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM episode_totals)
+                 OR EXISTS(SELECT * FROM episode_totals EXCEPT SELECT * FROM expected)",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert!(!mismatch);
+    };
+    verify();
+    let replay =
+        "INSERT INTO episode(id,subscription_id,guid,title,description,published,audio_url)
+                   VALUES ('b','s','b','','',2,'')
+                   ON CONFLICT(id) DO UPDATE SET subscription_id=excluded.subscription_id;";
+    conn.execute_batch(replay).unwrap();
+    conn.execute_batch(replay).unwrap();
+    verify();
+    conn.execute_batch("UPDATE episode SET subscription_id='t' WHERE id='a'")
+        .unwrap();
+    verify();
+    conn.execute_batch("BEGIN; DELETE FROM episode;").unwrap();
+    verify();
+    conn.execute_batch("ROLLBACK;").unwrap();
+    verify();
+
+    // Played state can arrive separately from the catalogue, including
+    // records for Episodes that are not yet present on this device.
+    let db = LocalDatabase::from_connection(conn).unwrap();
+    db.connection()
+        .execute_batch(
+            "INSERT INTO episode_state(episode_id,played_at)
+             VALUES ('a',42), ('b',NULL), ('absent',10);",
+        )
+        .unwrap();
+    let counts = db.count_podcasts().unwrap();
+    assert_eq!(counts.len(), 2);
+    assert_eq!((counts["s"].episodes, counts["s"].unplayed), (1, 1));
+    assert_eq!((counts["t"].episodes, counts["t"].unplayed), (1, 0));
+    db.connection()
+        .execute_batch("UPDATE episode_state SET played_at=NULL WHERE episode_id='a'")
+        .unwrap();
+    assert_eq!(db.count_podcasts().unwrap()["t"].unplayed, 1);
+}
+
+#[test]
+fn existing_catalogue_keeps_its_sort_indexes_on_upgrade() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    schema::migrate_all(&mut conn).unwrap();
+    conn.execute_batch(
+        "DELETE FROM _podlist_migrations WHERE scope='portable' AND id=6;
+        CREATE INDEX episode_duration_asc ON episode (duration, id, subscription_id, published);
+        INSERT INTO subscription(id,feed_url,title,subscribed_at) VALUES ('s','url','pod',0);
+        INSERT INTO episode(id,subscription_id,guid,title,description,published,audio_url)
+        VALUES ('a','s','a','','',1,'');",
+    )
+    .unwrap();
+    schema::migrate_all(&mut conn).unwrap();
+    schema::migrate_all(&mut conn).unwrap();
+    let id: String = conn
+        .query_row(
+            "SELECT id FROM episode INDEXED BY episode_duration_asc",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(id, "a");
+}
+
+#[test]
 fn episode_order_paging_and_batch_selection_over_500_rows() {
     let mut db = LocalDatabase::open_in_memory().unwrap();
     db.upsert_subscriptions(&[Subscription {
@@ -346,6 +497,72 @@ fn episode_order_paging_and_batch_selection_over_500_rows() {
     assert_eq!(
         plain_show_notes("<p>Hello &amp; <b>world</b></p><ul><li>Item 1</li></ul>"),
         "Hello & world\n• Item 1"
+    );
+}
+
+#[test]
+fn compact_search_still_checks_the_complete_word_in_one_field() {
+    let db = LocalDatabase::open_in_memory().unwrap();
+    db.connection().execute_batch(
+        "INSERT INTO subscription(id,feed_url,title,title_folded,subscribed_at)
+          VALUES ('s','url','Podcast','podcast',0);
+         INSERT INTO episode(id,subscription_id,guid,title,title_folded,description,description_folded,published,audio_url)
+          VALUES ('a','s','a','abc','abc','abcdefghi','abcdefghi',1,''),
+                 ('b','s','b','abc def','abc def','ghi bcd cde efg fgh','ghi bcd cde efg fgh',2,''),
+                 ('c','s','c','other','other','猫犬鳥魚 a\"bcd %_x🍏','猫犬鳥魚 a\"bcd %_x🍏',3,''),
+                 ('d','s','d','aaaa','aaaa','internationalization','internationalization',4,'');
+         CREATE VIRTUAL TABLE temp.tokens USING fts5vocab(main, episode_search, instance);",
+    ).unwrap();
+    let hits = |text: &str| {
+        db.list_episode_ids(&EpisodeListQuery::Search { query: text.into() })
+            .unwrap()
+    };
+    assert_eq!(hits("abcdefghi"), ["a"]);
+    assert_eq!(hits("猫犬鳥魚"), ["c"]);
+    assert_eq!(hits("a\"bcd %_x🍏"), ["c"]);
+    assert_eq!(hits("podcast abc"), ["b", "a"]);
+    assert_eq!(hits("aaaa"), ["d"]);
+    assert!(hits("aaaaa").is_empty());
+    assert_eq!(hits("internationalization"), ["d"]);
+    // The sampled trigrams of this long query omit the last character.
+    assert!(hits("internationalizatiox").is_empty());
+    // Repeated trigrams, even across both fields, occupy one posting per row.
+    let postings: i64 = db
+        .connection()
+        .query_row("SELECT count(*) FROM tokens WHERE term='abc'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(postings, 2);
+}
+
+#[test]
+fn existing_search_index_survives_upgrade_without_a_rebuild() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    schema::migrate_all(&mut conn).unwrap();
+    conn.execute_batch(
+        "DELETE FROM _podlist_migrations WHERE scope='portable' AND id=8;
+         DROP TABLE episode_search;
+         CREATE VIRTUAL TABLE episode_search USING fts5(title_folded, description_folded,
+             content='episode', content_rowid='rowid', tokenize='trigram');
+         INSERT INTO subscription(id,feed_url,title,subscribed_at) VALUES ('s','url','pod',0);
+         INSERT INTO episode(id,subscription_id,guid,title,title_folded,description,published,audio_url)
+           VALUES ('a','s','a','Astronomy','astronomy','',1,'');",
+    ).unwrap();
+    let db = LocalDatabase::from_connection(conn).unwrap();
+    assert_eq!(
+        db.list_episode_ids(&EpisodeListQuery::Search {
+            query: "astronomy".into()
+        })
+        .unwrap(),
+        ["a"]
+    );
+    assert_eq!(
+        db.connection()
+            .query_row("SELECT count(*) FROM episode_search_docsize", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
     );
 }
 

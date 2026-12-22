@@ -30,6 +30,10 @@ pub(super) struct Search {
 pub struct Page {
     page_size: Option<i64>,
     continuation: Option<String>,
+    /// Rust server extension: read any page of the current list directly. The
+    /// response repeats the offset, so a client can tell when a server that
+    /// predates it ignored the field. Clients compare `cursors` between pages.
+    offset: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -226,8 +230,15 @@ async fn page(
     version: i64,
 ) -> Result<Response> {
     let size = page.page_size.unwrap_or(100);
-    if !(1..=200).contains(&size) {
+    let random = page.offset;
+    if !(1..=200).contains(&size)
+        || random.is_some_and(|n| !(0..=1 << 40).contains(&n) || page.continuation.is_some())
+    {
         return Err(invalid_query());
+    }
+    if let (Some(offset), Some(_)) = (random, &selection) {
+        let input = selection.ok_or_else(invalid_query)?;
+        return offset_page(app, input, size, offset).await;
     }
     run(app, move |s| {
         let tx = s.db.transaction()?;
@@ -366,6 +377,148 @@ async fn page(
         .into_response())
     })
     .await
+}
+
+/// Longer than this and the client has shown something else.
+const READ_LIMIT: Duration = Duration::from_secs(8);
+static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// Stops the query when the request ends early, by its limit or by the client.
+struct Interrupt(rusqlite::InterruptHandle);
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        self.0.interrupt();
+    }
+}
+
+fn busy() -> Fault {
+    Fault(StatusCode::SERVICE_UNAVAILABLE, "ReadTimedOut")
+}
+
+/// A page read by position. It has its own read-only connection: a search of a very
+/// large Library can read the whole of it, and sync shouldn't wait for that.
+async fn offset_page(
+    app: Shared,
+    input: ViewQueryInput,
+    size: i64,
+    offset: i64,
+) -> Result<Response> {
+    let read = async {
+        let _permit = READS.acquire().await.map_err(internal)?;
+        let shared = app.clone();
+        let (db, announcements, cached) = query(app.clone(), |s| {
+            let path = s.db.path().ok_or_else(|| internal("no database path"))?;
+            Ok((
+                db::open_read_only(path)?,
+                s.announcements.clone(),
+                s.page_total.clone(),
+            ))
+        })
+        .await?;
+        let _interrupt = Interrupt(db.get_interrupt_handle());
+        tokio::task::spawn_blocking(move || {
+            let mut db = db;
+            let tx = db.transaction()?;
+            let rev = cursors(&tx)?;
+            let shortcut = all(&tx)?;
+            let relative = matches!(
+                input.filter.published,
+                Some(PublishedFilter::LastDays { .. })
+            );
+            let now = if relative { now_ms() } else { 0 };
+            let key = serde_json::to_string(&(&input.filter, input.sort, input.limit))?;
+            // Scrolling reads many pages of one unchanged list. A relative
+            // window moves with the clock, so it is always counted again.
+            let cached = cached.filter(|(k, state, library, _)| {
+                !relative && *k == key && *state == rev.state && *library == rev.library
+            });
+            let known = cached.as_ref().map(|(.., total)| *total);
+            let (total, items) = rows_at(&tx, &input, now, shortcut, size, offset, known)?;
+            tx.commit()?;
+            if cached.is_none() {
+                shared.lock().map_err(internal)?.page_total =
+                    Some((key, rev.state, rev.library, total));
+            }
+            Ok(Json(json!({
+                "items": items,
+                "total": total,
+                "continuation": null,
+                "offset": offset,
+                "cursors": announcements.visible(rev)
+            }))
+            .into_response())
+        })
+        .await
+        .map_err(internal)?
+    };
+    tokio::time::timeout(READ_LIMIT, read)
+        .await
+        .map_err(|_| busy())?
+}
+
+/// One page at any offset, and the list's total unless it is already `known`. Walks
+/// IDs, then loads summaries for that page only.
+fn rows_at(
+    db: &Connection,
+    input: &ViewQueryInput,
+    now: i64,
+    all_subscribed: bool,
+    size: i64,
+    offset: i64,
+    known: Option<i64>,
+) -> Result<(i64, Vec<Data>)> {
+    validate(input, size)?;
+    let query = view_query::compile_page_ids(
+        input,
+        now,
+        &CompileOptions {
+            use_fts5: true,
+            all_subscribed,
+        },
+    );
+    let mut params = bind(query.params);
+    let (total, ids) = if known.is_none() && input.filter.text.is_some() {
+        // Matching the text is nearly all of the work, so do it once for both.
+        let mut statement = db.prepare_cached(&query.sql)?;
+        let mut rows = statement.query(params_from_iter(params))?;
+        let (mut total, mut ids) = (0, Vec::new());
+        while let Some(row) = rows.next()? {
+            if (offset..offset + size).contains(&total) {
+                ids.push(row.get::<_, String>(0)?);
+            }
+            total += 1;
+        }
+        (total, ids)
+    } else {
+        let total = match known {
+            Some(total) => total,
+            None => count(db, input, now, all_subscribed)?,
+        };
+        params.extend([Value::Integer(size), Value::Integer(offset)]);
+        let ids = db
+            .prepare_cached(&format!("SELECT * FROM ({}) LIMIT ? OFFSET ?", query.sql))?
+            .query_map(params_from_iter(params), |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        (total, ids)
+    };
+    let mut load = db.prepare_cached(
+        "SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url,
+            e.website_url, s.title AS podcast, s.artwork_url AS podcast_artwork_url,
+            st.played_at, COALESCE(st.starred, 0) AS starred
+         FROM episode e JOIN subscription s ON s.id = e.subscription_id
+         LEFT JOIN episode_state st ON st.episode_id = e.id WHERE e.id = ?",
+    )?;
+    let items = ids
+        .iter()
+        .map(|id| {
+            Ok(load.query_row([id], |r| {
+                let mut item = summary(r)?;
+                item["websiteUrl"] = r.get::<_, Option<String>>("website_url")?.into();
+                Ok(item)
+            })?)
+        })
+        .collect::<Result<_>>()?;
+    Ok((total, items))
 }
 
 fn stat(r: &rusqlite::Row) -> rusqlite::Result<Data> {
@@ -545,5 +698,118 @@ mod tests {
         assert_eq!(actual.state, original.state);
         assert!(Token::decode(&encoded, &[2; 32]).is_err());
         assert!(Token::decode("", &[1; 32]).is_err());
+    }
+
+    #[tokio::test]
+    async fn offset_pages_match_the_continuation_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("library.db").to_str().unwrap()).unwrap();
+        db.execute_batch(
+            "INSERT INTO subscription (id, feed_url, title, title_folded, subscribed_at, unsubscribed_at, playback_settings)
+             VALUES ('a', 'https://feeds.invalid/a', 'Alpha', 'alpha', 1, NULL, '{}'),
+                    ('b', 'https://feeds.invalid/b', 'Beta', 'beta', 1, NULL, '{}');",
+        )
+        .unwrap();
+        for i in 0..450 {
+            db.execute(
+                "INSERT INTO episode (id, subscription_id, guid, title, title_folded, description,
+                 description_folded, published, duration, audio_url, website_url)
+                 VALUES (?1, ?2, ?1, ?3, ?3, 'notes', 'notes', ?4, ?5, 'https://audio.invalid/a',
+                 'https://site.invalid/' || ?1)",
+                rusqlite::params![
+                    format!("ep-{i:03}"),
+                    if i % 3 == 0 { "b" } else { "a" },
+                    format!("episode {i} {}", if i % 2 == 0 { "even" } else { "odd" }),
+                    // Shared dates exercise the ID tie-break across page edges.
+                    i / 7,
+                    (i % 11 != 0).then_some(i % 13),
+                ],
+            )
+            .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO episode_state VALUES ('ep-004', 5, '{}', 1), ('ep-006', NULL, NULL, 1);",
+        )
+        .unwrap();
+        let state = db::load(&db).unwrap();
+        let app: Shared = std::sync::Arc::new(std::sync::Mutex::new(Server {
+            db,
+            state,
+            data_version: 0,
+            paging_key: [3; 32],
+            announcements: Default::default(),
+            prefetch: catalogue::Prefetch::new(":memory:"),
+            page_total: None,
+        }));
+        let read = async |body: Data| -> std::result::Result<Data, StatusCode> {
+            match filter(State(app.clone()), HeaderMap::new(), Json(body)).await {
+                Ok(r) => Ok(serde_json::from_slice(
+                    &axum::body::to_bytes(r.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap()),
+                Err(e) => Err(e.0),
+            }
+        };
+        for unsubscribed in [false, true] {
+            if unsubscribed {
+                app.lock()
+                    .unwrap()
+                    .db
+                    .execute("UPDATE subscription SET unsubscribed_at=2 WHERE id='b'", [])
+                    .unwrap();
+            }
+            for (filter, sort, limit) in [
+                (json!({}), "publishedDesc", None),
+                (json!({}), "durationAsc", None),
+                (json!({"text": "even"}), "publishedAsc", None),
+                (
+                    json!({"played": "unplayed", "text": "episode"}),
+                    "durationDesc",
+                    Some(190),
+                ),
+                (json!({"starred": true}), "publishedDesc", None),
+            ] {
+                let mut body =
+                    json!({"filter": filter, "sort": sort, "limit": limit, "pageSize": 64});
+                let mut walked = Vec::new();
+                loop {
+                    let page = read(body.clone()).await.unwrap();
+                    assert!(page.get("offset").is_none());
+                    walked.extend(page["items"].as_array().unwrap().clone());
+                    if page["continuation"].is_null() {
+                        assert_eq!(page["total"], walked.len());
+                        break;
+                    }
+                    body["continuation"] = page["continuation"].clone();
+                }
+                body.as_object_mut().unwrap().remove("continuation");
+                // Read backwards. No page depends on an earlier one.
+                for start in (0..walked.len() + 1).step_by(64).rev() {
+                    body["offset"] = start.into();
+                    let page = read(body.clone()).await.unwrap();
+                    assert_eq!(page["offset"], start);
+                    assert_eq!(page["total"], walked.len());
+                    assert!(page["continuation"].is_null());
+                    let rows = page["items"].as_array().unwrap();
+                    let end = walked.len().min(start + 64);
+                    assert_eq!(rows.len(), end - start);
+                    for (row, expected) in rows.iter().zip(&walked[start..end]) {
+                        assert_eq!(
+                            row["websiteUrl"],
+                            format!("https://site.invalid/{}", row["id"].as_str().unwrap())
+                        );
+                        for (key, value) in expected.as_object().unwrap() {
+                            assert_eq!(&row[key], value, "{key}");
+                        }
+                    }
+                }
+            }
+        }
+        for bad in [json!(-1), json!(1.5)] {
+            let body = json!({"filter": {}, "sort": "publishedDesc", "limit": null, "offset": bad});
+            assert_eq!(read(body).await.unwrap_err(), StatusCode::BAD_REQUEST);
+        }
     }
 }

@@ -3,7 +3,7 @@ use podlist_core::domain::{
     mentions,
     types::{Change, DownloadMode, DownloadRule, EpisodeState, Operation},
 };
-use rusqlite::{functions::FunctionFlags, params};
+use rusqlite::{OpenFlags, functions::FunctionFlags, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -26,6 +26,19 @@ pub fn writer_lock(path: &str) -> Result<std::fs::File> {
     f.try_lock()
         .map_err(|_| internal("another Rust server holds the writer lock"))?;
     Ok(f)
+}
+
+/// A second connection to a database `open` has already prepared.
+pub fn open_read_only(path: &str) -> Result<Connection> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.execute_batch(
+        "PRAGMA busy_timeout=5000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;
+         PRAGMA mmap_size=268435456;",
+    )?;
+    Ok(db)
 }
 
 pub fn open(path: &str) -> Result<Connection> {

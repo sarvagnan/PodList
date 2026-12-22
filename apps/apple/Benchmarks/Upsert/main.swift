@@ -17,7 +17,7 @@ private let notesWords = """
 
 private enum Variant: String {
     case inlineCheckpoint = "inline-checkpoint", checkpointAfterIngest = "checkpoint-after-ingest"
-    case normal, indexNotes = "index-notes"
+    case normal, indexNotes = "index-notes", indexNotes128 = "index-notes-128"
     case noAscendingPublished = "no-ascending-published", noDuration = "no-duration"
 }
 
@@ -82,7 +82,7 @@ private func episode(_ index: Int, subscription: String) -> Episode {
 
 private func prepare(_ variant: Variant, db: LocalDatabase) async throws {
     let removed: [String] = switch variant {
-    case .normal, .indexNotes, .inlineCheckpoint, .checkpointAfterIngest: []
+    case .normal, .indexNotes, .indexNotes128, .inlineCheckpoint, .checkpointAfterIngest: []
     case .noAscendingPublished: ["episode_published_asc", "episode_subscription_published_asc"]
     case .noDuration: ["episode_duration_asc", "episode_duration_desc"]
     }
@@ -156,12 +156,12 @@ private func run(count: Int, variant: Variant) async throws -> Report {
     let readTime = seconds(readStart.duration(to: .now))
     guard readCount == count else { throw DatabaseFailure(description: "Snapshot missed Episodes") }
     let backgroundIndex: IndexReport?
-    if variant == .indexNotes {
+    if variant == .indexNotes || variant == .indexNotes128 {
         var batches: [Double] = [], indexed = 0
         let began = ContinuousClock.now
         while true {
             let start = ContinuousClock.now
-            let delta = try await db.indexPendingEpisodes()
+            let delta = try await db.indexPendingEpisodes(limit: variant == .indexNotes128 ? 128 : 32)
             if delta == 0 { break }
             indexed += delta
             batches.append(seconds(start.duration(to: .now)))
@@ -195,7 +195,7 @@ private func sizes(db: LocalDatabase, file: URL) async throws -> (file: Int, liv
 do {
     let arguments = CommandLine.arguments.dropFirst()
     guard let argument = arguments.first, let count = Int(argument), count > 0 else {
-        throw DatabaseFailure(description: "Usage: BenchUpsert <episode-count> [normal|index-notes|no-ascending-published|no-duration|inline-checkpoint|checkpoint-after-ingest ...]")
+        throw DatabaseFailure(description: "Usage: BenchUpsert <episode-count> [normal|index-notes|index-notes-128|no-ascending-published|no-duration|inline-checkpoint|checkpoint-after-ingest ...]")
     }
     let options = arguments.dropFirst()
     let variants = try options.map { option in

@@ -567,3 +567,45 @@ fn failed_edit_rolls_back_library_sequence_journal_and_outbox() {
         );
     }
 }
+
+#[test]
+fn edits_from_two_connections_never_overwrite_each_other() {
+    let dir = std::env::temp_dir().join(format!("podlist-atomic-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("library.sqlite");
+    drop(LocalDatabase::open(&path).unwrap());
+    // The session records an edit while the sync thread merges State. Each reads the
+    // whole State before writing it back.
+    let threads: Vec<_> = ["a", "b"]
+        .into_iter()
+        .map(|name| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut db = LocalDatabase::open(&path).unwrap();
+                for i in 0..60 {
+                    let change = Change::SetStar {
+                        episode_id: format!("{name}-{i}"),
+                        starred: true,
+                    };
+                    SyncClient::<podlist_core::sync::HttpTransport>::record_edit(
+                        &mut db,
+                        "device",
+                        change,
+                        1_000 + i,
+                        false,
+                    )
+                    .unwrap();
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let db = LocalDatabase::open(&path).unwrap();
+    assert_eq!(db.load_state().unwrap().episode_states.len(), 120);
+    let outbox = db.load_outbox().unwrap();
+    let sequences: std::collections::HashSet<_> = outbox.iter().map(|o| o.sequence).collect();
+    assert_eq!((outbox.len(), sequences.len()), (120, 120));
+    let _ = std::fs::remove_dir_all(&dir);
+}

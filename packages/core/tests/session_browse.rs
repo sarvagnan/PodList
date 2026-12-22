@@ -1,0 +1,889 @@
+//! Browsing, searching and playing from the server while this Device's replica is
+//! still being built, and the handover to it, against an in-process server over HTTP.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use podlist_core::domain::reducer::apply_operations;
+use podlist_core::domain::types::{
+    Change, Entry, Episode, Operation, PlaybackSettings, Playlist, State, Subscription,
+};
+use podlist_core::session::{
+    Command, Episode as Row, Event, Library, OpenedRustSession, Player, RustSession,
+    SessionBackend, SessionConfig,
+};
+use podlist_core::storage::LocalDatabase;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PAGE: usize = 200;
+
+struct Server {
+    episodes: usize,
+    /// Catalogue pages that may be answered. The rest wait.
+    open_pages: usize,
+    /// Predates `offset`: ignores it and pages with continuations.
+    old: bool,
+    lists_fail: bool,
+    list_delay: Duration,
+    /// Text whose search never comes back in time.
+    stuck: String,
+    state: State,
+    operations: Vec<Operation>,
+    requests: HashMap<String, usize>,
+    largest: usize,
+}
+
+type Shared = Arc<Mutex<Server>>;
+
+fn id(i: usize) -> String {
+    format!("ep-{i:06}")
+}
+
+fn title(i: usize) -> String {
+    if i % 100 == 7 {
+        format!("Rare comet {i}")
+    } else {
+        format!("Episode {i}")
+    }
+}
+
+/// Newest first, so the list's index is the Episode's number.
+fn episode(i: usize) -> Episode {
+    Episode {
+        id: id(i),
+        subscription_id: "pod-1".into(),
+        guid: format!("g-{i}"),
+        title: title(i),
+        description: format!("Notes for {i}"),
+        published: 2_000_000_000_000 - i as i64 * 1000,
+        duration: Some(1800.0),
+        audio_url: format!("http://127.0.0.1:9/{i}.mp3"),
+        website_url: None,
+        artwork: None,
+        chapters: Vec::new(),
+        audio_updated_at: None,
+    }
+}
+
+fn podcast() -> Subscription {
+    Subscription {
+        id: "pod-1".into(),
+        feed_url: "https://example.test/feed".into(),
+        website_url: None,
+        title: "Test Podcast".into(),
+        author: None,
+        description: None,
+        artwork: None,
+        subscribed_at: 1,
+        unsubscribed_at: None,
+        played_threshold: None,
+        playback_settings: Default::default(),
+    }
+}
+
+fn state(entries: &[usize]) -> State {
+    State {
+        playlists: vec![Playlist {
+            id: "default".into(),
+            name: "Up Next".into(),
+            is_default: true,
+            entries: entries
+                .iter()
+                .map(|&i| Entry {
+                    episode_id: id(i),
+                    position: 0.0,
+                    position_at: Default::default(),
+                })
+                .collect(),
+            cursor: None,
+            clear_on_played: false,
+            history: Vec::new(),
+            timeline: Vec::new(),
+            edits: None,
+        }],
+        active_playlist_id: "default".into(),
+        playback_settings: PlaybackSettings {
+            speed: 1.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+impl Server {
+    fn row(&self, i: usize) -> Value {
+        let s = self.state.episode_states.get(&id(i));
+        json!({ "id": id(i), "subscriptionId": "pod-1", "title": title(i),
+            "podcast": "Test Podcast", "published": episode(i).published, "duration": 1800,
+            "artworkUrl": null, "websiteUrl": null,
+            "played": s.is_some_and(|s| s.played.is_some()),
+            "starred": s.is_some_and(|s| s.starred) })
+    }
+
+    fn list(&mut self, body: &Value) -> (u16, Value) {
+        if self.lists_fail {
+            return (503, json!({}));
+        }
+        let text = body["filter"]["text"].as_str().unwrap_or("").to_lowercase();
+        let unplayed = body["filter"]["played"].as_str().is_some();
+        let all: Vec<usize> = (0..self.episodes)
+            .filter(|&i| title(i).to_lowercase().contains(&text))
+            .filter(|&i| {
+                !unplayed
+                    || self
+                        .state
+                        .episode_states
+                        .get(&id(i))
+                        .is_none_or(|s| s.played.is_none())
+            })
+            .collect();
+        let size = body["pageSize"].as_u64().unwrap() as usize;
+        self.largest = self.largest.max(size);
+        let token = body["continuation"].as_str().map(|t| t.parse().unwrap());
+        let offset = body["offset"].as_u64().map(|n| n as usize);
+        let start: usize = token.or(offset.filter(|_| !self.old)).unwrap_or(0);
+        let end = all.len().min(start + size);
+        let items: Vec<_> = all
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|&i| self.row(i))
+            .collect();
+        let mut page = json!({ "items": items, "total": all.len(),
+            "cursors": { "state": self.operations.len() + 1, "library": self.episodes },
+            "continuation": (self.old && end < all.len()).then(|| end.to_string()) });
+        if !self.old && offset.is_some() {
+            page["offset"] = json!(start);
+        }
+        (200, page)
+    }
+
+    fn handle(&mut self, method: &str, path: &str, body: &str) -> (u16, Value) {
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        let since = || {
+            query
+                .strip_prefix("since=")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0)
+        };
+        let body: Value = serde_json::from_str(body).unwrap_or_default();
+        match (method, route) {
+            ("POST", "/api/devices") => (200, body),
+            ("POST", "/api/sync/push") => {
+                let ops: Vec<Operation> =
+                    serde_json::from_value(body["operations"].clone()).unwrap();
+                for op in ops {
+                    if !self.operations.iter().any(|o| o.id == op.id) {
+                        self.state =
+                            apply_operations(&self.state, std::slice::from_ref(&op), None).state;
+                        self.operations.push(op);
+                    }
+                }
+                (
+                    200,
+                    json!({ "cursor": self.operations.len() + 1, "accepted": 1 }),
+                )
+            }
+            ("GET", "/api/sync/pull") => (
+                200,
+                json!({ "cursor": self.operations.len() + 1, "snapshot": self.state,
+                    "operations": [] }),
+            ),
+            ("GET", "/api/library/changes") => {
+                let start = since();
+                let end = self.episodes.min(start + PAGE);
+                (
+                    200,
+                    json!({ "cursor": end,
+                        "subscriptions": if start == 0 { vec![podcast()] } else { vec![] },
+                        "episodes": (start..end).map(episode).collect::<Vec<_>>(),
+                        "more": end < self.episodes }),
+                )
+            }
+            ("POST", "/api/reads/filter") => self.list(&body),
+            ("POST", "/api/reads/episodes") => {
+                let rows: Vec<_> = body["ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|v| v.as_str()?.strip_prefix("ep-")?.parse().ok())
+                    .map(|i| self.row(i))
+                    .collect();
+                (200, json!(rows))
+            }
+            ("GET", "/api/reads/subscriptions") => (
+                200,
+                json!({ "items": [{ "id": "pod-1", "title": "Test Podcast",
+                        "unplayed": self.episodes }],
+                    "total": 1, "continuation": null, "cursors": { "state": 1, "library": 1 } }),
+            ),
+            ("GET", _) if route.starts_with("/api/reads/episodes/ep-") => {
+                let i: usize = route.rsplit('-').next().unwrap().parse().unwrap();
+                let e = episode(i);
+                (
+                    200,
+                    json!({ "id": e.id, "title": e.title, "subscriptionId": "pod-1",
+                        "podcast": "Test Podcast", "artworkUrl": null, "audioUrl": e.audio_url,
+                        "description": e.description, "duration": 1800, "chapters": [],
+                        "threshold": null, "override": {} }),
+                )
+            }
+            _ => (404, json!({})),
+        }
+    }
+}
+
+fn respond(stream: TcpStream, server: &Shared) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut out = stream;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let mut parts = line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_string();
+        let path = parts.next().unwrap_or("").to_string();
+        let (mut length, mut upgrade) = (0, false);
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header)? == 0 || header == "\r\n" {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap_or((&header, ""));
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => length = value.trim().parse().unwrap_or(0),
+                "upgrade" => upgrade = true,
+                _ => {}
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        let route = path.split('?').next().unwrap().to_string();
+        let delay = {
+            let mut s = server.lock().unwrap();
+            *s.requests.entry(route.clone()).or_default() += 1;
+            let text = String::from_utf8_lossy(&body);
+            if !s.stuck.is_empty() && text.contains(&s.stuck) {
+                Duration::from_secs(8)
+            } else {
+                s.list_delay
+            }
+        };
+        if route == "/api/reads/filter" {
+            thread::sleep(delay);
+        }
+        if route == "/api/library/changes" {
+            let since: usize = path.rsplit('=').next().unwrap().parse().unwrap();
+            while server.lock().unwrap().open_pages <= since / PAGE {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let (status, value) = if upgrade {
+            (404, json!({}))
+        } else {
+            let body = String::from_utf8_lossy(&body);
+            server.lock().unwrap().handle(&method, &path, &body)
+        };
+        let text = value.to_string();
+        write!(
+            out,
+            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-PodList-Pairing: paired\r\n\r\n{text}",
+            text.len()
+        )?;
+        out.flush()?;
+    }
+}
+
+fn serve(episodes: usize) -> (String, Shared) {
+    let shared = Arc::new(Mutex::new(Server {
+        episodes,
+        open_pages: 0,
+        old: false,
+        lists_fail: false,
+        list_delay: Duration::ZERO,
+        stuck: String::new(),
+        state: state(&[]),
+        operations: Vec::new(),
+        requests: HashMap::new(),
+        largest: 0,
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let server = shared.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let server = server.clone();
+            thread::spawn(move || {
+                let _ = respond(stream, &server);
+            });
+        }
+    });
+    (origin, shared)
+}
+
+struct Session {
+    opened: OpenedRustSession,
+    dir: PathBuf,
+    library: Library,
+    /// Library events seen, and rows by index for the current generation.
+    libraries: usize,
+    rows: HashMap<usize, Row>,
+    player: Player,
+    errors: Vec<String>,
+}
+
+impl Session {
+    fn open(dir: PathBuf) -> Self {
+        let opened = RustSession::open_with_config(SessionConfig {
+            data_dir: Some(dir.clone()),
+            muted: true,
+            mcp_enabled: Some(false),
+            cli_enabled: None,
+            use_memory_secrets: true,
+        });
+        Self {
+            opened,
+            dir,
+            library: Library::default(),
+            libraries: 0,
+            rows: HashMap::new(),
+            player: Player::default(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn connect(origin: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("podlist-browse-{}", uuid::Uuid::new_v4()));
+        let s = Self::open(dir);
+        s.send("connect", "", origin, 0.0);
+        s
+    }
+
+    fn send(&self, action: &str, id: &str, value: &str, number: f64) {
+        self.opened
+            .backend
+            .send(Command::new(action, id, value, number));
+    }
+
+    fn absorb(&mut self, event: &Event) {
+        match event {
+            Event::Library(l) => {
+                if l.generation != self.library.generation {
+                    self.rows.clear();
+                }
+                for (i, row) in l.rows.iter().enumerate() {
+                    self.rows.insert(l.offset + i, row.clone());
+                }
+                self.library = l.clone();
+                self.libraries += 1;
+            }
+            Event::Rows {
+                generation,
+                offset,
+                rows,
+                ..
+            } if *generation == self.library.generation => {
+                for (i, row) in rows.iter().enumerate() {
+                    self.rows.insert(offset + i, row.clone());
+                }
+            }
+            Event::Player(p) => self.player = p.clone(),
+            Event::Error { message } => self.errors.push(message.clone()),
+            _ => {}
+        }
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Self, &Event) -> bool) -> Event {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok(event) = self.opened.events.try_recv() {
+                self.absorb(&event);
+                if done(self, &event) {
+                    return event;
+                }
+                continue;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: total {} busy {} errors {:?}",
+                self.library.total,
+                self.library.busy,
+                self.errors
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The server's State and Podcasts have arrived, so nothing else is on its way.
+    fn settled(&mut self) {
+        self.until("State and Podcasts", |s, _| {
+            let has = |name: &str| s.library.items.iter().any(|i| i.name == name);
+            has("Up Next") && has("Test Podcast")
+        });
+    }
+
+    fn list(&mut self, what: &str, mut done: impl FnMut(&Library) -> bool) {
+        self.until(what, |s, e| {
+            matches!(e, Event::Library(_)) && done(&s.library)
+        });
+    }
+
+    /// Ask for the block holding `index`, as the scrolled list does.
+    fn row(&mut self, index: usize) -> Row {
+        // Like the shell, ask again when a new Library replaces the rows.
+        let mut asked = None;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.rows.contains_key(&index) {
+            let generation = self.library.generation;
+            if asked != Some(generation) {
+                asked = Some(generation);
+                let block = index / 64 * 64;
+                self.send("range", &generation.to_string(), "", block as f64);
+            }
+            match self.opened.events.try_recv() {
+                Ok(event) => self.absorb(&event),
+                Err(_) => thread::sleep(Duration::from_millis(2)),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for row {index}"
+            );
+        }
+        self.rows[&index].clone()
+    }
+
+    fn quit(self) {
+        self.send("quit", "", "", 0.0);
+        let _ = self.opened.closed.recv_blocking();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn count(server: &Shared, route: &str) -> usize {
+    server
+        .lock()
+        .unwrap()
+        .requests
+        .get(route)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn release(server: &Shared) {
+    server.lock().unwrap().open_pages = usize::MAX;
+}
+
+#[test]
+fn whole_library_is_usable_before_the_replica_exists_and_hands_over_in_place() {
+    let (origin, server) = serve(5_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 5_000);
+    assert!(s.library.busy);
+    assert_eq!(s.library.rows[0].id, id(0));
+    s.settled();
+
+    // Far past any page the replica has, straight there.
+    let before = count(&server, "/api/reads/filter");
+    assert_eq!(s.row(4_321).id, id(4_321));
+    assert_eq!(s.row(230).id, id(230));
+    assert_eq!(count(&server, "/api/reads/filter") - before, 2);
+    assert!(server.lock().unwrap().largest <= 200);
+
+    assert!(s.library.items.iter().any(|i| i.key == "pod-1"));
+
+    // Search reaches Episodes the replica hasn't seen.
+    s.send("search", "", "rare comet", 0.0);
+    s.list("search", |l| l.query == "rare comet" && l.total == 50);
+    assert!(s.library.busy);
+    assert_eq!(s.library.rows[3].id, id(307));
+    s.send("search", "", "", 0.0);
+    s.list("all again", |l| l.query.is_empty() && l.total == 5_000);
+
+    // Notes and playback of an Episode that is no Entry and isn't here.
+    let generation = s.library.generation.to_string();
+    s.row(4_000);
+    s.send("select", &id(4_000), &generation, 4_000.0);
+    s.until(
+        "notes",
+        |_, e| matches!(e, Event::Notes { id: i, notes } if *i == id(4_000) && notes == "Notes for 4000"),
+    );
+    s.send("play", &id(4_000), "", 0.0);
+    s.until("player", |s, _| s.player.id == id(4_000));
+    assert_eq!(s.player.title, title(4_000));
+
+    // The edit reaches the server while the import is still held up.
+    s.send("star", &id(4_000), "", 1.0);
+    s.list("star shown", |l| l.undo_title.is_some());
+    assert!(s.row(4_000).starred);
+    let revision = s.library.revision;
+
+    release(&server);
+    s.list("handover", |l| !l.busy);
+    assert_eq!(s.library.total, 5_000);
+    assert_eq!(s.library.selection, 4_000);
+    assert_eq!(s.library.revision, revision);
+    assert_eq!(s.player.id, id(4_000));
+    let asked = count(&server, "/api/reads/filter");
+    assert_eq!(s.row(2_500).id, id(2_500));
+    assert!(s.row(4_000).starred);
+    assert_eq!(count(&server, "/api/reads/filter"), asked, "now local");
+    assert!(server.lock().unwrap().state.episode_states[&id(4_000)].starred);
+    s.quit();
+}
+
+#[test]
+fn an_undisturbed_handover_keeps_the_generation_and_every_loaded_row() {
+    let (origin, server) = serve(1_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 1_000);
+    s.settled();
+    s.row(700);
+    s.send("select", &id(700), &s.library.generation.to_string(), 700.0);
+    let (generation, revision) = (s.library.generation, s.library.revision);
+    release(&server);
+    s.list("handover", |l| !l.busy);
+    assert_eq!(s.library.generation, generation);
+    assert_eq!(s.library.revision, revision);
+    assert_eq!(s.library.selection, 700);
+    assert_eq!(s.rows[&700].id, id(700));
+    assert_eq!(s.row(900).id, id(900));
+    s.quit();
+}
+
+#[test]
+fn a_stale_bulk_edit_reports_the_refresh_and_leaves_current_rows_untouched() {
+    let (origin, server) = serve(1_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 1_000);
+    s.settled();
+    for local in [false, true] {
+        if local {
+            release(&server);
+            s.list("handover", |l| !l.busy);
+        }
+        let stale =
+            json!({ "generation": s.library.generation.wrapping_sub(1), "ranges": [[0, 2]] });
+        s.send("batch", "star", &stale.to_string(), 0.0);
+        s.until(
+            "stale selection warning",
+            |_, e| matches!(e, Event::Error { message } if message.contains("list changed")),
+        );
+        assert!(!s.row(0).starred);
+        assert!(!s.row(1).starred);
+        assert!(s.library.undo_title.is_none());
+    }
+    s.quit();
+}
+
+#[test]
+fn edits_and_bulk_edits_during_the_import_reach_the_server_between_pages() {
+    let (origin, server) = serve(2_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 2_000);
+    // An edit by position is refused once the list has changed under it.
+    s.settled();
+    let selection = json!({ "generation": s.library.generation, "ranges": [[1_000, 1_300]] });
+    s.send("batch", "star", &selection.to_string(), 0.0);
+    s.until("batch", |s, _| s.library.undo_title.is_some());
+    assert_eq!(s.library.total, 2_000);
+    assert!(s.row(1_299).starred);
+    assert!(!s.row(1_300).starred);
+
+    // One more page is enough to send them. The import is far from done.
+    server.lock().unwrap().open_pages = 2;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.lock().unwrap().operations.len() < 300 {
+        assert!(Instant::now() < deadline, "edits were held until the end");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(count(&server, "/api/library/changes") < 10);
+
+    // Undo them all, still ahead of the replica.
+    s.send("undo", "", "", 0.0);
+    s.until("undone", |s, _| s.library.undo_title.is_none());
+    assert!(!s.row(1_299).starred);
+    release(&server);
+    s.list("done", |l| !l.busy);
+    assert!(!s.row(1_100).starred);
+    s.quit();
+}
+
+#[test]
+fn playlists_show_and_play_entries_ahead_of_their_catalogue() {
+    let (origin, server) = serve(3_000);
+    server.lock().unwrap().state = state(&(2_000..2_200).collect::<Vec<_>>());
+    let mut s = Session::connect(&origin);
+    s.list("state", |l| {
+        l.items.iter().any(|i| i.key == "default" && i.count == 200)
+    });
+    s.send("browse", "playlist", "default", 0.0);
+    s.list("entries", |l| l.key == "default" && l.total == 200);
+    assert_eq!(s.row(0).title, title(2_000));
+    assert_eq!(s.row(199).title, title(2_199));
+    s.send("play", &id(2_150), "default", 0.0);
+    s.until("player", |s, _| s.player.id == id(2_150));
+    release(&server);
+    s.list("handover", |l| !l.busy);
+    assert_eq!((s.library.total, s.library.key.as_str()), (200, "default"));
+    assert_eq!(s.row(199).title, title(2_199));
+    s.quit();
+}
+
+#[test]
+fn an_older_server_pages_forward_and_answers_the_top_of_every_list() {
+    let (origin, server) = serve(3_000);
+    server.lock().unwrap().old = true;
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 3_000);
+    assert_eq!(s.row(250).id, id(250));
+    assert_eq!(s.row(1_000).id, id(1_000));
+    assert_eq!(s.row(10).id, id(10));
+    s.send("search", "", "rare", 0.0);
+    s.list("search", |l| l.query == "rare" && l.total == 30);
+    release(&server);
+    s.list("done", |l| !l.busy);
+    assert_eq!(s.library.total, 30);
+    s.quit();
+}
+
+#[test]
+fn a_failing_list_falls_back_to_the_replica_and_failed_blocks_can_be_retried() {
+    let (origin, server) = serve(2_000);
+    server.lock().unwrap().lists_fail = true;
+    server.lock().unwrap().open_pages = 1;
+    let mut s = Session::connect(&origin);
+    s.list("partial replica", |l| l.total == PAGE);
+    assert!(s.library.busy);
+    assert_eq!(s.row(150).id, id(150));
+    release(&server);
+    s.list("whole replica", |l| !l.busy && l.total == 2_000);
+    s.quit();
+
+    let (origin, server) = serve(2_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 2_000);
+    s.settled();
+    server.lock().unwrap().lists_fail = true;
+    let generation = s.library.generation;
+    s.send("range", &generation.to_string(), "", 1_024.0);
+    s.until(
+        "error",
+        |_, e| matches!(e, Event::Rows { offset: 1_024, rows, error, .. } if rows.is_empty() && !error.is_empty()),
+    );
+    server.lock().unwrap().lists_fail = false;
+    assert_eq!(s.row(1_030).id, id(1_030));
+    s.quit();
+}
+
+#[test]
+fn a_slow_server_shows_the_partial_replica_of_a_saved_profile_meanwhile() {
+    let (origin, server) = serve(1_000);
+    server.lock().unwrap().open_pages = 1;
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 1_000);
+    s.row(100);
+    s.send("play", &id(900), "", 0.0);
+    s.until("player", |s, _| s.player.id == id(900));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&server, "/api/library/changes") < 2 {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let dir = s.dir.clone();
+    s.send("quit", "", "", 0.0);
+    let _ = s.opened.closed.recv_blocking();
+
+    // Interrupted import, same profile, and now the server takes three seconds.
+    server.lock().unwrap().list_delay = Duration::from_secs(3);
+    let mut s = Session::open(dir);
+    let launched = Instant::now();
+    s.send("start", "", "", 0.0);
+    s.list("partial", |l| l.total == PAGE);
+    assert!(launched.elapsed() < Duration::from_millis(2_900));
+    s.until("resumable player", |s, _| s.player.title == title(900));
+    s.list("whole list", |l| l.total == 1_000);
+    assert!(s.library.busy);
+    release(&server);
+    s.list("done", |l| !l.busy && l.total == 1_000);
+    s.quit();
+}
+
+fn profile_dir(dir: &Path, origin: &str) -> PathBuf {
+    let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
+    dir.join(format!("server-{}", &hash[..16]))
+}
+
+fn populated_replica(total: usize, pending: bool) -> (Session, Shared) {
+    let (origin, server) = serve(total);
+    let dir = std::env::temp_dir().join(format!("podlist-browse-{}", uuid::Uuid::new_v4()));
+    let base = profile_dir(&dir, &origin);
+    std::fs::create_dir_all(&base).unwrap();
+    let mut db = LocalDatabase::open(base.join("library.sqlite")).unwrap();
+    db.upsert_subscriptions(&[podcast()]).unwrap();
+    if pending {
+        db.set_meta("deferSearch", "1").unwrap();
+    }
+    // The same rows `episode` makes, without thousands of separate upserts.
+    db.connection()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?1),
+                r AS (SELECT i, CASE WHEN i % 100 = 7 THEN 'Rare comet ' ELSE 'Episode ' END || i AS t
+                      FROM n)
+             INSERT INTO episode (id, subscription_id, guid, title, title_folded, description,
+                description_folded, published, duration, audio_url)
+             SELECT printf('ep-%06d', i), 'pod-1', 'g-' || i, t, lower(t), 'Notes for ' || i,
+                'notes for ' || i, 2000000000000 - i * 1000, 1800,
+                'http://127.0.0.1:9/' || i || '.mp3' FROM r",
+            [total as i64],
+        )
+        .unwrap();
+    db.delete_meta("deferSearch").unwrap();
+    db.save_state(&state(&[])).unwrap();
+    db.set_meta("libraryCursor", &total.to_string()).unwrap();
+    db.set_meta("userCursor", "1").unwrap();
+    db.set_meta("librarySyncCompleted", "true").unwrap();
+    drop(db);
+    release(&server);
+
+    let mut s = Session::open(dir);
+    s.send("connect", "", &origin, 0.0);
+    s.list("first block", |l| l.total == total);
+    (s, server)
+}
+
+#[test]
+fn a_large_search_shows_matches_before_the_complete_count() {
+    let (mut s, server) = populated_replica(120_000, true);
+    server.lock().unwrap().stuck = "episode".into();
+    s.send("search", "", "episode", 0.0);
+    s.list("initial matches", |l| {
+        l.query == "episode" && !l.rows.is_empty()
+    });
+    assert_eq!(s.library.rows[0].id, id(0));
+    assert!(s.library.search_preview);
+    let generation = s.library.generation;
+    assert!(
+        s.library.total < 118_800,
+        "waited for all {} matches",
+        s.library.total
+    );
+    s.list("all matches", |l| {
+        l.query == "episode" && l.total == 118_800
+    });
+    assert!(!s.library.search_preview);
+    assert_eq!(s.library.generation, generation);
+    assert_eq!(s.row(118_799).id, id(119_999));
+    assert_eq!(count(&server, "/api/reads/filter"), 0);
+    s.send("search", "", "119999", 0.0);
+    s.list("old hit outside recent results", |l| {
+        l.query == "119999" && l.total > 0
+    });
+    assert_eq!(s.library.rows[0].id, id(119_999));
+    assert!(!s.library.search_preview);
+    s.quit();
+}
+
+#[test]
+fn a_large_replica_opens_at_once_and_keeps_its_place_as_the_order_arrives() {
+    let total = 30_000;
+    let (mut s, server) = populated_replica(total, false);
+    assert_eq!(s.library.rows[0].id, id(0));
+    assert_eq!(s.row(29_999).id, id(29_999));
+    s.list("synced", |l| !l.busy);
+    assert_eq!(count(&server, "/api/reads/filter"), 0, "all local");
+
+    // The whole order answers ranges, type to select and bulk edits.
+    s.row(20_000);
+    let key = json!([s.library.generation, 1, 0]).to_string();
+    s.send("titleJump", &key, "episode 299", 25_000.0);
+    s.until("title", |_, e| matches!(e, Event::TitleMatch { .. }));
+    let selection = json!({ "generation": s.library.generation, "ranges": [[29_000, 29_010]] });
+    s.send("batch", "star", &selection.to_string(), 0.0);
+    s.until("batch", |s, _| s.library.undo_title.is_some());
+    assert!(s.row(29_009).starred);
+    assert!(!s.row(29_010).starred);
+
+    // Counts follow in the background.
+    s.until("counts", |s, _| {
+        s.library
+            .items
+            .iter()
+            .any(|i| i.key == "pod-1" && i.count == total)
+    });
+
+    s.send("search", "", "rare", 0.0);
+    s.list("recent hits", |l| l.query == "rare" && l.search_preview);
+    assert_eq!(s.library.rows[0].id, id(7));
+    s.list("search", |l| l.query == "rare" && l.total == 300);
+    assert!(!s.library.search_preview);
+    s.quit();
+}
+
+#[test]
+fn a_state_filtered_view_drops_an_episode_once_the_server_knows_it_was_played() {
+    let (origin, server) = serve(1_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 1_000);
+    s.send(
+        "saveView",
+        "",
+        &json!({ "id": "unplayed", "name": "Unplayed", "filter": { "played": "unplayed" },
+            "sort": "publishedDesc" })
+        .to_string(),
+        0.0,
+    );
+    let view = {
+        s.until("view", |s, _| {
+            s.library.items.iter().any(|i| i.scope == "view")
+        });
+        let item = s.library.items.iter().find(|i| i.scope == "view");
+        item.unwrap().key.clone()
+    };
+    s.send("browse", "view", &view, 0.0);
+    s.list("view list", |l| l.key == view && l.total == 1_000);
+    s.send("played", &id(5), "", 1.0);
+    s.until("shown played", |s, _| {
+        s.library.total == 1_000 && s.rows.get(&5).is_some_and(|r| r.played)
+    });
+    server.lock().unwrap().open_pages = 1;
+    s.list("dropped", |l| l.total == 999);
+    assert!(s.library.busy);
+    assert_eq!(s.row(5).id, id(6));
+    assert!(
+        server
+            .lock()
+            .unwrap()
+            .operations
+            .iter()
+            .any(|o| matches!(o.change, Change::MarkPlayed { .. }))
+    );
+    s.quit();
+}
+
+#[test]
+fn a_slow_search_never_holds_up_the_next_list() {
+    let (origin, server) = serve(3_000);
+    server.lock().unwrap().stuck = "xy".into();
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 3_000);
+    s.settled();
+    for query in ["xy", "xyz"] {
+        s.send("search", "", query, 0.0);
+        s.until("a search under way", |s, _| s.library.query == query);
+    }
+    let left = Instant::now();
+    s.send("search", "", "rare", 0.0);
+    s.list("next search", |l| l.query == "rare" && l.total == 30);
+    s.send("search", "", "", 0.0);
+    s.list("whole list", |l| l.query.is_empty() && l.total == 3_000);
+    assert_eq!(s.row(2_900).id, id(2_900));
+    assert!(left.elapsed() < Duration::from_secs(4));
+    s.quit();
+}

@@ -131,6 +131,23 @@ struct PushResult {
     accepted: i64,
 }
 
+/// How the desktop session follows and steers a sync running on another thread.
+pub(crate) struct ImportHooks<'a> {
+    /// Leave search indexing for later (see `commit_catalogue_page`).
+    pub defer: bool,
+    /// Set when the server announced a change, to pull State before the import ends.
+    pub state_due: &'a AtomicBool,
+    pub progress: &'a mut dyn FnMut(ImportStep),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportStep {
+    /// Playlists, Views and Episode states were merged.
+    State,
+    /// Enough of the catalogue arrived to refresh what depends on it.
+    Catalogue,
+}
+
 /// Protocol 12 sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
 pub struct SyncClient<T: SyncTransport> {
     transport: T,
@@ -270,38 +287,61 @@ impl<T: SyncTransport> SyncClient<T> {
             }));
         }
 
-        let seq = db
-            .get_meta("nextSequence")?
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0);
-        let ops: Vec<_> = changes
-            .into_iter()
-            .enumerate()
-            .map(|(index, change)| Operation {
-                id: Uuid::new_v4().to_string(),
-                device_id: device_id.to_string(),
-                sequence: seq + index as i64,
-                recorded_at: at,
-                change,
-            })
-            .collect();
-        let before = db.load_state()?;
-        let next = crate::domain::reducer::apply_operations(&before, &ops, None);
-        db.save_state_with_edits(&next.state, &ops, standalone.then_some(&before))?;
-        Ok(ops)
+        db.atomically(|db| {
+            let seq = db
+                .get_meta("nextSequence")?
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let ops: Vec<_> = changes
+                .into_iter()
+                .enumerate()
+                .map(|(index, change)| Operation {
+                    id: Uuid::new_v4().to_string(),
+                    device_id: device_id.to_string(),
+                    sequence: seq + index as i64,
+                    recorded_at: at,
+                    change,
+                })
+                .collect();
+            let before = db.load_state()?;
+            let next = crate::domain::reducer::apply_operations(&before, &ops, None);
+            db.write_state(&next.state, &ops, standalone.then_some(&before))?;
+            Ok(ops)
+        })
+    }
+
+    /// Merge a pull with whatever the outbox holds now. Edits recorded while the
+    /// request was in flight are replayed on top, in the same transaction.
+    fn commit_pull(
+        db: &mut LocalDatabase,
+        page: &PullPage,
+        sent: &[Operation],
+    ) -> Result<(), SyncError> {
+        db.atomically(|db| {
+            let next = Self::load_replica(db)?.commit(ReplicaEvent::Pull {
+                cursor: page.cursor,
+                snapshot: page.snapshot.as_ref(),
+                operations: &page.operations,
+                sent,
+            });
+            db.forget_sent(sent.iter().map(|op| op.id.as_str()))?;
+            db.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
+            db.set_meta("userCursor", &next.user.to_string())?;
+            db.write_state(&next.local, &[], None)?;
+            Ok(())
+        })
     }
 
     /// Full sync pass: device registration → state push/pull → paginated catalogue changes.
     pub fn sync(&mut self, db: &mut LocalDatabase, device_name: &str) -> Result<(), SyncError> {
-        self.sync_inner(db, device_name, false, || {})
+        self.sync_inner(db, device_name, None)
     }
 
     pub(crate) fn sync_inner(
         &mut self,
         db: &mut LocalDatabase,
         device_name: &str,
-        defer: bool,
-        progress: impl FnMut(),
+        mut hooks: Option<ImportHooks<'_>>,
     ) -> Result<(), SyncError> {
         if let Some(compat) = &self.blocked {
             return Err(SyncError::Compatibility(compat.clone()));
@@ -326,7 +366,12 @@ impl<T: SyncTransport> SyncClient<T> {
         if let Err(SyncError::Compatibility(ref c)) = state_res {
             self.blocked = Some(c.clone());
         }
-        let lib_res = self.import_pages(db, defer, progress);
+        if let Some(hooks) = hooks.as_mut()
+            && state_res.is_ok()
+        {
+            (hooks.progress)(ImportStep::State);
+        }
+        let lib_res = self.import_pages(db, hooks);
 
         match (state_res, lib_res) {
             (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
@@ -391,32 +436,17 @@ impl<T: SyncTransport> SyncClient<T> {
             ));
         }
 
-        // Reload replica AFTER the network pull so any concurrent local edits
-        // appended to the outbox while the request was in flight are preserved.
-        let replica = Self::load_replica(db)?;
-        let next = replica.commit(ReplicaEvent::Pull {
-            cursor: page.cursor,
-            snapshot: page.snapshot.as_ref(),
-            operations: &page.operations,
-            sent: &sent,
-        });
-        let sent_ids: Vec<String> = sent.into_iter().map(|op| op.id).collect();
-        db.remove_outbox_ids(&sent_ids)?;
-        db.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
-        db.set_meta("userCursor", &next.user.to_string())?;
-        db.save_state(&next.local)?;
-        Ok(())
+        Self::commit_pull(db, &page, &sent)
     }
 
     pub fn sync_library(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
-        self.import_pages(db, false, || {})
+        self.import_pages(db, None)
     }
 
     fn import_pages(
         &self,
         db: &mut LocalDatabase,
-        defer: bool,
-        mut progress: impl FnMut(),
+        mut hooks: Option<ImportHooks<'_>>,
     ) -> Result<(), SyncError> {
         let mut known_subs = db.subscription_ids()?;
         let mut received = 0usize;
@@ -426,8 +456,24 @@ impl<T: SyncTransport> SyncClient<T> {
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
         let mut waiting: Vec<Episode> = Vec::new();
+        let defer = hooks.as_ref().is_some_and(|h| h.defer);
+        let mut push = self.blocked.is_none();
+        let mut first = true;
 
         loop {
+            // A first import can take many minutes. Send edits and listening
+            // between pages rather than holding them until it ends. A failure
+            // here leaves the outbox alone for the next sync.
+            if let Some(hooks) = hooks.as_mut()
+                && !std::mem::take(&mut first)
+                && push
+                && (hooks.state_due.swap(false, Ordering::AcqRel) || db.has_outbox()?)
+            {
+                push = self.sync_state(db).is_ok();
+                if push {
+                    (hooks.progress)(ImportStep::State);
+                }
+            }
             let text = self.transport.request(
                 "GET",
                 &format!("/api/library/changes?since={cursor}"),
@@ -462,8 +508,11 @@ impl<T: SyncTransport> SyncClient<T> {
                 defer,
             )?;
             received += ready.len();
-            if page.more && received >= next_preview {
-                progress();
+            if let Some(hooks) = hooks.as_mut()
+                && page.more
+                && received >= next_preview
+            {
+                (hooks.progress)(ImportStep::Catalogue);
                 // Bound the cumulative cost of rebuilding the visible order.
                 next_preview = received.saturating_mul(4);
             }
@@ -615,19 +664,7 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut guard = db
             .lock()
             .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-        let replica = Self::load_replica(&guard)?;
-        let next = replica.commit(ReplicaEvent::Pull {
-            cursor: page.cursor,
-            snapshot: page.snapshot.as_ref(),
-            operations: &page.operations,
-            sent: &sent,
-        });
-        let sent_ids: Vec<String> = sent.into_iter().map(|op| op.id).collect();
-        guard.remove_outbox_ids(&sent_ids)?;
-        guard.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
-        guard.set_meta("userCursor", &next.user.to_string())?;
-        guard.save_state(&next.local)?;
-        Ok(())
+        Self::commit_pull(&mut guard, &page, &sent)
     }
 
     pub fn sync_library_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {

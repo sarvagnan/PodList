@@ -10,28 +10,24 @@ use crate::domain::types::{
 };
 use crate::session::ToolPodcastRow;
 use crate::storage::LocalDatabase;
+use crate::storage::database::PodcastCount;
 use crate::sync::{HttpTransport, SyncTransport};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Episodes and unplayed Episodes of one Podcast.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct PodcastCount {
-    pub episodes: usize,
-    pub unplayed: usize,
-}
-
 #[derive(Debug, Default)]
 pub(super) struct PodcastViews {
     /// Counts by Subscription id, valid while the database revision is unchanged.
     counts: Option<(i64, Arc<HashMap<String, PodcastCount>>)>,
+    stale: bool,
+    counting: bool,
 }
 
 impl PodcastViews {
     /// Another connection changed the catalogue (sync, subscribe, OPML import).
     pub(super) fn catalogue_changed(&mut self) {
-        self.counts = None;
+        self.stale = true;
     }
 }
 
@@ -69,36 +65,6 @@ pub(super) fn mode_label(mode: DownloadMode) -> &'static str {
     }
 }
 
-/// Episodes and unplayed Episodes per Podcast, counted as the web Library counts them.
-pub(super) fn count_podcasts(
-    db: &LocalDatabase,
-) -> Result<HashMap<String, PodcastCount>, rusqlite::Error> {
-    // Start the played count with the sparse state table. Otherwise SQLite can
-    // walk every Episode a second time just to probe for a played timestamp.
-    let mut stmt = db.connection().prepare_cached(
-        "SELECT ec.subscription_id, ec.episodes, COALESCE(pc.played, 0)
-         FROM (SELECT subscription_id, count(*) AS episodes FROM episode GROUP BY subscription_id) ec
-         LEFT JOIN (
-            SELECT e.subscription_id, count(*) AS played
-            FROM episode_state st CROSS JOIN episode e ON e.id = st.episode_id
-            WHERE st.played_at IS NOT NULL
-            GROUP BY e.subscription_id
-         ) pc ON pc.subscription_id = ec.subscription_id",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        let episodes: i64 = row.get(1)?;
-        let played: i64 = row.get(2)?;
-        Ok((
-            row.get::<_, String>(0)?,
-            PodcastCount {
-                episodes: episodes.max(0) as usize,
-                unplayed: (episodes - played).max(0) as usize,
-            },
-        ))
-    })?;
-    rows.collect()
-}
-
 /// Keeps Override values to the ranges the Playback Settings allow.
 fn tidy(mut o: PlaybackSettingsOverride) -> PlaybackSettingsOverride {
     o.speed = o.speed.filter(|s| s.is_finite()).map(|s| s.clamp(0.5, 3.0));
@@ -117,12 +83,53 @@ impl SessionActor {
         let revision = db.revision();
         if let Some((at, counts)) = &self.podcasts.counts
             && *at == revision
+            && !self.podcasts.stale
         {
             return counts.clone();
         }
-        let counts = Arc::new(count_podcasts(db).unwrap_or_default());
+        if db.catalogue_size().is_ok_and(|n| n > super::browse::LARGE) {
+            // Counting reads every Episode's state. The last counts stand meanwhile.
+            self.count_in_background(revision);
+            return self
+                .podcasts
+                .counts
+                .as_ref()
+                .map(|(_, counts)| counts.clone())
+                .unwrap_or_default();
+        }
+        let counts = Arc::new(db.count_podcasts().unwrap_or_default());
         self.podcasts.counts = Some((revision, counts.clone()));
+        self.podcasts.stale = false;
         counts
+    }
+
+    fn count_in_background(&mut self, revision: i64) {
+        let Some(path) = self.db_path.clone() else {
+            return;
+        };
+        if std::mem::replace(&mut self.podcasts.counting, true) {
+            return;
+        }
+        self.podcasts.stale = false;
+        self.spawn_task(
+            "podlist-podcast-counts",
+            move || {
+                LocalDatabase::open_read_only(path)
+                    .ok()
+                    .and_then(|db| db.count_podcasts().ok())
+            },
+            move |actor, counts| {
+                actor.podcasts.counting = false;
+                // A failure keeps the last counts until the next change.
+                let counts = counts.map(Arc::new).or_else(|| {
+                    let last = actor.podcasts.counts.as_ref();
+                    last.map(|(_, counts)| counts.clone())
+                });
+                actor.podcasts.counts = Some((revision, counts.unwrap_or_default()));
+                actor.republish();
+                actor.refresh_active_panel();
+            },
+        );
     }
 
     fn find_subscription(&self, id: &str) -> Option<Subscription> {
@@ -218,6 +225,12 @@ impl SessionActor {
         let Some(sub) = self.find_subscription(id) else {
             return;
         };
+        if !self.catalogue_complete() {
+            self.emit_error(
+                "This Podcast is still syncing. Mark all Played when it finishes.".into(),
+            );
+            return;
+        }
         let Some(db) = self.db.as_ref() else { return };
         let Ok(mut ids) = db.list_episode_ids(&super::EpisodeListQuery::Podcast {
             subscription_id: sub.id,
