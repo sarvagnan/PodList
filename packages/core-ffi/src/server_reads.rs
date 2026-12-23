@@ -50,7 +50,7 @@ pub(crate) fn unless_cancelled<T: Send + 'static>(
 ) -> Option<Result<T, SyncError>> {
     let (tx, rx) = channel();
     let wake = tx.clone();
-    cancel.wakes(move || {
+    let _waiting = cancel.wakes(move || {
         let _ = wake.send(None);
     });
     if cancel.stopped() {

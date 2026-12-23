@@ -117,6 +117,9 @@ impl<'scope, 'env, T: SyncTransport> ReadAhead<'scope, 'env, T> {
                 read(self.transport, self.cursor)
             }
         };
+        if self.transport.stopped() {
+            return Err(SyncError::InvalidResponse("Stopped".into()));
+        }
         answer.map(|page| self.follow(page))
     }
 

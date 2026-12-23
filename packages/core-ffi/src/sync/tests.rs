@@ -236,6 +236,131 @@ fn a_cancelled_import_goes_on_from_its_last_page_after_a_restart() {
     assert_eq!(found(&library, "episode 299"), 1);
 }
 
+/// Full pages, which are read ahead. Holds every request from `held` on.
+struct Large {
+    held: Option<usize>,
+    asked: Mutex<Vec<usize>>,
+    moved: Condvar,
+}
+
+impl Large {
+    const PAGES: usize = 6;
+    const EACH: usize = 500;
+
+    fn new(held: Option<usize>) -> Arc<Self> {
+        let (asked, moved) = (Mutex::default(), Condvar::new());
+        Arc::new(Self { held, asked, moved })
+    }
+}
+
+impl SyncTransport for Large {
+    fn request(&self, _: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
+        let Some(since) = path.strip_prefix("/api/library/changes?since=") else {
+            return Server::default().request("", path, body);
+        };
+        let start: usize = since.parse().unwrap();
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(start / Self::EACH);
+        self.moved.notify_all();
+        if self.held.is_some_and(|held| start / Self::EACH >= held) {
+            // Longer than a test may take to stop, though not for ever.
+            let long = Duration::from_secs(5);
+            drop(self.moved.wait_timeout_while(asked, long, |_| true));
+        } else {
+            drop(asked);
+        }
+        let end = start + Self::EACH;
+        // One entry of the last page is the Podcast.
+        let podcast = json!([{ "id": "pod", "feedUrl": "https://example.test/feed",
+            "websiteUrl": null, "title": "Podcast", "author": null, "description": null,
+            "artwork": null, "subscribedAt": 1, "unsubscribedAt": null, "playedThreshold": null,
+            "playbackSettings": {} }]);
+        let first = start == 0;
+        let episodes: Vec<Value> = (start + usize::from(first)..end)
+            .map(|i| {
+                json!({ "id": format!("ep-{i}"), "subscriptionId": "pod", "guid": i.to_string(),
+                    "title": format!("Episode {i}"), "description": "notes", "published": i,
+                    "duration": null, "audioUrl": "https://example.test/a.mp3",
+                    "websiteUrl": null, "artwork": null, "chapters": [], "audioUpdatedAt": null })
+            })
+            .collect();
+        Ok(
+            json!({ "cursor": end, "more": end < Self::PAGES * Self::EACH,
+            "subscriptions": if first { podcast } else { json!([]) }, "episodes": episodes })
+            .to_string(),
+        )
+    }
+}
+
+struct StopAt(u64, Arc<CoreCancelToken>);
+impl CoreSyncListener for StopAt {
+    fn progressed(&self, p: CoreSyncProgress) {
+        if p.received == self.0 {
+            // Time for the pages after this one to arrive.
+            thread::sleep(Duration::from_millis(200));
+            self.1.cancel();
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_import_does_not_save_the_pages_it_read_ahead() {
+    let (home, server) = (Home::new(), Large::new(None));
+    let library = home.open();
+    let cancel = CoreCancelToken::new();
+    // The rest is here already, so nothing more would be asked for.
+    let received = (Large::PAGES as u64 - 2) * 500 - 1;
+    let stop = StopAt(received, cancel.clone());
+    let end = library.sync_over(server.clone(), "Phone", DeviceKind::Android, cancel, &stop);
+    assert_eq!(end, CoreSyncEnd::Cancelled);
+    assert_eq!(
+        server.asked.lock().unwrap().iter().max(),
+        Some(&5),
+        "read ahead"
+    );
+    let progress = library.search_index_progress().unwrap();
+    assert_eq!(progress.episodes, received);
+    assert!(!progress.catalogue_complete);
+
+    let (end, steps) = (CoreCancelToken::new(), Steps::default());
+    let end = library.sync_over(server.clone(), "Phone", DeviceKind::Android, end, &steps);
+    assert_eq!(end, CoreSyncEnd::Complete);
+    assert_eq!(library.search_index_progress().unwrap().episodes, 2_999);
+}
+
+#[test]
+fn cancelling_waits_for_none_of_the_pages_on_their_way() {
+    let (home, server) = (Home::new(), Large::new(Some(3)));
+    let library = home.open();
+    let cancel = CoreCancelToken::new();
+    thread::scope(|s| {
+        let run = s.spawn(|| {
+            let steps = Steps::default();
+            library.sync_over(
+                server.clone(),
+                "Phone",
+                DeviceKind::Android,
+                cancel.clone(),
+                &steps,
+            )
+        });
+        let asked = server.asked.lock().unwrap();
+        let limit = Duration::from_secs(10);
+        let both = |asked: &mut Vec<usize>| !(asked.contains(&3) && asked.contains(&4));
+        let (asked, late) = server.moved.wait_timeout_while(asked, limit, both).unwrap();
+        assert!(!late.timed_out(), "two at a time: {asked:?}");
+        drop(asked);
+        let clock = Instant::now();
+        cancel.cancel();
+        assert_eq!(run.join().unwrap(), CoreSyncEnd::Cancelled);
+        assert!(
+            clock.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            clock.elapsed()
+        );
+    });
+}
+
 #[test]
 fn an_edit_made_during_an_import_is_sent_between_pages() {
     let (home, server) = (Home::new(), Arc::new(Server::default()));

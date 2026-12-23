@@ -64,6 +64,10 @@ impl SyncTransport for Cancellable {
         })
         .unwrap_or_else(|| Err(SyncError::InvalidResponse("Cancelled".into())))
     }
+
+    fn stopped(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
 }
 
 impl CoreLibrary {

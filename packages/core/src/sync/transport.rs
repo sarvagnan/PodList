@@ -32,6 +32,11 @@ enum Limit {
 
 pub trait SyncTransport: Send + Sync {
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, SyncError>;
+
+    /// Whether to give up. An import asks before it saves a page that it read ahead.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]

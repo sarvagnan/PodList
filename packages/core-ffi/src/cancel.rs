@@ -3,7 +3,7 @@
 use podlist_core::storage::LocalDatabase;
 use podlist_core::storage::sqlite_bridge::InterruptHandleReexport;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Stops a long job between two of its steps, and frees it from a request it waits for.
 /// Safe from any thread. Make a new one for each run: it can't be reset.
@@ -30,12 +30,13 @@ impl CoreCancelToken {
 
 type Wake = Box<dyn FnOnce() + Send>;
 
-/// One read or job. Cancelling interrupts SQLite and releases a caller waiting for the network.
+/// One read or job. Cancelling interrupts SQLite and releases every thread waiting for the network.
 #[derive(Default)]
 pub(crate) struct Cancel {
     stopped: AtomicBool,
     interrupt: Mutex<Option<InterruptHandleReexport>>,
-    wake: Mutex<Option<Wake>>,
+    /// With a number for each, and the last number given out.
+    wakes: Mutex<(u64, Vec<(u64, Wake)>)>,
 }
 
 impl Cancel {
@@ -52,12 +53,8 @@ impl Cancel {
         {
             handle.interrupt();
         }
-        let wake = self
-            .wake
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(wake) = wake {
+        let wakes = std::mem::take(&mut self.waiting().1);
+        for (_, wake) in wakes {
             wake();
         }
     }
@@ -70,8 +67,27 @@ impl Cancel {
             .unwrap_or_else(PoisonError::into_inner) = Some(db.interrupt_handle());
     }
 
-    /// Check [`Self::stopped`] after this.
-    pub fn wakes(&self, wake: impl FnOnce() + Send + 'static) {
-        *self.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(wake));
+    /// Runs `wake` when this stops, unless what it returns has been dropped by then. Check
+    /// [`Self::stopped`] after this.
+    #[must_use]
+    pub fn wakes(&self, wake: impl FnOnce() + Send + 'static) -> Waiting<'_> {
+        let mut waiting = self.waiting();
+        waiting.0 += 1;
+        let number = waiting.0;
+        waiting.1.push((number, Box::new(wake)));
+        Waiting(self, number)
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, (u64, Vec<(u64, Wake)>)> {
+        self.wakes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A thread that waits until it has its answer or the job stops.
+pub(crate) struct Waiting<'a>(&'a Cancel, u64);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.waiting().1.retain(|(number, _)| *number != self.1);
     }
 }

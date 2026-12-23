@@ -290,7 +290,8 @@ struct RustBrowserTests {
         let shown = try #require(phone.settle(phone.open("")).last)
         #expect(shown.list.stage == .server)
         #expect(try phone.syncInPages() == .complete)
-        #expect(phone.server.pages == [0, LibraryServer.pageSize])
+        // It goes on after the page it has. The next one was also read ahead before it stopped.
+        #expect(phone.server.pages.first == 0 && Set(phone.server.pages.dropFirst()) == [LibraryServer.pageSize])
         let done = try #require(phone.settle(phone.browser.refresh()).last)
         #expect(done.list.stage == .complete && done.change == .kept)
         #expect(done.list.generation == shown.list.generation)

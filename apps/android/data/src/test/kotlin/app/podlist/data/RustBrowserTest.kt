@@ -263,7 +263,10 @@ class RustBrowserTest {
         val shown = phone.settle(phone.open(""))
         assertEquals(CoreListStage.SERVER, shown.list.stage)
         assertEquals(CoreSyncEnd.Complete, phone.syncInPages())
-        assertEquals(listOf(0, PageSize), phone.server.pages.toList())
+        // It goes on after the page it has. The next one was also read ahead before it stopped.
+        val pages = phone.server.pages.toList()
+        assertEquals(0, pages.first())
+        assertEquals(setOf(PageSize), pages.drop(1).toSet())
         val done = phone.settle(phone.browser.refresh())
         assertEquals(CoreListStage.COMPLETE, done.list.stage)
         assertEquals(CoreListChange.KEPT, done.change)

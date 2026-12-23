@@ -701,7 +701,8 @@ impl<T: SyncTransport> SyncClient<T> {
     /// reports every page it saved.
     ///
     /// Each page is saved together with the place to go on from. To stop, let the transport
-    /// fail: no request follows, and the next sync continues after the last page saved.
+    /// fail and say that it has [`stopped`](SyncTransport::stopped): nothing more is asked for or
+    /// saved, and the next sync continues after the last page saved.
     pub fn import_with_db_mutex(
         &mut self,
         db: &Mutex<LocalDatabase>,
