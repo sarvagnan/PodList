@@ -32,6 +32,12 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f": {detail}" if detail else ""), flush=True)
 
 
+def role_of(acc):
+    """Newer AT-SPI releases call a push button just "button"."""
+    role = acc.get_role_name()
+    return "push button" if role == "button" else role
+
+
 def describe(acc):
     try:
         states = acc.get_state_set()
@@ -55,7 +61,7 @@ def describe(acc):
         except Exception:
             pass
         return {
-            "role": acc.get_role_name(),
+            "role": role_of(acc),
             "name": acc.get_name() or "",
             "description": acc.get_description() or "",
             "states": flags,
@@ -129,7 +135,7 @@ def find_acc(acc, role, name):
     if acc is None:
         return None
     try:
-        if acc.get_role_name() == role and (acc.get_name() or "") == name:
+        if role_of(acc) == role and (acc.get_name() or "") == name:
             return acc
         for i in range(acc.get_child_count()):
             hit = find_acc(acc.get_child_at_index(i), role, name)
