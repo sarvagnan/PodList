@@ -5,6 +5,7 @@
 //! statement caching, `sqlite3_interrupt` cancellation, and `update_hook` tracking)
 //! instead of shipping separate native SQLite copies.
 
+use super::database::turns;
 use crate::domain::mentions;
 pub use rusqlite::InterruptHandle as InterruptHandleReexport;
 use rusqlite::functions::FunctionFlags;
@@ -75,8 +76,13 @@ impl SqliteBridge {
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open_with_flags(path, flags)?;
+        let mut conn = Connection::open_with_flags(path, flags)?;
         register_scalar_functions(&conn)?;
+        if !read_only {
+            // Edits come through this connection, and Rust's background work gives way to those it
+            // knows of. `PRAGMA busy_timeout` would replace this.
+            conn.busy_handler(Some(turns::wait))?;
+        }
         Ok(Self {
             conn,
             updates: Arc::new(Mutex::new(Vec::new())),

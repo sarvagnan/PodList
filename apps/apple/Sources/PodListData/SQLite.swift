@@ -1,5 +1,6 @@
 import Foundation
 import os
+import PodListCore
 import PodListDomain
 import SQLite3
 
@@ -33,6 +34,9 @@ public struct ServerVersionRequired: Error, Sendable, Equatable, CustomStringCon
 
 /// Asks for a lock every millisecond until the limit. `sqlite3_busy_timeout` soon asks only every
 /// 100 ms, so another process that commits back to back can lock this one out for its whole wait.
+///
+/// Rust hears of each wait, and its background work in this process then gives way. While it builds an
+/// index after a first import, which can take longer than any limit, this goes on asking until that ends.
 final class LockWait {
     var limit: Duration
     /// Hears of each wait for one lock, counted from 0, before the limit is checked.
@@ -51,7 +55,10 @@ final class LockWait {
     private func retry(_ count: Int32) -> Bool {
         if count == 0 { deadline = .now + limit }
         waiting?(count)
-        guard .now < deadline else { return false }
+        // A limit of zero is for work that is never worth a wait.
+        guard limit > .zero else { return false }
+        let building = waitingForLibraryLock()
+        guard building || .now < deadline else { return false }
         usleep(1_000)
         return true
     }

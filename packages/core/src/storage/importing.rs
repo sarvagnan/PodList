@@ -735,11 +735,15 @@ impl LocalDatabase {
             let build = scope.spawn(move || {
                 // It reads the table once and writes each index from beginning to end.
                 self.connection().pragma_update(None, "cache_size", -256)?;
+                // Until the log is copied too, as that also locks others out.
+                let _building = turns::building();
                 let done = self.build_indexes(stopped)?;
                 // Give back the room that this took in the log. Not if someone reads from it or
                 // writes now: then it is used again from the beginning later.
                 let conn = self.connection();
                 conn.busy_timeout(Duration::from_millis(50))?;
+                // This locks nobody out, and leaves the next one little to do.
+                conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
                 conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
                 Ok(done)
             });

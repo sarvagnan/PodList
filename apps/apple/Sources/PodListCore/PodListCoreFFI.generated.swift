@@ -7566,6 +7566,17 @@ public func coreWriteOpmlXml(podcastsJson: String)throws  -> String  {
     )
 })
 }
+/**
+ * For the app's own SQLite connections: call this each time one of them finds the Library locked.
+ * Rust's background work then lets it write. True while an index is being built, which may keep the
+ * lock for longer than anything else: go on waiting then, whatever the usual limit is.
+ */
+public func waitingForLibraryLock() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_waiting_for_library_lock($0
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -7685,6 +7696,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_write_opml_xml() != 31670) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_waiting_for_library_lock() != 48591) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corecancelhandle_cancel() != 59711) {

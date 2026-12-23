@@ -85,7 +85,8 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
             execRaw("PRAGMA synchronous = FULL")
             execRaw("PRAGMA cache_size = -32000")
             execRaw("PRAGMA temp_store = MEMORY")
-            execRaw("PRAGMA busy_timeout = 5000")
+            // No busy_timeout: the driver waits five seconds for a lock, or until Rust has built an index,
+            // and Rust's background work gives way to it. The PRAGMA would replace that.
             execRaw("CREATE TABLE IF NOT EXISTS android_migration (scope TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, id))")
             for ((scope, migrations) in listOf("shared" to SharedSchema.migrations, "client" to SharedSchema.clientMigrations, "device" to SharedSchema.deviceMigrations, "android" to (SharedSchema.androidMigrations + AndroidPerfMigrations.migrations))) {
                 for (migration in migrations) transaction {

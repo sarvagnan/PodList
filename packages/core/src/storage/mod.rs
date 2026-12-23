@@ -20,6 +20,8 @@ pub mod sqlite_bridge;
 mod together;
 
 pub use cache::{ArtworkCache, DownloadFiles, default_data_dir, plain_show_notes};
+/// For a connection that isn't Rust's. Call it each time that one finds the Library locked.
+pub use database::turns::waiting as waiting_for_lock;
 pub use database::{
     DownloadRecord, EpisodeDetail, EpisodeSummary, FeedPollRecord, LocalDatabase, StorageError,
 };

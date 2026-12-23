@@ -1007,6 +1007,8 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1091,6 +1093,8 @@ fun uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json(
 fun uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_write_opml_xml(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_waiting_for_library_lock(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corecancelhandle_cancel(
 ): Short
@@ -1526,6 +1530,8 @@ fun uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(`operationsJson
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_write_opml_xml(`podcastsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_waiting_for_library_lock(uniffi_out_err: UniffiRustCallStatus,
+): Byte
 fun ffi_podlist_core_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun ffi_podlist_core_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1755,6 +1761,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_write_opml_xml() != 31670.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_waiting_for_library_lock() != 48591.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corecancelhandle_cancel() != 59711.toShort()) {
@@ -9817,6 +9826,20 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_write_opml_xml(
         FfiConverterString.lower(`podcastsJson`),_status)
+}
+    )
+    }
+
+
+        /**
+         * For the app's own SQLite connections: call this each time one of them finds the Library locked.
+         * Rust's background work then lets it write. True while an index is being built, which may keep the
+         * lock for longer than anything else: go on waiting then, whatever the usual limit is.
+         */ fun `waitingForLibraryLock`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_waiting_for_library_lock(
+        _status)
 }
     )
     }
