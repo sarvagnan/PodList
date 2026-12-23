@@ -25,6 +25,9 @@ const ANDROID_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const ENCODINGS: &str = "zstd, gzip";
 /// The most an answer may hold, before and after it is unpacked. ureq's own limit for the others.
 const MOST: u64 = 10 * 1024 * 1024;
+/// State comes in one answer, 149 bytes for each Episode that was played or starred. So this is
+/// enough for three million of them.
+const MOST_STATE: u64 = 512 * 1024 * 1024;
 /// 8 MB, the largest window a server may use over HTTP (RFC 9659), so it can't ask for more memory.
 const WINDOW_LOG: u32 = 23;
 
@@ -123,6 +126,13 @@ impl HttpTransport {
         }
     }
 
+    fn most_for(path: &str) -> u64 {
+        match path.split('?').next() {
+            Some("/api/sync/pull") => MOST_STATE,
+            _ => MOST,
+        }
+    }
+
     fn agent(limit: Limit, timeout: Duration) -> Agent {
         let config = Agent::config_builder()
             .tls_config(crate::http::tls_config())
@@ -157,6 +167,7 @@ impl SyncTransport for HttpTransport {
         } else {
             Self::agent(self.limit, timeout)
         };
+        let most = Self::most_for(path);
         let auth = self.access.bearer_header(self.address.origin());
         let version_str = PROTOCOL_VERSION.to_string();
 
@@ -170,6 +181,18 @@ impl SyncTransport for HttpTransport {
                     .header(VERSION_HEADER, &version_str);
                 if let Some(bearer) = &auth {
                     req = req.header("Authorization", bearer);
+                }
+                // An answer that may be this large may also take long, as long as it keeps coming.
+                if let Some(wait) = agent.config().timeouts().global
+                    && most > MOST
+                {
+                    req = req
+                        .config()
+                        .timeout_global(None)
+                        .timeout_connect(Some(wait))
+                        .timeout_per_read(Some(wait))
+                        .timeout_per_write(Some(wait))
+                        .build();
                 }
                 req.call().map_err(|e| SyncError::Network(e.to_string()))?
             }
@@ -212,7 +235,7 @@ impl SyncTransport for HttpTransport {
             .get("X-PodList-Pairing")
             .and_then(|v| v.to_str().ok())
             == Some("required");
-        let text = read_text(response).map_err(|e| SyncError::Network(e.to_string()))?;
+        let text = read_text(response, most).map_err(|e| SyncError::Network(e.to_string()))?;
 
         if pairing_required || status == 401 {
             return Err(SyncError::Unauthorized);
@@ -231,20 +254,20 @@ impl SyncTransport for HttpTransport {
 }
 
 /// The whole answer, unpacked. One that ends early, is damaged or is too large is an error.
-fn read_text(response: Response<Body>) -> io::Result<String> {
+fn read_text(response: Response<Body>, most: u64) -> io::Result<String> {
     let zstd = is_zstd(response.headers());
-    let mut body = response.into_body();
+    let body = response.into_body().into_with_config().limit(most);
     if !zstd {
         return body.read_to_string().map_err(ureq::Error::into_io);
     }
-    let sent = body.into_with_config().limit(MOST).reader();
+    let sent = body.reader();
     let mut decoder = zstd::stream::read::Decoder::new(sent)?;
     decoder.window_log_max(WINDOW_LOG)?;
     let mut text = String::new();
     // To the end of the answer, so that the connection can be used again.
-    decoder.take(MOST + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MOST {
-        return Err(ureq::Error::BodyExceedsLimit(MOST).into_io());
+    decoder.take(most + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > most {
+        return Err(ureq::Error::BodyExceedsLimit(most).into_io());
     }
     Ok(text)
 }
@@ -402,6 +425,7 @@ mod tests {
     use std::thread::{self, JoinHandle};
 
     const PULL: &str = "/api/sync/pull?since=0";
+    const CHANGES: &str = "/api/library/changes?since=0";
 
     /// Answers one request on 127.0.0.1, a byte at a time with `gap` before each.
     fn server(gap: Duration) -> (HttpTransport, JoinHandle<()>) {
@@ -440,6 +464,36 @@ mod tests {
         let failure = transport.request("GET", PULL, None).unwrap_err();
         assert!(matches!(failure, SyncError::Network(_)), "{failure:?}");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_desktop_waits_for_state_as_long_as_it_keeps_coming() {
+        let limit = Duration::from_millis(500);
+        let ask = |gap, path| {
+            let (mut transport, server) = server(Duration::from_millis(gap));
+            transport.sync_agent = HttpTransport::agent(Limit::Request, limit);
+            let answer = transport.request("GET", path, None);
+            server.join().unwrap();
+            answer
+        };
+        // A second in all.
+        assert_eq!(ask(100, PULL).unwrap(), "0123456789");
+        for (gap, path) in [(100, CHANGES), (700, PULL)] {
+            let failure = ask(gap, path).unwrap_err();
+            assert!(matches!(failure, SyncError::Network(_)), "{failure:?}");
+        }
+    }
+
+    #[test]
+    fn state_may_be_larger_than_other_answers() {
+        let state = vec![b' '; MOST as usize + 1];
+        for body in [answer(200, "", &state), answer(200, ZSTD, &packed(&state))] {
+            let (transport, server) = answering(vec![body.clone()]);
+            let read = transport.request("GET", PULL, None).unwrap();
+            assert_eq!(read.len(), state.len());
+            server.join().unwrap();
+            assert!(ask(body).is_err(), "a page of the catalogue");
+        }
     }
 
     #[test]
@@ -522,7 +576,7 @@ mod tests {
 
     fn ask(answer: Vec<u8>) -> Result<String, SyncError> {
         let (transport, server) = answering(vec![answer]);
-        let text = transport.request("GET", PULL, None);
+        let text = transport.request("GET", CHANGES, None);
         server.join().unwrap();
         text
     }
@@ -649,7 +703,7 @@ mod tests {
             } else {
                 transport.sync_agent = HttpTransport::agent(Limit::Request, limit);
             }
-            let failure = transport.request("GET", PULL, None).unwrap_err();
+            let failure = transport.request("GET", CHANGES, None).unwrap_err();
             let SyncError::Network(why) = failure else {
                 panic!("{failure:?}");
             };
