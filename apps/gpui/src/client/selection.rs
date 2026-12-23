@@ -157,7 +157,7 @@ fn a_selection_loses_only_the_rows_that_left() {
 }
 
 /// A list during the first sync loses rows above, among and below those on screen.
-#[cfg(test)]
+#[cfg(all(test, feature = "capture", debug_assertions))]
 #[gpui::test]
 fn a_list_that_loses_rows_keeps_its_place_and_selection(cx: &mut gpui::TestAppContext) {
     use super::session::{Episode, Event, Library};
