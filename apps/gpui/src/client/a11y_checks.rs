@@ -165,6 +165,61 @@ fn episode_list_box_holds_only_its_options(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_is_not_synced_yet_is_not_announced_as_unplayed(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    let mut library = library("view", "v", 0, true);
+    library.unverified = true;
+    library.rows[0].played_unknown = true;
+    library.rows[0].starred_unknown = true;
+    library.rows[1].starred_unknown = true;
+    ui.event(Event::Library(library));
+    let tree = Tree::of(&mut ui);
+    audit(&tree, "first sync");
+    let options = tree.children("episodes-list");
+    let labels: Vec<_> = options.iter().map(|o| label(o)).collect();
+    assert_eq!(
+        labels,
+        [
+            "Row 0, Fixture Podcast, Played not synced yet, Star not synced yet",
+            "Row 1, Fixture Podcast, unplayed, Star not synced yet",
+            "Row 2, Fixture Podcast, unplayed",
+        ]
+    );
+    assert_eq!(role(tree.get("list-unverified")), "Status");
+}
+
+/// A seek in audio that doesn't say where its times are.
+#[gpui::test]
+fn a_guessed_position_is_announced_as_one(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    let player = |position: bool, rest: bool| podlist_core::session::Player {
+        id: "ep-1".into(),
+        title: "Fixture".into(),
+        duration: 3600.,
+        position: 754.,
+        position_approximate: position,
+        duration_approximate: rest,
+        remaining_approximate: rest,
+        ..Default::default()
+    };
+    for (position, rest, heard) in [
+        (false, false, "12:34 of 1:00:00"),
+        (false, true, "12:34 of about 1:00:00"),
+        (true, true, "about 12:34 of about 1:00:00"),
+        (true, false, "about 12:34 of 1:00:00"),
+        // The next Episode starts without it.
+        (false, false, "12:34 of 1:00:00"),
+    ] {
+        ui.event(Event::Player(player(position, rest)));
+        let tree = Tree::of(&mut ui);
+        audit(&tree, "guessed position");
+        assert_eq!(tree.get("seek")["aria"]["value"], heard);
+    }
+    assert_eq!(super::ui::marked(true, "12:34".into()), "~12:34");
+    assert_eq!(super::ui::marked(false, "12:34".into()), "12:34");
+}
+
+#[gpui::test]
 fn every_tab_stop_is_announced_as_itself(cx: &mut TestAppContext) {
     let mut ui = activated(cx);
     let stops = Tree::of(&mut ui).0["frame"]["tab_stop_count"]

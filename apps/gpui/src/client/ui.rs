@@ -321,6 +321,14 @@ pub(super) fn time(seconds: f64) -> String {
         format!("{}:{:02}", s / 60, s % 60)
     }
 }
+/// A time that may be a guess, marked as one.
+pub(super) fn marked(approximate: bool, time: String) -> String {
+    if approximate {
+        format!("~{time}")
+    } else {
+        time
+    }
+}
 /// The web's length format: "48 min", "1 h 5 min".
 pub(super) fn length(seconds: f64) -> String {
     let m = (seconds / 60.).round() as u64;
@@ -874,8 +882,16 @@ impl Client {
             "{}, {}, {}{}{}{}",
             r.title,
             r.podcast,
-            if r.played { "played" } else { "unplayed" },
-            if r.starred { ", starred" } else { "" },
+            match (r.played_unknown, r.played) {
+                (true, _) => "Played not synced yet",
+                (_, true) => "played",
+                (_, false) => "unplayed",
+            },
+            match (r.starred_unknown, r.starred) {
+                (true, _) => ", Star not synced yet",
+                (_, true) => ", starred",
+                (_, false) => "",
+            },
             if r.download == "stored" {
                 ", downloaded"
             } else {
@@ -919,12 +935,15 @@ impl Client {
             meta = meta.child(icon("arrow-down-to-line", 13., p.ink));
         }
         let mut facts = Vec::new();
+        facts.extend(not_synced(r));
         if show_podcast {
             facts.push(r.podcast.clone());
         }
         facts.push(r.date.clone());
         if position > 0. && r.duration > position {
-            facts.push(format!("{} left", length(r.duration - position)));
+            let left = format!("{} left", length(r.duration - position));
+            let guess = r.id == self.player.id && self.player.position_approximate;
+            facts.push(marked(guess, left));
         } else if r.duration > 0. {
             facts.push(length(r.duration));
         }
@@ -1495,6 +1514,14 @@ impl Client {
                     .when(!lib.query.is_empty() && lib.scope != "all", |s| {
                         s.child(p.sub(format!("matching “{}”", lib.query)))
                     })
+                    .when(lib.unverified, |s| {
+                        s.child(
+                            p.sub(UNVERIFIED)
+                                .id("list-unverified")
+                                .role(Role::Status)
+                                .aria_label(UNVERIFIED),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(tools),
             )
@@ -1944,6 +1971,22 @@ impl Render for Client {
                 )
             })
     }
+}
+
+/// Said beside a list that was filtered by what isn't all known yet.
+pub(super) const UNVERIFIED: &str =
+    "Not synced yet, so some Episodes may be missing or not belong here";
+
+/// Which facts of an Episode only the server knows, until the first sync finishes. A row
+/// that says nothing would look Unplayed and not Starred.
+pub(super) fn not_synced(row: &session::Episode) -> Option<String> {
+    let facts = match (row.played_unknown, row.starred_unknown) {
+        (true, true) => "Played and Star",
+        (true, false) => "Played",
+        (false, true) => "Star",
+        (false, false) => return None,
+    };
+    Some(format!("{facts} not synced yet"))
 }
 
 /// One fixed-height status line for the sidebar: source, then sync state.

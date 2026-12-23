@@ -1,9 +1,10 @@
 //! Window presentation preferences kept on this computer, outside Library
 //! State and sync, like Electron's app config: appearance, text size and the
-//! two side panes. Also whether this computer may load audio ahead.
+//! two side panes. Also whether this computer may load audio ahead, and whether it
+//! resumes with context.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +29,8 @@ pub struct Prefs {
     pub guide_dismissed: bool,
     /// The start of the next Episode may be fetched before its turn.
     pub lookahead: bool,
+    /// Play again from a few seconds earlier after a longer pause.
+    pub resume_with_context: bool,
 }
 
 impl Default for Prefs {
@@ -42,6 +45,7 @@ impl Default for Prefs {
             reduce_motion: false,
             guide_dismissed: false,
             lookahead: true,
+            resume_with_context: false,
         }
     }
 }
@@ -75,7 +79,11 @@ impl Display {
 
 impl Prefs {
     pub fn load() -> Self {
-        Self::parse(&std::fs::read_to_string(path()).unwrap_or_default())
+        Self::load_from(&path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        Self::parse(&std::fs::read_to_string(path).unwrap_or_default())
     }
 
     pub fn parse(text: &str) -> Self {
@@ -88,7 +96,10 @@ impl Prefs {
     }
 
     pub fn save(&self) {
-        let path = path();
+        self.save_to(&path());
+    }
+
+    fn save_to(&self, path: &Path) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -109,8 +120,32 @@ mod tests {
             lookahead: false,
             ..Default::default()
         };
-        let text = serde_json::to_string(&off).unwrap_or_default();
-        assert_eq!(Prefs::parse(&text), off);
+        assert_eq!(relaunched(&off), off);
+    }
+
+    #[test]
+    fn resume_with_context_is_off_until_turned_on() {
+        assert!(!Prefs::parse(r#"{"lookahead":false}"#).resume_with_context);
+        let on = Prefs {
+            resume_with_context: true,
+            ..Default::default()
+        };
+        assert_eq!(relaunched(&on), on);
+    }
+
+    /// Saved to a file of its own and read back, as the next launch does.
+    fn relaunched(prefs: &Prefs) -> Prefs {
+        let name = format!(
+            "podlist-prefs-{}-{}",
+            std::process::id(),
+            prefs.resume_with_context
+        );
+        let dir = std::env::temp_dir().join(name);
+        let file = dir.join("gpui-window.json");
+        prefs.save_to(&file);
+        let loaded = Prefs::load_from(&file);
+        let _ = std::fs::remove_dir_all(&dir);
+        loaded
     }
 
     #[test]

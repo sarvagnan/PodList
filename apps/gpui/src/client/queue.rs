@@ -229,11 +229,12 @@ fn clock_time(seconds: f64) -> String {
 }
 
 /// Time left for a started Entry, otherwise its length.
-fn time_label(duration: f64, position: f64) -> String {
+fn time_label(duration: f64, position: f64, approximate: bool) -> String {
     if duration <= 0. {
         String::new()
     } else if position > 0. {
-        format!("{} left", clock_time(duration - position))
+        let left = clock_time(duration - position);
+        super::ui::marked(approximate, format!("{left} left"))
     } else {
         length(duration)
     }
@@ -298,6 +299,13 @@ fn rewind_detail(preview: &RewindPreview) -> String {
             "Back in the Playlist where they were: {}.",
             preview.restored.join(", ")
         ));
+    }
+    if preview.unverified {
+        lines.push(
+            "This Library hasn't synced yet. If you listened to this Playlist on another Device \
+             since then, that is rewound too."
+                .into(),
+        );
     }
     lines.push(
         "Kept: Entries you added or moved since, and Episodes you marked Played yourself. \
@@ -444,6 +452,7 @@ impl Client {
             duration: entry.duration,
             position: entry.position,
             played: entry.played,
+            played_unknown: entry.played_unknown,
             ..Default::default()
         });
         self.queue.inspect_notes.clear();
@@ -916,7 +925,11 @@ impl Client {
         } else {
             entry.position
         };
-        let time = time_label(entry.duration, position);
+        let time = time_label(
+            entry.duration,
+            position,
+            is_player && self.player.position_approximate,
+        );
         let title = entry.title.clone();
         let tag = index.map_or_else(|| "now".to_string(), |i| i.to_string());
         let row_id: ElementId = match index {
@@ -1403,10 +1416,11 @@ mod tests {
 
     #[test]
     fn labels_read_like_the_web() {
-        assert_eq!(time_label(3600., 0.), "1 h");
-        assert_eq!(time_label(3900., 0.), "1 h 5 min");
-        assert_eq!(time_label(600., 60.), "9:00 left");
-        assert_eq!(time_label(0., 10.), "");
+        assert_eq!(time_label(3600., 0., false), "1 h");
+        assert_eq!(time_label(3900., 0., false), "1 h 5 min");
+        assert_eq!(time_label(600., 60., false), "9:00 left");
+        assert_eq!(time_label(600., 60., true), "~9:00 left");
+        assert_eq!(time_label(0., 10., false), "");
         let mut row = TimelineRow {
             kind: "listened".into(),
             title: "Ep".into(),
@@ -1436,7 +1450,12 @@ mod tests {
         let detail = rewind_detail(&preview);
         assert!(detail.starts_with("Back to A at 1:30."));
         assert!(detail.contains("Unplayed again: A."));
-        assert!(!detail.contains("Back in the Playlist"));
+        assert!(!detail.contains("Back in the Playlist") && !detail.contains("another Device"));
+        let unverified = RewindPreview {
+            unverified: true,
+            ..preview
+        };
+        assert!(rewind_detail(&unverified).contains("another Device"));
         assert_eq!(
             move_payload("p", ""),
             serde_json::json!({"playlist": "p", "after": null}).to_string()

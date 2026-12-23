@@ -534,6 +534,7 @@ fn fixture_library(scope: &str, key: &str) -> Library {
             art: String::new(),
             download: ["", "stored", "queued", "failed"][i % 4].into(),
             url: "https://example.invalid/episode".into(),
+            ..Default::default()
         })
         .collect();
     Library {

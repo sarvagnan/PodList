@@ -32,8 +32,10 @@ pub fn open(window: &gpui::Window, cx: &mut gpui::App) -> async_channel::Receive
     // Load the selected Library before acting on early Finder or launcher events.
     let _ = BACKEND.set(Arc::clone(&backend));
     send("start", "", "", 0.);
+    let prefs = super::prefs::Prefs::load();
+    set_resume_with_context(prefs.resume_with_context);
     // The choice first: nothing is fetched ahead until a cost is reported.
-    set_lookahead(super::prefs::Prefs::load().lookahead);
+    set_lookahead(prefs.lookahead);
     podlist_network_cost::watch(|cost| send("networkCost", "", cost.name(), 0.));
     if let Ok(mut queue) = EARLY_COMMANDS.lock() {
         for command in queue.drain(..) {
@@ -88,6 +90,11 @@ pub(crate) fn launch_target(
 /// Allow or stop loading the start of the next Episode before its turn.
 pub fn set_lookahead(on: bool) {
     send("lookahead", "", "", f64::from(on));
+}
+
+/// After a longer pause, play again from a few seconds earlier.
+pub fn set_resume_with_context(on: bool) {
+    send("resumeContext", "", "", f64::from(on));
 }
 
 pub fn send(action: &str, id: &str, value: &str, number: f64) {

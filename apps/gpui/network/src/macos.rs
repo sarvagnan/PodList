@@ -33,6 +33,15 @@ fn cost(status: c_int, expensive: bool, constrained: bool) -> Cost {
 }
 
 pub fn watch(report: impl Fn(Cost) + Send + 'static) {
+    // SAFETY: it takes nothing and returns an owned monitor or null.
+    follow(unsafe { nw_path_monitor_create() }, report);
+}
+
+/// Takes `monitor` over, which must not have been started.
+fn follow(monitor: Monitor, report: impl Fn(Cost) + Send + 'static) {
+    if monitor.is_null() {
+        return;
+    }
     let queue = DispatchQueue::new("app.podlist.network-cost", None);
     let handler = RcBlock::new(move |path: Path| {
         // SAFETY: the monitor passes a path that is valid during this call.
@@ -48,10 +57,6 @@ pub fn watch(report: impl Fn(Cost) + Send + 'static) {
     // copies the handler and calls it only on this serial queue, and `report` is Send
     // and 'static. Neither the monitor nor the queue is ever released.
     unsafe {
-        let monitor = nw_path_monitor_create();
-        if monitor.is_null() {
-            return;
-        }
         nw_path_monitor_set_queue(monitor, &queue);
         nw_path_monitor_set_update_handler(monitor, &handler);
         nw_path_monitor_start(monitor);
@@ -61,7 +66,35 @@ pub fn watch(report: impl Fn(Cost) + Send + 'static) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[link(name = "Network", kind = "framework")]
+    unsafe extern "C" {
+        fn nw_path_monitor_create_with_type(kind: c_int) -> Monitor;
+    }
+
+    /// What the system says about its paths over one type of interface.
+    fn cost_over(kind: c_int) -> Cost {
+        let (tx, rx) = mpsc::channel();
+        // SAFETY: as in interface.h and path_monitor.h, and `follow` takes it over.
+        follow(
+            unsafe { nw_path_monitor_create_with_type(kind) },
+            move |cost| {
+                let _ = tx.send(cost);
+            },
+        );
+        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    /// No Mac has a cellular interface, so this path is missing whatever else the
+    /// computer is connected to.
+    #[test]
+    fn a_missing_path_is_reported_as_unknown() {
+        assert_eq!(cost_over(2), Cost::Unknown);
+    }
 
     #[test]
     fn hotspots_and_low_data_mode_are_metered() {

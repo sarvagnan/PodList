@@ -109,8 +109,11 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
       - name: Test desktop network cost detection
-        working-directory: apps/gpui
-        run: cargo test --locked -p podlist-network-cost
+        working-directory: apps/gpui/network
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --nocapture
       - name: Format & strict Clippy (apps/gpui)
         working-directory: apps/gpui
         run: |
@@ -170,6 +173,10 @@ jobs:
           makensis /V2 /DVERSION=99.0.0 /DVERSION_NUMERIC=99.0.0.0 "/DOUTFILE=..\target\PodList-Setup-upgrade.exe" windows.nsi
           if ($LASTEXITCODE -ne 0) { throw "Upgrade installer build failed." }
           Pop-Location
+      # With the features and profile of the packages above, to reuse their build.
+      - name: Test preferences kept on this computer
+        working-directory: apps/gpui
+        run: cargo test --release --locked --features native --bin podlist prefs
       - name: Check PowerShell module and scripts (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

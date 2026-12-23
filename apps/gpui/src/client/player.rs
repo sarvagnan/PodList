@@ -5,7 +5,7 @@
 
 use super::assets::icon;
 use super::menus::{SLEEP_MINUTES, SPEEDS, speed_label};
-use super::ui::{NARROW_WIDTH, column, line, time};
+use super::ui::{NARROW_WIDTH, Tip, column, line, marked, time};
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
@@ -147,6 +147,40 @@ impl Client {
             .map(|i| (i.name.as_str(), i.count))
     }
 
+    /// One of the times beside the seek bar. A guess says so, and why.
+    fn scrubber_time(&self, id: (&'static str, usize), text: String, guess: bool) -> Stateful<Div> {
+        div()
+            .id(id)
+            .min_w(px(56.))
+            .flex()
+            .child(marked(guess, text))
+            .when(guess, |d| {
+                d.tooltip(|_, cx| {
+                    cx.new(|_| {
+                        Tip(
+                            "Approximate. This audio file doesn’t say exactly where its times are."
+                                .into(),
+                        )
+                    })
+                    .into()
+                })
+            })
+    }
+
+    /// What a screen reader says of the seek bar.
+    pub(super) fn position_label(&self) -> String {
+        let player = &self.player;
+        let say = |guess: bool, seconds: f64| {
+            let about = if guess { "about " } else { "" };
+            format!("{about}{}", time(seconds))
+        };
+        format!(
+            "{} of {}",
+            say(player.position_approximate, player.position),
+            say(player.duration_approximate, player.duration)
+        )
+    }
+
     /// The seek bar: elapsed time, a 4 px track with chapter ticks and a
     /// thumb, then time remaining. Click or arrow keys seek.
     fn scrubber(&self, id: &'static str) -> Div {
@@ -176,11 +210,8 @@ impl Client {
             .text_size(p.small())
             .text_color(rgb(p.player_muted))
             .child(
-                div()
-                    .min_w(px(56.))
-                    .flex()
-                    .justify_end()
-                    .child(time(player.position)),
+                self.scrubber_time((id, 0), time(player.position), player.position_approximate)
+                    .justify_end(),
             )
             .child(
                 div()
@@ -201,7 +232,7 @@ impl Client {
                             .aria_max_numeric_value(duration)
                             .aria_numeric_value(player.position)
                             .aria_numeric_value_step(15.)
-                            .aria_value(format!("{} of {}", time(player.position), time(duration)))
+                            .aria_value(self.position_label())
                             .on_key_down(move |event, _, cx| {
                                 match event.keystroke.key.as_str() {
                                     "left" | "down" => send("skip", "", "", -15.),
@@ -267,7 +298,11 @@ impl Client {
                             ),
                     ),
             )
-            .child(div().min_w(px(56.)).child(format!("−{}", time(remaining))))
+            .child(self.scrubber_time(
+                (id, 1),
+                format!("−{}", time(remaining)),
+                player.remaining_approximate,
+            ))
     }
 
     /// A round control on the dark bar.

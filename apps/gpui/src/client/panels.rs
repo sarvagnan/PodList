@@ -522,7 +522,21 @@ impl Client {
                                 cx.notify();
                             }))
                     })
-                    .child(p.sub("On this computer, loads the start of the next Episode shortly before this one ends. Paused on metered connections and when the system can't tell.")),
+                    .child(p.sub("On this computer, loads the start of the next Episode shortly before this one ends. Paused on metered connections and when the system can't tell."))
+                    .child({
+                        let on = self.prefs.resume_with_context;
+                        p.button(if on { "Resume with Context: On" } else { "Resume with Context: Off" })
+                            .id("resume-with-context")
+                            .role(Role::Switch)
+                            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prefs.resume_with_context = !on;
+                                this.save_prefs();
+                                super::session::set_resume_with_context(!on);
+                                cx.notify();
+                            }))
+                    })
+                    .child(p.sub("On this computer, replays a few seconds after a pause of 10 seconds or more.")),
             )
             // Audio Processing section (`podlist-audio` DSP)
             .child(

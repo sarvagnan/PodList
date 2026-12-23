@@ -31,6 +31,21 @@ impl Selection {
         remapped.anchor = self.anchor.and_then(|i| positions.get(i).copied());
         *self = remapped;
     }
+    /// These rows left the list. Those after them move up.
+    pub fn lose(&mut self, rows: &[usize]) {
+        let moved = |i: usize| i - rows.partition_point(|&row| row < i);
+        let mut spans: Vec<[usize; 2]> = Vec::new();
+        for [a, b] in self.spans.drain(..) {
+            let [a, b] = [moved(a), moved(b)];
+            match spans.last_mut() {
+                _ if a == b => {}
+                Some(last) if last[1] == a => last[1] = b,
+                _ => spans.push([a, b]),
+            }
+        }
+        self.spans = spans;
+        self.anchor = self.anchor.map(moved);
+    }
     pub fn is_batch(&self) -> bool {
         self.all_matches || self.count() > 1
     }
@@ -123,4 +138,105 @@ fn title_selection_follows_ids_across_interleaved_notes() {
     let mut all = Selection::all(3, true);
     all.follow_titles(&[1, 3, 4], 7);
     assert_eq!(all, Selection::all(7, false));
+}
+
+#[test]
+fn a_selection_loses_only_the_rows_that_left() {
+    let mut s = Selection::single(2);
+    s.extend(5, 2);
+    s.toggle(8);
+    // Row 1 and the gap go, and one of the selected rows.
+    s.lose(&[1, 4, 6, 7]);
+    assert_eq!(s.spans, [[1, 5]]);
+    assert_eq!(s.anchor, Some(4));
+    s.lose(&[1, 2, 3, 4]);
+    assert_eq!(s.count(), 0);
+    let mut all = Selection::all(1_000_000, false);
+    all.lose(&[0, 999_999]);
+    assert_eq!(all.spans, [[0, 999_998]]);
+}
+
+/// A list during the first sync loses rows above, among and below those on screen.
+#[cfg(test)]
+#[gpui::test]
+fn a_list_that_loses_rows_keeps_its_place_and_selection(cx: &mut gpui::TestAppContext) {
+    use super::session::{Episode, Event, Library};
+    use gpui::{AppContext as _, ScrollStrategy, VisualTestContext, px};
+
+    let library = |generation: u64, ids: Vec<usize>, taken_out: Vec<usize>, selection: usize| {
+        let row = |i: usize| Episode {
+            id: format!("ep-{i}"),
+            title: format!("Row {i}"),
+            ..Default::default()
+        };
+        Event::Library(Library {
+            revision: generation as i64,
+            generation,
+            block: 256,
+            total: ids.len(),
+            rows: ids.into_iter().map(row).collect(),
+            scope: "view".into(),
+            key: "v".into(),
+            source: "Fixture Library".into(),
+            taken_out,
+            selection,
+            editable: true,
+            ..Default::default()
+        })
+    };
+    let (events, rx) = async_channel::unbounded();
+    let window = cx.add_window(|window, cx| super::Client::new(rx, window, cx));
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let mut frame = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let top = |cx: &mut VisualTestContext| {
+        window.read_with(cx, |c, _| {
+            let state = c.scroll.0.borrow();
+            let row = state
+                .last_item_size
+                .map(|s| s.contents.height)
+                .unwrap_or(px(0.))
+                / c.library.total as f32;
+            let top = (-state.base_handle.offset().y / row).round() as usize;
+            c.ranges.get(top).map(|e| e.id.clone())
+        })
+    };
+
+    assert!(
+        events
+            .try_send(library(1, (0..200).collect(), vec![], 52))
+            .is_ok()
+    );
+    frame(&mut cx);
+    let scrolled = window.update(&mut cx, |c, _, cx| {
+        c.multi = Selection::single(50);
+        c.multi.extend(54, 50);
+        c.scroll.scroll_to_item_strict(48, ScrollStrategy::Top);
+        cx.notify();
+    });
+    assert!(scrolled.is_ok());
+    frame(&mut cx);
+    assert_eq!(top(&mut cx).ok().flatten().as_deref(), Some("ep-48"));
+
+    let gone = vec![0, 7, 51, 90];
+    let left = (0..200).filter(|i| !gone.contains(i)).collect();
+    assert!(
+        events
+            .try_send(library(2, left, gone.clone(), 50 - 1))
+            .is_ok()
+    );
+    frame(&mut cx);
+    assert_eq!(top(&mut cx).ok().flatten().as_deref(), Some("ep-48"));
+    let kept = window.read_with(&cx, |c, _| (c.multi.spans.clone(), c.selected));
+    assert_eq!(kept.ok(), Some((vec![[48, 52]], Some(49))));
+
+    // A list that doesn't say what it lost can't keep a selection by position.
+    let left = (0..190).collect();
+    assert!(events.try_send(library(3, left, vec![], 0)).is_ok());
+    frame(&mut cx);
+    let kept = window.read_with(&cx, |c, _| c.multi.count());
+    assert_eq!(kept.ok(), Some(0));
 }

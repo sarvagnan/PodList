@@ -7,6 +7,10 @@ use std::sync::{Mutex, PoisonError};
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
+// Its test needs no NetworkManager, so a Mac runs it too.
+#[cfg(all(test, target_os = "macos"))]
+#[allow(dead_code)]
+mod linux;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -87,8 +91,10 @@ mod tests {
         );
     }
 
-    /// Reads this Mac's connection and changes nothing.
-    #[cfg(target_os = "macos")]
+    /// Reads this computer's connection and changes nothing. Which cost it has is up to
+    /// the computer, and a Linux system without NetworkManager says at once that it
+    /// doesn't know.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn the_system_reports_the_current_cost() {
         let (tx, rx) = mpsc::channel();
@@ -96,6 +102,6 @@ mod tests {
             let _ = tx.send(cost);
         });
         let cost = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        println!("This Mac's connection: {}", cost.name());
+        println!("This computer's connection: {}", cost.name());
     }
 }

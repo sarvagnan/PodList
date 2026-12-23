@@ -412,6 +412,17 @@ impl Client {
             if let Some(i) = selected {
                 self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
             }
+        } else if !navigated
+            && next.generation == lib.generation.wrapping_add(1)
+            && !next.taken_out.is_empty()
+        {
+            // The rest are still here, only further up.
+            self.multi.lose(&next.taken_out);
+            if !self.multi.is_batch() {
+                self.multi = Selection::default();
+                self.menu = false;
+            }
+            self.keep_place(&next.taken_out);
         } else if lib.search_preview && !navigated && next.generation == lib.generation {
             // A verified prefix keeps its generation. Explicit ranges stay put.
             if self.multi.all_matches {
@@ -459,6 +470,23 @@ impl Client {
         }
         self.library_shown();
         cx.notify();
+    }
+
+    /// Keep the same row at the top while rows above it leave the list. Call this before
+    /// the new list is in place.
+    fn keep_place(&self, taken_out: &[usize]) {
+        let state = self.scroll.0.borrow();
+        let Some(size) = state.last_item_size.filter(|_| self.library.total > 0) else {
+            return;
+        };
+        let row = size.contents.height / self.library.total as f32;
+        if row <= px(0.) {
+            return;
+        }
+        let mut offset = state.base_handle.offset();
+        let top = (-offset.y / row).max(0.) as usize;
+        offset.y += row * taken_out.partition_point(|&i| i < top) as f32;
+        state.base_handle.set_offset(offset);
     }
 
     fn load_notes(&self) {

@@ -5,7 +5,7 @@
 //! chosen target Playlist.
 
 use super::assets::icon;
-use super::ui::{column, length, line};
+use super::ui::{column, length, line, not_synced};
 use super::*;
 use podlist_core::domain::links::PodListLink;
 
@@ -104,7 +104,9 @@ impl Client {
                 if r.played { p.positive } else { p.ink },
             )
             .bg(rgb(p.rail))
-            .aria_toggled(if r.played {
+            .aria_toggled(if r.played_unknown {
+                Toggled::Mixed
+            } else if r.played {
                 Toggled::True
             } else {
                 Toggled::False
@@ -159,7 +161,9 @@ impl Client {
                 if r.starred { p.star } else { p.ink },
             )
             .bg(rgb(p.rail))
-            .aria_toggled(if r.starred {
+            .aria_toggled(if r.starred_unknown {
+                Toggled::Mixed
+            } else if r.starred {
                 Toggled::True
             } else {
                 Toggled::False
@@ -172,6 +176,7 @@ impl Client {
         if r.played {
             facts.push("Played".into());
         }
+        facts.extend(not_synced(r));
         if r.download == "stored" {
             facts.push("Downloaded".into());
         }
