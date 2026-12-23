@@ -18,6 +18,8 @@ private let benchmarkCount = ProcessInfo.processInfo.environment["PODLIST_RUST_U
 /// - PODLIST_RUST_UPGRADE_BENCH_MIN_FREE_GB (default 25) stops it before the disk runs low.
 /// - PODLIST_RUST_UPGRADE_BENCH_BROWSE=0 leaves out the browsing and edits during the work. Without it their
 ///   instructions and memory count too, and a slower run does more of them. Compare costs with 0.
+/// - PODLIST_RUST_UPGRADE_BENCH_QUICK=1 leaves out Rust's search index and the checks that read whole files,
+///   to repeat the timings of lending and returning. Nothing else checks the copy, so don't rely on it alone.
 @Suite("Rust upgrade benchmark", .enabled(if: benchmarkCount != nil))
 struct RustUpgradeBenchmark {
     typealias Handoff = RustUpgradeHandoff
@@ -143,6 +145,7 @@ struct RustUpgradeBenchmark {
             """, columns: 6)
     }
 
+    private static var quick: Bool { setting("QUICK") == "1" }
     private static var probes: Bool { setting("BROWSE") != "0" }
     private static func browser(_ profile: RustUpgradeProfile, growing: [String: String]) -> RustUpgradeProbe? {
         guard probes else { return nil }
@@ -220,7 +223,7 @@ struct RustUpgradeBenchmark {
                 }),
             ]
         }
-        #expect(try rust.indexSearch(cancel: CoreCancelToken(), listener: Quiet()).waiting == 0)
+        if !quick { #expect(try rust.indexSearch(cancel: CoreCancelToken(), listener: Quiet()).waiting == 0) }
         meter.lap("rust search index")
         let indexing = try await using?.stop()
         meter.lap("rust stopped")
@@ -235,15 +238,17 @@ struct RustUpgradeBenchmark {
         let swift = try SQLite(path: profile.path, readOnly: true)
         // The notes are changed below, on this connection.
         let copy = try SQLite(path: handoff.copy)
-        #expect(try swift.digest("SELECT e.rowid, e.id, e.title, n.description, \(ViewQuery.foldedNotes) FROM episode e JOIN episode_notes n ON n.episode_id = e.id ORDER BY e.rowid", columns: 5)
-            == copy.digest("SELECT rowid, id, title, description, description_folded FROM episode ORDER BY rowid", columns: 5))
-        #expect(try copy.text("PRAGMA quick_check") == "ok")
-        let indexes = "SELECT name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = 'episode' ORDER BY name"
+        if !quick {
+            #expect(try swift.digest("SELECT e.rowid, e.id, e.title, n.description, \(ViewQuery.foldedNotes) FROM episode e JOIN episode_notes n ON n.episode_id = e.id ORDER BY e.rowid", columns: 5)
+                == copy.digest("SELECT rowid, id, title, description, description_folded FROM episode ORDER BY rowid", columns: 5))
+            #expect(try copy.text("PRAGMA quick_check") == "ok")
+        }
+        let indexes = "SELECT name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = 'episode' AND name NOT GLOB 'apple_*' ORDER BY name"
         let fresh = try RustUpgradeProfile()
         _ = try CoreLibrary.open(dbPath: fresh.path, secrets: RustUpgradeSecrets())
         let schema = try SQLite(path: fresh.path).query(indexes)
         #expect(try copy.query(indexes) == schema, "Episodes keep the indexes and triggers Rust made")
-        try JSONEncoder().encode(Expected(matches: matches, state: state, unedited: uneditedNotes(swift)))
+        try JSONEncoder().encode(Expected(matches: matches, state: state, unedited: quick ? "" : uneditedNotes(swift)))
             .write(to: profile.directory.appendingPathComponent("expected.json"))
         meter.lap("checks")
         try copy.execute("""
@@ -251,11 +256,12 @@ struct RustUpgradeBenchmark {
             WHERE rowid IN (\(editedRows))
             """)
         meter.lap("rust changes")
+        #expect(try copy.number("SELECT count(*) FROM apple_changed_episode") == min(edited, Int64(count)), "Only what Rust wrote is listed")
         var report = Report(stage: "lend", episodes: count, steps: meter.costs,
                             megabytes: ["swift": rustUpgradeMegabytes(profile.path), "copy": rustUpgradeMegabytes(handoff.copy)])
         report.meanwhile["idle"] = before
         report.meanwhile["lend"] = during
-        report.meanwhile["rust search index"] = indexing
+        if !Self.quick { report.meanwhile["rust search index"] = indexing }
         try write(report)
     }
 
@@ -282,8 +288,10 @@ struct RustUpgradeBenchmark {
         #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "persimmon")).count == changed)
         meter.lap("swift indexes the changes")
         let storage = try SQLite(path: profile.path, readOnly: true)
-        #expect(try uneditedNotes(storage) == expected.unedited, "Other notes keep their bytes")
-        #expect(try storage.text("PRAGMA quick_check") == "ok")
+        if !quick {
+            #expect(try uneditedNotes(storage) == expected.unedited, "Other notes keep their bytes")
+            #expect(try storage.text("PRAGMA quick_check") == "ok")
+        }
         meter.lap("checks")
         var report = Report(stage: "return", episodes: count, steps: meter.costs, megabytes: sizes)
         report.meanwhile["return"] = during

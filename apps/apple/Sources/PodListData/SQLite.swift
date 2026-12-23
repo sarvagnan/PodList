@@ -61,7 +61,7 @@ final class LockWait {
 final class SQLite {
     /// SQLite's busy handler points at this, so it lives as long as the connection.
     let lockWait: LockWait
-    private var connection: OpaquePointer?
+    fileprivate private(set) var connection: OpaquePointer?
     private var depth = 0
     private(set) var checkpoints: WALCheckpoint?
     private(set) var libraryJournal: LibraryChangeJournal?
@@ -122,10 +122,13 @@ final class SQLite {
                                tempStore: pragma("temp_store"), pageSize: pragma("page_size"))
     }
 
-    init(path: String, readOnly: Bool = false, create: Bool = true, busyTimeout: Int32 = 2_000) throws {
+    /// The name of SQLite's own file code, for a file that is attached to a connection with another one.
+    static var standardFiles: String { String(cString: sqlite3_vfs_find(nil).pointee.zName) }
+
+    init(path: String, readOnly: Bool = false, create: Bool = true, busyTimeout: Int32 = 2_000, vfs: String? = nil) throws {
         let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
         lockWait = LockWait(limit: .milliseconds(Int(busyTimeout)))
-        let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
+        let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, vfs)
         guard status == SQLITE_OK else {
             let error = failure()
             sqlite3_close(connection)
@@ -446,7 +449,7 @@ final class SQLite {
         for statement in statements.values { sqlite3_finalize(statement) }
         sqlite3_close(connection)
     }
-    private func failure() -> DatabaseFailure {
+    fileprivate func failure() -> DatabaseFailure {
         DatabaseFailure(description: connection.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite is closed",
                         isBusy: connection.map { sqlite3_errcode($0) & 0xff == SQLITE_BUSY } ?? false)
     }
@@ -573,6 +576,39 @@ final class SQLite {
                 guard status == SQLITE_ROW else { throw failure() }
             }
         }
+    }
+
+    /// Runs one statement for many rows. Text is bound where it is, so it has to stay there until `run` returns.
+    func withBulkStatement<T>(_ sql: String, _ body: (SQLiteBulkStatement) throws -> T) throws -> T {
+        var prepared: OpaquePointer?
+        guard sqlite3_prepare_v2(connection, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else { throw failure() }
+        defer { sqlite3_finalize(prepared) }
+        return try body(SQLiteBulkStatement(statement: prepared))
+    }
+
+    /// How many rows it changed.
+    func run(_ bulk: SQLiteBulkStatement) throws -> Int32 {
+        let status = sqlite3_step(bulk.statement)
+        guard status == SQLITE_DONE else {
+            let error = failure()
+            sqlite3_reset(bulk.statement)
+            throw error
+        }
+        sqlite3_reset(bulk.statement)
+        return sqlite3_changes(connection)
+    }
+
+    /// Reads one column of many rows without a copy of each value in SQLite's memory.
+    func values(of table: String, _ column: String) -> SQLiteValues { SQLiteValues(storage: self, table: table, column: column) }
+
+    /// Reads the main database's file itself, past the write-ahead log.
+    func readFile(into target: UnsafeMutableRawPointer, count: Int, at offset: Int64) throws {
+        var file: UnsafeMutablePointer<sqlite3_file>?
+        guard sqlite3_file_control(connection, "main", SQLITE_FCNTL_FILE_POINTER, &file) == SQLITE_OK, let file, let methods = file.pointee.pMethods else { throw failure() }
+        let status = methods.pointee.xRead(file, target, Int32(count), offset)
+        // The rest of the target is filled with zeros after the end of the file.
+        let shortRead = SQLITE_IOERR | 2 << 8 // SQLITE_IOERR_SHORT_READ, which Swift does not import.
+        guard status == SQLITE_OK || status == shortRead else { throw DatabaseFailure(description: "SQLite can't read its file: \(status)") }
     }
 
     func execute(_ sql: String, within milliseconds: Int) throws {
@@ -797,8 +833,50 @@ extension SQLValue {
     static func optional(_ value: Double?) -> SQLValue { value.map(Self.real) ?? .null }
 }
 
+/// Text and blobs of one column.
+final class SQLiteValues {
+    /// SQLite can't close a connection that still has a value open.
+    private let storage: SQLite
+    private let table: String, column: String
+    private var value: OpaquePointer?
+
+    fileprivate init(storage: SQLite, table: String, column: String) {
+        (self.storage, self.table, self.column) = (storage, table, column)
+    }
+    deinit { sqlite3_blob_close(value) }
+
+    /// How many bytes this row has.
+    func move(to row: Int64) throws -> Int {
+        let status = value.map { sqlite3_blob_reopen($0, row) } ?? sqlite3_blob_open(storage.connection, "main", table, column, row, 0, &value)
+        guard status == SQLITE_OK else { throw storage.failure() }
+        return Int(sqlite3_blob_bytes(value))
+    }
+
+    func read(into target: UnsafeMutableRawBufferPointer) throws {
+        guard sqlite3_blob_read(value, target.baseAddress, Int32(target.count), 0) == SQLITE_OK else { throw storage.failure() }
+    }
+}
+
+struct SQLiteBulkStatement {
+    fileprivate let statement: OpaquePointer
+
+    func bind(_ value: Int64, at index: Int32) { sqlite3_bind_int64(statement, index, value) }
+
+    func bind(text: UnsafeRawBufferPointer, at index: Int32) {
+        // Without an address SQLite would bind NULL.
+        let bytes = text.baseAddress ?? UnsafeRawPointer(bitPattern: 1)!
+        sqlite3_bind_text(statement, index, bytes.assumingMemoryBound(to: CChar.self), Int32(text.count), nil)
+    }
+}
+
 struct SQLiteColumns {
     fileprivate let statement: OpaquePointer
+
+    /// Valid until the next row.
+    func bytes(_ index: Int32) -> UnsafeRawBufferPointer {
+        let bytes = sqlite3_column_blob(statement, index)
+        return UnsafeRawBufferPointer(start: bytes, count: bytes == nil ? 0 : Int(sqlite3_column_bytes(statement, index)))
+    }
 
     func text(_ index: Int32) -> String? {
         guard let bytes = sqlite3_column_text(statement, index) else { return nil }

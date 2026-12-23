@@ -7,6 +7,7 @@ usage() {
     echo "Usage: $0 <episode-count> <output.jsonl> [seed-directory]" >&2
     echo "Reuses the Library in seed-directory, or fills it there first. Without one, the Library is temporary." >&2
     echo "Set PODLIST_RUST_UPGRADE_BENCH_SKIP_BUILD=1 to use the last build, for example to repeat a run." >&2
+    echo "Set PODLIST_RUST_UPGRADE_BENCH_QUICK=1 to leave out Rust's search index and the checks of whole files." >&2
     echo "Set PODLIST_RUST_UPGRADE_BENCH_MIN_FREE_GB (default 25) for the free space to leave." >&2
     exit 2
 }

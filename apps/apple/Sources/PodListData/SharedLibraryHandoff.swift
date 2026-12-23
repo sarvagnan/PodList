@@ -8,7 +8,8 @@ import struct PodListDomain.Operation
 ///
 /// Rust keeps notes in the Episode row and Swift keeps them apart, folded and packed (ADR 0015), so
 /// converting rewrites most of the file either way. A second file leaves Swift's notes and search index
-/// as they were: abandoning a trial is deleting a file, and a rollback only writes what Rust changed.
+/// as they were: abandoning a trial is deleting a file, and a rollback only reads and writes what Rust
+/// changed, which the copy keeps a list of. `SharedLibraryBulk` has the parts that take time.
 ///
 /// Exactly one of the two files takes edits. `LibraryFence` in Swift's file and Rust's `nativeProfile`
 /// in the copy say which, and each file enforces its own:
@@ -31,6 +32,10 @@ package struct SharedLibraryHandoff: Sendable {
     var patience: Duration = .seconds(10)
     /// See `LockWait.waiting`.
     var waiting: (@Sendable (Int32) -> Void)?
+    /// How many Episodes get their notes together, and are then compared with what was read.
+    var rowsAtOnce = 256
+    /// See `SQLiteGatheredWrites`.
+    var pagesAtOnce = 1024
 
     package init(library: String, audio: URL, standalone: Bool) {
         self.library = LibraryWriter.canonicalPath(library) ?? library
@@ -56,7 +61,7 @@ package struct SharedLibraryHandoff: Sendable {
         package let description: String
         init(_ reason: Reason, _ description: String) { (self.reason, self.description) = (reason, description) }
     }
-    enum LendStep: CaseIterable { case fenced, guarded, catalogue, state, metadata, downloads, checked, claimed, committed, published }
+    enum LendStep: CaseIterable { case fenced, guarded, rows, someNotes, catalogue, tracked, state, metadata, downloads, checked, claimed, committed, published }
     enum ReturnStep: CaseIterable { case frozen, catalogue, state, metadata, merged, committed, downloads, released }
 
     /// What either side has recorded. An edit, pull, catalogue page or feed check changes it.
@@ -213,7 +218,7 @@ package struct SharedLibraryHandoff: Sendable {
     }
 
     private func requireSpace(_ bytes: Int64) throws {
-        let free = try freeSpace(URL(fileURLWithPath: library).deletingLastPathComponent())
+        let free = try freeSpace(URL(fileURLWithPath: library, isDirectory: false).deletingLastPathComponent())
         guard free >= bytes + Self.reserve else {
             let needed = (bytes + Self.reserve).formatted(.byteCount(style: .file)), has = free.formatted(.byteCount(style: .file))
             throw Refused(.space, "Moving this Library needs \(needed) free, and \(has) is")
@@ -228,13 +233,17 @@ package struct SharedLibraryHandoff: Sendable {
     }
 
     private func convert(_ id: String, _ reached: (LendStep, SQLite) throws -> Void) throws {
-        let storage = try SQLite(path: unfinished)
         // A rollback journal only holds pages that existed before, and here almost none did. A write-ahead
         // log would hold the whole Library a second time.
-        try storage.execute("PRAGMA journal_mode = DELETE")
+        try SQLite(path: unfinished).execute("PRAGMA journal_mode = DELETE")
+        let storage = try SQLite(path: unfinished, vfs: SQLiteGatheredWrites.vfs(pages: pagesAtOnce))
         try storage.commitDurably()
-        try storage.execute("PRAGMA cache_size = -65536")
-        try storage.execute("ATTACH ? AS swift", [.text(URL(fileURLWithPath: library).absoluteString + "?mode=ro")])
+        // `requireComplete` checks every reference at once. For each new row, it would keep SQLite from
+        // moving whole records.
+        try storage.execute("PRAGMA foreign_keys = OFF")
+        // Everything below goes through each file in order, so a larger cache wouldn't be used.
+        try storage.execute("PRAGMA cache_size = -16384")
+        try storage.execute("ATTACH ? AS swift", [.text(URL(fileURLWithPath: library).absoluteString + "?mode=ro&vfs=" + SQLite.standardFiles)])
         // Swift's journal, on its own first. From here Rust refuses the file.
         try storage.transaction {
             try storage.execute(storage.text("SELECT sql FROM swift.sqlite_master WHERE name = 'apple_migration'")!)
@@ -248,8 +257,26 @@ package struct SharedLibraryHandoff: Sendable {
             try requireSettled(storage, position)
 
             try copyRows("subscription", storage)
-            try SharedLibraryBulk.deferringSearch(in: storage) { try copyRows("episode", storage) }
+            let indexes = try storage.read("SELECT name FROM pragma_index_list('episode', 'main') ORDER BY seq") { $0.text(0)! }
+            let ahead = SharedLibraryReadAhead.leaves(of: ["episode"] + indexes, in: library)
+            defer { ahead.stop() }
+            let rows = try SharedLibraryBulk.copyRows(columns: convertibleColumns("episode", storage), in: storage)
+            ahead.stop()
+            try reached(.rows, storage)
+            var began = false
+            try SharedLibraryBulk.copyNotes(from: library, into: storage, rowsAtOnce: rowsAtOnce) {
+                // Something else can fill the disk in the time that a large Library takes.
+                try requireSpace(0)
+                if !began { try reached(.someNotes, storage) }
+                began = true
+            }
+            try SharedLibraryBulk.restoreTriggers(rows, in: storage)
+            // `requireComplete` counts these.
+            let counted = SharedLibraryReadAhead.leaves(of: ["sqlite_autoindex_episode_notes_1"], in: library)
+            defer { counted.stop() }
             try reached(.catalogue, storage)
+            try SharedLibraryBulk.trackChanges(in: storage)
+            try reached(.tracked, storage)
 
             try storage.execute(storage.text("SELECT sql FROM swift.sqlite_master WHERE name = 'local_operation'")!)
             for table in Self.stateTables + ["outbox", "local_operation", "sync_meta"] { try copyRows(table, storage) }
@@ -310,38 +337,20 @@ package struct SharedLibraryHandoff: Sendable {
         }
     }
 
-    /// Copies by name, and refuses a column that Rust would lose.
-    private func copyRows(_ table: String, _ storage: SQLite) throws {
+    /// Refuses a column that Rust would lose.
+    private func convertibleColumns(_ table: String, _ storage: SQLite) throws -> [String] {
         let columns = try storage.columns(table, in: "swift")
         let missing = try Set(columns).subtracting(storage.columns(table, in: "main"))
         guard missing.isEmpty else { throw Refused(.changed, "Rust's \(table) has no \(missing.sorted().joined(separator: ", "))") }
-        guard table == "episode" else {
-            // The order of rows breaks ties. An INTEGER PRIMARY KEY already is the row number.
-            let names = (columns.contains("seq") ? columns : ["rowid"] + columns).joined(separator: ", ")
-            try storage.execute("INSERT INTO main.\(table) (\(names)) SELECT \(names) FROM swift.\(table) ORDER BY rowid")
-            return
-        }
-        let shared = columns.filter { !["description", "description_folded"].contains($0) }
-        let copy = """
-            INSERT INTO main.episode (rowid, \(shared.joined(separator: ", ")), description, description_folded)
-            SELECT e.rowid, \(shared.map { "e." + $0 }.joined(separator: ", ")), n.description,
-                CASE WHEN typeof(n.description_folded) = 'blob' THEN podlist_unpack_folded_notes(n.description_folded)
-                     -- Still waiting for Swift's search index.
-                     WHEN n.description_folded = '' THEN podlist_fold(n.description)
-                     ELSE n.description_folded END
-            FROM swift.episode e JOIN swift.episode_notes n ON n.episode_id = e.id
-            WHERE e.rowid > ? AND e.rowid <= ? ORDER BY e.rowid
-            """
-        // Unpacking leaves an autoreleased copy of the notes per row, so one statement for every Episode
-        // would hold them all in memory.
-        var done: Int64 = 0
-        while let last = try storage.read("SELECT max(rowid) FROM (SELECT rowid FROM swift.episode WHERE rowid > ? ORDER BY rowid LIMIT 1000)",
-                                          [.integer(done)], map: { $0.int(0) }).first ?? nil {
-            try autoreleasepool { try storage.execute(copy, [.integer(done), .integer(last)]) }
-            // Something else can fill the disk in the minutes that a large Library takes.
-            try requireSpace(0)
-            done = last
-        }
+        return columns
+    }
+
+    /// Copies by name.
+    private func copyRows(_ table: String, _ storage: SQLite) throws {
+        let columns = try convertibleColumns(table, storage)
+        // The order of rows breaks ties. An INTEGER PRIMARY KEY already is the row number.
+        let names = (columns.contains("seq") ? columns : ["rowid"] + columns).joined(separator: ", ")
+        try storage.execute("INSERT INTO main.\(table) (\(names)) SELECT \(names) FROM swift.\(table) ORDER BY rowid")
     }
 
     private func requireSettled(_ storage: SQLite, _ position: Position) throws {
@@ -361,7 +370,7 @@ package struct SharedLibraryHandoff: Sendable {
     }
 
     private func requireComplete(_ storage: SQLite) throws {
-        // Counts Episodes too: the copy only gets those that have notes, and what follows counts the notes.
+        // Counts Episodes too: what follows counts the notes.
         for table in ["subscription", "episode", "outbox", "local_operation"] + Self.stateTables {
             let (swift, rust) = try (storage.number("SELECT count(*) FROM swift.\(table)"), storage.number("SELECT count(*) FROM main.\(table)"))
             guard swift == rust else { throw Refused(.changed, "\(rust) of \(swift) \(table) rows were converted") }
