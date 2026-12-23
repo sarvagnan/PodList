@@ -84,6 +84,7 @@ pub(crate) fn episode_candidates(word: &str) -> String {
 
 #[cfg(all(test, feature = "storage"))]
 #[test]
+#[cfg_attr(miri, ignore = "opens SQLite")]
 fn adjacent_fragments_filter_out_unrelated_words_before_like() -> rusqlite::Result<()> {
     let db = rusqlite::Connection::open_in_memory()?;
     db.execute_batch(

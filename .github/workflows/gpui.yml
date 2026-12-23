@@ -72,7 +72,8 @@ jobs:
       - name: Check pure domain & DSP under Miri
         run: |
           rustup toolchain install nightly-2026-11-28 --profile minimal --component miri,rust-src
-          cargo +nightly-2026-11-28 miri test --lib --locked
+          # Other modules' unit tests open SQLite, files and sockets, which Miri can't run.
+          cargo +nightly-2026-11-28 miri test --lib --locked -- domain:: miri_unit_tests::
       - name: Formal verification with Kani
         run: |
           cargo +stable install --locked kani-verifier --version 0.68.0
