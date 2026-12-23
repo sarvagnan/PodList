@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const SMALL: Limits = Limits {
     fewest: 1,
     run_bytes: 200_000,
-    run_rows: usize::MAX,
+    run_rows: |_| usize::MAX,
     runs: 1,
     wait: |_| Duration::ZERO,
 };
@@ -379,6 +379,29 @@ fn a_build_can_stop_anywhere_and_go_on_later() {
         }
         assert!(stops > 2 && partly);
     }
+}
+
+#[test]
+fn a_build_keeps_a_little_soon_and_more_later() {
+    let library = Library::new(0, 9_000);
+    let mut db = library.open();
+    let mut kept = Vec::new();
+    let limits = Limits {
+        run_bytes: usize::MAX,
+        wait: |_| Duration::ZERO,
+        ..LIMITS
+    };
+    let done = db.index_waiting(
+        &mut |n| {
+            kept.extend((n > 0).then_some(n));
+            true
+        },
+        limits,
+    );
+    assert!(done.is_ok());
+    assert_eq!(kept, [1_024, 2_048, 4_096, 1_832]);
+    check(&db);
+    same_results(&db);
 }
 
 #[test]

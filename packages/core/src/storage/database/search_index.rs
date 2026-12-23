@@ -57,8 +57,8 @@ struct Limits {
     fewest: i64,
     /// Memory for the lists of one run.
     run_bytes: usize,
-    /// Fewer when the lists are short, so that stopping is quick.
-    run_rows: usize,
+    /// Episodes in one run, given how many runs were made before.
+    run_rows: fn(u32) -> usize,
     /// Runs that searches may have to look in.
     runs: usize,
     /// How long runs may wait in a file for others to share a segment with, given the time spent
@@ -69,7 +69,9 @@ struct Limits {
 const LIMITS: Limits = Limits {
     fewest: 2_000,
     run_bytes: 16 << 20,
-    run_rows: 16_384,
+    // Few at first, so that a process that is always killed at once gets on too. Not too many
+    // when the lists are short, so that stopping is quick.
+    run_rows: |made| 1_024 << made.min(4),
     runs: 4,
     // No more than was spent before, so that a process that is always killed soon gets on too.
     wait: |spent| spent.min(Duration::from_secs(5)),
@@ -497,7 +499,7 @@ impl<'a> Build<'a> {
         let (mut run, mut waiting, mut changes) = (Run::default(), 0, 0);
         // Runs before it that go into the same segment.
         let (mut spill, mut began, mut spills) = (Spill::default(), Instant::now(), true);
-        let mut dropped = 0;
+        let (mut made, mut dropped) = (0, 0);
         loop {
             while asked.len() < readers.len() * AHEAD
                 && let Some(after) = next
@@ -541,10 +543,11 @@ impl<'a> Build<'a> {
                 wait,
                 ..
             } = self.limits;
-            let full =
-                run.size() >= run_bytes >> (2 * dropped) || waiting >= run_rows >> (2 * dropped);
+            let full = run.size() >= run_bytes >> (2 * dropped)
+                || waiting >= run_rows(made) >> (2 * dropped);
             let ends = !indexable || self.stopping || asked.is_empty() && next.is_none();
             if kept && (full || ends) && (waiting > 0 || !spill.parts.is_empty()) {
+                made += 1;
                 let part = Part {
                     waiting: std::mem::take(&mut waiting),
                     last: if indexable { last } else { after },
