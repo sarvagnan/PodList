@@ -128,6 +128,21 @@ pub enum CorePlaybackInput {
     SetSleep {
         sleep: Option<CoreSleepRequest>,
     },
+    /// Report what hasn't been. Nothing else changes, and the transport isn't told.
+    Flush,
+    /// The feed's duration and the Played threshold, when they arrive late or change.
+    SetDetails {
+        duration: Option<f64>,
+        played_threshold: Option<f64>,
+    },
+    /// Go where another Device listened to, without reporting that Position.
+    /// Ignored while playing and once Played.
+    AdoptPosition {
+        position: f64,
+    },
+    /// Played was taken back: report it again at the next finish. Ignored at the end
+    /// and within the threshold.
+    MarkedUnplayed,
     /// The time in `CoreSleepStatus.until` has come.
     Tick,
     /// Unloads the Entry and forgets the Sleep timer.

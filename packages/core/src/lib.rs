@@ -9,7 +9,7 @@
 pub mod automation;
 pub mod domain;
 #[cfg(any(feature = "sync", feature = "playback"))]
-mod http;
+pub mod http;
 pub mod platform;
 #[cfg(feature = "playback")]
 pub mod playback;

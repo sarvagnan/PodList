@@ -5,10 +5,11 @@ use podlist_core::storage::sqlite_bridge::InterruptHandleReexport;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Stops a long job between two of its steps. Safe from any thread.
+/// Stops a long job between two of its steps, and frees it from a request it waits for.
+/// Safe from any thread. Make a new one for each run: it can't be reset.
 #[derive(Default, uniffi::Object)]
 pub struct CoreCancelToken {
-    stopped: AtomicBool,
+    pub(crate) job: Cancel,
 }
 
 #[uniffi::export]
@@ -19,17 +20,17 @@ impl CoreCancelToken {
     }
 
     pub fn cancel(&self) {
-        self.stopped.store(true, Ordering::Release);
+        self.job.stop();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
+        self.job.stopped()
     }
 }
 
 type Wake = Box<dyn FnOnce() + Send>;
 
-/// One read. Cancelling interrupts SQLite and releases a caller waiting for the network.
+/// One read or job. Cancelling interrupts SQLite and releases a caller waiting for the network.
 #[derive(Default)]
 pub(crate) struct Cancel {
     stopped: AtomicBool,

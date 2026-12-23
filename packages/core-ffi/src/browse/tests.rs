@@ -1,8 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
-use crate::{CoreCancelToken, CoreSearchIndexListener, CoreSearchIndexProgress, CoreSecretsStore};
+use crate::{
+    CoreCancelToken, CoreSearchIndexListener, CoreSearchIndexProgress, CoreSecretsStore,
+    CoreSyncEnd, CoreSyncListener, CoreSyncProgress, CoreSyncStep,
+};
 use podlist_core::domain::reducer::apply_operations;
-use podlist_core::domain::types::{Episode, EpisodeState, Operation, Played, PlayedSource};
+use podlist_core::domain::types::{
+    DeviceKind, Episode, EpisodeState, Operation, Played, PlayedSource,
+};
 use podlist_core::sync::{SyncClient, SyncTransport};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -321,6 +326,53 @@ fn a_first_import_pages_the_server_then_hands_over_in_place() {
     assert_eq!(late.change, CoreListChange::Stale);
 }
 
+/// Browses from inside the import, between two of its pages.
+struct Between<'a>(&'a Phone, Mutex<usize>);
+
+impl CoreSyncListener for Between<'_> {
+    fn progressed(&self, progress: CoreSyncProgress) {
+        if progress.step != CoreSyncStep::Catalogue || progress.episodes == 1_000 {
+            return;
+        }
+        *self.1.lock().unwrap() += 1;
+        let phone = self.0;
+        let here = phone
+            .browser
+            .open(search("episode 499"), 0, CoreListSource::Device);
+        assert_eq!(phone.settle(here.unwrap()).list.total, 1);
+        let all = phone.settle(phone.open(search("")));
+        assert_eq!(all.list.stage, CoreListStage::Server);
+        assert_eq!((all.list.total, all.list.importing), (1_000, true));
+        assert_eq!(phone.block(700)[0].id, id(640), "not here yet");
+    }
+}
+
+#[test]
+fn a_list_opened_between_pages_stays_in_place_when_the_import_ends() {
+    let phone = Phone::new(1_000);
+    let between = Between(&phone, Mutex::default());
+    let end = phone.library.sync_over(
+        Arc::new(phone.server.clone()),
+        "Phone",
+        DeviceKind::Android,
+        CoreCancelToken::new(),
+        &between,
+    );
+    assert_eq!(
+        (end, *between.1.lock().unwrap()),
+        (CoreSyncEnd::Complete, 1)
+    );
+    let shown = phone.browser.list().unwrap();
+    let done = phone.settle(phone.browser.refresh().unwrap());
+    assert_eq!(done.list.stage, CoreListStage::Complete);
+    assert!(!done.replaced, "the rows moved");
+    assert_eq!(done.list.generation, shown.generation);
+    assert_eq!(
+        phone.library.search_index_progress().unwrap().waiting,
+        1_000
+    );
+}
+
 #[test]
 fn typing_ahead_of_a_slow_server_shows_only_the_last_search() {
     let phone = Phone::new(100);
@@ -517,7 +569,7 @@ fn an_order_read_before_an_edit_is_read_again() {
 fn neither_side_waits_for_the_others_lock() {
     let phone = Phone::new(500);
     phone.sync();
-    // As a feed refresh does, for as long as its downloads take.
+    // As a page of an import does while it is saved.
     let writing = phone.library.db.lock().unwrap();
     let shown = phone.settle(phone.open(search("")));
     assert_eq!(shown.list.total, 500);
@@ -736,6 +788,86 @@ fn a_playlist_shows_before_its_episodes_are_here() {
     assert!(rows[1].starred && rows[0].entry_position.is_some());
     let picked = phone.browser.select(shown.list.generation, range(1, 2));
     assert!(matches!(picked, Ok(CoreSelection::Ready { episode_ids }) if episode_ids == [id(2)]));
+}
+
+#[test]
+fn a_retained_podcast_lists_what_is_here_without_the_server() {
+    let phone = Phone::new(300);
+    let list = |retained| {
+        let subscription_id = "pod".to_owned();
+        if retained {
+            CoreEpisodeList::RetainedPodcast { subscription_id }
+        } else {
+            CoreEpisodeList::Podcast {
+                subscription_id,
+                search: String::new(),
+            }
+        }
+    };
+    // Whatever the source: during the first import too, with nothing here yet.
+    for source in [
+        CoreListSource::Automatic,
+        CoreListSource::Server,
+        CoreListSource::Device,
+    ] {
+        let opened = phone.browser.open(list(true), 0, source).unwrap();
+        assert!(opened.requests.iter().all(|r| !r.uses_network()));
+        let shown = phone.settle(opened);
+        assert_eq!(
+            (shown.list.stage, shown.list.total, shown.list.importing),
+            (CoreListStage::Complete, 0, true)
+        );
+    }
+
+    phone.sync();
+    phone.star(7, true);
+    phone
+        .library
+        .unsubscribe_standalone_feed("pod".into())
+        .unwrap();
+    let shown = phone.settle(phone.open(list(false)));
+    assert_eq!(shown.list.total, 1, "Unsubscribe took the rest out");
+    let shown = phone.settle(phone.open(list(true)));
+    assert_eq!(
+        (shown.list.stage, shown.list.total),
+        (CoreListStage::Complete, 300)
+    );
+    let rows = &shown.blocks[0].rows;
+    assert!(
+        rows.iter()
+            .map(|r| &r.id)
+            .eq(&(0..64).map(id).collect::<Vec<_>>())
+    );
+    assert!(rows[7].starred && !rows[6].starred);
+    let picked = phone.browser.select(shown.list.generation, range(298, 300));
+    assert!(
+        matches!(picked, Ok(CoreSelection::Ready { episode_ids }) if episode_ids == [id(298), id(299)])
+    );
+    assert_eq!(phone.server.reads(), 0);
+}
+
+/// What a car does: it never sends the requests that ask the server.
+#[test]
+fn entries_that_are_not_here_have_ids_without_the_server() {
+    let phone = Phone::new(300);
+    for i in [7, 2] {
+        phone.change(json!({ "_tag": "AddEntry", "playlistId": "default",
+            "episodeId": id(i), "placement": "last" }));
+    }
+    let list = CoreEpisodeList::Playlist {
+        playlist_id: "default".into(),
+        search: None,
+    };
+    let opened = phone.browser.open(list, 0, CoreListSource::Device).unwrap();
+    assert!(!opened.requests[0].uses_network());
+    let shown = phone.answer(&opened.requests[0]);
+    assert_eq!(shown.list.stage, CoreListStage::Entries);
+    assert!(shown.requests.iter().all(|r| r.uses_network()));
+    let picked = phone.browser.select(shown.list.generation, range(0, 2));
+    assert!(
+        matches!(picked, Ok(CoreSelection::Ready { episode_ids }) if episode_ids == [id(7), id(2)])
+    );
+    assert_eq!(phone.server.reads(), 0);
 }
 
 #[test]

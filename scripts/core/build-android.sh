@@ -14,13 +14,18 @@ case "$(uname -s)" in
     *) echo "Unsupported host OS $(uname -s)" >&2; exit 1 ;;
 esac
 
-mkdir -p "$host_out" "$kotlin_out"
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+binding="uniffi/podlist_core_ffi/podlist_core_ffi.kt"
+mkdir -p "$host_out" "$kotlin_out/$(dirname "$binding")"
 cp -f "$lib_dir/libpodlist_core_ffi.$ext" "$host_out/libpodlist_core_ffi.$ext"
 
 root="$PWD"
+# Keep the generated source identical whether or not ktlint is on PATH.
 (cd packages/core-ffi && cargo +stable run --release --features bindgen-cli --bin uniffi-bindgen -- \
     generate --library "$root/$lib_dir/libpodlist_core_ffi.$ext" \
-    --language kotlin --out-dir "$root/$kotlin_out")
+    --language kotlin --no-format --out-dir "$tmp_dir")
+sh scripts/core/copy-binding.sh "$tmp_dir/$binding" "$kotlin_out/$binding"
 
 if [ "${1:-}" = "--android-abis" ]; then
     ndk="${ANDROID_NDK_HOME:-}"

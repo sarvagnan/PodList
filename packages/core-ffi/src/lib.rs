@@ -36,8 +36,10 @@ use podlist_core::storage::{
     DownloadRecord, LocalDatabase, SqlBridgeValue, SqliteBridge, StorageError,
 };
 use podlist_core::sync::{
-    HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
-    export_opml, refresh_due_feeds, search_directory, subscribe_feed,
+    FeedRefresh, HttpTransport, PairingLink, ServerAccess, ServerAddress, StandaloneError,
+    SyncClient, SyncError, SyncTransport, bring_episode_with_db_mutex, export_opml,
+    refresh_due_feeds_with_db_mutex, refresh_feed_with_db_mutex, search_directory,
+    subscribe_feed_with_db_mutex, unsubscribe_feed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,36 +47,78 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 mod browse;
 mod cancel;
+mod edit;
 mod index;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod library_tests;
 mod playback;
 mod server_reads;
+mod sync;
 
 pub use browse::*;
 pub use cancel::CoreCancelToken;
+pub use edit::CoreEdit;
 pub use index::{CoreSearchIndexListener, CoreSearchIndexProgress};
 pub use playback::*;
+pub use sync::{CoreSyncEnd, CoreSyncListener, CoreSyncProgress, CoreSyncStep};
 
 uniffi::setup_scaffolding!();
 
 /// Error bridged across UniFFI to Swift `Error` / Kotlin `Exception`.
 #[derive(Debug, Clone, uniffi::Error)]
 pub enum CoreFfiError {
-    Message { detail: String },
+    Message {
+        detail: String,
+    },
+    /// This app is older than the server or its Library allows.
+    UpdateRequired {
+        minimum_version: Option<i64>,
+        detail: String,
+    },
+    /// The server is older than an edit made here needs. An edit refused with this wasn't
+    /// recorded. The version is the one the server gave when it was last asked.
+    ServerTooOld {
+        /// Missing only if the server refused the edit itself and didn't say.
+        minimum_version: Option<i64>,
+        server_version: Option<i64>,
+        detail: String,
+    },
 }
 
 impl fmt::Display for CoreFfiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Message { detail } => f.write_str(detail),
+            Self::Message { detail }
+            | Self::UpdateRequired { detail, .. }
+            | Self::ServerTooOld { detail, .. } => f.write_str(detail),
         }
     }
 }
 
 impl std::error::Error for CoreFfiError {}
+
+impl From<SyncError> for CoreFfiError {
+    fn from(error: SyncError) -> Self {
+        let detail = error.to_string();
+        match error {
+            SyncError::Compatibility(c) if c.server_too_old() => Self::ServerTooOld {
+                minimum_version: c.minimum_protocol_version,
+                server_version: c.server_protocol_version,
+                detail,
+            },
+            SyncError::Compatibility(c) => Self::UpdateRequired {
+                minimum_version: c.minimum_protocol_version,
+                detail,
+            },
+            _ => Self::Message { detail },
+        }
+    }
+}
 
 fn err_msg(e: impl fmt::Display) -> CoreFfiError {
     CoreFfiError::Message {
@@ -704,10 +748,27 @@ impl CoreSqliteDb {
 // Stateful Shared-Schema SQLite & Sync Core Object
 // ============================================================================
 
+/// What came of [`CoreLibrary::refresh_standalone_feed`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum CoreFeedRefresh {
+    /// The publisher sent the feed, with `added` Episodes that are new here.
+    Updated { added: u64 },
+    /// The publisher says nothing changed.
+    NotModified,
+    /// It isn't due, or another job read it meanwhile.
+    NotDue { checked_at: i64 },
+    /// Not subscribed, perhaps only since the publisher was asked. Nothing was saved.
+    NotSubscribed,
+    /// The publisher gave no usable feed. The failure is saved, and delays the next check.
+    Failed { message: String },
+}
+
 #[derive(uniffi::Object)]
 pub struct CoreLibrary {
     db: Mutex<LocalDatabase>,
     sync_lock: Mutex<()>,
+    /// One pass over the due feeds at a time. A second would ask every publisher again.
+    feeds_lock: Mutex<()>,
     access: ServerAccess,
     /// `None` in memory, where no other connection can read.
     path: Option<PathBuf>,
@@ -727,7 +788,8 @@ impl CoreLibrary {
             .map(PathBuf::from);
         Arc::new(Self {
             db: Mutex::new(db),
-            sync_lock: Mutex::new(()),
+            sync_lock: Mutex::default(),
+            feeds_lock: Mutex::default(),
             access: ServerAccess::new(Arc::new(SecretsBridge { inner: secrets })),
             path,
             view: Mutex::default(),
@@ -745,8 +807,7 @@ impl CoreLibrary {
         self.changes.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// A short read of one snapshot. Never waits for a writer, or for the network that
-    /// some of them use while they hold `db`.
+    /// A short read of one snapshot. Never waits for a writer.
     pub(crate) fn view<T>(
         &self,
         read: impl FnOnce(&LocalDatabase) -> Result<T, StorageError>,
@@ -838,8 +899,7 @@ impl CoreLibrary {
         let change: Change = serde_json::from_str(&change_json).map_err(err_msg)?;
         let mut db = self.db.lock().map_err(err_msg)?;
         let _ =
-            SyncClient::<HttpTransport>::record_edit(&mut db, &device_id, change, at, standalone)
-                .map_err(err_msg)?;
+            SyncClient::<HttpTransport>::record_edit(&mut db, &device_id, change, at, standalone)?;
         self.changed();
         let state = db.load_state().map_err(err_msg)?;
         serde_json::to_string(&state).map_err(err_msg)
@@ -869,6 +929,37 @@ impl CoreLibrary {
             "playbackSettings": detail.playback_settings,
         });
         Ok(Some(out.to_string()))
+    }
+
+    /// Save chapters that the host looked up for an Episode, as `core_parse_json_chapters_json`
+    /// writes them, unless the Episode has changed since. `if_chapters_url` and `if_audio_url`
+    /// are what it had when the lookup began. False, and nothing changed, if either is another
+    /// one by now or the Episode is gone.
+    ///
+    /// Without `fetched_at` the chapters are saved, and the next lookup still asks again.
+    pub fn save_chapters(
+        &self,
+        episode_id: String,
+        chapters_json: String,
+        fetched_at: Option<i64>,
+        if_chapters_url: Option<String>,
+        if_audio_url: String,
+    ) -> Result<bool, CoreFfiError> {
+        let chapters: Vec<Chapter> = serde_json::from_str(&chapters_json).map_err(err_msg)?;
+        let mut db = self.db.lock().map_err(err_msg)?;
+        let saved = db
+            .save_fetched_chapters(
+                &episode_id,
+                &chapters,
+                fetched_at,
+                if_chapters_url.as_deref(),
+                &if_audio_url,
+            )
+            .map_err(err_msg)?;
+        if saved {
+            self.changed();
+        }
+        Ok(saved)
     }
 
     pub fn query_view_ids(
@@ -1039,30 +1130,94 @@ impl CoreLibrary {
         user_agent: String,
         allow_insecure_localhost: bool,
     ) -> Result<String, CoreFfiError> {
-        let _sync_guard = self.sync_lock.lock().map_err(err_msg)?;
+        let _sync_guard = self
+            .sync_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let addr = ServerAddress::parse(&origin, allow_insecure_localhost).map_err(err_msg)?;
         let transport = HttpTransport::new(addr, self.access.clone()).with_user_agent(user_agent);
         let mut client =
             SyncClient::new(transport).with_device_kind(parse_device_kind(&device_kind));
         let synced = client.sync_with_db_mutex(&self.db, &device_name);
         self.changed();
-        synced.map_err(err_msg)?;
+        synced?;
         let db = self.db.lock().map_err(err_msg)?;
         let state = db.load_state().map_err(err_msg)?;
         serde_json::to_string(&state).map_err(err_msg)
     }
 
+    /// Blocks while the publisher answers, and edits go ahead meanwhile. Fails if the Podcast
+    /// was unsubscribed in that time: the later decision stands.
     pub fn subscribe_standalone_feed_json(&self, feed_url: String) -> Result<String, CoreFfiError> {
-        let mut db = self.db.lock().map_err(err_msg)?;
-        let subscribed = subscribe_feed(&mut db, &feed_url);
+        let subscribed = subscribe_feed_with_db_mutex(&self.db, &feed_url);
         self.changed();
         let sub = subscribed.map_err(err_msg)?;
         serde_json::to_string(&sub).map_err(err_msg)
     }
 
-    pub fn refresh_due_standalone_feeds(&self) -> Result<u64, CoreFfiError> {
+    /// Store the one Episode of a feed that has this GUID, without subscribing, and return its
+    /// id. A Podcast that is here already stays subscribed or not, and its other Episodes stay
+    /// as they are. Blocks while the publisher answers, and edits go ahead meanwhile.
+    ///
+    /// Saves nothing if the feed can't be read or no longer has the Episode.
+    ///
+    /// For a Library without a server, which would know nothing of this id.
+    pub fn bring_standalone_episode(
+        &self,
+        feed_url: String,
+        guid: String,
+    ) -> Result<String, CoreFfiError> {
+        let brought = bring_episode_with_db_mutex(&self.db, &feed_url, &guid);
+        self.changed();
+        brought.map_err(err_msg)
+    }
+
+    /// Keeps the Podcast's settings, states and Entries, and never waits for a publisher. A feed
+    /// being read or added meanwhile doesn't bring the Podcast back. Fails for an unknown id.
+    ///
+    /// For a Library without a server: nothing is sent to one.
+    pub fn unsubscribe_standalone_feed(&self, subscription_id: String) -> Result<(), CoreFfiError> {
         let mut db = self.db.lock().map_err(err_msg)?;
-        let refreshed = refresh_due_feeds(&mut db);
+        let unsubscribed = unsubscribe_feed(&mut db, &subscription_id);
+        self.changed();
+        unsubscribed.map_err(err_msg)
+    }
+
+    /// Check one feed, with `force` even if it isn't due. Blocks while the publisher answers,
+    /// and edits go ahead meanwhile. Doesn't wait for [`Self::refresh_due_standalone_feeds`].
+    ///
+    /// Fails only when the Library can't be used. Other failures are in the answer.
+    pub fn refresh_standalone_feed(
+        &self,
+        subscription_id: String,
+        force: bool,
+    ) -> Result<CoreFeedRefresh, CoreFfiError> {
+        let refreshed = refresh_feed_with_db_mutex(&self.db, &subscription_id, force);
+        self.changed();
+        Ok(match refreshed {
+            Ok(FeedRefresh::Updated { added }) => CoreFeedRefresh::Updated {
+                added: added as u64,
+            },
+            Ok(FeedRefresh::NotModified) => CoreFeedRefresh::NotModified,
+            Ok(FeedRefresh::NotDue { checked_at }) => CoreFeedRefresh::NotDue { checked_at },
+            Ok(FeedRefresh::Gone) => CoreFeedRefresh::NotSubscribed,
+            Err(error @ (StandaloneError::Network(_) | StandaloneError::Parse(_))) => {
+                CoreFeedRefresh::Failed {
+                    message: error.to_string(),
+                }
+            }
+            Err(error) => return Err(err_msg(error)),
+        })
+    }
+
+    /// Blocks while publishers answer, and edits go ahead meanwhile. A feed's answer is dropped
+    /// if the Podcast was unsubscribed in that time.
+    pub fn refresh_due_standalone_feeds(&self) -> Result<u64, CoreFfiError> {
+        let _pass = self
+            .feeds_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let refreshed = refresh_due_feeds_with_db_mutex(&self.db);
         self.changed();
         Ok(refreshed.map_err(err_msg)? as u64)
     }

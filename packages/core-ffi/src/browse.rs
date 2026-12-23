@@ -88,6 +88,12 @@ pub enum CoreEpisodeList {
     Downloads {
         episode_ids: Vec<String>,
     },
+    /// Every Episode of a Podcast that this Device has, newest first, whatever
+    /// Unsubscribe took out of the Library. Never asks the server, so during the first
+    /// import it's only what has arrived.
+    RetainedPodcast {
+        subscription_id: String,
+    },
 }
 
 impl CoreEpisodeList {
@@ -119,6 +125,9 @@ impl CoreEpisodeList {
             },
             Self::History { playlist_id } => EpisodeListQuery::History { playlist_id },
             Self::Downloads { episode_ids } => EpisodeListQuery::Downloads { episode_ids },
+            Self::RetainedPodcast { subscription_id } => {
+                EpisodeListQuery::RetainedPodcast { subscription_id }
+            }
         })
     }
 }
@@ -231,25 +240,26 @@ pub enum CoreListChange {
 pub enum CoreReadFailure {
     /// The server doesn't accept this Device's credential.
     PairingRequired,
+    /// This app is older than the server or its Library allows.
     UpdateRequired {
+        minimum_version: Option<i64>,
+        detail: String,
+    },
+    /// The server is older than an edit made here needs.
+    ServerTooOld {
+        /// Missing only if the server refused the edit itself and didn't say.
+        minimum_version: Option<i64>,
+        server_version: Option<i64>,
         detail: String,
     },
     /// The server couldn't be reached.
-    Offline {
-        detail: String,
-    },
+    Offline { detail: String },
     /// The server answered with this HTTP status.
-    Refused {
-        status: u16,
-    },
+    Refused { status: u16 },
     /// The server's answer can't be used.
-    Unusable {
-        detail: String,
-    },
+    Unusable { detail: String },
     /// The Library on this Device couldn't be read.
-    Device {
-        detail: String,
-    },
+    Device { detail: String },
 }
 
 impl From<SyncError> for CoreReadFailure {
@@ -257,7 +267,15 @@ impl From<SyncError> for CoreReadFailure {
         let detail = error.to_string();
         match error {
             SyncError::Unauthorized => Self::PairingRequired,
-            SyncError::Compatibility(_) => Self::UpdateRequired { detail },
+            SyncError::Compatibility(c) if c.server_too_old() => Self::ServerTooOld {
+                minimum_version: c.minimum_protocol_version,
+                server_version: c.server_protocol_version,
+                detail,
+            },
+            SyncError::Compatibility(c) => Self::UpdateRequired {
+                minimum_version: c.minimum_protocol_version,
+                detail,
+            },
             SyncError::Network(_) => Self::Offline { detail },
             SyncError::HttpStatus(status) => Self::Refused { status },
             SyncError::InvalidResponse(_) | SyncError::Json(_) => Self::Unusable { detail },

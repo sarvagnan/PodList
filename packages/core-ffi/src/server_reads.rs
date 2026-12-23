@@ -42,6 +42,38 @@ impl<T> Drop for Done<T> {
     }
 }
 
+/// `None` as soon as `cancel` stops, while `work` runs out on a thread of its own. An HTTP
+/// call here can't be interrupted, and nobody should have to wait for one they gave up.
+pub(crate) fn unless_cancelled<T: Send + 'static>(
+    cancel: &Cancel,
+    work: impl FnOnce() -> Option<Result<T, SyncError>> + Send + 'static,
+) -> Option<Result<T, SyncError>> {
+    let (tx, rx) = channel();
+    let wake = tx.clone();
+    cancel.wakes(move || {
+        let _ = wake.send(None);
+    });
+    if cancel.stopped() {
+        return None;
+    }
+    let started = thread::Builder::new()
+        .name("podlist-server-read".into())
+        .spawn(move || {
+            let done = Done(tx);
+            let _ = done.0.send(work());
+        });
+    if let Err(error) = started {
+        return Some(Err(SyncError::Network(error.to_string())));
+    }
+    match rx.recv().ok().flatten() {
+        _ if cancel.stopped() => None,
+        None => Some(Err(SyncError::InvalidResponse(
+            "The read stopped before it finished".into(),
+        ))),
+        answer => answer,
+    }
+}
+
 struct Slot<'a>(&'a ServerReads);
 
 impl Drop for Slot<'_> {
@@ -81,54 +113,24 @@ impl ServerReads {
         Some(Slot(self))
     }
 
-    /// `None` as soon as `cancel` stops, while the request itself runs out on a thread of
-    /// its own. An HTTP call here can't be interrupted, and a client that waited for it
-    /// would hold up the next search.
+    /// `None` as soon as `cancel` stops. The next search doesn't wait for this one's answer.
     pub fn read<T: Send + 'static>(
         self: &Arc<Self>,
         cancel: &Arc<Cancel>,
         work: impl FnOnce(&mut ListReader, &Stoppable) -> Result<T, SyncError> + Send + 'static,
     ) -> Option<Result<T, SyncError>> {
-        let (tx, rx) = channel();
-        let wake = tx.clone();
-        cancel.wakes(move || {
-            let _ = wake.send(None);
-        });
-        if cancel.stopped() {
-            return None;
-        }
         let (reads, watched) = (Arc::clone(self), Arc::clone(cancel));
-        let started = thread::Builder::new()
-            .name("podlist-server-read".into())
-            .spawn(move || {
-                let done = Done(tx);
-                let Some(_slot) = reads.slot(&watched) else {
-                    return;
-                };
-                let transport = Stoppable {
-                    transport: Arc::clone(&reads.transport),
-                    cancel: watched,
-                };
-                let spare =
-                    |r: &ServerReads| r.spare.lock().unwrap_or_else(PoisonError::into_inner).pop();
-                let mut reader = spare(&reads).unwrap_or_default();
-                let result = work(&mut reader, &transport);
-                reads
-                    .spare
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(reader);
-                let _ = done.0.send(Some(result));
-            });
-        if let Err(error) = started {
-            return Some(Err(SyncError::Network(error.to_string())));
-        }
-        match rx.recv().ok().flatten() {
-            None if !cancel.stopped() => Some(Err(SyncError::InvalidResponse(
-                "The read stopped before it finished".into(),
-            ))),
-            _ if cancel.stopped() => None,
-            answer => answer,
-        }
+        unless_cancelled(cancel, move || {
+            let _slot = reads.slot(&watched)?;
+            let transport = Stoppable {
+                transport: Arc::clone(&reads.transport),
+                cancel: watched,
+            };
+            let spare = || reads.spare.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut reader = spare().pop().unwrap_or_default();
+            let result = work(&mut reader, &transport);
+            spare().push(reader);
+            Some(result)
+        })
     }
 }

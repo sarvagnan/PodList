@@ -1110,7 +1110,9 @@ name = "podlist-core-ffi"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "jni",
  "podlist-core",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "uniffi",
