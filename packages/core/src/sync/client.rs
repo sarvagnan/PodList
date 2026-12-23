@@ -659,7 +659,8 @@ impl<T: SyncTransport> SyncClient<T> {
                     }
                 }
                 let page = pages.next()?;
-                let Some(rows) = catalogue.save(db, page, &mut pages, defer)? else {
+                let Some(rows) = catalogue.save(db, page, &mut pages, defer.then_some(TURN))?
+                else {
                     continue;
                 };
                 if let Some(log) = log.as_mut() {
@@ -873,8 +874,8 @@ impl<T: SyncTransport> SyncClient<T> {
             let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED_AHEAD);
             loop {
                 let page = pages.next()?;
-                let defer = progress.is_some();
-                let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, defer)?;
+                let turn = progress.is_some().then_some(SHARED_TURN);
+                let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, turn)?;
                 let Some(rows) = saved else {
                     continue;
                 };
@@ -885,6 +886,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 if !catalogue.more {
                     return Ok::<_, SyncError>(());
                 }
+                thread::sleep(SHARED_GAP);
                 // As in `import_pages`: a failure leaves the outbox to the next sync.
                 if let Some(progress) = progress.as_mut()
                     && push
@@ -907,9 +909,13 @@ const TURN: Duration = Duration::from_millis(500);
 /// Pages to read ahead through a connection of its own. The server answers one request at a time,
 /// so more would only hold up someone browsing.
 const OWN_AHEAD: usize = 4;
-/// Through the connection of a phone or a Mac that also reads and edits with it, which would wait
-/// for every page saved in the same turn. Each page read ahead also takes two megabytes.
-const SHARED_AHEAD: usize = 0;
+/// Through the connection of a phone or a Mac that also edits with it. Each page read ahead takes
+/// two megabytes.
+const SHARED_AHEAD: usize = 2;
+/// An edit waits for that connection's lock, where an import can't see it. So a turn saves one page,
+/// and the next leaves an edit time to wake up and take the lock.
+const SHARED_TURN: Duration = Duration::ZERO;
+const SHARED_GAP: Duration = Duration::from_millis(1);
 
 /// How far a sync of the catalogue has got.
 struct Catalogue {
@@ -951,19 +957,19 @@ impl Catalogue {
         }
     }
 
-    /// Saves a page, and on a first import those that arrive meanwhile. How many Episodes that
+    /// Saves a page, and on a first import those that arrive within `turn`. How many Episodes that
     /// were, or `None` if another sync saved something newer and this one goes on from there.
     fn save<T: SyncTransport>(
         &mut self,
         db: &mut LocalDatabase,
         page: Page,
         pages: &mut ReadAhead<'_, '_, T>,
-        defer: bool,
+        turn: Option<Duration>,
     ) -> Result<Option<usize>, SyncError> {
         let since = self.saved;
         let batch = self.batch(page);
-        let done = if defer && self.first_import {
-            db.import_catalogue(since, batch, TURN, &mut |wait| match pages.ready(wait) {
+        let done = if let Some(turn) = turn.filter(|_| self.first_import) {
+            db.import_catalogue(since, batch, turn, &mut |wait| match pages.ready(wait) {
                 Ready::Page(page) => More::Batch(self.batch(page)),
                 Ready::NotYet => More::NotYet,
                 Ready::Nothing => More::Nothing,
@@ -973,7 +979,7 @@ impl Catalogue {
                 cursor: batch.cursor.unwrap_or(since),
                 rows: batch.rows.len(),
             };
-            db.commit_catalogue_page(&batch, since, defer)?
+            db.commit_catalogue_page(&batch, since, turn.is_some())?
                 .then_some(done)
         };
         match done {
