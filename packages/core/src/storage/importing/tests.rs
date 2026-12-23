@@ -415,7 +415,7 @@ fn lists_and_lookups_are_the_same_at_every_step() {
             .unwrap();
         assert!((3..=SMALL_RUNS as i64 + 8).contains(&runs), "{runs}");
         // With one index after the other.
-        while let Some(sql) = db.next_index().unwrap() {
+        while let Some(sql) = next_index(db.connection()).unwrap() {
             db.connection().execute_batch(&sql).unwrap();
         }
         same(&mut db, &expected, "before the runs are gone");
@@ -547,7 +547,7 @@ fn an_import_killed_at_any_step_goes_on_in_a_new_process() {
             }
         }
         // Between two builds, and before what stood in for the indexes is gone.
-        while let Some(sql) = db.next_index().unwrap() {
+        while let Some(sql) = next_index(db.connection()).unwrap() {
             db.connection().execute_batch(&sql).unwrap();
             finish();
         }
@@ -614,6 +614,38 @@ fn edits_are_let_in_during_a_build_and_cannot_hold_it_up_for_ever() {
     });
     assert!(edits > 0);
     assert!(!unfinished(db.connection()).unwrap());
+}
+
+/// Two syncs of one Library can end together. Whatever one waits to make, the other makes first.
+#[test]
+fn a_build_goes_on_from_what_another_did_meanwhile() {
+    for from in EACH {
+        for made in 0.. {
+            let dir = Dir::new();
+            let mut db = importing(&dir.library(), from, 1_500);
+            for _ in 0..made {
+                let sql = next_index(db.connection()).unwrap().unwrap();
+                db.connection().execute_batch(&sql).unwrap();
+            }
+            let next = next_index(db.connection()).unwrap();
+            let other = Connection::open(dir.library()).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            std::thread::scope(|scope| {
+                let building = scope.spawn(|| build(&mut db));
+                // It has seen what is next, and waits to write.
+                std::thread::sleep(Duration::from_millis(50));
+                other
+                    .execute_batch(next.as_deref().unwrap_or(NO_TABLES))
+                    .unwrap();
+                other.execute_batch("COMMIT").unwrap();
+                building.join().unwrap();
+            });
+            assert!(!unfinished(db.connection()).unwrap());
+            if next.is_none() {
+                break;
+            }
+        }
+    }
 }
 
 #[test]
