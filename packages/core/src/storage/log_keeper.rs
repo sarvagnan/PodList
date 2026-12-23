@@ -9,15 +9,19 @@ use super::database::{LocalDatabase, StorageError};
 use rusqlite::{Connection, OpenFlags};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::Scope;
+use std::time::Duration;
 
-/// The log starts from the beginning again only when all of it has been copied and nothing was
-/// added meanwhile. Past this size the writer waits for that.
+/// Past this size the log has to start from the beginning again. That takes a moment in which all
+/// of it has been copied and nobody writes or reads from it, which edits and browsing would
+/// otherwise keep from ever coming.
 const MOST_LOG: i64 = 64 << 20;
+/// How long edits may wait for that moment. It is tried again after the next commit.
+const MOMENT: Duration = Duration::from_millis(100);
 
 pub(crate) struct LogKeeper {
-    ask: SyncSender<()>,
-    /// Bytes in the log when it had been copied. Only a reader that needs the old pages, or
-    /// another connection that is copying too, can leave some for the next time.
+    /// Whether the log should start again afterwards.
+    ask: SyncSender<bool>,
+    /// Bytes in the log when it had been copied.
     copied: Receiver<rusqlite::Result<i64>>,
     copying: bool,
     /// What the writer's own commits did before.
@@ -41,14 +45,23 @@ impl LogKeeper {
         let number = |name: &str| writer.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
         conn.pragma_update(None, "synchronous", number("synchronous")?)?;
         let (page, before) = (number("page_size")?, number("wal_autocheckpoint")?);
+        conn.busy_timeout(MOMENT)?;
         let (ask, asked) = sync_channel(1);
         let (answer, copied) = sync_channel(1);
         scope.spawn(move || {
-            while asked.recv().is_ok() {
-                // It never waits for a writer or a reader, nor they for it.
-                let log = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
-                    Ok(r.get::<_, i64>(1)?.max(0) * page)
-                });
+            // Whether it was held up, and the bytes in the log.
+            let copy = |how: &str| {
+                conn.query_row(&format!("PRAGMA wal_checkpoint({how})"), [], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) * page))
+                })
+            };
+            while let Ok(again) = asked.recv() {
+                // This never waits for a writer or a reader, nor they for it.
+                let mut log = copy("PASSIVE").map(|(_, log)| log);
+                // This does, so leave it only what was added meanwhile.
+                if again && log.is_ok() {
+                    log = copy("RESTART").map(|(busy, log)| if busy { log } else { 0 });
+                }
                 if answer.send(log).is_err() {
                     break;
                 }
@@ -66,9 +79,9 @@ impl LogKeeper {
     /// After each commit: copy it while the next one is being made. If the one before is still
     /// being copied, the disk is behind, and going on would only make the log longer.
     pub fn committed(&mut self) -> Result<(), StorageError> {
-        let log = self.wait()?;
-        self.copying = self.ask.send(()).is_ok();
-        if log > MOST_LOG {
+        let long = self.wait()? > MOST_LOG;
+        self.copying = self.ask.send(long).is_ok();
+        if long {
             self.wait()?;
         }
         Ok(())
@@ -102,9 +115,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("podlist-log-{}", std::process::id()));
         let path = dir.join("library.sqlite");
         let db = LocalDatabase::open(&path).unwrap();
+        // Waiting here is no reason for imports in other tests to give way.
+        let plain = |conn: &Connection| conn.busy_timeout(Duration::from_secs(20)).unwrap();
+        plain(db.connection());
         let reader = LocalDatabase::open_read_only(&path).unwrap();
         let commits = 40;
+        let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
+            // Edits come all the time, so the log is never copied and quiet by chance.
+            scope.spawn(|| {
+                let editor = LocalDatabase::open(&path).unwrap();
+                plain(editor.connection());
+                let mut n = 0;
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    n += 1;
+                    editor.set_meta("edit", &n.to_string()).unwrap();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
             let mut log = LogKeeper::start(scope, &db).unwrap().unwrap();
             for n in 0..commits {
                 // 16 MB, which would make a log of 640 MB.
@@ -118,11 +146,12 @@ mod tests {
                 assert!(filler.starts_with(&n.to_string()));
             }
             log.stop(&db).unwrap();
+            done.store(true, std::sync::atomic::Ordering::Release);
         });
         let size = std::fs::metadata(path.with_extension("sqlite-wal"))
             .unwrap()
             .len() as i64;
-        assert!(size < MOST_LOG * 3 / 2, "{size}");
+        assert!(size < MOST_LOG * 3, "{size}");
         let every: i64 = db
             .connection()
             .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))

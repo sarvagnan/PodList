@@ -907,7 +907,7 @@ struct Pace {
 /// server answers one request at a time, so more pages would only hold up someone browsing.
 const OWN: Pace = Pace {
     turn: Duration::from_millis(500),
-    ahead: 6,
+    ahead: 4,
 };
 /// Through the connection of a phone or a Mac that also reads and edits with it, which waits for
 /// the whole turn.
