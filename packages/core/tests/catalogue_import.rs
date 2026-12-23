@@ -92,7 +92,28 @@ impl SyncTransport for &Server {
     }
 }
 
-fn import(db: &Mutex<LocalDatabase>, server: &Server) -> Result<usize, SyncError> {
+/// Through a connection that also browses and edits, or one of its own, which reads further ahead.
+#[derive(Clone, Copy, PartialEq)]
+enum Through {
+    Shared,
+    Own,
+}
+
+const BOTH: [Through; 2] = [Through::Shared, Through::Own];
+
+fn import(
+    db: &Mutex<LocalDatabase>,
+    server: &Server,
+    through: Through,
+) -> Result<usize, SyncError> {
+    if through == Through::Own {
+        let mut db = db.lock().unwrap();
+        SyncClient::new(server).import(&mut db, "Mac", &mut |_| {})?;
+        return Ok(db
+            .connection()
+            .query_row("SELECT count(*) FROM episode", [], |r| r.get::<_, i64>(0))
+            .unwrap() as usize);
+    }
     let mut last = 0;
     SyncClient::new(server).import_with_db_mutex(db, "Phone", &mut |step, received| {
         assert!(received >= last);
@@ -139,109 +160,119 @@ fn library() -> Mutex<LocalDatabase> {
 
 #[test]
 fn pages_are_read_ahead_and_saved_in_order() {
-    let (db, server) = (library(), Server::new(20_000));
-    assert_eq!(import(&db, &server).unwrap(), 20_000);
-    check(&db, &server);
-    // Only the last guesses, past the end, were for nothing.
-    let asked = server.0.lock().unwrap().asked.len();
-    assert!((41..=47).contains(&asked), "{asked}");
+    for through in BOTH {
+        let (db, server) = (library(), Server::new(20_000));
+        assert_eq!(import(&db, &server, through).unwrap(), 20_000);
+        check(&db, &server);
+        // Only the last guesses, past the end, were for nothing.
+        let asked = server.0.lock().unwrap().asked.len();
+        assert!((41..=47).contains(&asked), "{asked}");
+    }
 }
 
 #[test]
 fn a_log_with_gaps_gives_the_same_library() {
-    // Every third entry is gone, as are longer runs, and some rows have moved to the end.
-    let (db, server) = (library(), Server::new(15_000));
-    {
-        let mut catalogue = server.0.lock().unwrap();
-        let gone: Vec<String> = (4_000..12_000)
-            .filter(|n| n % 3 == 0 || (7_000..9_000).contains(n))
-            .map(|n| format!("ep-{n}"))
-            .collect();
-        catalogue.log.retain(|_, id| !gone.contains(id));
-        for id in &gone[..500] {
-            let title = format!("Again {id}");
-            catalogue.put(id.clone(), title);
+    for through in BOTH {
+        // Every third entry is gone, as are longer runs, and some rows have moved to the end.
+        let (db, server) = (library(), Server::new(15_000));
+        {
+            let mut catalogue = server.0.lock().unwrap();
+            let gone: Vec<String> = (4_000..12_000)
+                .filter(|n| n % 3 == 0 || (7_000..9_000).contains(n))
+                .map(|n| format!("ep-{n}"))
+                .collect();
+            catalogue.log.retain(|_, id| !gone.contains(id));
+            for id in &gone[..500] {
+                let title = format!("Again {id}");
+                catalogue.put(id.clone(), title);
+            }
+            for id in &gone[500..] {
+                catalogue.titles.remove(id);
+            }
         }
-        for id in &gone[500..] {
-            catalogue.titles.remove(id);
-        }
+        import(&db, &server, through).unwrap();
+        check(&db, &server);
     }
-    import(&db, &server).unwrap();
-    check(&db, &server);
 }
 
 #[test]
 fn episodes_that_change_during_the_import_end_up_changed() {
-    let (db, server) = (library(), Server::new(12_000));
-    server.0.lock().unwrap().edits_at = [
-        (0, vec![1, 11_000]),
-        (4, vec![0, 2_100, 2_600, 3_100, 3_600, 8_000]),
-        (9, (4_000..4_700).collect()),
-        (24, vec![5, 11_999]),
-    ]
-    .into();
-    import(&db, &server).unwrap();
-    assert!(server.0.lock().unwrap().edits_at.is_empty());
-    check(&db, &server);
+    for through in BOTH {
+        let (db, server) = (library(), Server::new(12_000));
+        server.0.lock().unwrap().edits_at = [
+            (0, vec![1, 11_000]),
+            (4, vec![0, 2_100, 2_600, 3_100, 3_600, 8_000]),
+            (9, (4_000..4_700).collect()),
+            (24, vec![5, 11_999]),
+        ]
+        .into();
+        import(&db, &server, through).unwrap();
+        assert!(server.0.lock().unwrap().edits_at.is_empty());
+        check(&db, &server);
+    }
 }
 
 #[test]
 fn a_failure_keeps_the_pages_before_it_and_the_next_sync_goes_on_from_there() {
-    let (db, server) = (library(), Server::new(12_000));
-    let mut most = 0;
-    for fails_at in [0, 1, 3, 4, 6, 9, 2] {
-        {
-            let mut catalogue = server.0.lock().unwrap();
-            catalogue.asked.clear();
-            catalogue.fails_at = Some(fails_at);
+    for through in BOTH {
+        let (db, server) = (library(), Server::new(20_000));
+        let mut most = 0;
+        for fails_at in [0, 1, 3, 4, 6, 9, 2] {
+            {
+                let mut catalogue = server.0.lock().unwrap();
+                catalogue.asked.clear();
+                catalogue.fails_at = Some(fails_at);
+            }
+            assert!(matches!(
+                import(&db, &server, through),
+                Err(SyncError::HttpStatus(503))
+            ));
+            let db = db.lock().unwrap();
+            let count = |sql| {
+                db.connection()
+                    .query_row(sql, [], |r| r.get::<_, i64>(0))
+                    .unwrap()
+            };
+            let cursor = count(
+                "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'libraryCursor'), 0)",
+            );
+            // The Podcast is the first entry, and nothing is saved past the resume point.
+            assert_eq!(count("SELECT count(*) FROM episode"), (cursor - 1).max(0));
+            assert!(cursor >= most && !db.catalogue_complete().unwrap());
+            most = cursor;
         }
-        assert!(matches!(
-            import(&db, &server),
-            Err(SyncError::HttpStatus(503))
-        ));
-        let db = db.lock().unwrap();
-        let count = |sql| {
-            db.connection()
-                .query_row(sql, [], |r| r.get::<_, i64>(0))
-                .unwrap()
-        };
-        let cursor = count(
-            "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'libraryCursor'), 0)",
-        );
-        // The Podcast is the first entry, and nothing is saved past the resume point.
-        assert_eq!(count("SELECT count(*) FROM episode"), (cursor - 1).max(0));
-        assert!(cursor >= most && !db.catalogue_complete().unwrap());
-        most = cursor;
+        assert!(most >= 2_000, "{most}");
+        server.0.lock().unwrap().fails_at = None;
+        import(&db, &server, through).unwrap();
+        check(&db, &server);
     }
-    assert!(most >= 2_000, "{most}");
-    server.0.lock().unwrap().fails_at = None;
-    import(&db, &server).unwrap();
-    check(&db, &server);
 }
 
 #[test]
 fn a_small_sync_asks_only_for_the_pages_there_are() {
-    for episodes in [3, 499, 700] {
-        let (db, server) = (library(), Server::new(episodes));
-        import(&db, &server).unwrap();
-        check(&db, &server);
-        assert_eq!(
-            server.0.lock().unwrap().asked,
-            if episodes > PAGE - 1 {
-                vec![0, 500]
-            } else {
-                vec![0]
-            }
-        );
-        // And later, for one new Episode.
-        let next = {
-            let mut catalogue = server.0.lock().unwrap();
-            catalogue.asked.clear();
-            catalogue.put("ep-new".into(), "New".into());
-            episodes as i64 + 1
-        };
-        import(&db, &server).unwrap();
-        check(&db, &server);
-        assert_eq!(server.0.lock().unwrap().asked, [next]);
+    for through in BOTH {
+        for episodes in [3, 499, 700] {
+            let (db, server) = (library(), Server::new(episodes));
+            import(&db, &server, through).unwrap();
+            check(&db, &server);
+            assert_eq!(
+                server.0.lock().unwrap().asked,
+                if episodes > PAGE - 1 {
+                    vec![0, 500]
+                } else {
+                    vec![0]
+                }
+            );
+            // And later, for one new Episode.
+            let next = {
+                let mut catalogue = server.0.lock().unwrap();
+                catalogue.asked.clear();
+                catalogue.put("ep-new".into(), "New".into());
+                episodes as i64 + 1
+            };
+            import(&db, &server, through).unwrap();
+            check(&db, &server);
+            assert_eq!(server.0.lock().unwrap().asked, [next]);
+        }
     }
 }

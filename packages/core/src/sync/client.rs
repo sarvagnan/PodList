@@ -10,6 +10,7 @@ use crate::domain::protocol::{
 };
 use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State, Subscription};
 use crate::storage::import::{CatalogueBatch, CatalogueRow, Imported, More};
+use crate::storage::log_keeper::LogKeeper;
 use crate::storage::{LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -452,6 +453,23 @@ impl<T: SyncTransport> SyncClient<T> {
         self.sync_inner(db, device_name, None)
     }
 
+    /// [`Self::import_with_db_mutex`] through a connection that does nothing else, as the desktop
+    /// session's import does. It uses more memory and takes longer turns.
+    #[doc(hidden)]
+    pub fn import(
+        &mut self,
+        db: &mut LocalDatabase,
+        device_name: &str,
+        progress: &mut dyn FnMut(ImportStep),
+    ) -> Result<(), SyncError> {
+        let hooks = ImportHooks {
+            defer: true,
+            state_due: &AtomicBool::new(false),
+            progress,
+        };
+        self.sync_inner(db, device_name, Some(hooks))
+    }
+
     pub(crate) fn sync_inner(
         &mut self,
         db: &mut LocalDatabase,
@@ -601,7 +619,7 @@ impl<T: SyncTransport> SyncClient<T> {
         mut hooks: Option<ImportHooks<'_>>,
     ) -> Result<(), SyncError> {
         db.require_owner()?;
-        let mut catalogue = Catalogue::new(db)?;
+        let mut catalogue = Catalogue::new(db, OWN)?;
         let mut received = 0usize;
         let mut next_preview = 1usize;
         let defer = hooks.as_ref().is_some_and(|h| h.defer);
@@ -609,8 +627,12 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut first = true;
 
         thread::scope(|scope| {
-            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved);
-            loop {
+            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, OWN.ahead);
+            let mut log = match defer && catalogue.first_import {
+                true => LogKeeper::start(scope, db)?,
+                false => None,
+            };
+            let mut import = || loop {
                 // A first import can take many minutes. Send edits and listening
                 // between pages rather than holding them until it ends. A failure
                 // here leaves the outbox alone for the next sync.
@@ -628,6 +650,9 @@ impl<T: SyncTransport> SyncClient<T> {
                 let Some(rows) = catalogue.save(db, page, &mut pages, defer)? else {
                     continue;
                 };
+                if let Some(log) = log.as_mut() {
+                    log.committed()?;
+                }
                 received += rows;
                 if let Some(hooks) = hooks.as_mut()
                     && catalogue.more
@@ -640,7 +665,12 @@ impl<T: SyncTransport> SyncClient<T> {
                 if !catalogue.more {
                     return Ok::<_, SyncError>(());
                 }
+            };
+            let done = import();
+            if let Some(log) = log {
+                log.stop(db)?;
             }
+            done
         })?;
         catalogue.finish(db)
     }
@@ -824,17 +854,22 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut catalogue = {
             let guard = lock(db)?;
             guard.require_owner()?;
-            Catalogue::new(&guard)?
+            Catalogue::new(&guard, SHARED)?
         };
         let mut received = 0usize;
         let mut push = self.blocked.is_none();
 
         thread::scope(|scope| {
-            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved);
+            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED.ahead);
             loop {
                 let page = pages.next()?;
                 let defer = progress.is_some();
                 let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, defer)?;
+                if catalogue.more {
+                    // The next page may be here already, and a mutex isn't fair: whoever waits
+                    // for this one needs a moment to take it.
+                    thread::sleep(Duration::from_millis(1));
+                }
                 let Some(rows) = saved else {
                     continue;
                 };
@@ -861,6 +896,28 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 }
 
+/// What a sync of the catalogue may take up.
+#[derive(Clone, Copy)]
+struct Pace {
+    /// How long a transaction of a first import goes on taking pages.
+    turn: Duration,
+    /// Pages to read ahead of the one being saved.
+    ahead: usize,
+}
+
+/// Through a connection of its own. Other writers are let in after the page being saved. The
+/// server answers one request at a time, so more pages would only hold up someone browsing.
+const OWN: Pace = Pace {
+    turn: Duration::from_secs(1),
+    ahead: 6,
+};
+/// Through the connection of a phone or a Mac that also reads and edits with it, which waits for
+/// the whole turn.
+const SHARED: Pace = Pace {
+    turn: Duration::from_millis(100),
+    ahead: 1,
+};
+
 /// How far a sync of the catalogue has got.
 struct Catalogue {
     /// The saved resume point. Behind the last page while Episodes wait for their Subscription.
@@ -870,11 +927,13 @@ struct Catalogue {
     more: bool,
     /// The whole catalogue has never been here.
     first_import: bool,
+    turn: Duration,
 }
 
 impl Catalogue {
-    fn new(db: &LocalDatabase) -> Result<Self, SyncError> {
+    fn new(db: &LocalDatabase, pace: Pace) -> Result<Self, SyncError> {
         Ok(Self {
+            turn: pace.turn,
             saved: db.library_cursor()?,
             known_subs: db.subscription_ids()?,
             waiting: Vec::new(),
@@ -913,11 +972,16 @@ impl Catalogue {
         let since = self.saved;
         let batch = self.batch(page);
         let done = if defer && self.first_import {
-            db.import_catalogue(since, batch, &mut |wait| match pages.ready(wait) {
-                Ready::Page(page) => More::Batch(self.batch(page)),
-                Ready::NotYet => More::NotYet,
-                Ready::Nothing => More::Nothing,
-            })?
+            db.import_catalogue(
+                since,
+                batch,
+                self.turn,
+                &mut |wait| match pages.ready(wait) {
+                    Ready::Page(page) => More::Batch(self.batch(page)),
+                    Ready::NotYet => More::NotYet,
+                    Ready::Nothing => More::Nothing,
+                },
+            )?
         } else {
             let done = Imported {
                 cursor: batch.cursor.unwrap_or(since),

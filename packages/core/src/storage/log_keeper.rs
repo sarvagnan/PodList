@@ -1,0 +1,146 @@
+//! Copies the write-ahead log into the database while an import goes on writing.
+//!
+//! Every page is written twice, to the log and later to the database, and SQLite does the second
+//! part inside the commit that made the log long enough. For a whole catalogue that is half of the
+//! writer's time. SQLite lets another connection do it meanwhile, so this gives it to a thread.
+//! What is durable, and when, stays the same.
+
+use super::database::{LocalDatabase, StorageError};
+use rusqlite::{Connection, OpenFlags};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::Scope;
+
+/// The log starts from the beginning again only when all of it has been copied and nothing was
+/// added meanwhile. Past this size the writer waits for that.
+const MOST_LOG: i64 = 128 << 20;
+
+pub(crate) struct LogKeeper {
+    ask: SyncSender<()>,
+    /// Bytes in the log when it had been copied. Only a reader that needs the old pages, or
+    /// another connection that is copying too, can leave some for the next time.
+    copied: Receiver<rusqlite::Result<i64>>,
+    copying: bool,
+    /// What the writer's own commits did before.
+    before: i64,
+}
+
+impl LogKeeper {
+    /// `None` for a Library in memory, which has no log. Its thread ends when this is dropped.
+    pub fn start<'scope>(
+        scope: &'scope Scope<'scope, '_>,
+        db: &LocalDatabase,
+    ) -> Result<Option<Self>, StorageError> {
+        let writer = db.connection();
+        let Some(path) = writer.path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let number = |name: &str| writer.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+        conn.pragma_update(None, "synchronous", number("synchronous")?)?;
+        let (page, before) = (number("page_size")?, number("wal_autocheckpoint")?);
+        let (ask, asked) = sync_channel(1);
+        let (answer, copied) = sync_channel(1);
+        scope.spawn(move || {
+            while asked.recv().is_ok() {
+                // It never waits for a writer or a reader, nor they for it.
+                let log = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok(r.get::<_, i64>(1)?.max(0) * page)
+                });
+                if answer.send(log).is_err() {
+                    break;
+                }
+            }
+        });
+        writer.pragma_update(None, "wal_autocheckpoint", 0)?;
+        Ok(Some(Self {
+            ask,
+            copied,
+            copying: false,
+            before,
+        }))
+    }
+
+    /// After each commit: copy it while the next one is being made. If the one before is still
+    /// being copied, the disk is behind, and going on would only make the log longer.
+    pub fn committed(&mut self) -> Result<(), StorageError> {
+        let log = self.wait()?;
+        self.copying = self.ask.send(()).is_ok();
+        if log > MOST_LOG {
+            self.wait()?;
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self) -> Result<i64, StorageError> {
+        if !std::mem::take(&mut self.copying) {
+            return Ok(0);
+        }
+        // The thread can only have gone if it panicked, and commits work without it.
+        self.copied.recv().map_or(Ok(0), |log| Ok(log?))
+    }
+
+    /// Copy the rest, and let the writer do it again.
+    pub fn stop(mut self, db: &LocalDatabase) -> Result<(), StorageError> {
+        self.committed()?;
+        self.wait()?;
+        db.connection()
+            .pragma_update(None, "wal_autocheckpoint", self.before)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_is_copied_and_used_again_while_a_writer_goes_on() {
+        let dir = std::env::temp_dir().join(format!("podlist-log-{}", std::process::id()));
+        let path = dir.join("library.sqlite");
+        let db = LocalDatabase::open(&path).unwrap();
+        let reader = LocalDatabase::open_read_only(&path).unwrap();
+        let commits = 40;
+        std::thread::scope(|scope| {
+            let mut log = LogKeeper::start(scope, &db).unwrap().unwrap();
+            for n in 0..commits {
+                // 16 MB, which would make a log of 640 MB.
+                db.set_meta(
+                    "filler",
+                    &format!("{n}").repeat((16 << 20) / format!("{n}").len()),
+                )
+                .unwrap();
+                log.committed().unwrap();
+                let filler = reader.get_meta("filler").unwrap().unwrap();
+                assert!(filler.starts_with(&n.to_string()));
+            }
+            log.stop(&db).unwrap();
+        });
+        let size = std::fs::metadata(path.with_extension("sqlite-wal"))
+            .unwrap()
+            .len() as i64;
+        assert!(size < MOST_LOG * 3 / 2, "{size}");
+        let every: i64 = db
+            .connection()
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert!(every > 0);
+        // All of it is in the database: the log isn't needed any more.
+        let left: (i64, i64) = db
+            .connection()
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(left.0, left.1);
+        drop((db, reader));
+        std::fs::remove_dir_all(dir).unwrap();
+        let memory = LocalDatabase::open_in_memory().unwrap();
+        std::thread::scope(|scope| {
+            assert!(LogKeeper::start(scope, &memory).unwrap().is_none());
+        });
+    }
+}

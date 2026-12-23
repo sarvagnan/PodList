@@ -20,9 +20,6 @@ use std::time::Duration;
 
 /// Entries in a full page, unless a request asks for another number.
 const PAGE: i64 = 500;
-/// Pages asked for or waiting to be saved. The server answers one request at a time, so more would
-/// only hold up someone browsing, and each page waiting takes one or two megabytes.
-const AHEAD: usize = 6;
 
 /// One page, with its Episodes ready to be saved.
 pub(super) struct Page {
@@ -77,17 +74,25 @@ pub(super) struct ReadAhead<'scope, 'env, T> {
     /// Pages asked for, in order, and where each starts.
     asked: VecDeque<(i64, Receiver<Answer>)>,
     window: usize,
+    /// The most pages to ask for before they can be saved. Each takes one or two megabytes.
+    most: usize,
     failed: Option<SyncError>,
 }
 
 impl<'scope, 'env, T: SyncTransport> ReadAhead<'scope, 'env, T> {
-    pub fn new(scope: &'scope Scope<'scope, 'env>, transport: &'env T, cursor: i64) -> Self {
+    pub fn new(
+        scope: &'scope Scope<'scope, 'env>,
+        transport: &'env T,
+        cursor: i64,
+        most: usize,
+    ) -> Self {
         Self {
             scope,
             transport,
             cursor,
             asked: VecDeque::new(),
             window: 0,
+            most,
             failed: None,
         }
     }
@@ -157,7 +162,7 @@ impl<'scope, 'env, T: SyncTransport> ReadAhead<'scope, 'env, T> {
         }
         // Where the log has gaps, only the next page's start is known.
         self.window = match span == PAGE && page.entries == PAGE {
-            true => (self.window * 2).clamp(1, AHEAD),
+            true => (self.window * 2).clamp(1, self.most),
             false => 1,
         };
         let mut since = self

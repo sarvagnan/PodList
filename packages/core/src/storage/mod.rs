@@ -7,6 +7,8 @@
 pub mod cache;
 pub mod database;
 pub(crate) mod import;
+#[cfg(feature = "sync")]
+pub(crate) mod log_keeper;
 pub mod order;
 mod provisional;
 mod read_ahead;

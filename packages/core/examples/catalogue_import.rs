@@ -1,12 +1,16 @@
 //! Times a first catalogue import against a real server on this machine, without a window.
 //!
-//!   catalogue_import import <new-database> <pairing-link>     the whole import
-//!   catalogue_import import <new-database> <pairing-link> 7   the same, reading blocks meanwhile
-//!   catalogue_import digest <database>                        what it holds, in the server's order
+//!   catalogue_import import <database> <pairing-link> [browse] [native] [edits]
+//!   catalogue_import again <database> <pairing-link>
+//!   catalogue_import digest <database>
 //!
-//! `apps/gpui/bench/headless-import.mjs` makes the server and the link. The database takes the
-//! path of `import_with_db_mutex`, as the native clients do, with the settings that the desktop
-//! session gives its own connection. Never point this at a real profile.
+//! `apps/gpui/bench/headless-import.mjs` makes the server and the link. It
+//! imports as the desktop session does, through a connection of its own, or as `native` clients do,
+//! through one that is also browsed with.
+//! `browse` reads blocks from another connection meanwhile, and `edits` stars Episodes, through the
+//! import's connection if it is `native` and another one otherwise, and prints each one it saved.
+//! `again` takes away the last 20 Episodes and syncs them, 50 times over.
+//! An import that was killed goes on when it is started again. Never point this at a real profile.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -44,7 +48,7 @@ mod headless {
             .pragma_query_value(None, "page_size", |r| r.get(0))
             .unwrap();
         conn.execute_batch(&format!(
-            "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-49152; PRAGMA busy_timeout=5000;
+            "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA busy_timeout=5000;
              PRAGMA wal_autocheckpoint={}",
             (64 << 20) / page
         ))
@@ -55,8 +59,12 @@ mod headless {
         let args: Vec<String> = env::args().skip(1).collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let report = match args.as_slice() {
-            ["import", db, link] => import(Path::new(db), link, false),
-            ["import", db, link, _] => import(Path::new(db), link, true),
+            ["import", db, link, how @ ..] => import(
+                Path::new(db),
+                link,
+                &["browse", "native", "edits"].map(|name| how.contains(&name)),
+            ),
+            ["again", db, link] => again(Path::new(db), link),
             ["digest", db] => digest(Path::new(db)),
             _ => panic!("see the top of this file for the arguments"),
         };
@@ -88,7 +96,7 @@ mod headless {
         }
     }
 
-    fn import(path: &Path, link: &str, browse: bool) -> Value {
+    fn pair(link: &str) -> HttpTransport {
         let link = PairingLink::parse(link).unwrap();
         let address = ServerAddress::parse(&link.origin, true).unwrap();
         let access = ServerAccess::new(Arc::<MemorySecretsStore>::default());
@@ -99,7 +107,39 @@ mod headless {
                     .map_err(|e| e.to_string())
             })
             .unwrap();
+        http
+    }
 
+    fn again(path: &Path, link: &str) -> Value {
+        let mut client = SyncClient::new(pair(link));
+        let mut db = LocalDatabase::open(path).unwrap();
+        configure(db.connection());
+        let cursor: i64 = db
+            .get_meta("libraryCursor")
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut waits = Vec::new();
+        for _ in 0..50 {
+            {
+                db.connection()
+                    .execute_batch(
+                        "DELETE FROM episode WHERE rowid > (SELECT max(rowid) - 20 FROM episode)",
+                    )
+                    .unwrap();
+                let earlier = (cursor - 20).to_string();
+                db.set_meta("libraryCursor", &earlier).unwrap();
+            }
+            let clock = Instant::now();
+            client.import(&mut db, "Bench", &mut |_| {}).unwrap();
+            waits.push(clock.elapsed().as_secs_f64() * 1e3);
+        }
+        spread(waits)
+    }
+
+    fn import(path: &Path, link: &str, &[browse, native, edits]: &[bool; 3]) -> Value {
+        let http = pair(link);
         let pages = Arc::new([const { AtomicU64::new(0) }; 3]);
         let transport = Timed {
             http,
@@ -107,22 +147,45 @@ mod headless {
         };
         let clock = Instant::now();
         let db = LocalDatabase::open(path).unwrap();
-        configure(db.connection());
+        if !native {
+            configure(db.connection());
+        }
         let db = Mutex::new(db);
         let stop = AtomicBool::new(false);
         let mut quarters = Vec::new();
-        let (seconds, reads) = thread::scope(|scope| {
+        let (seconds, reads, edits) = thread::scope(|scope| {
             let reader = browse.then(|| scope.spawn(|| browse_until(path, &stop)));
-            SyncClient::new(transport)
-                .import_with_db_mutex(&db, "Bench", &mut |_, received| {
+            let editor = edits.then(|| {
+                scope.spawn(|| {
+                    if native {
+                        return edit_until(&db, &stop);
+                    }
+                    edit_until(&Mutex::new(LocalDatabase::open(path).unwrap()), &stop)
+                })
+            });
+            let mut client = SyncClient::new(transport);
+            let done = if native {
+                client.import_with_db_mutex(&db, "Bench", &mut |_, received| {
                     quarters.push((received, clock.elapsed().as_secs_f64()));
                 })
-                .unwrap();
+            } else {
+                client.import(&mut db.lock().unwrap(), "Bench", &mut |_| {})
+            };
             let seconds = clock.elapsed().as_secs_f64();
             stop.store(true, Ordering::Release);
-            (seconds, reader.map(|r| r.join().unwrap()))
+            done.unwrap();
+            (
+                seconds,
+                reader.map(|r| r.join().unwrap()),
+                editor.map(|e| e.join().unwrap()),
+            )
         });
-        let received = quarters.last().unwrap().0;
+        let received: usize = db
+            .lock()
+            .unwrap()
+            .connection()
+            .query_row("SELECT count(*) FROM episode", [], |r| r.get::<_, i64>(0))
+            .unwrap() as usize;
         let steps: Vec<Value> = (1..=4)
             .filter_map(|q| quarters.iter().find(|(n, _)| *n >= received * q / 4))
             .map(|(n, at)| json!([n, at]))
@@ -136,7 +199,7 @@ mod headless {
         let [requests, waited, bytes] = [0, 1, 2].map(|i| pages[i].load(Ordering::Relaxed));
         json!({ "received": received, "seconds": seconds, "withClose": closed,
             "requests": requests, "requestSeconds": waited as f64 / 1e6, "jsonMB": bytes >> 20,
-            "quarters": steps, "reads": reads,
+            "quarters": steps, "reads": reads, "edits": edits,
             "logMB": log,
             "databaseMB": fs::metadata(path).unwrap().len() >> 20 })
     }
@@ -157,6 +220,28 @@ mod headless {
             waits.push(clock.elapsed().as_secs_f64() * 1e3);
             thread::sleep(Duration::from_millis(100));
         }
+        spread(waits)
+    }
+
+    /// Stars an Episode ten times a second. The wait includes the one for the connection.
+    fn edit_until(db: &Mutex<LocalDatabase>, stop: &AtomicBool) -> Value {
+        let mut waits = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let id = format!("bench-{}-{}", std::process::id(), waits.len());
+            let change = json!({ "_tag": "SetStar", "episodeId": id, "starred": true });
+            let change = serde_json::from_value(change).unwrap();
+            let clock = Instant::now();
+            let mut db = db.lock().unwrap();
+            SyncClient::<HttpTransport>::record_edit(&mut db, "Bench", change, 1, false).unwrap();
+            drop(db);
+            waits.push(clock.elapsed().as_secs_f64() * 1e3);
+            println!("starred {id}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        spread(waits)
+    }
+
+    fn spread(mut waits: Vec<f64>) -> Value {
         waits.sort_by(f64::total_cmp);
         let at = |q: f64| waits[((waits.len() - 1) as f64 * q).round() as usize];
         json!({ "n": waits.len(), "p50ms": at(0.5), "p95ms": at(0.95), "maxms": at(1.) })
@@ -198,6 +283,8 @@ mod headless {
                 WHERE key IN ('libraryCursor', 'librarySyncCompleted', 'deferSearch') ORDER BY key"),
             "schema": rows("SELECT type, name, sql FROM sqlite_schema
                 WHERE name NOT LIKE 'sqlite_%' ORDER BY name"),
+            "stars": rows("SELECT episode_id FROM episode_state WHERE starred ORDER BY 1"),
+            "outbox": rows("SELECT id FROM outbox"),
             "check": check,
         })
     }

@@ -4,8 +4,9 @@
 //! that for a whole catalogue rewrites the same index pages for every 500 Episodes and copies the
 //! notes twice. This saves the same rows with less work:
 //!
-//! - A transaction takes pages for as long as they keep coming, and ends early when another
-//!   connection wants to write. The resume point is saved with the last page in it.
+//! - After the first page, which is shown at once, a transaction takes pages for as long as they
+//!   keep coming, up to a limit. It ends early when another connection wants to write. The resume
+//!   point is saved with the last page in it.
 //! - Rows that are new skip the triggers, whose work is then done once for all of them. A row that
 //!   is already there, after an interrupted import for example, is saved as a later sync would.
 //! - A Library that has no Episodes yet stops storing a second copy of notes that only differ in
@@ -19,10 +20,6 @@ use rusqlite::types::ToSqlOutput;
 use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-
-/// How long one transaction goes on taking pages. An edit through the same connection waits this
-/// long at worst. Any other writer is let in after the page being saved.
-const TURN: Duration = Duration::from_millis(250);
 
 /// An Episode with what is worked out from it before it is saved, so that other threads can.
 pub(crate) struct CatalogueRow {
@@ -316,8 +313,9 @@ fn add_totals(conn: &Connection, totals: BTreeMap<String, i64>) -> rusqlite::Res
 }
 
 impl LocalDatabase {
-    /// Save `first` and what `more` adds within [`TURN`], with the place to go on from, and leave
-    /// them waiting for the search index. `more` may wait for as long as it is told.
+    /// Save `first` and what `more` adds within `turn`, with the place to go on from, and leave
+    /// them waiting for the search index. `more` may wait for as long as it is told. The start of
+    /// the catalogue is saved by itself.
     ///
     /// `None`, with nothing saved, when the resume point is no longer `since`, as in
     /// [`Self::commit_catalogue_page`].
@@ -325,6 +323,7 @@ impl LocalDatabase {
         &mut self,
         since: i64,
         first: CatalogueBatch,
+        turn: Duration,
         more: &mut dyn FnMut(Duration) -> More,
     ) -> Result<Option<Imported>, StorageError> {
         turns::give_way();
@@ -358,7 +357,11 @@ impl LocalDatabase {
                 cursor = batch.cursor.or(cursor);
                 // Rows without a resume point may only be the last ones here.
                 next = None;
-                while batch.cursor.is_some() && started.elapsed() < TURN && !turns::asked() {
+                while since > 0
+                    && batch.cursor.is_some()
+                    && started.elapsed() < turn
+                    && !turns::asked()
+                {
                     match more(Duration::from_millis(5)) {
                         More::Batch(batch) => next = Some(batch),
                         More::NotYet => continue,
@@ -390,6 +393,7 @@ mod tests {
     use rusqlite::types::Value;
     use std::path::PathBuf;
 
+    const TURN: Duration = Duration::from_secs(60);
     const NOTES: [&str; 7] = [
         "Plain Notes in ASCII",
         "Curly ’quotes’ — and an emoji 🎧 STAY",
@@ -456,17 +460,17 @@ mod tests {
     }
 
     fn import(db: &mut LocalDatabase, since: i64, first: CatalogueBatch) -> Option<Imported> {
-        db.import_catalogue(since, first, &mut |_| More::Nothing)
+        db.import_catalogue(since, first, TURN, &mut |_| More::Nothing)
             .unwrap()
     }
 
     /// Saved a page at a time, as a later sync does.
-    fn in_pages(pages: &[std::ops::Range<usize>]) -> LocalDatabase {
+    fn in_pages(pages: &[[usize; 2]]) -> LocalDatabase {
         let mut db = LocalDatabase::open_in_memory().unwrap();
-        for page in pages {
+        for &[from, to] in pages {
             let since = db.library_cursor().unwrap();
             assert!(
-                db.commit_catalogue_page(&batch(page.clone()), since, true)
+                db.commit_catalogue_page(&batch(from..to), since, true)
                     .unwrap()
             );
         }
@@ -475,15 +479,21 @@ mod tests {
 
     #[test]
     fn a_first_import_saves_what_single_pages_would() {
-        let expected = in_pages(&[0..40, 40..90, 90..100]);
+        let expected = in_pages(&[[0, 40], [40, 90], [90, 100]]);
         let mut db = LocalDatabase::open_in_memory().unwrap();
-        let mut later = vec![batch(90..100), batch(40..90)];
-        let done = db.import_catalogue(0, batch(0..40), &mut |_| match later.pop() {
+        let mut later = vec![batch(90..100), batch(40..90), batch(0..40)];
+        let mut more = |_| match later.pop() {
             Some(batch) => More::Batch(batch),
             None => More::Nothing,
-        });
-        let done = done.unwrap().unwrap();
-        assert_eq!((done.cursor, done.rows), (100, 100));
+        };
+        // The first page by itself, and then the others together.
+        for (since, cursor, rows) in [(0, 40, 40), (40, 100, 60)] {
+            let More::Batch(first) = more(TURN) else {
+                panic!("nothing left");
+            };
+            let done = db.import_catalogue(since, first, TURN, &mut more);
+            assert_eq!(done.unwrap(), Some(Imported { cursor, rows }));
+        }
         assert!(contents(&db) == contents(&expected));
 
         // Only notes that `lower()` can't fold are kept twice.
@@ -503,7 +513,7 @@ mod tests {
     #[test]
     fn rows_that_an_earlier_import_saved_are_updated() {
         // The second page holds known rows, new ones, and known ones again.
-        let expected = in_pages(&[0..40, 20..60, 10..15]);
+        let expected = in_pages(&[[0, 40], [20, 60], [10, 15]]);
         let mut db = LocalDatabase::open_in_memory().unwrap();
         import(&mut db, 0, batch(0..40)).unwrap();
         import(&mut db, 40, batch(20..60)).unwrap();
@@ -572,7 +582,7 @@ mod tests {
             )
             .unwrap();
         import(&mut db, 0, batch(0..10)).unwrap();
-        let expected = in_pages(&[0..10]);
+        let expected = in_pages(&[[0, 10]]);
         assert!(contents(&db) == contents(&expected));
         let count = |sql| {
             db.connection()
@@ -592,13 +602,13 @@ mod tests {
             db.connection().execute_batch(sql).unwrap();
             import(&mut db, 0, batch(0..20)).unwrap();
             assert!(NotesColumn::of(db.connection()).unwrap() == NotesColumn::Every);
-            assert!(contents(&db) == contents(&in_pages(&[0..20])));
+            assert!(contents(&db) == contents(&in_pages(&[[0, 20]])));
         }
         // An import that an older version began.
-        let mut db = in_pages(&[0..20]);
+        let mut db = in_pages(&[[0, 20]]);
         import(&mut db, 20, batch(20..50)).unwrap();
         assert!(NotesColumn::of(db.connection()).unwrap() == NotesColumn::Every);
-        assert!(contents(&db) == contents(&in_pages(&[0..20, 20..50])));
+        assert!(contents(&db) == contents(&in_pages(&[[0, 20], [20, 50]])));
     }
 
     #[test]
@@ -609,7 +619,7 @@ mod tests {
         let mut bad = batch(10..20);
         bad.rows[9].episode.subscription_id = "nobody".into();
         assert!(
-            db.import_catalogue(10, bad, &mut |_| More::Nothing)
+            db.import_catalogue(10, bad, TURN, &mut |_| More::Nothing)
                 .is_err()
         );
         assert!(contents(&db) == before);
@@ -627,9 +637,10 @@ mod tests {
         let path: PathBuf =
             std::env::temp_dir().join(format!("podlist-turn-{}.sqlite", std::process::id()));
         let mut db = LocalDatabase::open(&path).unwrap();
+        import(&mut db, 0, batch(0..10)).unwrap();
         std::thread::scope(|scope| {
-            let (mut at, mut other) = (10, None);
-            let done = db.import_catalogue(0, batch(0..10), &mut |_| {
+            let (mut at, mut other) = (20, None);
+            let done = db.import_catalogue(10, batch(10..20), TURN, &mut |_| {
                 let path = &path;
                 other.get_or_insert_with(|| {
                     scope.spawn(move || LocalDatabase::open(path).unwrap().set_meta("edit", "1"))
@@ -644,7 +655,7 @@ mod tests {
             assert_eq!(done.unwrap().unwrap().rows, 20);
             other.unwrap().join().unwrap().unwrap();
         });
-        assert_eq!(db.library_cursor().unwrap(), 20);
+        assert_eq!(db.library_cursor().unwrap(), 30);
         assert_eq!(db.get_meta("edit").unwrap().as_deref(), Some("1"));
         drop(db);
         for suffix in ["", "-wal", "-shm"] {

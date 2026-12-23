@@ -988,6 +988,13 @@ impl LocalDatabase {
         Ok(checkpoint_every(&self.conn, LARGE_LOG)?)
     }
 
+    /// [`Self::configure_import`] with room left for the pages that a catalogue import reads ahead.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn configure_catalogue(&self) -> Result<(), StorageError> {
+        self.configure_import()?;
+        Ok(self.conn.pragma_update(None, "cache_size", -32_768)?)
+    }
+
     #[cfg(feature = "sync")]
     pub(crate) fn subscription_ids(
         &self,
@@ -1872,6 +1879,8 @@ fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
 
 /// For new Libraries.
 const PAGE_BYTES: i64 = 16_384;
+/// SQLite's default for 4 KB pages. It would keep as many larger ones, in four times the memory.
+const CACHE_KIB: i64 = 2_000;
 /// When a commit copies the log back into the database: SQLite's default for 4 KB pages.
 const SMALL_LOG: i64 = 4_096_000;
 /// The same for connections that import or index.
@@ -1899,6 +1908,7 @@ fn configure_connection(conn: &mut Connection) -> rusqlite::Result<Claim> {
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )?;
+    conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
     checkpoint_every(conn, SMALL_LOG)?;
     if claim.profile()?.is_some() {
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
