@@ -1,8 +1,8 @@
 //! Local SQLite database implementation using the shared PodList schema.
 
 #[cfg(feature = "sync")]
-use super::import::CatalogueBatch;
-use super::import::{CatalogueRow, Derived, NotesColumn};
+use super::import::{CatalogueBatch, CatalogueRow};
+use super::notes::{Derived, NotesColumn};
 use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
 use super::schema;
@@ -841,6 +841,7 @@ impl LocalDatabase {
         Self::write_derived(tx, episodes.iter().map(|e| Ok((e, Derived::of(e)?))))
     }
 
+    #[cfg(feature = "sync")]
     pub(super) fn write_rows(tx: &Connection, rows: &[CatalogueRow]) -> Result<(), StorageError> {
         Self::write_derived(tx, rows.iter().map(|r| Ok((&r.episode, &r.derived))))
     }

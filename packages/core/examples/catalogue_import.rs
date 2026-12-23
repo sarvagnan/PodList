@@ -1,6 +1,7 @@
 //! Times a first catalogue import against a real server on this machine, without a window.
 //!
 //!   catalogue_import import <database> <pairing-link> [browse] [native] [edits]
+//!   catalogue_import client <database> <episodes> [native] [mixed] [browse] [edits]
 //!   catalogue_import again <database> <pairing-link>
 //!   catalogue_import digest <database>
 //!
@@ -9,6 +10,8 @@
 //! through one that is also browsed with.
 //! `browse` reads blocks from another connection meanwhile, and `edits` stars Episodes, through the
 //! import's connection if it is `native` and another one otherwise, and prints each one it saved.
+//! `client` leaves the server out: pages like the fixture's come from memory. `mixed` gives them
+//! dates and lengths in no order, as Podcasts have when they were added one after another.
 //! `again` takes away the last 20 Episodes and syncs them, 50 times over.
 //! An import that was killed goes on when it is started again. Never point this at a real profile.
 #![forbid(unsafe_code)]
@@ -61,9 +64,17 @@ mod headless {
         let report = match args.as_slice() {
             ["import", db, link, how @ ..] => import(
                 Path::new(db),
-                link,
+                pair(link),
                 &["browse", "native", "edits"].map(|name| how.contains(&name)),
             ),
+            ["client", db, count, how @ ..] => {
+                let pages = Pages {
+                    episodes: count.parse().unwrap(),
+                    mixed: how.contains(&"mixed"),
+                };
+                let how = ["browse", "native", "edits"].map(|name| how.contains(&name));
+                import(Path::new(db), pages, &how)
+            }
             ["again", db, link] => again(Path::new(db), link),
             ["digest", db] => digest(Path::new(db)),
             _ => panic!("see the top of this file for the arguments"),
@@ -72,12 +83,12 @@ mod headless {
     }
 
     /// Adds up the time spent waiting for catalogue pages, which includes unpacking them.
-    struct Timed {
-        http: HttpTransport,
+    struct Timed<T> {
+        inner: T,
         pages: Arc<[AtomicU64; 3]>,
     }
 
-    impl SyncTransport for Timed {
+    impl<T: SyncTransport> SyncTransport for Timed<T> {
         fn request(
             &self,
             method: &str,
@@ -85,7 +96,7 @@ mod headless {
             body: Option<&str>,
         ) -> Result<String, SyncError> {
             let clock = Instant::now();
-            let answer = self.http.request(method, path, body)?;
+            let answer = self.inner.request(method, path, body)?;
             if path.starts_with("/api/library/changes") {
                 let spent = clock.elapsed().as_micros() as u64;
                 for (total, more) in self.pages.iter().zip([1, spent, answer.len() as u64]) {
@@ -138,11 +149,96 @@ mod headless {
         spread(waits)
     }
 
-    fn import(path: &Path, link: &str, &[browse, native, edits]: &[bool; 3]) -> Value {
-        let http = pair(link);
+    /// The answers of a server with a Library like `bench/server-fixture.mjs` makes.
+    struct Pages {
+        episodes: i64,
+        mixed: bool,
+    }
+
+    impl Pages {
+        const EACH: i64 = 350;
+
+        fn id(n: i64, kind: u8) -> String {
+            let hash = (n + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as i64) as u64;
+            let (a, b) = (hash >> 32, (hash >> 16) & 0xffff);
+            format!("{a:08x}-{b:04x}-4c1{kind}-8000-{n:012x}")
+        }
+
+        fn podcast(n: i64) -> Value {
+            json!({ "id": Self::id(n, 4), "feedUrl": format!("http://127.0.0.1:9/feed/{n}.xml"),
+                "title": format!("Synthetic Podcast {}", n + 1), "subscribedAt": 1 })
+        }
+
+        fn page(&self, since: i64) -> String {
+            use std::fmt::Write;
+            const BODY: &str = "This episode starts in the field and follows the question back to \
+                the people who work on it. The host asks how the methods changed over time. ";
+            let podcasts = (self.episodes + Self::EACH - 1) / Self::EACH;
+            let last = podcasts + self.episodes;
+            let to = (since + 500).min(last);
+            let subscriptions: Vec<Value> = (since..to.min(podcasts)).map(Self::podcast).collect();
+            let episodes = since.max(podcasts) - podcasts..to - podcasts;
+            let needed: Vec<Value> = match episodes.is_empty() {
+                true => Vec::new(),
+                false => (episodes.start / Self::EACH..=(episodes.end - 1) / Self::EACH)
+                    .map(Self::podcast)
+                    .collect(),
+            };
+            let mut out = format!(
+                "{{\"cursor\":{to},\"more\":{},\"subscriptions\":{},\"referencedSubscriptions\":{},\"episodes\":[",
+                to < last,
+                json!(subscriptions),
+                json!(needed)
+            );
+            for n in episodes.clone() {
+                let order = match self.mixed {
+                    true => n.wrapping_mul(7_368_787) % self.episodes,
+                    false => n,
+                };
+                write!(
+                    out,
+                    "{}{{\"id\":\"{}\",\"subscriptionId\":\"{}\",\"guid\":\"bench-{n}\",\
+                     \"title\":\"The night sky — Episode {}\",\"description\":\"Field notes on the \
+                     night sky, episode {}. {}\",\"published\":{},\"duration\":{}.0,\
+                     \"audioUrl\":\"http://127.0.0.1:18999/{n}.mp3\",\"websiteUrl\":null,\
+                     \"artwork\":null,\"chapters\":[],\"audioUpdatedAt\":null}}",
+                    if n == episodes.start { "" } else { "," },
+                    Self::id(n, 7),
+                    Self::id(n / Self::EACH, 4),
+                    n + 1,
+                    n + 1,
+                    BODY.repeat(11),
+                    1_790_000_000_000 - order * 31_536_000,
+                    180 + order * 193 % 7_200,
+                )
+                .unwrap();
+            }
+            out + "]}"
+        }
+    }
+
+    impl SyncTransport for Pages {
+        fn request(&self, _: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
+            if let Some(since) = path.strip_prefix("/api/library/changes?since=") {
+                return Ok(self.page(since.parse().unwrap()));
+            }
+            Ok(match path {
+                "/api/devices" => body.unwrap().to_owned(),
+                "/api/health" => json!({ "status": "ok", "protocolVersion": 12 }).to_string(),
+                _ => json!({ "cursor": 1, "snapshot": null, "operations": [], "accepted": 0 })
+                    .to_string(),
+            })
+        }
+    }
+
+    fn import<T: SyncTransport>(
+        path: &Path,
+        inner: T,
+        &[browse, native, edits]: &[bool; 3],
+    ) -> Value {
         let pages = Arc::new([const { AtomicU64::new(0) }; 3]);
         let transport = Timed {
-            http,
+            inner,
             pages: Arc::clone(&pages),
         };
         let clock = Instant::now();
