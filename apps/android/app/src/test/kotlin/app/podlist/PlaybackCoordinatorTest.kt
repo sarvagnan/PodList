@@ -255,6 +255,38 @@ class PlaybackCoordinatorTest {
         assertEquals(seconds, rig.listened(), 0.01)
     }
 
+    @Test fun flushesAndLateDetailsReachNeitherThePlayerNorTheSleepTimer() {
+        val rig = rig(duration = 1000.0)
+        rig.start()
+        rig.run { sleep(CoreSleepRequest.ChapterEnd(listOf(0.0, 100.0))) }
+        rig.play(7.0)
+        rig.player.calls.clear()
+        val load = rig.status.load
+        // The player's clock stands still for a moment and catches up after the flushes.
+        rig.now += 1_000
+        rig.run { flush() }
+        rig.run { flush() }
+        rig.written()
+        assertEquals(listOf(7.0), rig.positions())
+        rig.player.at = 8.0
+        rig.run { catalogued("sub", 985.0, 1000.0) }
+        rig.run { catalogued("sub", 985.0, 990.0) }
+        assertFalse(rig.status.finished)
+        assertEquals("The player's own duration stays", 1000.0, rig.status.duration!!, 0.0)
+        rig.play(12.0)
+        rig.run { catalogued("sub", 970.0, 1000.0) }
+        rig.play(20.0)
+        rig.run { flush() }
+        rig.written()
+        assertEquals(1, rig.played("a"))
+        assertEquals(40.0, rig.status.position, 0.0)
+        assertEquals("The stood still second counts at most once", 39.0, rig.listened(), 1.01)
+        assertEquals(CoreSleepStatus.ChapterEnd(100.0), rig.status.sleep)
+        assertEquals(load, rig.status.load)
+        assertEquals(emptyList<String>(), rig.player.calls)
+        assertTrue(rig.player.isPlaying)
+    }
+
     @Test fun rapidSeeksWhileBufferingLandOnTheLastOne() {
         val rig = rig(duration = 1000.0)
         rig.start()
@@ -566,7 +598,7 @@ class PlaybackCoordinatorTest {
         rig.pump(); rig.ready()
         rig.play(5.0)
         rig.player.calls.clear()
-        rig.run { catalogued("sub", 990.0) }
+        rig.run { catalogued("sub", 990.0, 1000.0) }
         assertFalse(rig.status.finished)
         rig.play(5.0)
         rig.written()
@@ -579,6 +611,7 @@ class PlaybackCoordinatorTest {
     @Test fun aPausedEntryFollowsAnotherDeviceWithoutReportingItBack() {
         val rig = rig(duration = 1000.0)
         rig.start()
+        rig.run { sleep(CoreSleepRequest.ChapterEnd(listOf(0.0, 200.0, 500.0))) }
         rig.play(5.0)
         rig.send(CorePlaybackInput.Pause)
         rig.written()
@@ -590,7 +623,8 @@ class PlaybackCoordinatorTest {
         rig.written()
         assertEquals(reports, rig.saved.size)
         assertEquals(300.0, rig.status.position, 0.0)
-        assertEquals(listOf("seek 300.0"), rig.player.disruptions)
+        assertEquals(listOf("seek 300.0"), rig.player.calls)
+        assertEquals("Sleep follows", CoreSleepStatus.ChapterEnd(500.0), rig.status.sleep)
         rig.send(CorePlaybackInput.Play)
         rig.play(5.0)
         rig.send(CorePlaybackInput.Pause)

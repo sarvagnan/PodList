@@ -24,6 +24,10 @@ android {
             it.toInt().also { code -> require(code in 1..2_100_000_000) }
         }.getOrElse(1)
         versionName = "0.1.0"
+        // Trim Silence and speed in the shared Rust renderer instead of PauseTrimmer and Sonic.
+        // See docs/performance/android-shared-renderer.md.
+        buildConfigField("boolean", "SHARED_RENDERER",
+            (providers.gradleProperty("podlistSharedRenderer").orNull == "true").toString())
         // The regular runner clears storage at every launch. Cross-client phases
         // share one disposable install, which run.sh clears once before Connect.
         testInstrumentationRunner = if (providers.gradleProperty("podlistCrossClientSync").orNull == "true") {
@@ -118,6 +122,7 @@ val hostAudioDir = layout.buildDirectory.dir("host-audio")
 val hostAudio = tasks.register<Exec>("hostAudio") {
     val root = rootProject.projectDir.parentFile.parentFile
     inputs.files(fileTree(root.resolve("packages/audio/src")), fileTree("src/main/cpp"),
+        fileTree(root.resolve("packages/audio/jni")), fileTree(root.resolve("packages/audio/include")),
         root.resolve("apps/apple/Sources/PodListAudio/include/PodListAudio.h"), root.resolve("scripts/audio/build-jvm.sh"))
     outputs.dir(hostAudioDir)
     environment("JAVA_HOME", System.getProperty("java.home"))
@@ -129,6 +134,14 @@ tasks.withType<Test>().configureEach {
     inputs.dir(hostAudioDir)
     inputs.dir(rootProject.file("build/core-host"))
     providers.environmentVariable("PODLIST_AUDIO_FIXTURES").orNull?.let { inputs.dir(it) }
+    providers.environmentVariable("PODLIST_RENDER_FIXTURES").orNull?.let { recordings ->
+        inputs.files(fileTree(recordings) { include("recording-*.wav") })
+        // The private renders live outside Gradle's outputs. A cached test result
+        // would leave a fresh comparison folder empty or reuse stale audio.
+        if (providers.environmentVariable("PODLIST_RENDER_OUTPUT").isPresent) {
+            outputs.upToDateWhen { false }
+        }
+    }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     systemProperty("jna.library.path", rootProject.file("build/core-host").absolutePath)
     systemProperty("java.library.path", hostAudioDir.get().asFile.absolutePath + File.pathSeparator + System.getProperty("java.library.path"))

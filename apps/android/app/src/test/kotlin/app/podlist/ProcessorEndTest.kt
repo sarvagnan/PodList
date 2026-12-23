@@ -63,6 +63,36 @@ class ProcessorEndTest {
         } finally { pipeline.reset() }
     }
 
+    @Test fun endingLeavesOutputTheSinkHasNotReadAlone() {
+        val processor = PodcastProcessor()
+        processor.options = processor.options.copy(trimSilence = TrimSilence.Balanced)
+        val pipeline = AudioProcessingPipeline(ImmutableList.of(processor))
+        try {
+            pipeline.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
+            pipeline.flush(AudioProcessor.StreamMetadata.DEFAULT)
+            val pcm = ByteBuffer.allocateDirect(1200 * 4).order(ByteOrder.nativeOrder())
+            // Two loud detector windows, then a pause the trimmer holds.
+            for (i in 0 until 1200) pcm.putInt(i * 4, if (i < 960) 0x20002000 + i else i)
+            pipeline.queueInput(pcm)
+            val waiting = pipeline.output
+            assertEquals(960 * 4, waiting.remaining())
+            // The sink took part of it before AudioTrack filled up.
+            waiting.position(400)
+            pipeline.queueEndOfStream()
+            assertFalse(pipeline.isEnded)
+            assertSame(waiting, pipeline.output)
+            assertEquals(960 * 4 - 400, waiting.remaining())
+            for (i in 100 until 960) assertEquals(0x20002000 + i, waiting.getInt(i * 4))
+            waiting.position(waiting.limit())
+            val tail = pipeline.output
+            assertEquals(240 * 4, tail.remaining())
+            for (i in 0 until 240) assertEquals(960 + i, tail.getInt(i * 4))
+            tail.position(tail.limit())
+            assertFalse(pipeline.output.hasRemaining())
+            assertTrue(pipeline.isEnded)
+        } finally { pipeline.reset() }
+    }
+
     private fun processor() = PodcastProcessor().apply {
         configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         flush(AudioProcessor.StreamMetadata.DEFAULT)

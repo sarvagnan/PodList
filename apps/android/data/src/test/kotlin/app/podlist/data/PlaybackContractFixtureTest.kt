@@ -124,6 +124,12 @@ private fun input(json: JsonObject): CorePlaybackInput = when (json.tag) {
     "Play" -> json.read { CorePlaybackInput.Play }
     "Pause" -> json.read { CorePlaybackInput.Pause }
     "Tick" -> json.read { CorePlaybackInput.Tick }
+    "Flush" -> json.read { CorePlaybackInput.Flush }
+    "MarkedUnplayed" -> json.read { CorePlaybackInput.MarkedUnplayed }
+    "SetDetails" -> json.read("duration", "playedThreshold") {
+        CorePlaybackInput.SetDetails(it.optionalNumber("duration"), it.optionalNumber("playedThreshold"))
+    }
+    "AdoptPosition" -> json.read("position") { CorePlaybackInput.AdoptPosition(it.number("position")) }
     "Stop" -> json.read { CorePlaybackInput.Stop }
     "Seek" -> json.read("position") { CorePlaybackInput.Seek(it.number("position")) }
     "SetSpeed" -> json.read("speed") { CorePlaybackInput.SetSpeed(it.number("speed")) }
@@ -243,7 +249,7 @@ class PlaybackContractFixtureTest {
             }
         }
         println("Playback contract fixture: ${cases.size} cases, $steps steps")
-        assertTrue(cases.size >= 28 && steps >= 238, "only ${cases.size} cases and $steps steps")
+        assertTrue(cases.size >= 34 && steps >= 301, "only ${cases.size} cases and $steps steps")
     }
 
     /** JSON can't carry these, but a player can say them. */
@@ -255,6 +261,7 @@ class PlaybackContractFixtureTest {
         for (bad in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
             assertEquals(nothing, contract.apply(2, CorePlaybackInput.Seek(bad)))
             assertEquals(nothing, contract.apply(2, CorePlaybackInput.SetSpeed(bad)))
+            assertEquals(nothing, contract.apply(2, CorePlaybackInput.AdoptPosition(bad)))
             assertEquals(nothing, contract.apply(2, state(1u, bad)))
         }
         // Media3 gives C.TIME_UNSET for a duration it doesn't know.

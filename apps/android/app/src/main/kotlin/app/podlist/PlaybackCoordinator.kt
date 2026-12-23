@@ -62,8 +62,8 @@ internal class PlaybackCoordinator(
         private set
     var entry: LoadedEntry? = null
         private set
-    private var request: CoreLoadRequest? = null
-    private var chapterStarts = emptyList<Double>()
+    /** The feed's. */
+    private var duration: Double? = null
     private var write: Deferred<Unit>? = null
     /** When the contract last heard where the audio is. */
     private var toldAt = Long.MIN_VALUE
@@ -77,7 +77,7 @@ internal class PlaybackCoordinator(
     fun load(entry: LoadedEntry, position: Double, speed: Double, duration: Double?, play: Boolean) {
         val request = CoreLoadRequest(entry.episodeId, entry.playlistId, position, speed, duration, entry.playedThreshold, play)
         deliver(CorePlaybackInput.Load(request), loads = entry)
-        this.request = request
+        this.duration = duration
         // Dragging an Entry that was only restored to its end must not start the next one.
         if (!play) deliver(CorePlaybackInput.Pause)
     }
@@ -121,19 +121,15 @@ internal class PlaybackCoordinator(
             !finished && PlayedRules.isFinished(position, state.duration ?: status.duration, entry?.playedThreshold)
     }
 
-    suspend fun sleep(timer: CoreSleepRequest?) {
-        chapterStarts = (timer as? CoreSleepRequest.ChapterEnd)?.starts.orEmpty()
-        send(CorePlaybackInput.SetSleep(timer))
-    }
+    suspend fun sleep(timer: CoreSleepRequest?) = send(CorePlaybackInput.SetSleep(timer))
 
     fun prefetch(bufferedTo: Double, skipOutro: Double, metered: Boolean): CorePrefetchDecision =
         contract.prefetch(clock(), CorePrefetchInput(bufferedTo, skipOutro, metered))
 
-    /** Stores what is heard but not reported, without touching playback. The contract reports before
-     * every change of speed, also one to the same speed. */
+    /** Stores what is heard but not reported, without touching playback. */
     suspend fun flush() {
-        val speed = status?.speed ?: return
-        send(CorePlaybackInput.SetSpeed(speed))
+        if (status == null) return
+        send(CorePlaybackInput.Flush)
         stored()
     }
 
@@ -151,7 +147,7 @@ internal class PlaybackCoordinator(
     }
 
     /** Another Device moved this paused Entry. Adopting that is not a report of our own. */
-    fun moved(position: Double) = restart(checkNotNull(entry), position, play = false)
+    fun moved(position: Double) { deliver(CorePlaybackInput.AdoptPosition(position), prompt = false) }
 
     suspend fun playedElsewhere() {
         entry = entry?.copy(playedElsewhere = true)
@@ -165,30 +161,21 @@ internal class PlaybackCoordinator(
         val status = status ?: return
         val entry = entry ?: return
         if (PlayedRules.isFinished(status.position, status.duration, entry.playedThreshold)) return
-        val open = entry.copy(playedElsewhere = false)
-        if (status.finished) restart(open, status.position, status.playing) else this.entry = open
+        this.entry = entry.copy(playedElsewhere = false)
+        deliver(CorePlaybackInput.MarkedUnplayed, prompt = false)
     }
 
-    suspend fun catalogued(subscriptionId: String?, playedThreshold: Double?) {
+    /** What the catalogue says about the loaded Episode, which can come late or change. */
+    suspend fun catalogued(subscriptionId: String?, playedThreshold: Double?, duration: Double?) {
         val old = entry ?: return
         val new = old.copy(subscriptionId = subscriptionId, playedThreshold = playedThreshold)
-        if (new == old) return
+        if (new == old && duration == this.duration) return
+        // Listening so far belongs to the Subscription it was for.
         flush()
-        val status = status ?: return
-        if (new.playedThreshold == old.playedThreshold || finished || status.ended || status.failure != null) entry = new
-        else restart(new, status.position, status.playing)
-    }
-
-    /** A new load of the audio that is already open. The transport keeps it, so nothing is heard. */
-    private fun restart(entry: LoadedEntry, position: Double, play: Boolean) {
-        val sleep = status?.sleep
-        load(entry, position, status?.speed ?: 1.0, request?.duration, play)
-        // A load forgets a Sleep timer that belongs to the Episode.
-        when (sleep) {
-            is CoreSleepStatus.ChapterEnd -> deliver(CorePlaybackInput.SetSleep(CoreSleepRequest.ChapterEnd(chapterStarts)))
-            CoreSleepStatus.EpisodeEnd -> deliver(CorePlaybackInput.SetSleep(CoreSleepRequest.EpisodeEnd))
-            is CoreSleepStatus.Until, null -> Unit
-        }
+        if (status == null) return
+        entry = new
+        this.duration = duration
+        deliver(CorePlaybackInput.SetDetails(duration, playedThreshold), prompt = false)
     }
 
     private fun tell(command: ULong, event: CoreTransportEvent, at: Long, prompt: Boolean): Boolean {

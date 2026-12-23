@@ -541,7 +541,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         observedPlayed = played
         updateSettings(state, fresh)
         if (fresh.subscriptionId == null) return
-        coordinator.catalogued(fresh.subscriptionId, fresh.playedThreshold)
+        coordinator.catalogued(fresh.subscriptionId, fresh.playedThreshold, fresh.duration)
         info = fresh
         if (fresh.audioUrl != null && (fresh.audioUrl != metadata.audioUrl || fresh.audioUpdatedAt != metadata.audioUpdatedAt)) {
             coordinator.flush()

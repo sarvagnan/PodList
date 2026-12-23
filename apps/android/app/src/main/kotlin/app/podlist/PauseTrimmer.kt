@@ -7,7 +7,9 @@ import kotlin.math.sqrt
 
 /** Ten millisecond windows, with a six-window safety margin before returning speech.
  * Inspect both channels before any boost, speech filtering or downmix. */
-internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset: Double = 0.0) {
+internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset: Double = 0.0,
+    /** Called with the frames kept so far and the frames removed so far, whenever some are removed. */
+    private val removed: ((kept: Long, skipped: Long) -> Unit)? = null) {
     private val frames = rate / 100
     private val block = frames * channels * 2
     private val tail = 6
@@ -16,6 +18,7 @@ internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset
     private var pending = 0
     private val detector = doubleArrayOf(32.0, 0.0)
     private var consumed = 0L
+    private var kept = 0L
     @Volatile var boundaries: List<Double> = emptyList()
         private set
     var skipped = 0L
@@ -27,6 +30,7 @@ internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset
         val part = minOf(size, ring.size - head)
         out.put(ring, head, part)
         if (part < size) out.put(ring, 0, size - part)
+        kept += size / (2 * channels)
         advance(size)
     }
 
@@ -44,6 +48,7 @@ internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset
         if (!PcmEffects.available || (strength == TrimSilence.Off && !detect)) {
             consumed += input.remaining() / (2 * channels)
             drain(output)
+            kept += input.remaining() / (2 * channels)
             output.put(input)
             return
         }
@@ -80,6 +85,7 @@ internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset
             if (flags and 2 != 0) {
                 advance(block)
                 skipped += frames
+                removed?.invoke(kept, skipped)
             } else emit(output, block)
         }
     }
