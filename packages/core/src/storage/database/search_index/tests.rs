@@ -10,11 +10,18 @@ const SMALL: Limits = Limits {
     run_bytes: 200_000,
     run_rows: usize::MAX,
     runs: 1,
+    at_risk: Duration::ZERO,
 };
 /// A run for every chunk, and none are merged at the end.
 const TINY: Limits = Limits {
     run_bytes: 1,
     runs: 100,
+    ..SMALL
+};
+
+/// Every run waits in the file until all are read.
+const SPILLED: Limits = Limits {
+    at_risk: Duration::from_secs(3_600),
     ..SMALL
 };
 
@@ -211,7 +218,7 @@ fn the_index_is_the_same_as_the_one_fts5_makes() {
         run_bytes: usize::MAX,
         ..SMALL
     };
-    for limits in [one_run, SMALL] {
+    for limits in [one_run, SMALL, SPILLED] {
         let library = Library::new(0, 3_000);
         let mut db = library.open();
         assert_eq!(all(&mut db, limits), 3_000);
@@ -288,7 +295,7 @@ fn disturb(db: &LocalDatabase, step: usize) {
 
 #[test]
 fn changes_meanwhile_are_kept() {
-    for limits in [SMALL, TINY] {
+    for limits in [SMALL, TINY, SPILLED] {
         let library = Library::new(100, 2_400);
         let mut db = library.open();
         let other = library.open();
@@ -336,9 +343,11 @@ fn steady_changes_do_not_stop_the_build() {
 
 #[test]
 fn a_build_can_stop_anywhere_and_go_on_later() {
-    for limits in [SMALL, TINY] {
-        let mut stops = 0;
-        for after in (1..).step_by(5) {
+    for limits in [SMALL, TINY, SPILLED] {
+        let (mut stops, mut partly) = (0, false);
+        // It reports less often until it writes a segment.
+        let often = if limits.at_risk.is_zero() { 5 } else { 1 };
+        for after in (1..).step_by(often) {
             let library = Library::new(50, 2_000);
             let (mut step, mut indexed) = (0, 0);
             let mut db = library.open();
@@ -362,8 +371,9 @@ fn a_build_can_stop_anywhere_and_go_on_later() {
                 break;
             }
             stops += 1;
+            partly |= indexed > 0;
         }
-        assert!(stops > 2);
+        assert!(stops > 2 && partly);
     }
 }
 

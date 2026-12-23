@@ -6,13 +6,15 @@
 //! to the tables where FTS5 keeps its own. The result is an ordinary index: FTS5 searches it,
 //! updates it and merges it, and earlier versions of this app and other clients can too.
 //!
-//! - **A run** is the segment of consecutive Episodes, as many as fit in its memory. Its pages
-//!   are written first, a few at a time, and mean nothing to anyone yet. One last transaction adds
-//!   the segment to the index and takes its Episodes off the waiting list. If the process is
-//!   killed, only the run it was working on is lost.
+//! - **A run** is made of consecutive Episodes, as many as fit in its memory.
+//! - **A segment** holds the runs of a few seconds, because a search takes longer the more segments
+//!   there are. Until then they wait in a file without a name, which goes when the process does.
+//!   The segment's pages are written first, a few at a time, and mean nothing to anyone yet. One
+//!   last transaction adds the segment to the index and takes its Episodes off the waiting list.
+//!   If the process is killed, only the segment it was working on is lost.
 //! - **Changes meanwhile:** triggers count every change to the text of an Episode that waits. The
-//!   threads read that count with the text. If it is another one when the run is added, the run is
-//!   dropped and made again.
+//!   threads read that count with the text. If it is another one when the segment is added, that
+//!   is dropped and made again.
 //! - **One at a time:** starting takes over `episode_search_build`. Whoever had it before finds out
 //!   in its next transaction and stops.
 //! - **Runs are merged** at the end if there are too many, since a search has to look in each. The
@@ -20,6 +22,7 @@
 
 mod postings;
 mod segment;
+mod spill;
 #[cfg(test)]
 mod tests;
 
@@ -27,9 +30,11 @@ use super::{LocalDatabase, StorageError, turns};
 use postings::{Chunk, Run, Trigrams};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use segment::{Item, Segment, SegmentReader, SegmentWriter, Structure, first_id};
+use spill::{Part, Spill};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// Episodes that FTS5 indexes in one transaction. An edit may have to wait for one.
 const SMALL_BATCH: u32 = 64;
@@ -52,18 +57,21 @@ struct Limits {
     fewest: i64,
     /// Memory for the lists of one run.
     run_bytes: usize,
-    /// Taking Episodes off the waiting list is most of a run's last transaction.
+    /// Fewer when the lists are short, so that stopping is quick.
     run_rows: usize,
-    /// Runs that searches may have to look in, about as many as FTS5 leaves. A million Episodes
-    /// fit without a merge, which writes their lists again and leaves the old pages unused.
+    /// Runs that searches may have to look in.
     runs: usize,
+    /// Work that a kill may cost. Runs wait in a file for others to share a segment with for so
+    /// long, because a search takes longer the more segments there are.
+    at_risk: Duration,
 }
 
 const LIMITS: Limits = Limits {
     fewest: 2_000,
-    run_bytes: 32 << 20,
-    run_rows: 65_536,
-    runs: 16,
+    run_bytes: 16 << 20,
+    run_rows: 32_768,
+    runs: 4,
+    at_risk: Duration::from_secs(5),
 };
 
 /// Why a build ends before all is indexed.
@@ -484,6 +492,8 @@ impl<'a> Build<'a> {
         let mut start = i64::MIN;
         let mut next = Some(start);
         let (mut run, mut waiting, mut changes) = (Run::default(), 0, 0);
+        // Runs before it that go into the same segment.
+        let (mut spill, mut began, mut spills) = (Spill::default(), Instant::now(), true);
         let mut dropped = 0;
         loop {
             while asked.len() < readers.len() * AHEAD
@@ -504,8 +514,8 @@ impl<'a> Build<'a> {
                 .answer
                 .recv()
                 .map_err(|_| unknown("end of a thread"))??;
-            if waiting == 0 {
-                changes = read.changes;
+            if waiting == 0 && spill.parts.is_empty() {
+                (changes, began) = (read.changes, Instant::now());
             }
             let mut kept = read.changes == changes;
             let indexable = read.chunk.is_some();
@@ -514,22 +524,49 @@ impl<'a> Build<'a> {
                 waiting += read.waiting;
                 self.report(0);
             }
+            if self.stopping && !spill.parts.is_empty() {
+                // All of it would take too long, but nothing would never get done.
+                if kept {
+                    self.add_spilled(&spill, 1, changes, start)?;
+                }
+                return Err(End::Stopped);
+            }
             // Smaller after a change, so that the next one is less likely to come in between.
             let Limits {
                 run_bytes,
                 run_rows,
+                at_risk,
                 ..
             } = self.limits;
             let full =
                 run.size() >= run_bytes >> (2 * dropped) || waiting >= run_rows >> (2 * dropped);
             let ends = !indexable || self.stopping || asked.is_empty() && next.is_none();
-            if kept && waiting > 0 && (full || ends) {
-                let end = if indexable { last } else { after };
-                kept = self.add_run(std::mem::take(&mut run), waiting, changes, (start, end))?;
-                if kept {
-                    (start, dropped) = (end, 0);
+            if kept && (full || ends) && (waiting > 0 || !spill.parts.is_empty()) {
+                let part = Part {
+                    waiting: std::mem::take(&mut waiting),
+                    last: if indexable { last } else { after },
+                    totals: [run.rows as u64, run.tokens[0], run.tokens[1]],
+                };
+                let goes_on = spills && !ends && began.elapsed() < at_risk;
+                let spilled = (goes_on || !spill.parts.is_empty())
+                    && spill.add(&self.path, &mut run, part)?;
+                if !(spilled && goes_on) {
+                    kept = if spilled {
+                        run = Run::default();
+                        let kept = self.add_spilled(&spill, spill.parts.len(), changes, start)?;
+                        if self.stopping && kept.is_none() {
+                            self.add_spilled(&spill, 1, changes, start)?;
+                            return Err(End::Stopped);
+                        }
+                        spill = Spill::default();
+                        kept == Some(true)
+                    } else {
+                        self.add_run(std::mem::take(&mut run), part, changes, start)?
+                    };
+                    if kept {
+                        (start, dropped) = (part.last, 0);
+                    }
                 }
-                waiting = 0;
             }
             if self.stopping {
                 return Err(End::Stopped);
@@ -544,6 +581,8 @@ impl<'a> Build<'a> {
                 }
                 self.clean()?;
                 (run, waiting) = (Run::default(), 0);
+                // Less is lost if there are more changes.
+                (spill, spills) = (Spill::default(), false);
                 (next, dropped) = (Some(start), dropped + 1);
                 if dropped > 3 {
                     return Ok(self.range(start)?);
@@ -557,11 +596,10 @@ impl<'a> Build<'a> {
     fn add_run(
         &mut self,
         mut run: Run,
-        waiting: usize,
+        part: Part,
         expected: i64,
-        (after, last): Range,
+        after: i64,
     ) -> Result<bool, End> {
-        let totals = [run.rows as u64, run.tokens[0], run.tokens[1]];
         let mut writer = self.new_segment()?;
         let id = self.next - 1;
         for (key, first, pieces) in run.lists() {
@@ -574,22 +612,79 @@ impl<'a> Build<'a> {
             self.store(&mut writer, id, BLOCKS)?;
         }
         drop(run);
+        self.add_segment(writer, id, part, expected, after)
+    }
+
+    /// Add the first runs that wait in the file as one segment. `None` if it was told to stop
+    /// before that was done, and there is more than one.
+    fn add_spilled(
+        &mut self,
+        spill: &Spill,
+        count: usize,
+        expected: i64,
+        after: i64,
+    ) -> Result<Option<bool>, End> {
+        let mut writer = self.new_segment()?;
+        let id = self.next - 1;
+        let mut lists = spill.lists(0..count)?;
+        let (mut term, mut added) = (None, Some(()));
+        while lists.next(|key, first, deltas| {
+            if term != Some(key) {
+                writer.term(postings::text(key).as_bytes());
+                term = Some(key);
+            }
+            added = writer.rowids(first, deltas);
+        })? {
+            added.ok_or_else(|| unknown("order of Episodes"))?;
+            self.store(&mut writer, id, BLOCKS)?;
+            if self.stopping && count > 1 {
+                return Ok(None);
+            }
+        }
+        let parts = &spill.parts[..count];
+        let whole = Part {
+            waiting: parts.iter().map(|p| p.waiting).sum(),
+            last: parts[count - 1].last,
+            totals: [0, 1, 2].map(|i| parts.iter().map(|p| p.totals[i]).sum()),
+        };
+        self.add_segment(writer, id, whole, expected, after)
+            .map(Some)
+    }
+
+    /// Make a segment part of the index, unless the text of its Episodes changed meanwhile.
+    fn add_segment(
+        &mut self,
+        mut writer: SegmentWriter,
+        id: i64,
+        part: Part,
+        expected: i64,
+        after: i64,
+    ) -> Result<bool, End> {
         let pages = writer.finish();
         self.store(&mut writer, id, 1)?;
         let added = self.write(|conn| {
-            let still: i64 = conn.query_row(
-                "SELECT count(*) FROM episode_search_pending
-                 WHERE episode_rowid > ? AND episode_rowid <= ?",
-                [after, last],
-                |r| r.get(0),
+            let range = [after, part.last];
+            let (still, others): (i64, bool) = conn.query_row(
+                "SELECT (SELECT count(*) FROM episode_search_pending
+                         WHERE episode_rowid > ?1 AND episode_rowid <= ?2),
+                    EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid <= ?1)
+                    OR EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid > ?2)",
+                range,
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            if still != waiting as i64 || changes(conn)? != expected {
+            if still != part.waiting as i64 || changes(conn)? != expected {
                 return Ok(false);
             }
-            conn.execute(
-                "DELETE FROM episode_search_pending WHERE episode_rowid > ? AND episode_rowid <= ?",
-                [after, last],
-            )?;
+            if others {
+                conn.execute(
+                    "DELETE FROM episode_search_pending
+                     WHERE episode_rowid > ? AND episode_rowid <= ?",
+                    range,
+                )?;
+            } else {
+                // SQLite then doesn't look at each row, so edits wait less.
+                conn.execute("DELETE FROM episode_search_pending", [])?;
+            }
             if pages > 0 {
                 let mut index = structure(conn)?;
                 index.add_newest(
@@ -602,11 +697,11 @@ impl<'a> Build<'a> {
                 );
                 save_structure(conn, &index)?;
             }
-            add_totals(conn, totals)?;
+            add_totals(conn, part.totals)?;
             Ok(true)
         })?;
         if added {
-            self.report(waiting);
+            self.report(part.waiting);
             if !self.stopping {
                 self.merge_runs(MOST_WAITING_RUNS)?;
             }

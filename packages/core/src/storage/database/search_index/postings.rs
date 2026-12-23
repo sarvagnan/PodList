@@ -338,8 +338,9 @@ pub(super) struct Run {
     pub tokens: [u64; 2],
     lists: Vec<RunList>,
     keys: Keys<u32>,
-    /// Each filled up to its capacity at most.
+    /// Each filled up to its capacity at most, and empty after the first `used`.
     slabs: Vec<Vec<u8>>,
+    used: usize,
 }
 
 struct RunList {
@@ -367,6 +368,14 @@ impl Run {
     pub fn size(&self) -> usize {
         let slabs: usize = self.slabs.iter().map(Vec::len).sum();
         slabs + self.lists.len() * Self::LIST
+    }
+
+    /// Start another run in the same memory.
+    pub fn clear(&mut self) {
+        (self.rows, self.tokens, self.used) = (0, [0; 2], 0);
+        self.lists.clear();
+        self.keys.clear();
+        self.slabs.iter_mut().for_each(Vec::clear);
     }
 
     pub fn add(&mut self, chunk: &Chunk) {
@@ -408,14 +417,15 @@ impl Run {
     /// Store the first delta, unless it is 0, and the others.
     fn piece(&mut self, delta: i64, deltas: &[u8]) -> Place {
         let most = HEADER + 10 + deltas.len();
-        if self
-            .slabs
-            .last()
-            .is_none_or(|slab| slab.capacity() - slab.len() < most)
-        {
-            self.slabs.push(Vec::with_capacity(SLAB.max(most)));
+        let room = |slab: &Vec<u8>| slab.capacity() - slab.len() >= most;
+        if self.used == 0 || !room(&self.slabs[self.used - 1]) {
+            if !self.slabs.get(self.used).is_some_and(room) {
+                self.slabs
+                    .insert(self.used, Vec::with_capacity(SLAB.max(most)));
+            }
+            self.used += 1;
         }
-        let index = self.slabs.len() - 1;
+        let index = self.used - 1;
         let slab = &mut self.slabs[index];
         let start = slab.len();
         slab.extend([0; HEADER]);
@@ -430,7 +440,6 @@ impl Run {
 
     /// Trigrams in order, each with its first rowid and the deltas to the rest in pieces.
     pub fn lists(&mut self) -> impl Iterator<Item = (u64, i64, impl Iterator<Item = &[u8]>)> {
-        self.keys = Keys::default();
         self.lists.sort_unstable_by_key(|list| list.key);
         let slabs = &self.slabs;
         self.lists.iter().map(move |list| {
