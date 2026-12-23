@@ -55,13 +55,16 @@ public struct ListeningSession: Sendable {
             if PlayedRules.isFinished(position: position, duration: duration, threshold: threshold) { finish(at: at, into: &changes) }
             if playing && at - lastReportAt >= reportEveryMillis { report(at: at, into: &changes) }
         case let .seek(seconds):
-            report(at: at, into: &changes); before = nil
+            report(at: at, into: &changes)
             position = max(0, min(seconds, duration ?? seconds)); report(at: at, into: &changes)
+            before = playing ? Listening.Sample(at: Double(at), position: position) : nil
         case let .metadata(id, threshold):
             if subscriptionId != id { before = nil }; subscriptionId = id; self.threshold = threshold
         case let .remotePosition(seconds, listenedAt):
             before = nil; position = seconds; lastReportPosition = seconds; lastReportAt = listenedAt
-        case let .speed(value): report(at: at, into: &changes); before = nil; speed = value
+        case let .speed(value):
+            report(at: at, into: &changes); speed = value
+            before = playing ? Listening.Sample(at: Double(at), position: position) : nil
         case .externalPlayed: finished = true; report(at: at, into: &changes)
         case .ended: report(at: at, into: &changes); finish(at: at, into: &changes); playing = false; before = nil
         case .flush: report(at: at, into: &changes)

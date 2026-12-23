@@ -53,18 +53,22 @@ public final class AVPlayerAudio: PlayerAudio {
     private var notifications: [NSObjectProtocol] = []
     private var effects: ResolvedAudio?
     #if os(macOS)
+    /// Plays the current file instead of `player` while the prototype is switched on.
+    private(set) var rendered: SampleBufferAudio?
+    var sampleBuffers: @MainActor () -> Bool = { SampleBufferAudio.enabled }
     private var timeline: PauseTimeline?
-    public private(set) var trimmedSeconds = 0.0
+    private var trimmedByRate = 0.0
+    public var trimmedSeconds: Double { rendered?.trimmedSeconds ?? trimmedByRate }
     private var trimStart: Double?
     private func measureTrim() {
         defer { trimStart = nil }
         guard let start = trimStart, Double(player.rate) > requestedSpeed else { return }
         let delta = position - start
-        if delta > 0 { trimmedSeconds += delta * (1 - requestedSpeed / Double(player.rate)) }
+        if delta > 0 { trimmedByRate += delta * (1 - requestedSpeed / Double(player.rate)) }
     }
     private var trimToken: Any?
     private var detecting = ContextReplay.enabled
-    public var speechBoundaries: [Double] { timeline?.boundaries ?? [] }
+    public var speechBoundaries: [Double] { rendered?.speechBoundaries ?? timeline?.boundaries ?? [] }
     public func refreshContextPreference() {
         guard detecting != ContextReplay.enabled, let current = effects else { return }
         effects = nil
@@ -96,16 +100,27 @@ public final class AVPlayerAudio: PlayerAudio {
     private var activeSeeks = 0
     public var event: (@MainActor (PlayerAudioEvent) -> Void)?
     public var position: Double {
+        #if os(macOS)
+        if let rendered { return rendered.position }
+        #endif
         // Without an item the player's own time is zero, not where this load will start.
         if activeSeeks > 0 || player.currentItem == nil { return max(0, requestedPosition) }
         let value = player.currentTime().seconds
         return value.isFinite ? max(0, value) : 0
     }
     public var duration: Double? {
+        #if os(macOS)
+        if let rendered { return rendered.duration }
+        #endif
         guard let seconds = player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 else { return nil }
         return seconds
     }
-    public var isPlaying: Bool { player.timeControlStatus == .playing }
+    public var isPlaying: Bool {
+        #if os(macOS)
+        if let rendered { return rendered.isPlaying }
+        #endif
+        return player.timeControlStatus == .playing
+    }
 
     public convenience init() { self.init(player: AVPlayer()) }
 
@@ -172,7 +187,35 @@ public final class AVPlayerAudio: PlayerAudio {
         return AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetOverrideMIMETypeKey: mime]))
     }
 
+    #if os(macOS)
+    private func render(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
+        let audio = SampleBufferAudio(volume: player.isMuted ? 0 : player.volume)
+        requestedSpeed = speed
+        rendered = audio
+        audio.event = { [weak self, weak audio] event in
+            guard let self, let audio, self.rendered === audio else { return }
+            guard case .failure = event else { self.event?(event); return }
+            // AVPlayer takes over where the prototype stopped.
+            let position = audio.position, play = audio.requestedPlayback
+            self.prepare(url, position: position, speed: self.requestedSpeed, boost: boost, play: play)
+        }
+        audio.load(url, position: position, speed: speed, effects: effects, boost: boost, play: play)
+    }
+    #endif
+
     public func load(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
+        #if os(macOS)
+        // Streams stay with AVPlayer. The prototype decodes with AVAssetReader, which only reads files.
+        if url.isFileURL, sampleBuffers() {
+            stop()
+            render(url, position: position, speed: speed, boost: boost, play: play)
+            return
+        }
+        #endif
+        prepare(url, position: position, speed: speed, boost: boost, play: play)
+    }
+
+    private func prepare(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
         stop()
         let token = generation
         requestedPosition = position; requestedSpeed = speed; requestedPlayback = play
@@ -251,6 +294,7 @@ public final class AVPlayerAudio: PlayerAudio {
         detecting = ContextReplay.enabled
         effects = next
         updatingEffects?.cancel()
+        rendered?.configure(next)
         guard let item = player.currentItem else { return }
         updatingEffects = Task { [weak self] in
             await self?.attachEffects(item, legacyBoost: next.volumeBoost)
@@ -262,6 +306,9 @@ public final class AVPlayerAudio: PlayerAudio {
         measureTrim()
         #endif
         requestedSpeed = speed; requestedPlayback = true
+        #if os(macOS)
+        if let rendered { rendered.play(speed: speed); return }
+        #endif
         if player.currentItem != nil { player.playImmediately(atRate: Float(speed)) }
     }
     public func pause() {
@@ -269,6 +316,9 @@ public final class AVPlayerAudio: PlayerAudio {
         measureTrim()
         #endif
         requestedPlayback = false; player.pause()
+        #if os(macOS)
+        rendered?.pause()
+        #endif
     }
     public func cancelPendingSeek() {
         player.currentItem?.cancelPendingSeeks()
@@ -278,6 +328,9 @@ public final class AVPlayerAudio: PlayerAudio {
         measureTrim()
         #endif
         requestedPosition = position
+        #if os(macOS)
+        if let rendered { await rendered.seek(position); return }
+        #endif
         guard player.currentItem != nil else { return }
         let token = generation
         activeSeeks += 1
@@ -296,7 +349,8 @@ public final class AVPlayerAudio: PlayerAudio {
     public func stop() {
         #if os(macOS)
         resetTiming()
-        trimmedSeconds = 0
+        trimmedByRate = 0
+        rendered?.stop(); rendered = nil
         #endif
         updatingEffects?.cancel(); updatingEffects = nil
         generation = UUID(); activeSeeks = 0; requestedPlayback = false; preparing?.cancel(); preparing = nil

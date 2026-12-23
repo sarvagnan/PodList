@@ -238,6 +238,47 @@ struct PlaybackAdapterTests {
         await it.player.shutdown()
     }
 
+    @Test("A flush between ticks counts every second and touches neither the audio nor the Sleep timer")
+    func flushBetweenSamples() async throws {
+        let it = try await Adapter(chapters: [0, 50])
+        await it.play()
+        it.player.sleepAtChapterEnd()
+        await it.listen(4, to: 4)
+        // The player went on since and hasn't said so yet.
+        it.clock.advance(3); it.audio.position = 7
+        it.player.flush(); it.player.flush(); await it.player.settle()
+        #expect(try await it.positions() == [7])
+        await it.listen(3, to: 10)
+        it.player.flush(); await it.player.settle()
+        #expect(try await it.positions() == [7, 10])
+        #expect(try await it.db.loadState().listeningLog?["1970-01-01"]?["s"] == 10)
+        #expect(it.audio.loads.count == 1 && it.audio.isPlaying && it.player.wantsPlayback)
+        #expect(it.player.display?.sleep == .chapterEnd(position: 50) && it.player.display?.speed == 1)
+        await it.player.shutdown()
+    }
+
+    @Test("A later listen on another Device moves the paused player, reports nothing and keeps Sleep")
+    func adoptsRemotePosition() async throws {
+        let it = try await Adapter(chapters: [0, 20, 50])
+        await it.play()
+        it.player.sleepAtChapterEnd()
+        await it.listen(5, to: 5)
+        it.player.pause(); await it.player.settle()
+        try await it.db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "a", position: 30, listenedAt: 9_000, listening: nil), at: 9_000)
+        let reports = try await it.changes().count
+        it.player.refresh(); await it.player.settle()
+        it.player.flush(); await it.player.settle()
+        #expect(it.player.display?.position == 30 && it.audio.position == 30 && !it.audio.isPlaying)
+        #expect(it.player.display?.sleep == .chapterEnd(position: 50))
+        #expect(try await it.changes().count == reports)
+        await it.play()
+        #expect(it.audio.isPlaying && it.audio.loads.count == 1 && it.audio.position == 30)
+        await it.listen(5, to: 35)
+        it.player.pause(); await it.player.settle()
+        #expect(try await it.positions().last == 35)
+        await it.player.shutdown()
+    }
+
     @Test("Sleep at the end of a Chapter follows seeks, and the last Chapter ends with the Episode")
     func chapterSleep() async throws {
         let it = try await Adapter(chapters: [0, 20, 50])

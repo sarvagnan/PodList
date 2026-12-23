@@ -195,7 +195,7 @@ public final class PlaybackController {
     @ObservationIgnored private var stoppedAt: Double?
     /// Where Resume with Context went back to. The contract isn't told until the player gets past it.
     @ObservationIgnored private var replayFrom: Double?
-    /// What the contract was told about the Episode when it was loaded.
+    /// What the contract was last told about the Episode.
     @ObservationIgnored private var loadedRules: (threshold: Double?, duration: Double?) = (nil, nil)
     /// Played by the listener or another Device: only listening is reported from then on.
     @ObservationIgnored private var externallyPlayed = false
@@ -545,9 +545,9 @@ public final class PlaybackController {
     // MARK: Contract
 
     /// One turn of the queue. `urgent` is for what the listener did, which syncs at once.
-    private func send(_ inputs: [CorePlaybackInput], urgent: Bool = true, keepsAudio: Bool = false) async throws {
+    private func send(_ inputs: [CorePlaybackInput], urgent: Bool = true) async throws {
         let hadEnded = ended, reports = unstored.count
-        let advances = apply(inputs, urgent: urgent, keepsAudio: keepsAudio)
+        let advances = apply(inputs, urgent: urgent)
         let quiet = unstored.count == reports
         try await store()
         if quiet && urgent && hasDeferredSync { triggerImmediateSync() }
@@ -558,7 +558,7 @@ public final class PlaybackController {
     }
 
     /// Must not suspend: the player has to take the commands of one input before the next is decided.
-    private func apply(_ inputs: [CorePlaybackInput], urgent: Bool, keepsAudio: Bool = false) -> Bool {
+    private func apply(_ inputs: [CorePlaybackInput], urgent: Bool) -> Bool {
         let at = clock.now(), audible = wantsPlayback && audio.isPlaying
         var changes: [Change] = [], advances = false
         for input in inputs {
@@ -580,7 +580,7 @@ public final class PlaybackController {
                         changes.append(.markPlayed(episodeId: episode, source: .playback(playlistId: playlist)))
                     }
                 case .advance: advances = true
-                default: perform(effect, keepsAudio: keepsAudio)
+                default: perform(effect)
                 }
             }
         }
@@ -599,11 +599,10 @@ public final class PlaybackController {
         }
     }
 
-    private func perform(_ effect: CorePlaybackEffect, keepsAudio: Bool) {
+    private func perform(_ effect: CorePlaybackEffect) {
         switch effect {
         case let .load(command, _, _, _, _, play):
             taken = command
-            if keepsAudio { break }
             if play { open(play: true) } else { unloadAudio() }
         case let .play(command):
             taken = command
@@ -658,10 +657,8 @@ public final class PlaybackController {
         if sleep != next { sleep = next }
     }
 
-    /// Reports what hasn't been, without changing anything. Setting the same speed does that.
-    private func report() async throws {
-        try await send(sampled(moment()) + (status.map { [.setSpeed(speed: $0.speed)] } ?? []))
-    }
+    /// Reports what hasn't been, without changing anything.
+    private func report() async throws { try await send(sampled(moment()) + [.flush]) }
 
     // MARK: Player
 
@@ -841,7 +838,8 @@ public final class PlaybackController {
                 let effective = PlaybackPolicy.settings(latest.settings, override: subscription?.playbackSettings ?? .init())
                 audio.configure(latest.audioSettings.resolve(fresh.subscriptionId, legacyBoost: effective.volumeBoost))
                 if effective != previousSettings {
-                    try await send(sampled(moment()) + [.setSpeed(speed: effective.speed)]); settings = effective
+                    try await send(sampled(moment()) + [effective.speed == status?.speed ? .flush : .setSpeed(speed: effective.speed)])
+                    settings = effective
                     if prepared { try await reopen(play: wantsPlayback) }
                 }
                 duration = audio.duration ?? fresh.duration
@@ -859,30 +857,20 @@ public final class PlaybackController {
         publish()
     }
 
-    /// The contract takes these only with a load. The player goes on with the item it has.
+    /// The catalogue can come late, and a Podcast's threshold can change.
     private func updateRules() async throws {
-        guard status != nil, !finished, !ended else { return }
-        let threshold = subscription?.playedThreshold, known = audio.duration != nil
-        guard loadedRules.threshold != threshold || (!known && loadedRules.duration != episode?.duration) else { return }
-        try await send(sampled(moment()), urgent: false)
-        guard !finished, !ended else { return }
-        try await load(at: position, keepsAudio: true, keepsSleep: true)
-        try await send(sampled(moment()), urgent: false)
+        let rules = (threshold: subscription?.playedThreshold, duration: episode?.duration)
+        guard status != nil, rules != loadedRules else { return }
+        loadedRules = rules
+        try await send(sampled(moment()) + [.setDetails(duration: rules.duration, playedThreshold: rules.threshold)], urgent: false)
     }
 
-    private func load(at position: Double, keepsAudio: Bool = false, keepsSleep: Bool = false) async throws {
+    private func load(at position: Double) async throws {
         guard let episodeID, let playlistID else { return }
         loadedRules = (subscription?.playedThreshold, episode?.duration)
-        var inputs: [CorePlaybackInput] = [.load(CoreLoadRequest(
+        try await send([.load(CoreLoadRequest(
             episodeId: episodeID, playlistId: playlistID, position: position, speed: settings.speed,
-            duration: episode?.duration, playedThreshold: loadedRules.threshold, play: keepsAudio && wantsPlayback))]
-        // A load keeps only a timed Sleep.
-        switch keepsSleep ? status?.sleep : nil {
-        case .chapterEnd, .episodeEnd:
-            inputs.append(.setSleep(sleep: chapterStarts.map { .chapterEnd(starts: $0) } ?? .episodeEnd))
-        case .until, nil: break
-        }
-        try await send(inputs, urgent: false, keepsAudio: keepsAudio)
+            duration: loadedRules.duration, playedThreshold: loadedRules.threshold, play: false))], urgent: false)
     }
 
     private func follow(force: Bool = false, play: Bool = false, using supplied: PlaybackRead? = nil) async throws {
@@ -906,9 +894,8 @@ public final class PlaybackController {
         }
         if !force, entry.episodeId == episodeID, fresh.playlistID == playlistID, !finished {
             if !wantsPlayback, entry.positionAt > reportAt, abs(position - entry.position) >= 1 {
-                replay = ContextReplay()
-                // Loading, unlike seeking, reports nothing: this Position came from State.
-                try await load(at: entry.position, keepsSleep: true); reportAt = entry.positionAt
+                replay = ContextReplay(); replayFrom = nil
+                try await send([.adoptPosition(position: entry.position)], urgent: false); reportAt = entry.positionAt
             }
             return
         }

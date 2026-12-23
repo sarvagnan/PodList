@@ -17,7 +17,7 @@ private func listeningSession(duration: Double? = 1000, subscription: String? = 
     } else { Issue.record("Missing subsecond listening report") }
     #expect(session.accept(.flush, at: 15_501, offsetMinutes: 0).isEmpty)
 }
-@Test func listeningSeekSpeedFailureAndRemoteAdoptionClearMeasurementBoundary() {
+@Test func listeningSeekAndSpeedStartASampleWhileFailureAndRemoteAdoptionEndIt() {
     var session = listeningSession()
     _ = session.accept(.play, at: 0, offsetMinutes: 0)
     _ = session.accept(.position(seconds: 5, duration: nil), at: 5000, offsetMinutes: 0)
@@ -30,7 +30,7 @@ private func listeningSession(duration: Double? = 1000, subscription: String? = 
     _ = session.accept(.position(seconds: 103, duration: nil), at: 7000, offsetMinutes: 0)
     _ = session.accept(.position(seconds: 105, duration: nil), at: 8000, offsetMinutes: 0)
     let failure = session.accept(.failure, at: 8000, offsetMinutes: 0)
-    if case let .reportPosition(_, _, _, _, amounts) = failure.first { #expect(amounts?.reduce(0) { $0 + $1.seconds } == 1) }
+    if case let .reportPosition(_, _, _, _, amounts) = failure.first { #expect(amounts?.reduce(0) { $0 + $1.seconds } == 2) }
     _ = session.accept(.remotePosition(seconds: 200, listenedAt: 9000), at: 10_000, offsetMinutes: 0)
     #expect(session.accept(.flush, at: 10_000, offsetMinutes: 0).isEmpty)
 }

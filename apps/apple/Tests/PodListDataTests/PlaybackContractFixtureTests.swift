@@ -102,6 +102,12 @@ private func input(_ json: Any?) throws -> CorePlaybackInput {
     case "Play": _ = try Fields(json); return .play
     case "Pause": _ = try Fields(json); return .pause
     case "Tick": _ = try Fields(json); return .tick
+    case "Flush": _ = try Fields(json); return .flush
+    case "MarkedUnplayed": _ = try Fields(json); return .markedUnplayed
+    case "SetDetails":
+        let details = try Fields(json, "duration", "playedThreshold")
+        return .setDetails(duration: try details.optional("duration"), playedThreshold: try details.optional("playedThreshold"))
+    case "AdoptPosition": return .adoptPosition(position: try Fields(json, "position").value("position"))
     case "Stop": _ = try Fields(json); return .stop
     case "Seek": return .seek(position: try Fields(json, "position").value("position"))
     case "SetSpeed": return .setSpeed(speed: try Fields(json, "speed").value("speed"))
@@ -243,7 +249,7 @@ struct PlaybackContractFixtureTests {
             }
         }
         print("Playback contract fixture: \(cases.count) cases, \(count) steps")
-        #expect(cases.count >= 28 && count >= 238)
+        #expect(cases.count >= 34 && count >= 301)
     }
 
     @Test("Times AVPlayer can't give change nothing")
@@ -255,6 +261,7 @@ struct PlaybackContractFixtureTests {
         for bad in [Double.nan, .infinity, -.infinity] {
             #expect(contract.apply(at: 2, input: .seek(position: bad)) == nothing)
             #expect(contract.apply(at: 2, input: .setSpeed(speed: bad)) == nothing)
+            #expect(contract.apply(at: 2, input: .adoptPosition(position: bad)) == nothing)
             #expect(contract.apply(at: 2, input: state(1, bad)) == nothing)
         }
         // The duration of an item that is still opening is CMTime.indefinite.
