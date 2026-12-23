@@ -769,6 +769,8 @@ pub struct CoreLibrary {
     sync_lock: Mutex<()>,
     /// One pass over the due feeds at a time. A second would ask every publisher again.
     feeds_lock: Mutex<()>,
+    /// One index build at a time. A second would take over from the first.
+    index_lock: Mutex<()>,
     access: ServerAccess,
     /// `None` in memory, where no other connection can read.
     path: Option<PathBuf>,
@@ -790,6 +792,7 @@ impl CoreLibrary {
             db: Mutex::new(db),
             sync_lock: Mutex::default(),
             feeds_lock: Mutex::default(),
+            index_lock: Mutex::default(),
             access: ServerAccess::new(Arc::new(SecretsBridge { inner: secrets })),
             path,
             view: Mutex::default(),
