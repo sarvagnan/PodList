@@ -2,15 +2,18 @@
 
 use super::address::{ServerAccess, ServerAddress};
 use super::first_merge::{self, Recorded};
+use super::read_ahead::{Page, ReadAhead, Ready};
 use super::transport::SyncTransport;
 use crate::domain::protocol::{
     LEGACY_VERSION, PROTOCOL_VERSION, Replica, ReplicaEvent, minimum_version, required_version,
     unknown_operations,
 };
 use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State, Subscription};
+use crate::storage::import::{CatalogueBatch, CatalogueRow, Imported, More};
 use crate::storage::{LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -598,89 +601,48 @@ impl<T: SyncTransport> SyncClient<T> {
         mut hooks: Option<ImportHooks<'_>>,
     ) -> Result<(), SyncError> {
         db.require_owner()?;
-        let mut known_subs = db.subscription_ids()?;
+        let mut catalogue = Catalogue::new(db)?;
         let mut received = 0usize;
         let mut next_preview = 1usize;
-        let mut cursor = db.library_cursor()?;
-        // Behind `cursor` while Episodes wait for their Subscription.
-        let mut saved = cursor;
-        let mut waiting: Vec<Episode> = Vec::new();
         let defer = hooks.as_ref().is_some_and(|h| h.defer);
         let mut push = self.blocked.is_none();
         let mut first = true;
 
-        loop {
-            // A first import can take many minutes. Send edits and listening
-            // between pages rather than holding them until it ends. A failure
-            // here leaves the outbox alone for the next sync.
-            if let Some(hooks) = hooks.as_mut()
-                && !std::mem::take(&mut first)
-                && push
-                && (hooks.state_due.swap(false, Ordering::AcqRel) || db.has_outbox()?)
-            {
-                push = self.sync_state(db).is_ok();
-                if push {
-                    (hooks.progress)(ImportStep::State);
+        thread::scope(|scope| {
+            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved);
+            loop {
+                // A first import can take many minutes. Send edits and listening
+                // between pages rather than holding them until it ends. A failure
+                // here leaves the outbox alone for the next sync.
+                if let Some(hooks) = hooks.as_mut()
+                    && !std::mem::take(&mut first)
+                    && push
+                    && (hooks.state_due.swap(false, Ordering::AcqRel) || db.has_outbox()?)
+                {
+                    push = self.sync_state(db).is_ok();
+                    if push {
+                        (hooks.progress)(ImportStep::State);
+                    }
+                }
+                let page = pages.next()?;
+                let Some(rows) = catalogue.save(db, page, &mut pages, defer)? else {
+                    continue;
+                };
+                received += rows;
+                if let Some(hooks) = hooks.as_mut()
+                    && catalogue.more
+                    && received >= next_preview
+                {
+                    (hooks.progress)(ImportStep::Catalogue);
+                    // Bound the cumulative cost of rebuilding the visible order.
+                    next_preview = received.saturating_mul(4);
+                }
+                if !catalogue.more {
+                    return Ok::<_, SyncError>(());
                 }
             }
-            let text = self.transport.request(
-                "GET",
-                &format!("/api/library/changes?since={cursor}"),
-                None,
-            )?;
-            let page: LibraryPage = serde_json::from_str(&text)?;
-            if page.cursor < cursor || (page.more && page.cursor == cursor) {
-                return Err(SyncError::InvalidResponse(
-                    "Library cursor did not advance".into(),
-                ));
-            }
-
-            let mut subs = page.subscriptions;
-            if let Some(referenced) = page.referenced_subscriptions {
-                subs.extend(referenced);
-            }
-            known_subs.extend(subs.iter().map(|s| s.id.clone()));
-            let mut combined = std::mem::take(&mut waiting);
-            combined.extend(page.episodes);
-            let mut ready = Vec::with_capacity(combined.len());
-            for ep in combined {
-                if known_subs.contains(&ep.subscription_id) {
-                    ready.push(ep);
-                } else {
-                    waiting.push(ep);
-                }
-            }
-            let next = waiting.is_empty().then_some(page.cursor);
-            if !db.commit_catalogue_page(&subs, &ready, saved, next, defer)? {
-                // Go on from what the other sync saved.
-                (cursor, known_subs) = (db.library_cursor()?, db.subscription_ids()?);
-                saved = cursor;
-                waiting.clear();
-                continue;
-            }
-            saved = next.unwrap_or(saved);
-            received += ready.len();
-            if let Some(hooks) = hooks.as_mut()
-                && page.more
-                && received >= next_preview
-            {
-                (hooks.progress)(ImportStep::Catalogue);
-                // Bound the cumulative cost of rebuilding the visible order.
-                next_preview = received.saturating_mul(4);
-            }
-            cursor = page.cursor;
-            if !page.more {
-                break;
-            }
-        }
-
-        if !waiting.is_empty() {
-            return Err(SyncError::InvalidResponse(
-                "Episodes still waiting for their Subscription".into(),
-            ));
-        }
-        db.set_meta("librarySyncCompleted", "true")?;
-        Ok(())
+        })?;
+        catalogue.finish(db)
     }
 
     /// Non-blocking sync variant that locks `db` only for short SQLite reads/writes,
@@ -859,82 +821,129 @@ impl<T: SyncTransport> SyncClient<T> {
         db: &Mutex<LocalDatabase>,
         mut progress: Option<Progress<'_>>,
     ) -> Result<(), SyncError> {
-        let (mut cursor, mut known_subs) = {
+        let mut catalogue = {
             let guard = lock(db)?;
             guard.require_owner()?;
-            (guard.library_cursor()?, guard.subscription_ids()?)
+            Catalogue::new(&guard)?
         };
-        // As in `import_pages`.
-        let mut saved = cursor;
-        let mut waiting: Vec<Episode> = Vec::new();
         let mut received = 0usize;
         let mut push = self.blocked.is_none();
 
-        loop {
-            let text = self.transport.request(
-                "GET",
-                &format!("/api/library/changes?since={cursor}"),
-                None,
-            )?;
-            let page: LibraryPage = serde_json::from_str(&text)?;
-            if page.cursor < cursor || (page.more && page.cursor == cursor) {
-                return Err(SyncError::InvalidResponse(
-                    "Library cursor did not advance".into(),
-                ));
-            }
-
-            let mut subs = page.subscriptions;
-            if let Some(referenced) = page.referenced_subscriptions {
-                subs.extend(referenced);
-            }
-            known_subs.extend(subs.iter().map(|s| s.id.clone()));
-            let mut combined = std::mem::take(&mut waiting);
-            combined.extend(page.episodes);
-            let mut ready = Vec::with_capacity(combined.len());
-            for ep in combined {
-                if known_subs.contains(&ep.subscription_id) {
-                    ready.push(ep);
-                } else {
-                    waiting.push(ep);
-                }
-            }
-            let next = waiting.is_empty().then_some(page.cursor);
-            {
-                let mut db = lock(db)?;
-                if !db.commit_catalogue_page(&subs, &ready, saved, next, progress.is_some())? {
-                    (cursor, known_subs) = (db.library_cursor()?, db.subscription_ids()?);
-                    saved = cursor;
-                    waiting.clear();
+        thread::scope(|scope| {
+            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved);
+            loop {
+                let page = pages.next()?;
+                let defer = progress.is_some();
+                let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, defer)?;
+                let Some(rows) = saved else {
                     continue;
+                };
+                received += rows;
+                if let Some(progress) = progress.as_mut() {
+                    progress(ImportStep::Catalogue, received);
+                }
+                if !catalogue.more {
+                    return Ok::<_, SyncError>(());
+                }
+                // As in `import_pages`: a failure leaves the outbox to the next sync.
+                if let Some(progress) = progress.as_mut()
+                    && push
+                    && lock(db)?.has_outbox()?
+                {
+                    push = self.sync_state_with_db_mutex(db).is_ok();
+                    if push {
+                        progress(ImportStep::State, received);
+                    }
                 }
             }
-            saved = next.unwrap_or(saved);
-            received += ready.len();
-            cursor = page.cursor;
-            if let Some(progress) = progress.as_mut() {
-                progress(ImportStep::Catalogue, received);
-            }
-            if !page.more {
-                break;
-            }
-            // As in `import_pages`: a failure leaves the outbox to the next sync.
-            if let Some(progress) = progress.as_mut()
-                && push
-                && lock(db)?.has_outbox()?
-            {
-                push = self.sync_state_with_db_mutex(db).is_ok();
-                if push {
-                    progress(ImportStep::State, received);
-                }
+        })?;
+        catalogue.finish(&*lock(db)?)
+    }
+}
+
+/// How far a sync of the catalogue has got.
+struct Catalogue {
+    /// The saved resume point. Behind the last page while Episodes wait for their Subscription.
+    saved: i64,
+    known_subs: HashSet<String>,
+    waiting: Vec<CatalogueRow>,
+    more: bool,
+    /// The whole catalogue has never been here.
+    first_import: bool,
+}
+
+impl Catalogue {
+    fn new(db: &LocalDatabase) -> Result<Self, SyncError> {
+        Ok(Self {
+            saved: db.library_cursor()?,
+            known_subs: db.subscription_ids()?,
+            waiting: Vec::new(),
+            more: true,
+            first_import: !db.catalogue_complete()?,
+        })
+    }
+
+    /// The part of a page that can be saved now, with what waited for it.
+    fn batch(&mut self, page: Page) -> CatalogueBatch {
+        self.more = page.more;
+        let known = page.subscriptions.iter().map(|s| s.id.clone());
+        self.known_subs.extend(known);
+        let mut rows = std::mem::take(&mut self.waiting);
+        rows.extend(page.rows);
+        let ready = |row: &CatalogueRow| self.known_subs.contains(&row.episode.subscription_id);
+        if !rows.iter().all(ready) {
+            (rows, self.waiting) = rows.into_iter().partition(ready);
+        }
+        CatalogueBatch {
+            subscriptions: page.subscriptions,
+            rows,
+            cursor: self.waiting.is_empty().then_some(page.cursor),
+        }
+    }
+
+    /// Saves a page, and on a first import those that arrive meanwhile. How many Episodes that
+    /// were, or `None` if another sync saved something newer and this one goes on from there.
+    fn save<T: SyncTransport>(
+        &mut self,
+        db: &mut LocalDatabase,
+        page: Page,
+        pages: &mut ReadAhead<'_, '_, T>,
+        defer: bool,
+    ) -> Result<Option<usize>, SyncError> {
+        let since = self.saved;
+        let batch = self.batch(page);
+        let done = if defer && self.first_import {
+            db.import_catalogue(since, batch, &mut |wait| match pages.ready(wait) {
+                Ready::Page(page) => More::Batch(self.batch(page)),
+                Ready::NotYet => More::NotYet,
+                Ready::Nothing => More::Nothing,
+            })?
+        } else {
+            let done = Imported {
+                cursor: batch.cursor.unwrap_or(since),
+                rows: batch.rows.len(),
+            };
+            db.commit_catalogue_page(&batch, since, defer)?
+                .then_some(done)
+        };
+        match done {
+            Some(done) => self.saved = done.cursor,
+            None => {
+                (self.saved, self.known_subs) = (db.library_cursor()?, db.subscription_ids()?);
+                self.waiting.clear();
+                pages.restart(self.saved);
             }
         }
+        Ok(done.map(|done| done.rows))
+    }
 
-        if !waiting.is_empty() {
+    fn finish(self, db: &LocalDatabase) -> Result<(), SyncError> {
+        if !self.waiting.is_empty() {
             return Err(SyncError::InvalidResponse(
                 "Episodes still waiting for their Subscription".into(),
             ));
         }
-        lock(db)?.set_meta("librarySyncCompleted", "true")?;
+        db.set_meta("librarySyncCompleted", "true")?;
         Ok(())
     }
 }

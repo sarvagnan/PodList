@@ -6,6 +6,7 @@
 
 pub mod cache;
 pub mod database;
+pub(crate) mod import;
 pub mod order;
 mod provisional;
 mod read_ahead;

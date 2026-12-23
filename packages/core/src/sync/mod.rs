@@ -7,6 +7,7 @@ pub mod client;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) mod first_merge;
 pub mod pager;
+mod read_ahead;
 pub mod reads;
 pub mod reversible;
 pub mod standalone;
