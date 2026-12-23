@@ -17,8 +17,7 @@ use crate::domain::view_query::{
 use memchr::memmem::Finder;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags, Row, Statement, params_from_iter};
-use std::cmp::Ordering as Order;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc;
@@ -45,44 +44,91 @@ const PART: i64 = 2_048;
 const SLICE: usize = 8_192;
 const SLICES: i64 = 64;
 
-/// An Episode, with what lists are ordered by.
+/// An Episode that belongs in a list, in the order of the list. There can be one for each in the
+/// Library, so it holds no more than that takes.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Listed {
-    published: i64,
-    duration: Option<f64>,
+    place: u64,
     id: String,
 }
 
 impl Listed {
     /// From a query that selects `id, published, duration` first.
-    fn read(row: &Row) -> rusqlite::Result<Self> {
+    fn read(row: &Row, sort: ViewSort) -> rusqlite::Result<Self> {
+        const SIGN: u64 = 1 << 63;
+        let published = || Ok::<_, rusqlite::Error>(row.get::<_, i64>(1)? as u64 ^ SIGN);
+        let duration = || {
+            Ok::<_, rusqlite::Error>(row.get::<_, Option<f64>>(2)?.map(|seconds| {
+                // The bits of a negative number go the other way. 0 is also -0.
+                let bits = (seconds + 0.0).to_bits();
+                if bits & SIGN == 0 { bits | SIGN } else { !bits }
+            }))
+        };
+        // Unknown durations are last either way.
+        let place = match sort {
+            ViewSort::PublishedDesc => !published()?,
+            ViewSort::PublishedAsc => published()?,
+            ViewSort::DurationAsc => duration()?.unwrap_or(u64::MAX),
+            ViewSort::DurationDesc => duration()?.map_or(u64::MAX, |place| !place),
+        };
         Ok(Self {
+            place,
             id: row.get(0)?,
-            published: row.get(1)?,
-            duration: row.get(2)?,
         })
     }
+}
 
-    /// As `ORDER BY` does for this sort.
-    fn compare(&self, other: &Self, sort: ViewSort) -> Order {
-        let durations = |longest_first: bool| match (self.duration, other.duration) {
-            (Some(a), Some(b)) => {
-                let shortest = a.partial_cmp(&b).unwrap_or(Order::Equal);
-                if longest_first {
-                    shortest.reverse()
-                } else {
-                    shortest
-                }
-            }
-            // Unknown ones are last either way.
-            (a, b) => a.is_none().cmp(&b.is_none()),
-        };
-        let first = match sort {
-            ViewSort::PublishedDesc => other.published.cmp(&self.published),
-            ViewSort::PublishedAsc => self.published.cmp(&other.published),
-            ViewSort::DurationAsc => durations(false),
-            ViewSort::DurationDesc => durations(true),
-        };
-        first.then_with(|| self.id.cmp(&other.id))
+/// What the readers have found, put together while they read. Otherwise the parts and the whole
+/// would be in memory at the same time.
+struct Found(Mutex<Vec<Listed>>);
+
+impl Found {
+    fn add(&self, some: &mut Vec<Listed>) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.append(some);
+    }
+
+    fn all(self) -> Vec<Listed> {
+        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The same for a list by date, whose parts only have to follow each other. The newest is first.
+struct Newest(Mutex<Parts>);
+
+struct Parts {
+    ids: Vec<String>,
+    /// Dates after this one are in `ids`.
+    next: i64,
+    /// By their newest date, parts that have to wait for a newer one, and their oldest date.
+    early: HashMap<i64, (i64, Vec<String>)>,
+}
+
+impl Newest {
+    /// Memory that `most` ids would need isn't used before they are there. To grow without it
+    /// would take twice as much for a moment.
+    fn new(newest: i64, most: usize) -> Self {
+        Self(Mutex::new(Parts {
+            ids: Vec::with_capacity(most),
+            next: newest,
+            early: HashMap::new(),
+        }))
+    }
+
+    fn add(&self, (oldest, newest): (i64, i64), ids: Vec<String>) {
+        let mut parts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let parts = &mut *parts;
+        parts.early.insert(newest, (oldest, ids));
+        while let Some((oldest, mut ids)) = parts.early.remove(&parts.next) {
+            parts.ids.append(&mut ids);
+            parts.next = oldest.saturating_sub(1);
+        }
+    }
+
+    fn all(self) -> Vec<String> {
+        let parts = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        debug_assert!(parts.early.is_empty());
+        parts.ids
     }
 }
 
@@ -106,7 +152,8 @@ fn on_readers<P: Sync, T: Send>(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        reader.execute_batch("PRAGMA busy_timeout = 1000; PRAGMA cache_size = -512;")?;
+        // Pages are mostly read once and in order, and there are many readers.
+        reader.execute_batch("PRAGMA busy_timeout = 1000; PRAGMA cache_size = -128;")?;
         Ok(reader)
     };
     let begin =
@@ -303,9 +350,12 @@ fn by_date(
 ) -> Result<Option<Vec<String>>, StorageError> {
     // One connection stops at the limit.
     let limited = input.limit.is_some_and(|limit| limit >= 0);
-    if limited || narrow(input) || large(db.connection())?.is_none() {
+    if limited || narrow(input) {
         return Ok(None);
     }
+    let Some(last) = large(db.connection())? else {
+        return Ok(None);
+    };
     let by_duration = matches!(input.sort, ViewSort::DurationAsc | ViewSort::DurationDesc);
     let read = on_readers(
         db.connection(),
@@ -327,62 +377,84 @@ fn by_date(
             );
             let sql = provisional::with_facts(conn, &query.sql)?.into_owned();
             let params = super::database::to_rusqlite_params(&query.params);
-            Ok((Dates::new(end("ASC")?, end("DESC")?), sql, params))
+            let (oldest, newest) = (end("ASC")?, end("DESC")?);
+            Ok(Listing {
+                dates: Dates::new(oldest, newest),
+                newest: Newest::new(newest, if by_duration { 0 } else { last as usize }),
+                found: Found(Mutex::default()),
+                sql,
+                params,
+            })
         },
-        |(dates, sql, params), conn, stop| {
-            let mut stmt = conn.prepare(sql)?;
-            let (mut slices, mut unordered) = (Vec::new(), Vec::new());
-            while let Some((oldest, newest)) = dates.take(stop) {
+        |list, conn, stop| {
+            let mut stmt = conn.prepare(&list.sql)?;
+            while let Some((mut oldest, newest)) = list.dates.take(stop) {
                 let bounds = [SqlValue::Integer(oldest), SqlValue::Integer(newest)];
-                let mut rows = stmt.query(params_from_iter(params.iter().chain(&bounds)))?;
-                let mut slice: Vec<Listed> = Vec::new();
+                let mut rows = stmt.query(params_from_iter(list.params.iter().chain(&bounds)))?;
+                let (mut count, mut last) = (0, None);
+                let (mut ids, mut found) = (Vec::new(), Vec::new());
+                // Where the Episodes of each date begin.
+                let mut starts = Vec::new();
                 while let Some(row) = rows.next()? {
-                    let listed = Listed::read(row)?;
-                    // The newest come first. Equal dates stay together.
-                    if slice.len() >= SLICE
-                        && let Some(last) = slice.last()
-                        && last.published != listed.published
-                    {
-                        dates.add(oldest, listed.published, READERS as i64);
-                        break;
+                    let published: i64 = row.get(1)?;
+                    if last != Some(published) {
+                        // The newest come first. Equal dates stay together.
+                        if count >= SLICE {
+                            list.dates.add(oldest, published, READERS as i64);
+                            oldest = published + 1;
+                            break;
+                        }
+                        last = Some(published);
+                        if input.sort == ViewSort::PublishedAsc {
+                            starts.push(count);
+                        }
                     }
-                    slice.push(listed);
+                    count += 1;
+                    if by_duration {
+                        found.push(Listed::read(row, input.sort)?);
+                    } else {
+                        ids.push(row.get(0)?);
+                    }
                 }
-                dates.finish();
+                list.dates.finish();
                 if by_duration {
-                    unordered.append(&mut slice);
-                } else if let Some(newest) = slice.first().map(|e| e.published) {
-                    if input.sort == ViewSort::PublishedAsc {
-                        slice.sort_unstable_by(|a, b| a.compare(b, input.sort));
-                    }
-                    let mut ids = Vec::with_capacity(slice.len());
-                    ids.extend(slice.into_iter().map(|e| e.id));
-                    slices.push((newest, ids));
+                    list.found.add(&mut found);
+                } else {
+                    turn_dates(&mut ids, &starts);
+                    list.newest.add((oldest, newest), ids);
                 }
             }
-            Ok((slices, unordered))
+            Ok(())
         },
     )?;
-    let Some((_, read)) = read else {
+    let Some((list, _)) = read else {
         return Ok(None);
     };
-    let (slices, unordered): (Vec<_>, Vec<_>) = read.into_iter().unzip();
     if by_duration {
-        return Ok(Some(in_order(
-            unordered.into_iter().flatten().collect(),
-            input,
-        )));
+        return Ok(Some(in_order(list.found.all(), input)));
     }
-    let mut slices: Vec<_> = slices.into_iter().flatten().collect();
-    slices.sort_unstable_by_key(|(newest, _)| std::cmp::Reverse(*newest));
+    let mut ids = list.newest.all();
     if input.sort == ViewSort::PublishedAsc {
-        slices.reverse();
-    }
-    let mut ids = Vec::with_capacity(slices.iter().map(|(_, ids)| ids.len()).sum());
-    for (_, mut slice) in slices {
-        ids.append(&mut slice);
+        ids.reverse();
     }
     Ok(Some(ids))
+}
+
+/// What the readers of a list by date share.
+struct Listing {
+    dates: Dates,
+    newest: Newest,
+    found: Found,
+    sql: String,
+    params: Vec<SqlValue>,
+}
+
+/// Turn the Episodes of each date round, so that they are in order again when the list is.
+fn turn_dates(ids: &mut [String], starts: &[usize]) {
+    let ends = starts.iter().skip(1).copied().chain([ids.len()]);
+    for (&start, end) in starts.iter().zip(ends) {
+        ids[start..end].reverse();
+    }
 }
 
 /// A set of rowids from 0 to the last one.
@@ -404,9 +476,9 @@ impl Rows {
         }
     }
 
-    fn remove(&mut self, row: i64) {
-        if let Some(bits) = self.0.get_mut(row as usize / 64) {
-            *bits &= !(1 << (row % 64));
+    fn remove(&mut self, other: &Self) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a &= !b;
         }
     }
 
@@ -454,10 +526,10 @@ impl Word {
 
 /// A search, as whoever reads for it needs it.
 struct Search {
+    sort: ViewSort,
     words: Vec<Word>,
     by_row: String,
     by_part: String,
-    /// Episodes of Podcasts that have every word in their name. Their notes don't matter.
     of_podcast: String,
     facts: Vec<SqlValue>,
 }
@@ -467,12 +539,24 @@ fn json(rows: impl Iterator<Item = i64>) -> SqlValue {
     SqlValue::Text(format!("[{}]", rows.join(",")))
 }
 
+/// A few Podcasts for each job, as the rows it finds take memory for the whole Library.
+fn parts<'a>(podcasts: impl Iterator<Item = &'a String>) -> impl Iterator<Item = Vec<String>> {
+    let podcasts: Vec<_> = podcasts.cloned().collect();
+    let size = podcasts.len() / (4 * READERS) + 1;
+    let parts: Vec<_> = podcasts.chunks(size).map(<[_]>::to_vec).collect();
+    parts.into_iter()
+}
+
 /// What a reader does before the rows can be checked.
 enum Job {
     /// Find the rows that have three characters of a word, by the number of the word.
     Fragment(usize, String),
     /// Find the rows of this range that the index doesn't have yet.
     Pending(i64, i64),
+    /// Find the rows of Podcasts that have the word with this number in their name.
+    Named(usize, Vec<String>),
+    /// Take the Episodes of Podcasts that have every word in their name. Their notes don't matter.
+    Whole(Vec<String>),
 }
 
 struct Narrowing {
@@ -481,6 +565,10 @@ struct Narrowing {
     /// By word. `None` while every row could have it.
     words: Vec<Option<Rows>>,
     pending: Rows,
+    /// By word, Episodes of Podcasts with the word in their name.
+    named: Vec<Rows>,
+    /// Rows that are in the list already.
+    whole: Rows,
 }
 
 /// What the readers share.
@@ -492,9 +580,7 @@ struct Shared {
     /// The rows to check, once the jobs are done.
     candidates: OnceLock<Rows>,
     next: AtomicI64,
-    known: Vec<i64>,
-    /// By word, Episodes of Podcasts with the word in their name.
-    named: Vec<Vec<i64>>,
+    found: Found,
 }
 
 impl Search {
@@ -541,6 +627,7 @@ impl Search {
             )
         };
         Ok(Some(Self {
+            sort: input.sort,
             words,
             // One statement for many rows keeps its memory. To allocate any, every connection
             // in the process waits for the same lock.
@@ -603,8 +690,8 @@ impl Search {
         (!words.is_empty()).then(|| words.join(" AND "))
     }
 
-    /// What the readers need to begin with, and the Episodes that are known to match already.
-    fn share(self, conn: &Connection) -> rusqlite::Result<(Shared, Vec<Listed>)> {
+    /// What the readers need to begin with.
+    fn share(self, conn: &Connection) -> rusqlite::Result<Shared> {
         let last = conn.query_row("SELECT COALESCE(max(rowid), 0) FROM episode", [], |r| {
             r.get(0)
         })?;
@@ -617,52 +704,36 @@ impl Search {
                 .step_by(step as usize)
                 .map(|at| Job::Pending(at, at + step - 1)),
         );
-        let mut of_podcast = conn.prepare("SELECT rowid FROM episode WHERE subscription_id = ?")?;
-        let mut named = vec![Vec::new(); self.words.len()];
+        let whole = |podcast: &String| self.words.iter().all(|w| w.podcasts.contains(podcast));
         for (at, word) in self.words.iter().enumerate() {
             // A word that every Podcast has doesn't narrow anything down.
             if !word.indexed() || word.podcasts.len() as i64 >= podcasts {
                 continue;
             }
             jobs.extend(fragments(&word.folded).map(|f| Job::Fragment(at, f)));
-            for podcast in &word.podcasts {
-                for row in of_podcast.query_map([podcast], |r| r.get(0))? {
-                    named[at].push(row?);
-                }
-            }
+            let named = word.podcasts.iter().filter(|p| !whole(p));
+            jobs.extend(parts(named).map(|podcasts| Job::Named(at, podcasts)));
         }
-        let (mut found, mut known) = (Vec::new(), Vec::new());
-        if let Some((first, others)) = self.words.split_first() {
-            let mut stmt = conn.prepare(&self.of_podcast)?;
-            for podcast in &first.podcasts {
-                if !others.iter().all(|w| w.podcasts.contains(podcast)) {
-                    continue;
-                }
-                let podcast = std::iter::once(SqlValue::Text(podcast.clone()));
-                let params = podcast.chain(self.facts.iter().cloned());
-                let mut rows = stmt.query(params_from_iter(params))?;
-                while let Some(row) = rows.next()? {
-                    found.push(Listed::read(row)?);
-                    known.push(row.get(3)?);
-                }
-            }
+        if let Some(first) = self.words.first() {
+            let podcasts = first.podcasts.iter().filter(|p| whole(p));
+            jobs.extend(parts(podcasts).map(Job::Whole));
         }
-        let shared = Shared {
+        Ok(Shared {
             last,
             narrowing: Mutex::new(Narrowing {
                 jobs,
                 running: 0,
                 words: vec![None; self.words.len()],
                 pending: Rows::none(last),
+                named: vec![Rows::none(last); self.words.len()],
+                whole: Rows::none(last),
             }),
             changed: Condvar::new(),
             candidates: OnceLock::new(),
             next: AtomicI64::new(0),
-            known,
-            named,
+            found: Found(Mutex::default()),
             search: self,
-        };
-        Ok((shared, found))
+        })
     }
 
     /// Add the rows that have every word.
@@ -689,7 +760,7 @@ impl Search {
                     || w.text.find(notes).is_some()
             };
             if self.words.iter().all(has) {
-                found.push(Listed::read(row)?);
+                found.push(Listed::read(row, self.sort)?);
             }
         }
         Ok(())
@@ -697,10 +768,10 @@ impl Search {
 }
 
 impl Shared {
-    fn run(&self, conn: &Connection, stop: &Stop) -> rusqlite::Result<Vec<Listed>> {
+    fn run(&self, conn: &Connection, stop: &Stop) -> rusqlite::Result<()> {
         let mut found = Vec::new();
         let Some(candidates) = self.narrow_down(conn, stop)? else {
-            return Ok(found);
+            return Ok(());
         };
         let mut by_row = conn.prepare(&self.search.by_row)?;
         let mut by_part = conn.prepare(&self.search.by_part)?;
@@ -721,8 +792,9 @@ impl Shared {
                 let rows = [json(candidates.part(start))];
                 self.search.check(&mut by_row, &rows, None, &mut found)?;
             }
+            self.found.add(&mut found);
         }
-        Ok(found)
+        Ok(())
     }
 
     /// Do some of the jobs, and wait for the others. `None` if the rows aren't wanted any more.
@@ -740,6 +812,8 @@ impl Shared {
                 state.running -= 1;
                 match (job, rows) {
                     (Job::Pending(..), Some(rows)) => state.pending.merge(&rows),
+                    (Job::Named(word, _), Some(rows)) => state.named[word].merge(&rows),
+                    (Job::Whole(_), Some(rows)) => state.whole.merge(&rows),
                     (Job::Fragment(word, _), Some(rows)) => match &mut state.words[word] {
                         Some(word) => word.keep(&rows),
                         word => *word = Some(rows),
@@ -785,6 +859,30 @@ impl Shared {
                     found.add(row.get(0)?);
                 }
             }
+            Job::Named(_, podcasts) => {
+                let mut stmt =
+                    conn.prepare("SELECT rowid FROM episode WHERE subscription_id = ?")?;
+                for podcast in podcasts {
+                    let mut rows = stmt.query([podcast])?;
+                    while let Some(row) = rows.next()? {
+                        found.add(row.get(0)?);
+                    }
+                }
+            }
+            Job::Whole(podcasts) => {
+                let mut stmt = conn.prepare(&self.search.of_podcast)?;
+                let mut some = Vec::new();
+                for podcast in podcasts {
+                    let podcast = std::iter::once(SqlValue::Text(podcast.clone()));
+                    let params = podcast.chain(self.search.facts.iter().cloned());
+                    let mut rows = stmt.query(params_from_iter(params))?;
+                    while let Some(row) = rows.next()? {
+                        some.push(Listed::read(row, self.search.sort)?);
+                        found.add(row.get(3)?);
+                    }
+                    self.found.add(&mut some);
+                }
+            }
             // The index can only read a fragment from its first row on, so one reader reads all.
             Job::Fragment(_, fragment) => {
                 let mut stmt = conn.prepare_cached(
@@ -807,15 +905,15 @@ impl Shared {
 
     fn combine(&self, found: &Narrowing) -> Rows {
         let mut candidates = Rows::all(self.last);
-        for (rows, named) in found.words.iter().zip(&self.named) {
+        for (rows, named) in found.words.iter().zip(&found.named) {
             if let Some(rows) = rows {
                 let mut rows = rows.clone();
                 rows.merge(&found.pending);
-                named.iter().for_each(|&row| rows.add(row));
+                rows.merge(named);
                 candidates.keep(&rows);
             }
         }
-        self.known.iter().for_each(|&row| candidates.remove(row));
+        candidates.remove(&found.whole);
         candidates
     }
 }
@@ -844,22 +942,18 @@ fn by_text(
         conn,
         |conn| search(conn)?.map(|s| s.share(conn)).transpose(),
         |shared, conn, stop| match shared {
-            Some((shared, _)) => shared.run(conn, stop).map(Some),
-            None => Ok(None),
+            Some(shared) => shared.run(conn, stop),
+            None => Ok(()),
         },
     )?;
-    let Some((prepared, found)) = shared else {
+    let Some((Some(shared), _)) = shared else {
         return Ok(None);
     };
-    let Some((_, mut all)) = prepared else {
-        return Ok(None);
-    };
-    all.extend(found.into_iter().flatten().flatten());
-    Ok(Some(in_order(all, input)))
+    Ok(Some(in_order(shared.found.all(), input)))
 }
 
 fn in_order(mut found: Vec<Listed>, input: &ViewQueryInput) -> Vec<String> {
-    found.sort_unstable_by(|a, b| a.compare(b, input.sort));
+    found.sort_unstable();
     // As in SQL, a negative limit is none.
     if let Some(limit) = input.limit.and_then(|limit| usize::try_from(limit).ok()) {
         found.truncate(limit);
@@ -1167,6 +1261,17 @@ mod tests {
             for sort in SORTS {
                 assert_same(&db, &list(ViewFilter::default(), sort, None));
             }
+        }
+        db.connection()
+            .execute_batch(
+                "UPDATE episode SET published = rowid % 4 - 2, duration = CASE rowid % 8
+                    WHEN 0 THEN -0.0 WHEN 1 THEN 0.0 WHEN 2 THEN -1.5 WHEN 3 THEN -7.0
+                    WHEN 4 THEN 9e999 WHEN 5 THEN -9e999 WHEN 6 THEN 1e-300 END",
+            )
+            .unwrap();
+        for sort in SORTS {
+            assert_same(&db, &list(ViewFilter::default(), sort, None));
+            assert_same(&db, &list(text("coast").filter, sort, None));
         }
         let bounds = |dates: &Dates| {
             let mut all = dates.waiting.lock().unwrap().0.clone();

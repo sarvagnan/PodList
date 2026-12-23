@@ -260,6 +260,7 @@ mod phases {
             }
             ["repeat", db, text] => repeat(Path::new(db), text),
             ["search", db, text] => search(Path::new(db), text),
+            ["sorted", db, sort] => sorted(Path::new(db), sort),
             ["lists", db, size] => lists(Path::new(db), size.parse().unwrap()),
             ["state", db] => println!("{}", tables(Path::new(db))),
             _ => panic!("see the match in phases::run for the arguments"),
@@ -633,6 +634,25 @@ mod phases {
             "100 blocks by offset",
             json!({"ms": clock.elapsed().as_secs_f64() * 1e3}),
         );
+    }
+
+    /// The complete order of the whole Library by another sort.
+    fn sorted(path: &Path, sort: &str) {
+        let db = LocalDatabase::open_read_only(path).unwrap();
+        let input = ViewQueryInput {
+            sort: serde_json::from_value(json!(sort)).unwrap(),
+            ..everything()
+        };
+        step("open", Value::Null);
+        for round in ["cold", "warm"] {
+            let clock = Instant::now();
+            let ids = db.query_view_ids(&input, 0, true).unwrap();
+            let ms = clock.elapsed().as_secs_f64() * 1e3;
+            step(
+                &format!("{sort}, {round}"),
+                json!({"ms": ms, "rows": ids.len(), "digest": of(&ids)}),
+            );
+        }
     }
 
     fn first_total(db: &LocalDatabase) -> usize {
