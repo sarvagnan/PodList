@@ -32,7 +32,7 @@ enum SharedLibraryBulk {
             all: "INSERT INTO main.episode_totals SELECT subscription_id, count(*) FROM main.episode GROUP BY subscription_id"),
     ]
 
-    /// Rust's only trigger that new notes run. It does nothing for an Episode that waits for the index, which
+    /// New notes run this one. It does nothing for an Episode that waits for the index, which
     /// they all do by then, but asking a million times takes seconds.
     private static let notesTrigger = """
         CREATE TRIGGER episode_search_update AFTER UPDATE OF title_folded, description_folded ON episode
@@ -42,6 +42,16 @@ enum SharedLibraryBulk {
                 VALUES ('delete',old.rowid,old.title_folded,old.description_folded);
             INSERT INTO episode_search(rowid,title_folded,description_folded)
                 VALUES (new.rowid,new.title_folded,new.description_folded);
+        END
+        """
+
+    /// Counts changes to text while Rust's search index is being built from it. Nothing builds one from a copy
+    /// that isn't finished.
+    private static let waitingTrigger = """
+        CREATE TRIGGER episode_search_waiting_update AFTER UPDATE OF title_folded, description_folded ON episode
+        WHEN (old.title_folded IS NOT new.title_folded OR old.description_folded IS NOT new.description_folded)
+            AND EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid=new.rowid) BEGIN
+            UPDATE episode_search_build SET changes=changes+1;
         END
         """
 
@@ -97,7 +107,9 @@ enum SharedLibraryBulk {
     /// Triggers on deletes have nothing to do with a copy.
     private static func isKnown(_ trigger: (name: String, sql: String)) -> Bool {
         let words = { (sql: String) in sql.split(whereSeparator: \.isWhitespace).map { $0.uppercased() } }
-        let sql = words(trigger.sql), known = ["episode_total_move": totalTrigger, "episode_search_update": notesTrigger]
+        let sql = words(trigger.sql), known = [
+            "episode_total_move": totalTrigger, "episode_search_update": notesTrigger, "episode_search_waiting_update": waitingTrigger,
+        ]
         if let known = insertTriggers[trigger.name]?.sql ?? known[trigger.name] { return words(known) == sql }
         return !sql.prefix { $0 != "ON" }.contains { ["INSERT", "UPDATE"].contains($0) }
     }
