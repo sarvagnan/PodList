@@ -899,6 +899,9 @@ fn a_failure_between_the_first_merge_and_the_edits_loses_neither() {
     let restored = [NONE, PLAYED, BOTH, BOTH];
     shell.shows("played undone", &restored);
     shell.server.library.lock().unwrap().push_fails = false;
+    // Each Undo's own sync may have failed by now. The app's live connection asks for
+    // another, which this server doesn't have.
+    shell.send("sync", "", "", 0.0);
     shell.merge(&restored);
     let mut expected = original;
     expected.episode_states.insert(id(2), state_of(2, BOTH));
