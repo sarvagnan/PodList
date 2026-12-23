@@ -785,6 +785,7 @@ impl SessionActor {
         let db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
         db.configure_interactive().map_err(|e| e.to_string())?;
         let merged = browse::state_merged(&db);
+        let version = db.version().map_err(|e| e.to_string())?;
         let state = db.load_state().map_err(|e| e.to_string())?;
         let artwork = ArtworkCache::new(base.join("artwork")).map_err(|e| e.to_string())?;
         let downloads = DownloadFiles::new(base.join("downloads")).map_err(|e| e.to_string())?;
@@ -805,6 +806,7 @@ impl SessionActor {
         self.gains = Some(DownloadGains::open(base.join("downloads")));
         self.open_streams(&base);
         self.state = state;
+        self.browse.state_version = Some(version);
         self.browse.state_merged = merged;
         self.restore_facts();
         // Left by a session that closed before it needed them.
@@ -1854,17 +1856,17 @@ impl SessionActor {
         let recorded = SyncClient::<HttpTransport>::record_dated(
             db, &device_id, changes, !connected, unmerged,
         );
-        self.browse.last_edit = match recorded {
-            Ok(Recorded::Known) => LastEdit::Known(played_at),
-            Ok(Recorded::Waiting(ids)) => LastEdit::Waiting(ids),
-            Ok(Recorded::Merged(undo)) => undo.map_or(LastEdit::Lost, LastEdit::Merged),
-            Err(_) => {
-                self.browse.last_edit = LastEdit::Lost;
-                self.emit_error("Could not save changes to the Library.".into());
-                return false;
-            }
+        let Ok((recorded, after)) = recorded else {
+            self.browse.last_edit = LastEdit::Lost;
+            self.emit_error("Could not save changes to the Library.".into());
+            return false;
         };
-        self.read_state();
+        self.browse.last_edit = match recorded {
+            Recorded::Known => LastEdit::Known(played_at),
+            Recorded::Waiting(ids) => LastEdit::Waiting(ids),
+            Recorded::Merged(undo) => undo.map_or(LastEdit::Lost, LastEdit::Merged),
+        };
+        self.take_edited(after);
         if connected {
             self.trigger_sync();
         }

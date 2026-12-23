@@ -6,6 +6,7 @@
 
 pub mod cache;
 pub mod database;
+mod edit_state;
 pub mod order;
 mod provisional;
 mod read_ahead;
@@ -16,6 +17,7 @@ pub use cache::{ArtworkCache, DownloadFiles, default_data_dir, plain_show_notes}
 pub use database::{
     DownloadRecord, EpisodeDetail, EpisodeSummary, FeedPollRecord, LocalDatabase, StorageError,
 };
+pub(crate) use edit_state::EditState;
 pub use order::{
     BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder, FirstPage, OrderStamp, PAGE_SIZE,
 };

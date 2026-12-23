@@ -300,7 +300,8 @@ fn other_libraries_keep_their_own_log() {
         db.get_meta("playlistLogNext").unwrap().as_deref(),
         Some("2")
     );
-    assert!(db.get_meta("confirmedState").unwrap().is_some());
+    // Every edit is confirmed, so the State is that State and isn't stored twice.
+    assert_eq!(db.get_meta("confirmedState").unwrap(), None);
 }
 
 #[test]
@@ -406,6 +407,7 @@ fn a_failed_edit_leaves_no_trace_and_its_sequence_is_reused() {
     let bulk = json!({"_tag": "MarkSubscriptionPlayed", "subscriptionId": "science"});
     let overrides = json!({"_tag": "SetSubscriptionOverrides", "subscriptionId": "science",
         "playbackSettings": {"speed": 1.5}, "playedThreshold": 30.0});
+    let trash_days = json!({"_tag": "SetTrashDays", "days": 7});
     let before = profile.contents();
     for (trigger, change) in [
         (
@@ -413,7 +415,8 @@ fn a_failed_edit_leaves_no_trace_and_its_sequence_is_reused() {
             &bulk,
         ),
         ("BEFORE INSERT ON episode_state", &bulk),
-        ("BEFORE INSERT ON setting", &overrides),
+        ("BEFORE UPDATE ON subscription", &overrides),
+        ("BEFORE INSERT ON setting", &trash_days),
         (
             "BEFORE INSERT ON sync_meta WHEN new.key = 'nextSequence'",
             &overrides,

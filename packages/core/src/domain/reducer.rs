@@ -277,9 +277,12 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
                     source,
                     PlayedSource::Playback { playlist_id } if playlist_id == &p.id
                 );
-                let had_entry = p.entries.iter().any(|e| e.episode_id == *episode_id);
+                // Nothing changes in the others, so don't copy them for each Episode of a Podcast.
+                if !p.entries.iter().any(|e| e.episode_id == *episode_id) {
+                    continue;
+                }
                 let (next_base, changed) = playlist::on_played(p, episode_id, finished_here, at);
-                let by_hand = matches!(source, PlayedSource::User {}) && (changed || had_entry);
+                let by_hand = matches!(source, PlayedSource::User {});
                 if by_hand {
                     *p = playlist::record_edit(
                         &next_base,
