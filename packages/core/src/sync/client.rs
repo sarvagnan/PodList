@@ -133,10 +133,9 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-#[derive(Serialize)]
-struct PushBody<'a> {
-    operations: &'a [Operation],
-}
+/// The most one push carries, unless a single edit is larger. The server refuses a body over
+/// 16 MB, which about 69,000 stars make.
+const MOST_PUSHED: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct PushResult {
@@ -563,14 +562,39 @@ impl<T: SyncTransport> SyncClient<T> {
                 }));
             }
         }
-        if !sent.is_empty() {
-            let body = serde_json::to_string(&PushBody { operations: &sent })?;
+        self.push(&sent)?;
+        self.pull_state(db, &sent, false)
+    }
+
+    /// Sends edits in order, in as many requests as they need. The server knows an Operation by its
+    /// id, so if a request fails, those before it can be sent again.
+    fn push(&self, operations: &[Operation]) -> Result<(), SyncError> {
+        const OPEN: &str = r#"{"operations":["#;
+        let send = |body: &mut String| -> Result<(), SyncError> {
+            body.push_str("]}");
             let text = self
                 .transport
-                .request("POST", "/api/sync/push", Some(&body))?;
+                .request("POST", "/api/sync/push", Some(body.as_str()))?;
             let _: PushResult = serde_json::from_str(&text)?;
+            body.truncate(OPEN.len());
+            Ok(())
+        };
+        let mut body = OPEN.to_owned();
+        for operation in operations {
+            let next = serde_json::to_string(operation)?;
+            if body.len() > OPEN.len() {
+                if body.len() + next.len() > MOST_PUSHED {
+                    send(&mut body)?;
+                } else {
+                    body.push(',');
+                }
+            }
+            body.push_str(&next);
         }
-        self.pull_state(db, &sent, false)
+        if body.len() > OPEN.len() {
+            send(&mut body)?;
+        }
+        Ok(())
     }
 
     /// Merge the server's State for the first time, if this client does that before it
@@ -815,13 +839,7 @@ impl<T: SyncTransport> SyncClient<T> {
             }
         }
 
-        if !sent.is_empty() {
-            let body = serde_json::to_string(&PushBody { operations: &sent })?;
-            let text = self
-                .transport
-                .request("POST", "/api/sync/push", Some(&body))?;
-            let _: PushResult = serde_json::from_str(&text)?;
-        }
+        self.push(&sent)?;
 
         let text = self
             .transport
@@ -1128,5 +1146,95 @@ mod live_tests {
         ));
         assert!(live_changed(&mut last, "unknown"));
         assert!(live_changed(&mut None, initial));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod push_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Refuses what the real server does, and each push whose turn is in `fails`.
+    #[derive(Default)]
+    struct Server {
+        pushes: Mutex<Vec<Vec<Operation>>>,
+        fails: Vec<usize>,
+    }
+
+    impl SyncTransport for Server {
+        fn request(&self, _: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
+            if path != "/api/sync/push" {
+                let snapshot = State::default();
+                let page = json!({ "cursor": 1, "snapshot": snapshot, "operations": [] });
+                return Ok(page.to_string());
+            }
+            let body = body.unwrap();
+            assert!(body.len() <= 16 << 20, "413");
+            let mut sent: Value = serde_json::from_str(body).unwrap();
+            let sent = serde_json::from_value(sent["operations"].take()).unwrap();
+            let mut pushes = self.pushes.lock().unwrap();
+            pushes.push(sent);
+            if self.fails.contains(&pushes.len()) {
+                return Err(SyncError::HttpStatus(503));
+            }
+            Ok(json!({ "cursor": 1, "accepted": 1 }).to_string())
+        }
+    }
+
+    fn library(ids: impl Iterator<Item = String>) -> LocalDatabase {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        let star = |episode_id| Change::SetStar {
+            episode_id,
+            starred: true,
+        };
+        SyncClient::<Server>::record_edits(&mut db, "phone", ids.map(star).collect(), 1, false)
+            .unwrap();
+        db
+    }
+
+    #[test]
+    fn many_edits_go_in_parts_and_a_failed_part_is_sent_again() {
+        for shared in [false, true] {
+            let db = library((0..100_000).map(|n| format!("episode-{n}")));
+            let outbox = db.load_outbox().unwrap();
+            let db = Mutex::new(db);
+            let sync = |fails: Vec<usize>| {
+                let client = SyncClient::new(Server {
+                    fails,
+                    ..Server::default()
+                });
+                let end = match shared {
+                    true => client.sync_state_with_db_mutex(&db),
+                    false => client.sync_state(&mut db.lock().unwrap()),
+                };
+                (end, client.transport.pushes.into_inner().unwrap())
+            };
+
+            let (end, pushes) = sync(vec![3]);
+            assert!(matches!(end, Err(SyncError::HttpStatus(503))), "{end:?}");
+            assert_eq!(pushes.len(), 3, "nothing after the failure");
+            assert_eq!(db.lock().unwrap().load_outbox().unwrap(), outbox);
+
+            let (end, pushes) = sync(vec![]);
+            end.unwrap();
+            assert!((4..=8).contains(&pushes.len()), "{}", pushes.len());
+            assert_eq!(pushes.concat(), outbox, "each once, in order");
+            assert!(!db.lock().unwrap().has_outbox().unwrap());
+
+            let (end, pushes) = sync(vec![]);
+            end.unwrap();
+            assert!(pushes.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_edit_larger_than_a_part_goes_alone() {
+        let large = "e".repeat(MOST_PUSHED + 1);
+        let mut db = library(["a".into(), "b".into(), large, "c".into()].into_iter());
+        let client = SyncClient::new(Server::default());
+        client.sync_state(&mut db).unwrap();
+        let pushes = client.transport.pushes.into_inner().unwrap();
+        assert_eq!(pushes.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1, 1]);
     }
 }
