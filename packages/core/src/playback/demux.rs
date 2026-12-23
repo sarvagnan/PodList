@@ -316,7 +316,10 @@ impl Demuxer {
         is_local: bool,
         mp4: bool,
     ) -> Result<Self, DecoderError> {
-        let mut forward_only = arrival.as_ref().is_some_and(Arrival::is_arriving);
+        // An MP4 that was cut has an index of more than what came, which only reading on accepts.
+        let mut forward_only = arrival
+            .as_ref()
+            .is_some_and(|arrival| arrival.is_arriving() || (mp4 && arrival.may_be_cut()));
         if forward_only && mp4 && !describes_first(&|at, limit| source.window(at, limit))? {
             // It can't be decoded before its last bytes.
             source.media().seek(SeekFrom::End(0))?;

@@ -203,6 +203,19 @@ fn a_cut_response_is_not_the_end() {
     }
 }
 
+/// The host can hang up before the file is opened. What came isn't the whole file then either.
+#[test]
+fn a_cut_response_that_is_all_here_still_opens() {
+    let m4a = m4a(Moov::Front, 1);
+    for _ in 0..20 {
+        let dir = Dir::new();
+        let host = Host::new(&m4a, Answer::Unframed, Some(m4a.len() * 3 / 5));
+        let (input, _control) = host.cached(&dir);
+        let mut decoder = open(input, AAC_RATE).unwrap();
+        assert!(!Heard::of(&mut decoder, 1).samples.is_empty());
+    }
+}
+
 #[test]
 fn a_response_without_a_length_that_is_all_there_ends() {
     for bytes in [MPEG1, ADTS, VORBIS] {
