@@ -273,6 +273,7 @@ mod shapes {
         DROP TRIGGER episode_total_insert; DROP TRIGGER episode_total_delete; DROP TRIGGER episode_total_move;
         DROP TABLE episode_totals;
         DROP TRIGGER episode_search_insert; DROP TRIGGER episode_search_delete; DROP TRIGGER episode_search_update;
+        DROP TRIGGER episode_search_waiting_update; DROP TRIGGER episode_search_waiting_delete; DROP TABLE episode_search_build;
         DROP TABLE episode_search_pending;";
 
     /// As the Rust client left its Library before portable migration 5: positional search
@@ -698,7 +699,11 @@ mod phases {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let report = match args.as_slice() {
             ["import", db, size, variant] => import(Path::new(db), size.parse().unwrap(), variant),
-            ["index", db] => index(Path::new(db)),
+            ["index", db] => index(Path::new(db), false, true),
+            ["index", db, "alone"] => index(Path::new(db), false, false),
+            // One Episode after another, as before pod-gwoe.1.
+            ["index", db, "fts5"] => index(Path::new(db), true, true),
+            ["index", db, "fts5", "alone"] => index(Path::new(db), true, false),
             ["search", db, text] => search(Path::new(db), text),
             ["scroll", db] => scroll(Path::new(db)),
             ["upkeep", db, size] => upkeep(Path::new(db), size.parse().unwrap()),
@@ -764,6 +769,14 @@ mod phases {
         .0
     }
 
+    /// Ends early with the phase, so that this isn't what a kill interrupts.
+    fn pause(stop: &AtomicBool, long: Duration) {
+        let clock = Instant::now();
+        while !stop.load(Ordering::Acquire) && clock.elapsed() < long {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Reads a block near the top of the Library ten times a second, as someone browsing would.
     fn browse_until(path: &Path, stop: &AtomicBool) -> Vec<f64> {
         let mut db = LocalDatabase::open_read_only(path).unwrap();
@@ -773,7 +786,7 @@ mod phases {
             let offset = waits.len() % 30 * BLOCK_SIZE;
             FirstPage::read(&mut db, &everything(), 0, offset, false).unwrap();
             waits.push(ms(clock));
-            thread::sleep(Duration::from_millis(100));
+            pause(stop, Duration::from_millis(100));
         }
         waits
     }
@@ -807,7 +820,7 @@ mod phases {
             let clock = Instant::now();
             edit(&mut db, DEVICE, star.clone(), 1).unwrap();
             waits.push(ms(clock));
-            thread::sleep(Duration::from_millis(250));
+            pause(stop, Duration::from_millis(250));
         }
         waits
     }
@@ -875,28 +888,37 @@ mod phases {
             "page": spread(pages), "browse": spread(browse), "cost": cost(), "size": sizes(path) })
     }
 
-    fn index(path: &Path) -> Value {
+    /// Someone else browses and edits meanwhile if `busy`.
+    fn index(path: &Path, by_fts5: bool, busy: bool) -> Value {
         let mut db = LocalDatabase::open(path).unwrap();
         db.connection().execute_batch(BACKGROUND).unwrap();
-        let stop = AtomicBool::new(false);
+        let stop = AtomicBool::new(!busy);
         let clock = Instant::now();
         let (rows, wall, browse, edits) = thread::scope(|scope| {
             let browser = scope.spawn(|| browse_until(path, &stop));
             let editor = scope.spawn(|| edit_until(path, &stop));
             let mut rows = 0;
-            loop {
-                match db.index_pending_episodes(INDEX_BATCH).unwrap() {
-                    0 => break,
-                    n => rows += n,
+            if by_fts5 {
+                loop {
+                    match db.index_pending_episodes(INDEX_BATCH).unwrap() {
+                        0 => break,
+                        n => rows += n,
+                    }
+                    thread::yield_now();
                 }
-                thread::yield_now();
+            } else {
+                db.index_search(&mut |n| {
+                    rows += n;
+                    true
+                })
+                .unwrap();
             }
             let wall = ms(clock);
             stop.store(true, Ordering::Release);
             (rows, wall, browser.join().unwrap(), editor.join().unwrap())
         });
         // The first read starts with an empty cache when the phase does, so it is also reported alone.
-        json!({ "phase": "index", "rows": rows, "wallMs": wall, "firstBrowseMs": browse[0], "laterBrowse": spread(browse[1..].to_vec()),
+        json!({ "phase": "index", "rows": rows, "wallMs": wall, "firstBrowseMs": browse.first(), "laterBrowse": spread(browse.get(1..).unwrap_or_default().to_vec()),
             "browse": spread(browse), "edit": spread(edits), "cost": cost(), "size": sizes(path) })
     }
 
@@ -1103,12 +1125,10 @@ mod phases {
         let base = dir.join("base.sqlite");
         let importing = finish(&["import", &text(&base), &n, "none"]);
         let clock = Instant::now();
-        while LocalDatabase::open(&base)
+        LocalDatabase::open(&base)
             .unwrap()
-            .index_pending_episodes(INDEX_BATCH)
-            .unwrap()
-            > 0
-        {}
+            .index_search(&mut |_| true)
+            .unwrap();
         let indexing = clock.elapsed();
         let whole = contents::read(&base, true);
         assert_eq!(

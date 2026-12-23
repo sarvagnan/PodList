@@ -3,13 +3,13 @@
 use crate::cancel::CoreCancelToken;
 use crate::{CoreFfiError, CoreLibrary, err_msg};
 use podlist_core::storage::{LocalDatabase, StorageError};
-use std::sync::Arc;
+use std::sync::{Arc, TryLockError};
 use std::thread;
 use std::time::Duration;
 
-/// Episodes per write. Small enough that an edit never waits long for its turn.
+/// Episodes per write in memory. Small enough that an edit never waits long for its turn.
 const BATCH: u32 = 64;
-/// Between writes. `std`'s mutex isn't fair, so without this an edit could starve.
+/// Between those writes. `std`'s mutex isn't fair, so without this an edit could starve.
 const PAUSE: Duration = Duration::from_millis(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -48,28 +48,50 @@ impl CoreLibrary {
         self.view(progress)
     }
 
-    /// Index what is waiting, a few Episodes at a time. Blocks: call it off the main
-    /// thread. Edits and syncs go ahead between batches. Cancelling keeps what was
-    /// indexed, and the next call continues from there.
+    /// Index what is waiting, on a connection and threads of its own. Blocks: call it off the main
+    /// thread. Edits and syncs go ahead meanwhile. The listener is called many times, also when
+    /// `waiting` is still the same. Cancelling keeps what was indexed, and the next call continues
+    /// from there. A second call waits for the first.
     pub fn index_search(
         &self,
         cancel: Arc<CoreCancelToken>,
         listener: Box<dyn CoreSearchIndexListener>,
     ) -> Result<CoreSearchIndexProgress, CoreFfiError> {
-        let mut now = self.view(progress)?;
-        while !cancel.is_cancelled() {
-            let done = {
-                let mut db = self.db.lock().map_err(err_msg)?;
-                db.index_pending_episodes(BATCH).map_err(err_msg)?
-            };
-            if done == 0 {
-                break;
+        let _one = loop {
+            match self.index_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::WouldBlock) if !cancel.is_cancelled() => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => return self.view(progress),
+                Err(e) => return Err(err_msg(e)),
             }
-            // Counting them all again each time would make a large index quadratic.
-            now.waiting = now.waiting.saturating_sub(done as u64);
+        };
+        let mut now = self.view(progress)?;
+        // Counting them all again each time would make a large index quadratic.
+        let mut report = |indexed: usize| {
+            now.waiting = now.waiting.saturating_sub(indexed as u64);
             listener.progressed(now.clone());
-            thread::sleep(PAUSE);
+            !cancel.is_cancelled()
+        };
+        if !cancel.is_cancelled() {
+            // Its own connection, so that edits don't wait for `db`.
+            let own = self.db.lock().map_err(err_msg)?.reopen().map_err(err_msg)?;
+            if let Some(mut own) = own {
+                own.index_search(&mut report).map_err(err_msg)?;
+            } else {
+                while self.index_batch()? > 0 && report(BATCH as usize) {
+                    thread::sleep(PAUSE);
+                }
+            }
         }
         self.view(progress)
+    }
+}
+
+impl CoreLibrary {
+    fn index_batch(&self) -> Result<usize, CoreFfiError> {
+        let mut db = self.db.lock().map_err(err_msg)?;
+        db.index_pending_episodes(BATCH).map_err(err_msg)
     }
 }

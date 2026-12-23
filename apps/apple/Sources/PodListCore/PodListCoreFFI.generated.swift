@@ -865,9 +865,10 @@ public protocol CoreLibraryProtocol: AnyObject, Sendable {
     func getMeta(key: String) throws  -> String?
 
     /**
-     * Index what is waiting, a few Episodes at a time. Blocks: call it off the main
-     * thread. Edits and syncs go ahead between batches. Cancelling keeps what was
-     * indexed, and the next call continues from there.
+     * Index what is waiting, on a connection and threads of its own. Blocks: call it off the main
+     * thread. Edits and syncs go ahead meanwhile. The listener is called many times, also when
+     * `waiting` is still the same. Cancelling keeps what was indexed, and the next call continues
+     * from there. A second call waits for the first.
      */
     func indexSearch(cancel: CoreCancelToken, listener: CoreSearchIndexListener) throws  -> CoreSearchIndexProgress
 
@@ -1130,9 +1131,10 @@ open func getMeta(key: String)throws  -> String?  {
 }
 
     /**
-     * Index what is waiting, a few Episodes at a time. Blocks: call it off the main
-     * thread. Edits and syncs go ahead between batches. Cancelling keeps what was
-     * indexed, and the next call continues from there.
+     * Index what is waiting, on a connection and threads of its own. Blocks: call it off the main
+     * thread. Edits and syncs go ahead meanwhile. The listener is called many times, also when
+     * `waiting` is still the same. Cancelling keeps what was indexed, and the next call continues
+     * from there. A second call waits for the first.
      */
 open func indexSearch(cancel: CoreCancelToken, listener: CoreSearchIndexListener)throws  -> CoreSearchIndexProgress  {
     return try  FfiConverterTypeCoreSearchIndexProgress_lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
@@ -7715,7 +7717,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_get_meta() != 13381) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_index_search() != 53936) {
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_index_search() != 22774) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_downloads_json() != 5960) {

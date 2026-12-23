@@ -1787,7 +1787,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_get_meta() != 13381.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_index_search() != 53936.toShort()) {
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_index_search() != 22774.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_downloads_json() != 5960.toShort()) {
@@ -2986,9 +2986,10 @@ public interface CoreLibraryInterface {
     fun `getMeta`(`key`: kotlin.String): kotlin.String?
 
     /**
-     * Index what is waiting, a few Episodes at a time. Blocks: call it off the main
-     * thread. Edits and syncs go ahead between batches. Cancelling keeps what was
-     * indexed, and the next call continues from there.
+     * Index what is waiting, on a connection and threads of its own. Blocks: call it off the main
+     * thread. Edits and syncs go ahead meanwhile. The listener is called many times, also when
+     * `waiting` is still the same. Cancelling keeps what was indexed, and the next call continues
+     * from there. A second call waits for the first.
      */
     fun `indexSearch`(`cancel`: CoreCancelToken, `listener`: CoreSearchIndexListener): CoreSearchIndexProgress
 
@@ -3302,9 +3303,10 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
 
 
     /**
-     * Index what is waiting, a few Episodes at a time. Blocks: call it off the main
-     * thread. Edits and syncs go ahead between batches. Cancelling keeps what was
-     * indexed, and the next call continues from there.
+     * Index what is waiting, on a connection and threads of its own. Blocks: call it off the main
+     * thread. Edits and syncs go ahead meanwhile. The listener is called many times, also when
+     * `waiting` is still the same. Cancelling keeps what was indexed, and the next call continues
+     * from there. A second call waits for the first.
      */
     @Throws(CoreFfiException::class)override fun `indexSearch`(`cancel`: CoreCancelToken, `listener`: CoreSearchIndexListener): CoreSearchIndexProgress {
             return FfiConverterTypeCoreSearchIndexProgress.lift(

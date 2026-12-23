@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 pub(super) mod native;
+mod search_index;
 use native::{Claim, NativeProfile};
 
 #[derive(Debug)]
@@ -204,6 +205,20 @@ impl LocalDatabase {
             revision: AtomicI64::new(1),
             claim,
         })
+    }
+
+    /// Another connection to the same file, on the terms this one opened it with. `None` in memory.
+    pub fn reopen(&self) -> Result<Option<Self>, StorageError> {
+        let Some(path) = self.conn.path().filter(|path| !path.is_empty()) else {
+            return Ok(None);
+        };
+        let mut conn = Connection::open(path)?;
+        configure_connection(&mut conn)?;
+        Ok(Some(Self {
+            conn,
+            revision: AtomicI64::new(1),
+            claim: self.claim.clone(),
+        }))
     }
 
     /// Construct from a pre-migrated connection (for schema upgrade tests).
@@ -1124,6 +1139,7 @@ impl LocalDatabase {
         })
     }
 
+    /// Index a few with FTS5. [`Self::index_search`] does all, and uses this for small numbers.
     /// Resolve text at drain time, so updates made while waiting are included.
     pub fn index_pending_episodes(&mut self, limit: u32) -> Result<usize, StorageError> {
         turns::give_way();

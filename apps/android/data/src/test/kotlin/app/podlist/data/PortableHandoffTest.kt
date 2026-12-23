@@ -116,7 +116,9 @@ class PortableHandoffTest {
         execute("INSERT INTO episode_search(episode_search, rank) VALUES ('integrity-check', 1)")
         execute("INSERT INTO subscription_search(subscription_search, rank) VALUES ('integrity-check', 1)")
         // One insert, delete and update trigger each: two sets would index every Episode twice.
-        assertEquals(3L, query("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'episode_search_%'").single()["n"])
+        // Rust's episode_search_waiting_ triggers only count changes; they don't index anything.
+        assertEquals(3L, query("""SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger'
+            AND name LIKE 'episode_search_%' AND name NOT LIKE 'episode_search_waiting_%'""").single()["n"])
     }
 
     private fun beside(path: Path, suffix: String) = path.resolveSibling("${path.fileName}$suffix").toFile()
