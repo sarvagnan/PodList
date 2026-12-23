@@ -4,6 +4,8 @@
 mod worker;
 
 use super::decoder::DecoderError;
+use super::demux::Clock;
+use super::speech;
 use super::stream::{AudioInput, Loaded, StreamControl, StreamReader, StreamRequest};
 use super::timeline::{SourceSpan, Timeline};
 use crate::domain::types::{Chapter, ResolvedAudioSettings};
@@ -139,12 +141,22 @@ pub struct PlaybackSnapshot {
     pub buffering: bool,
     pub position: f64,
     pub duration: f64,
+    /// `position` is a guess: the listener went somewhere in a file that doesn't say
+    /// where that is. It counts on from there, as far off as the guess was.
+    pub position_approximate: bool,
+    /// `duration` is one too, because not all of such a file was counted.
+    pub duration_approximate: bool,
+    /// How much is left isn't exact. Nothing may count as Played by it.
+    pub remaining_approximate: bool,
     pub speed: f64,
     pub sleep_active: bool,
     /// The sleep timer's mode, with the seconds left for a timed sleep.
     pub sleep: Option<SleepMode>,
     pub chapters: Vec<Chapter>,
     pub error: String,
+    /// Where speech began after a pause lately, in source time, up to a little
+    /// ahead of the Position.
+    pub speech: Vec<f64>,
     /// The last command taken before this, as numbered by [`PlaybackEngine::send`].
     /// It tells apart loads of the same Episode and seeks to the same Position.
     pub command: u64,
@@ -162,11 +174,15 @@ impl Default for PlaybackSnapshot {
             buffering: false,
             position: 0.0,
             duration: 0.0,
+            position_approximate: false,
+            duration_approximate: false,
+            remaining_approximate: false,
             speed: 1.0,
             sleep_active: false,
             sleep: None,
             chapters: Vec::new(),
             error: String::new(),
+            speech: Vec::new(),
             command: 0,
         }
     }
@@ -584,6 +600,8 @@ struct Player {
     seek: Option<PendingSeek>,
     /// The duration of audio that opened but did not get to its position yet.
     opened: Option<f64>,
+    /// What the worker last said about its times.
+    clock: Clock,
     /// Everything is decoded.
     ended: bool,
     /// The output ran dry before the end, and when.
@@ -632,6 +650,7 @@ impl Player {
             loading: false,
             seek: None,
             opened: None,
+            clock: Clock::default(),
             ended: false,
             dry: None,
             stalled: false,
@@ -908,6 +927,8 @@ impl Player {
         }
         self.lead.interrupt();
         self.snapshot.error.clear();
+        // Until it lands, and says what it is. No seek in such a file is sure to be exact.
+        self.snapshot.position_approximate |= self.snapshot.duration_approximate;
         self.move_to(target);
         self.want(target, before);
         if self.stalled || self.loading {
@@ -982,6 +1003,8 @@ impl Player {
         let arriving = self.worker.as_ref().and_then(Worker::hand_over);
         // They share a control, and cancelling would end the new one too.
         self.leave_worker(false);
+        // The new one may read another version, with other times.
+        self.snapshot.speech.clear();
         let Some(source) = &self.source else {
             return;
         };
@@ -1038,10 +1061,12 @@ impl Player {
             return;
         };
         match outcome {
-            Outcome::Opened(duration) => {
+            Outcome::Opened(clock) => {
                 worker.progressed();
-                self.opened = duration.filter(|&d| d > 0.0);
-                let Some(duration) = self.opened else {
+                self.clock = clock;
+                self.opened = clock.duration.filter(|&d| d > 0.0);
+                // A guess can be too short. The decoder knows what to do then.
+                let Some(duration) = self.opened.filter(|_| !clock.approximate.duration) else {
                     return;
                 };
                 if let Some(target) = self.seek.as_ref().map(|s| s.target)
@@ -1055,8 +1080,9 @@ impl Player {
                     self.fail(GONE.into());
                 }
             }
-            Outcome::Landed(result) => {
+            Outcome::Landed(result, clock) => {
                 worker.finished();
+                self.clock = clock;
                 match (&self.seek, result) {
                     // The listener has moved on already.
                     (Some(seek), _) if !seek.sent => {}
@@ -1064,7 +1090,11 @@ impl Player {
                     (_, Err(error)) => self.refused(error),
                 }
             }
-            Outcome::Audio { samples, spans } => {
+            Outcome::Audio {
+                samples,
+                spans,
+                onsets,
+            } => {
                 worker.progressed();
                 self.given_up = 0;
                 // What was asked for before a seek is of no use.
@@ -1072,6 +1102,13 @@ impl Player {
                     self.lead.refilled(Instant::now());
                     self.resumed &= samples.is_empty();
                     self.output().append(&samples, &spans);
+                    speech::remember(&mut self.snapshot.speech, onsets);
+                }
+            }
+            Outcome::Learned(clock) => {
+                self.clock = clock;
+                if self.seek.is_none() {
+                    self.show_clock();
                 }
             }
             Outcome::Decoded { ended } => {
@@ -1087,15 +1124,28 @@ impl Player {
         }
     }
 
+    /// What the worker knows about its times.
+    fn show_clock(&mut self) {
+        let Clock {
+            duration,
+            approximate,
+        } = self.clock;
+        if let Some(duration) = duration.filter(|&d| d > 0.0) {
+            self.snapshot.duration = duration;
+        }
+        self.snapshot.position_approximate = approximate.position;
+        self.snapshot.duration_approximate = approximate.duration;
+        self.snapshot.remaining_approximate = approximate.remaining;
+    }
+
     /// The worker is at `position` and decodes from there.
     fn landed(&mut self, position: f64) {
         let failure = self.seek.take().and_then(|seek| seek.failure);
         if std::mem::take(&mut self.loading) {
             (self.dry, self.stalled) = (None, false);
         }
-        if let Some(duration) = self.opened.take() {
-            self.snapshot.duration = duration;
-        }
+        self.opened = None;
+        self.show_clock();
         if self.resumed {
             // The listener didn't go anywhere, so the Chapter to sleep at stays.
             self.restart(position);
@@ -1270,6 +1320,7 @@ impl Player {
         // Use the usual drain/end event so queue advance and Sleep still agree.
         let duration = self.snapshot.duration;
         let reached_outro = self.skip_outro > 0.
+            && !self.snapshot.remaining_approximate
             && duration > 0.
             && self.seek.is_none()
             && decoded_to >= duration - self.skip_outro;

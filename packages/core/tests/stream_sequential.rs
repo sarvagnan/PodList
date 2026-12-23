@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use symphonia::core::io::MediaSource;
 
 /// What the player gets at once from a file that is still arriving.
 const PIECE: usize = 16 * 1024;
@@ -366,7 +367,7 @@ fn a_file_too_large_for_memory_is_refused_before_it_is_read() {
 }
 
 #[test]
-fn a_file_of_unknown_length_plays_once_it_has_arrived() {
+fn a_file_of_unknown_length_plays_as_it_arrives_and_ends_where_it_ends() {
     for length in [0, 100, 8 * PIECE, 8 * PIECE + 100] {
         let bytes = audio(length, 0);
         let host = Host::new(&bytes);
@@ -378,11 +379,27 @@ fn a_file_of_unknown_length_plays_once_it_has_arrived() {
         thread::scope(|scope| {
             let opening = scope.spawn(|| request.open());
             until("the request", || host.count() == 1);
-            // Nothing to play, so nothing is said about it.
-            assert!(length == 0 || control.loaded().is_none());
-            host.allow(length);
+            if length < PIECE {
+                host.allow(length);
+            }
             let mut source = opening.join().unwrap().unwrap();
+            if length > PIECE {
+                assert!(read_at(&mut source, 0, 4 * PIECE).unwrap() == bytes[..4 * PIECE]);
+                // How much that is of all of it can't be said yet.
+                assert_eq!((source.byte_len(), control.loaded()), (None, None));
+                let end = scope.spawn(move || {
+                    let end = source.seek(SeekFrom::End(0)).unwrap();
+                    (source, end)
+                });
+                thread::sleep(Duration::from_millis(50));
+                assert!(!end.is_finished());
+                host.allow(length);
+                let end = end.join().unwrap();
+                source = end.0;
+                assert_eq!(end.1, length as u64);
+            }
             assert_eq!(source.seek(SeekFrom::End(0)).unwrap(), length as u64);
+            assert_eq!(source.byte_len(), Some(length as u64));
             assert!(read_at(&mut source, 0, length).unwrap() == bytes);
             assert_eq!(source.read(&mut [0; 8]).unwrap(), 0);
         });
@@ -392,15 +409,57 @@ fn a_file_of_unknown_length_plays_once_it_has_arrived() {
 
 #[test]
 fn a_cut_file_of_unknown_length_is_not_taken_for_a_short_one() {
-    let host = Host::new(&audio(8 * PIECE, 0));
+    let bytes = audio(8 * PIECE, 0);
+    let host = Host::new(&bytes);
     host.set(|s| {
         s.framing = Framing::Chunked;
         s.cut = Some(4 * PIECE);
     });
     let dir = Dir::new();
-    let error = host.request(&dir).open().err().unwrap();
-    assert_ne!(error.kind(), ErrorKind::UnexpectedEof);
-    assert_eq!(host.count(), MAX_FAILURES as usize);
+    let (mut source, _) = host.open(&dir);
+    let (played, _) = read_to_failure(&mut source);
+    assert!(played == bytes[..4 * PIECE]);
+    assert!(
+        host.count() <= 2 * MAX_FAILURES as usize,
+        "{}",
+        host.count()
+    );
+    // It goes on from there once the host sends all of it.
+    host.set(|s| s.cut = None);
+    assert!(read_at(&mut source, 4 * PIECE, 4 * PIECE).unwrap() == bytes[4 * PIECE..]);
+    assert_eq!(source.read(&mut [0; 8]).unwrap(), 0);
+}
+
+#[test]
+fn another_file_of_unknown_length_is_never_joined_to_a_cut_one() {
+    let old = audio(8 * PIECE, 0);
+    for new in [audio(8 * PIECE, 9), audio(2 * PIECE, 0)] {
+        let host = Host::new(&old);
+        host.set(|s| {
+            s.framing = Framing::Chunked;
+            s.cut = Some(5 * PIECE);
+        });
+        host.allow(3 * PIECE);
+        let dir = Dir::new();
+        let (mut source, _) = host.open(&dir);
+        host.set(|s| {
+            s.audio = Arc::new(new.clone());
+            s.cut = None;
+        });
+        host.allow(usize::MAX);
+        let (played, error) = read_to_failure(&mut source);
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(played == old[..played.len()]);
+        // A shorter one doesn't end where the listener is, and it plays from its start.
+        if new.len() < played.len() {
+            assert_eq!(
+                source.read(&mut [0; 8]).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+        assert!(read_at(&mut source, 0, new.len()).unwrap() == new);
+        assert_eq!(source.read(&mut [0; 8]).unwrap(), 0);
+    }
 }
 
 const SETTINGS: ResolvedAudioSettings = ResolvedAudioSettings {
@@ -540,7 +599,9 @@ fn a_file_without_an_end_stops_at_the_memory_limit() {
         s.endless = true;
     });
     let dir = Dir::new();
-    let error = host.request(&dir).open().err().unwrap();
+    let (mut source, _) = host.open(&dir);
+    // It plays up to there, and then says why it doesn't go on.
+    let error = source.seek(SeekFrom::End(0)).unwrap_err();
     assert!(error.to_string().contains("too large"), "{error}");
     assert_eq!(host.count(), 1);
     // What was on its way in the sockets as well.

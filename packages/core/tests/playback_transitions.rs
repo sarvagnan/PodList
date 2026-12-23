@@ -12,6 +12,7 @@ const SEEN: PlaybackObservation = PlaybackObservation {
     playlist_id: "q",
     position: 0.0,
     duration: None,
+    approximate: false,
     playing: true,
     buffering: false,
     failed: false,
@@ -75,6 +76,40 @@ fn events_of_another_track_or_an_earlier_load_change_nothing() {
     assert_eq!(s.audio_ended(4, "a", "other"), AudioEnd::Stale);
     assert_eq!(s.observe(4, &at(f64::NAN)), None);
     assert_eq!((s.position(), s.is_finished()), (20.0, false));
+}
+
+/// Reaching the threshold by a guess isn't reaching it.
+#[test]
+fn a_guess_at_what_is_left_does_not_make_it_played() {
+    let guess = |position| PlaybackObservation {
+        duration: Some(1000.0),
+        approximate: true,
+        ..at(position)
+    };
+    let mut s = playing(20.0, Some(1000.0));
+    s.observe(1, &guess(20.2)).unwrap();
+    s.seek(2, 995.0);
+    s.observe(3, &guess(995.0)).unwrap();
+    // The feed's own duration, from a refresh, is no better.
+    s.set_details(Some(1000.0), Some(60.0));
+    s.observe(4, &guess(1200.0)).unwrap();
+    assert!(!s.is_finished());
+
+    // Now the end was counted, a minute further on.
+    let known = |position| PlaybackObservation {
+        duration: Some(1300.0),
+        ..at(position)
+    };
+    assert_eq!(s.observe(5, &known(1239.0)), Some(vec![]));
+    assert_eq!(
+        s.observe(6, &known(1240.0)).unwrap().last(),
+        Some(&MarkPlayed)
+    );
+
+    let mut s = playing(20.0, None);
+    s.observe(1, &guess(400.0)).unwrap();
+    let (reports, advance) = completed(s.audio_ended(2, "a", "q"));
+    assert!(reports.contains(&MarkPlayed) && advance, "It was heard");
 }
 
 #[test]

@@ -169,6 +169,38 @@ impl PlaybackSessionTracker {
         }
     }
 
+    /// Report what hasn't been. Counting goes on from the last sample.
+    pub fn report(&mut self, at: i64) -> Vec<SessionReport> {
+        let mut reports = Vec::new();
+        self.flush(at, &mut reports);
+        reports
+    }
+
+    /// Another Device moved this Entry. Its Position is stored already, so only
+    /// listening is left to report.
+    pub fn adopt_position(&mut self, position: f64) -> Vec<SessionReport> {
+        let mut reports = Vec::new();
+        if self.pending_listening_seconds > 0.0 {
+            reports.push(SessionReport::RecordListening);
+            self.take_pending_listening();
+        }
+        self.position = position;
+        self.last_reported = position;
+        self.last_report_at = None;
+        reports
+    }
+
+    /// Listen for the finish again, unless the next sample would be it.
+    pub fn marked_unplayed(&mut self, at: i64) -> Vec<SessionReport> {
+        let mut reports = Vec::new();
+        if self.finished && !playlist::is_finished(self.position, self.duration, self.threshold) {
+            self.flush(at, &mut reports);
+            self.finished = false;
+            self.last_reported = self.position;
+        }
+        reports
+    }
+
     pub fn position_update(&mut self, at: i64, position: f64) -> Vec<SessionReport> {
         self.accumulate_listening(at, position);
         self.position = position;

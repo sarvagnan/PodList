@@ -13,6 +13,8 @@
 
 use super::{PlaybackSessionTracker, SessionReport};
 
+mod replay;
+
 /// A landing this close to the target settles a seek, whatever came before it.
 const SEEK_SLACK_SECONDS: f64 = 2.0;
 /// Stop waiting for an engine that keeps contradicting a command. Engines emit
@@ -28,6 +30,9 @@ pub struct PlaybackObservation<'a> {
     pub position: f64,
     /// The engine's own duration, which corrects the feed's.
     pub duration: Option<f64>,
+    /// Position or duration is a guess that leaves open how much is left. Only the end
+    /// of the audio makes the Episode Played then.
+    pub approximate: bool,
     pub playing: bool,
     /// Opening the audio. An engine must say this once at the start of a load.
     pub buffering: bool,
@@ -132,6 +137,8 @@ pub struct PlaybackSession {
     pending_playing: Option<PendingPlaying>,
     paused_by_listener: bool,
     ended: bool,
+    /// See [`PlaybackObservation::approximate`].
+    approximate: bool,
 }
 
 impl PlaybackSession {
@@ -158,6 +165,7 @@ impl PlaybackSession {
             pending_playing: None,
             paused_by_listener: false,
             ended: false,
+            approximate: false,
         }
     }
 
@@ -192,7 +200,7 @@ impl PlaybackSession {
         self.playing_sent(command);
     }
 
-    /// The engine was sent the last [`Self::seek`].
+    /// The engine was sent the last [`Self::seek`] or [`Self::adopt_position`].
     pub fn seek_sent(&mut self, command: u64) {
         if let Some(seek) = self.pending_seek.as_mut() {
             seek.command = Some(command);
@@ -230,18 +238,47 @@ impl PlaybackSession {
         self.tracker.set_speed(at, speed)
     }
 
+    /// Report what hasn't been, and change nothing else.
+    pub fn report(&mut self, at: i64) -> Vec<SessionReport> {
+        self.tracker.report(at)
+    }
+
+    /// The Played threshold and the duration to go by. The next event from the
+    /// engine decides whether that makes it Played.
+    pub fn set_details(&mut self, duration: Option<f64>, threshold: Option<f64>) {
+        self.tracker.duration = known_duration(duration).filter(|_| !self.approximate);
+        self.tracker.threshold = threshold;
+    }
+
+    /// Go where another Device listened to. The engine needs a seek, as after
+    /// [`Self::seek`], but the Position isn't this Device's to report.
+    pub fn adopt_position(&mut self, position: f64) -> Vec<SessionReport> {
+        self.expect_landing(position);
+        self.tracker.adopt_position(position)
+    }
+
+    /// The listener or another Device took Played back.
+    pub fn marked_unplayed(&mut self, at: i64) -> Vec<SessionReport> {
+        self.tracker.marked_unplayed(at)
+    }
+
+    fn expect_landing(&mut self, position: f64) {
+        if self.phase == Phase::Failed {
+            return;
+        }
+        let mut before = self.pending_seek.take().map_or(Vec::new(), |s| s.before);
+        before.push(self.tracker.position);
+        self.pending_seek = Some(PendingSeek {
+            target: position,
+            command: None,
+            before,
+            contradictions: 0,
+        });
+    }
+
     pub fn seek(&mut self, at: i64, position: f64) -> Vec<SessionReport> {
         self.ended = false;
-        if self.phase != Phase::Failed {
-            let mut before = self.pending_seek.take().map_or(Vec::new(), |s| s.before);
-            before.push(self.tracker.position);
-            self.pending_seek = Some(PendingSeek {
-                target: position,
-                command: None,
-                before,
-                contradictions: 0,
-            });
-        }
+        self.expect_landing(position);
         if self.phase == Phase::Ready {
             return self.tracker.seek(at, position);
         }
@@ -301,7 +338,10 @@ impl PlaybackSession {
         // The audio is open, even if a seek has made this Position old. An end
         // or a refused seek that follows isn't a failed load.
         self.phase = Phase::Ready;
-        if let Some(duration) = known_duration(seen.duration) {
+        self.approximate = seen.approximate;
+        if seen.approximate {
+            self.tracker.duration = None;
+        } else if let Some(duration) = known_duration(seen.duration) {
             self.tracker.duration = Some(duration);
         }
         let position = seen.position.max(0.0);

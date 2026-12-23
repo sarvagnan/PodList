@@ -601,58 +601,58 @@
           "action": "position",
           "position": 201.5,
           "duration": 600,
-          "expectedSeconds": 20
+          "expectedSeconds": 21
         },
         {
           "at": 41000,
           "action": "position",
           "position": 216.5,
           "duration": 600,
-          "expectedSeconds": 30
+          "expectedSeconds": 31
         },
         {
           "at": 41000,
           "action": "speed",
           "speed": 2,
-          "expectedSeconds": 30
+          "expectedSeconds": 31
         },
         {
           "at": 42000,
           "action": "position",
           "position": 218.5,
           "duration": 600,
-          "expectedSeconds": 30
+          "expectedSeconds": 32
         },
         {
           "at": 52000,
           "action": "position",
           "position": 238.5,
           "duration": 600,
-          "expectedSeconds": 40
+          "expectedSeconds": 42
         },
         {
           "at": 52000,
           "action": "discontinuity",
-          "expectedSeconds": 40
+          "expectedSeconds": 42
         },
         {
           "at": 53000,
           "action": "position",
           "position": 300,
           "duration": 600,
-          "expectedSeconds": 40
+          "expectedSeconds": 42
         },
         {
           "at": 63000,
           "action": "position",
           "position": 320,
           "duration": 600,
-          "expectedSeconds": 50
+          "expectedSeconds": 52
         },
         {
           "at": 63000,
           "action": "pause",
-          "expectedSeconds": 50
+          "expectedSeconds": 52
         }
       ],
       "expectedPlayed": false,

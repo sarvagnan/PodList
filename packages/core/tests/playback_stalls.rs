@@ -414,6 +414,7 @@ impl Player {
                     playlist_id: &s.playlist_id,
                     position: s.position,
                     duration: Some(s.duration),
+                    approximate: s.remaining_approximate,
                     playing: s.playing,
                     buffering: s.buffering,
                     failed: !s.error.is_empty(),
@@ -482,6 +483,16 @@ impl Player {
         limit: Duration,
         wanted: impl Fn(&PlaybackSnapshot) -> bool,
     ) -> PlaybackSnapshot {
+        self.until_with_warning(what, limit, "", wanted)
+    }
+
+    fn until_with_warning(
+        &self,
+        what: &str,
+        limit: Duration,
+        warning: &str,
+        wanted: impl Fn(&PlaybackSnapshot) -> bool,
+    ) -> PlaybackSnapshot {
         let deadline = Instant::now() + limit;
         let mut last = None;
         while Instant::now() < deadline {
@@ -491,7 +502,9 @@ impl Player {
                         if wanted(&s) {
                             return s;
                         }
-                        assert_eq!(s.error, "", "waiting for {what}");
+                        if !s.error.is_empty() {
+                            assert_eq!(s.error, warning, "waiting for {what}");
+                        }
                     }
                     last = Some(s);
                 }
@@ -854,7 +867,8 @@ fn what_is_asked_while_opening_holds_once_it_is_open() {
     let seen = player.until("the seek", AT_ONCE, |s| s.position == 50.0);
     assert!(seen.buffering && !seen.playing);
     host.release();
-    let seen = player.until("the audio", AT_ONCE, |s| !s.buffering);
+    // Being there takes the audio that is there.
+    let seen = player.until("the audio", SOON, |s| !s.buffering);
     assert!(!seen.playing && (49.8..=50.0).contains(&seen.position));
     assert_eq!(seen.duration, 120.0);
     player.send(PlaybackCommand::Play);
@@ -1096,23 +1110,27 @@ fn a_seek_the_host_refuses_says_so_and_loses_no_position() {
         player.send(PlaybackCommand::Seek(90.0));
         player.until("the wait", SOON, |s| s.buffering && s.position > 89.0);
         host.release();
-        let seen = player.until("the error", SOON, |s| s.error.contains("404"));
-        if wav_audio {
-            // Getting there needs no audio, so it is the audio there that fails.
-            assert!(!seen.playing && (89.8..=90.0).contains(&seen.position));
-            host.set(|s| (s.refuse, s.until) = (None, usize::MAX));
-            player.send(PlaybackCommand::Play);
-            player.until_playing(90.3);
-        } else {
-            // What was heard before is still here and plays on.
-            let said = player.listen(Duration::from_millis(1_000));
-            let last = said.last().unwrap();
-            assert!(last.playing && last.error.contains("404"), "{last:?}");
-            assert!((1.5..4.0).contains(&last.position), "{last:?}");
-            let session = player.session();
-            assert!(session.is_playing() && !session.load_failed());
-            assert_eq!(session.position(), last.position);
+        let refused = player.until("the error", SOON, |s| s.error.contains("404"));
+        assert!(refused.playing && !refused.buffering, "{refused:?}");
+        assert!((1.0..4.0).contains(&refused.position), "{refused:?}");
+        // Wait for actual progress. A new buffering event clears the old seek warning.
+        let start = player.heard.borrow().len();
+        let last = player.until_with_warning("recovery", SOON, &refused.error, |s| {
+            s.playing && !s.buffering && s.position >= refused.position + 0.5
+        });
+        let mut buffered = false;
+        for seen in &player.heard.borrow()[start..] {
+            buffered |= seen.buffering;
+            assert!(seen.playing && seen.position < 4.0, "{seen:?}");
+            assert_eq!(seen.error, if buffered { "" } else { &refused.error });
         }
+        let session = player.session();
+        assert!(session.is_playing() && !session.load_failed());
+        assert_eq!(session.position(), last.position);
+        // Once the host has it again, the same seek gets there.
+        host.set(|s| (s.refuse, s.until) = (None, usize::MAX));
+        player.send(PlaybackCommand::Seek(90.0));
+        player.until_playing(90.3);
     }
 }
 

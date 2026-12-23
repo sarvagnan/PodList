@@ -1,23 +1,22 @@
 //! Makes the [`GainMap`]s of the open Library's downloads, one file at a time on one
 //! background thread that rests as long as it works.
 
+use super::decoder::DecoderError;
+use super::demux::Demuxer;
 use super::gain_map::{GainMap, Stamp, is_awaited, map_path, publish};
+use super::stream::AudioInput;
 use podlist_audio::Scan;
 use std::collections::VecDeque;
-use std::fs::{self, File};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
+use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
-use symphonia::core::units::TimeBase;
 
 /// Work this long, then rest as long, so a scan takes at most half of one core.
 const SLICE: Duration = Duration::from_millis(20);
@@ -175,33 +174,18 @@ fn sweep(downloads: &Path) -> Vec<PathBuf> {
 /// empty one.
 fn scan(audio: &Path, mut go_on: impl FnMut() -> bool) -> Option<GainMap> {
     let none = || Some(GainMap::new(&[]));
-    let media = MediaSourceStream::new(Box::new(File::open(audio).ok()?), Default::default());
-    // The same options as playback, so both count source time alike.
-    let options = FormatOptions {
-        enable_gapless: true,
-        ..Default::default()
+    // Playback reads it the same way, so both count source time alike.
+    let input = AudioInput::LocalFile {
+        path: audio.to_owned(),
+        hint: None,
     };
-    let probed = symphonia::default::get_probe().format(
-        &Hint::new(),
-        media,
-        &options,
-        &MetadataOptions::default(),
-    );
-    let mut format = match probed {
-        Ok(probed) => probed.format,
-        Err(error) => return if is_read_error(&error) { None } else { none() },
+    let mut demuxer = match Demuxer::open(input) {
+        Ok(demuxer) => demuxer,
+        Err(DecoderError::Io(error)) if error.kind() != ErrorKind::UnexpectedEof => return None,
+        Err(_) => return none(),
     };
-    let Some(track) = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-    else {
-        return none();
-    };
-    let (track_id, params) = (track.id, track.codec_params.clone());
-    let rate = params.sample_rate.unwrap_or(44_100);
-    let time_base = params.time_base.unwrap_or_else(|| TimeBase::new(1, rate));
-    let codec = symphonia::default::get_codecs().make(&params, &DecoderOptions::default());
+    let rate = demuxer.params.sample_rate.unwrap_or(44_100);
+    let codec = symphonia::default::get_codecs().make(&demuxer.params, &DecoderOptions::default());
     let (Ok(mut decoder), true) = (codec, (8_000..=192_000).contains(&rate)) else {
         return none();
     };
@@ -213,18 +197,13 @@ fn scan(audio: &Path, mut go_on: impl FnMut() -> bool) -> Option<GainMap> {
         if !go_on() {
             return None;
         }
-        let packet = match format.next_packet() {
-            Ok(packet) if packet.track_id() == track_id => packet,
-            Ok(_) => continue,
-            Err(SymphoniaError::IoError(error))
-                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                return Some(GainMap::new(scan.finish()));
-            }
-            Err(error) => return if is_read_error(&error) { None } else { none() },
+        let unit = match demuxer.next() {
+            Ok(Some(unit)) => unit,
+            Ok(None) => return Some(GainMap::new(scan.finish())),
+            Err(SymphoniaError::IoError(_)) => return None,
+            Err(_) => return none(),
         };
-        let time = time_base.calc_time(packet.ts());
-        let decoded = match decoder.decode(&packet) {
+        let decoded = match decoder.decode(&unit.packet) {
             Ok(decoded) => decoded,
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(_) => return none(),
@@ -236,8 +215,7 @@ fn scan(audio: &Path, mut go_on: impl FnMut() -> bool) -> Option<GainMap> {
 
         // Playback takes its Position from the packets. Fill what damaged ones left
         // out, so later gains stay on their source time.
-        let at = time.seconds as f64 + time.frac;
-        let gap = at - frames as f64 / f64::from(rate);
+        let gap = unit.start - frames as f64 / f64::from(rate);
         if !(-1.0..LONGEST_GAP).contains(&gap) {
             return none();
         }
@@ -253,6 +231,8 @@ fn scan(audio: &Path, mut go_on: impl FnMut() -> bool) -> Option<GainMap> {
         let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         samples.copy_interleaved_ref(decoded);
         let packet = samples.samples().chunks_exact(channels);
+        let own = unit.own(packet.len(), rate);
+        let packet = packet.take(own.end).skip(own.start);
         frames += packet.len() as u64;
         let stereo = packet.map(|frame| match *frame {
             [left, right, ..] => [left, right],
@@ -288,15 +268,25 @@ fn push(scan: &mut Scan, mut frames: impl Iterator<Item = [f32; 2]>) -> bool {
     }
 }
 
-/// The disk failed, not the audio, so another try can work.
-fn is_read_error(error: &SymphoniaError) -> bool {
-    matches!(error, SymphoniaError::IoError(e) if e.kind() != std::io::ErrorKind::UnexpectedEof)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_downloads_get_a_map() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio");
+        for name in [
+            "mpeg1.mp3",
+            "lc.aac",
+            "apple.m4a",
+            "fragments.m4a",
+            "vorbis.ogg",
+        ] {
+            let map = scan(&folder.join(name), || true);
+            assert!(map.is_some_and(|map| !map.is_empty()), "{name}");
+        }
+    }
 
     #[test]
     fn a_scan_stops_at_the_packet_where_it_is_told_to() {

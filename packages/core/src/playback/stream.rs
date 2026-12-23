@@ -15,6 +15,7 @@ use loader::{AHEAD, Loader};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use symphonia::core::io::MediaSource;
@@ -94,6 +95,39 @@ impl AudioInput {
             }
             Self::Stream { request, .. } => Ok(Box::new(request.open()?)),
         }
+    }
+
+    /// [`Self::open`], with what is known about a file that comes from a host.
+    pub(super) fn open_watched(self) -> io::Result<(Box<dyn MediaSource>, Option<Arrival>)> {
+        match self.stream() {
+            Some(request) => {
+                let source = request.open()?;
+                let arrival = Arrival(source.loader.clone());
+                Ok((Box::new(source), Some(arrival)))
+            }
+            None => Ok((self.open()?, None)),
+        }
+    }
+}
+
+/// What is here of a file from a host.
+#[derive(Clone)]
+pub(super) struct Arrival(Arc<Loader>);
+
+impl Arrival {
+    /// The rest is still on its way, and can't be asked for sooner.
+    pub fn is_arriving(&self) -> bool {
+        self.0.is_arriving()
+    }
+
+    /// These bytes are here already.
+    pub fn holds(&self, bytes: Range<u64>) -> bool {
+        self.0.holds(bytes)
+    }
+
+    /// It ended without the host saying that this is the end.
+    pub fn may_be_cut(&self) -> bool {
+        self.0.may_be_cut()
     }
 }
 
@@ -375,7 +409,8 @@ pub(super) fn is_changed(error: &io::Error) -> bool {
 ///
 /// `domain::stream_policy` decides what each response means. When a host's ranges
 /// can't be used, the file is held in memory instead so seeking still works. It plays
-/// while it arrives, and a seek past that waits for the host to get there.
+/// while it arrives, and a seek past that waits for the host to get there. Only the end
+/// tells how long a file is when its host doesn't.
 /// Audio that changes on its host fails the read, so it is never silently joined to
 /// what came before. The next read, such as after pressing Play, takes the new file.
 ///
@@ -414,13 +449,17 @@ impl Drop for HttpRangeSource {
 
 impl Read for HttpRangeSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() || (!self.moved && self.pos >= self.loader.length()) {
+        let ends_before = |length| !self.moved && self.pos >= length;
+        if buf.is_empty() || self.loader.length().is_some_and(ends_before) {
             return Ok(0);
         }
         let part = self
             .loader
             .part(self.pos, self.reader, true)
             .inspect_err(|error| self.moved |= is_changed(error))?;
+        if part.ended {
+            return Ok(0);
+        }
         let available = part
             .bytes
             .get(part.offset..)
@@ -437,10 +476,13 @@ impl Read for HttpRangeSource {
 
 impl Seek for HttpRangeSource {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let length = self.loader.length();
+        let length = match pos {
+            SeekFrom::End(_) => Some(self.loader.whole_length(self.reader)?),
+            _ => self.loader.length(),
+        };
         let next = match pos {
             SeekFrom::Start(p) => Some(p),
-            SeekFrom::End(off) => length.checked_add_signed(off),
+            SeekFrom::End(off) => length.and_then(|length| length.checked_add_signed(off)),
             SeekFrom::Current(off) => self.pos.checked_add_signed(off),
         };
         let next = next.ok_or_else(|| {
@@ -449,7 +491,7 @@ impl Seek for HttpRangeSource {
                 "cannot seek before start of stream",
             )
         })?;
-        self.pos = next.min(length);
+        self.pos = length.map_or(next, |length| next.min(length));
         self.moved = false;
         Ok(self.pos)
     }
@@ -461,7 +503,7 @@ impl MediaSource for HttpRangeSource {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.loader.length())
+        self.loader.length()
     }
 }
 

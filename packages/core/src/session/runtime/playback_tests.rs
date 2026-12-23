@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::domain::types::{Entry, Episode, Playlist, Subscription};
+use crate::playback::engine::PlaybackSnapshot;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -287,4 +288,238 @@ fn a_seek_that_races_the_end_plays_on_and_then_finishes_once() {
     h.deliver();
     assert_eq!(h.actor.player.id, "b");
     assert_eq!(h.history().iter().filter(|id| **id == "a").count(), 1);
+}
+
+/// Fifteen minutes in milliseconds, which replays ten seconds.
+const LONG: i64 = 15 * 60_000;
+
+impl Held {
+    /// "a" lasts two minutes and plays from `position`, resuming with context.
+    fn in_context(position: f64) -> Self {
+        let mut h = Self::new(Some(120));
+        h.actor.context.set(true);
+        h.actor.handle_play("a", "q");
+        h.say_playing(0.0);
+        h.deliver();
+        h.actor.handle_seek(position);
+        h.say_playing(position + 0.3);
+        h.deliver();
+        h
+    }
+
+    /// Pause, and answer where that was once `away` has gone by.
+    fn pause_for(&mut self, away: i64) -> f64 {
+        self.actor.handle_toggle();
+        self.say_stopped();
+        self.actor.context.wait(away);
+        self.actor.player.position
+    }
+
+    fn say_stopped(&mut self) {
+        self.say(
+            "the pause",
+            |e| matches!(e, PlaybackEvent::Snapshot(s) if !s.playing && !s.buffering),
+        );
+        self.deliver();
+    }
+
+    fn saved(&self) -> f64 {
+        let q = self.actor.state.playlists.iter().find(|p| p.id == "q");
+        let entry = q.unwrap().entries.iter().find(|e| e.episode_id == "a");
+        entry.unwrap().position
+    }
+}
+
+#[test]
+fn a_replay_leaves_the_saved_position_until_a_report() {
+    let mut h = Held::in_context(70.0);
+    let paused = h.pause_for(LONG);
+    // A move of less than a second isn't worth a report.
+    assert!((h.saved() - paused).abs() < 1.0);
+    let before = h.actor.state.clone();
+    h.actor.handle_toggle();
+    let from = paused - 10.0;
+    assert_eq!(h.actor.player.position, from);
+    h.say_playing(from + 0.5);
+    h.deliver();
+    let player = &h.actor.player;
+    assert!(player.playing && (from + 0.5..paused).contains(&player.position));
+    assert_eq!(h.actor.state, before, "Neither saved nor counted yet");
+
+    // Pausing reports where the listener is, and doesn't go back again.
+    let again = h.pause_for(LONG);
+    assert!((h.saved() - again).abs() < 1.0 && again < paused - 5.0);
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, again);
+}
+
+#[test]
+fn a_replay_that_buffers_is_not_a_stop_to_save() {
+    let mut h = Held::in_context(70.0);
+    let paused = h.pause_for(LONG);
+    let before = h.actor.state.clone();
+    h.actor.handle_toggle();
+    h.say_playing(paused - 9.9);
+    let Some(PlaybackEvent::Snapshot(heard)) = h.said.back().cloned() else {
+        panic!("a snapshot");
+    };
+    h.deliver();
+    assert!(h.actor.player.playing);
+    let slow = PlaybackEvent::Snapshot(PlaybackSnapshot {
+        buffering: true,
+        ..heard
+    });
+    h.actor.handle_playback_event(slow);
+    assert!(h.actor.player.buffering && !h.actor.player.playing);
+    assert_eq!(h.actor.state, before);
+}
+
+#[test]
+fn a_short_pause_or_the_choice_turned_off_plays_on_in_place() {
+    let mut h = Held::in_context(70.0);
+    let paused = h.pause_for(5_000);
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, paused);
+    h.say_playing(paused + 0.3);
+    h.deliver();
+    let paused = h.pause_for(LONG);
+    h.actor.context.set(false);
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, paused);
+}
+
+#[test]
+fn a_seek_while_paused_is_where_playback_goes_on() {
+    let mut h = Held::in_context(70.0);
+    h.pause_for(LONG);
+    h.actor.handle_seek(40.0);
+    h.say_stopped();
+    h.actor.context.wait(LONG);
+    // The start of its packet.
+    let landed = h.actor.player.position;
+    assert!((39.5..=40.0).contains(&landed), "{landed}");
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, landed);
+}
+
+#[test]
+fn a_pause_is_forgotten_with_its_entry() {
+    let mut h = Held::in_context(70.0);
+    h.pause_for(LONG);
+    h.actor.handle_play("b", "q");
+    assert_eq!(h.actor.player.position, 0.0);
+    h.say_playing(0.0);
+    h.deliver();
+    // Back at its saved Position, as after a relaunch.
+    h.actor.handle_play("a", "q");
+    assert_eq!(h.actor.player.position, h.saved());
+}
+
+#[test]
+fn a_replay_stays_in_the_chapter_and_after_the_intro() {
+    let mut h = Held::in_context(70.0);
+    let paused = h.pause_for(LONG);
+    h.actor.player.chapter_list = [0.0, 65.0, 100.0]
+        .map(|start| UiChapter {
+            start,
+            ..Default::default()
+        })
+        .into();
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, 65.0);
+    h.say_playing(paused + 0.3);
+    h.deliver();
+    h.pause_for(LONG);
+    h.actor.player.chapter_list.clear();
+    h.actor.state.playback_settings.skip_intro = 67.0;
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, 67.0);
+}
+
+#[test]
+fn a_replay_follows_a_stop_by_the_sleep_timer_but_not_the_end() {
+    let mut h = Held::in_context(70.0);
+    h.actor
+        .playback
+        .send(PlaybackCommand::SetSleep(Some(SleepMode::AfterSeconds(
+            1.0,
+        ))));
+    h.say_stopped();
+    let slept = h.actor.player.position;
+    h.actor.context.wait(LONG);
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, slept - 10.0);
+
+    h.actor.handle_sleep("", -1.0);
+    h.actor.handle_seek(119.5);
+    h.say_end();
+    h.deliver();
+    h.actor.context.wait(LONG);
+    let ended = h.actor.player.position;
+    h.actor.handle_toggle();
+    assert_eq!(h.actor.player.position, ended);
+}
+
+/// An engine that can only guess where it is in "a".
+fn guessing(h: &Held, position: f64, remaining: bool) -> PlaybackEvent {
+    let Some(PlaybackEvent::Snapshot(heard)) = h.said.back().cloned() else {
+        panic!("a snapshot");
+    };
+    PlaybackEvent::Snapshot(PlaybackSnapshot {
+        position,
+        duration: 120.0,
+        position_approximate: true,
+        duration_approximate: true,
+        remaining_approximate: remaining,
+        ..heard
+    })
+}
+
+#[test]
+fn a_guessed_position_is_marked_everywhere_and_never_played() {
+    let mut h = Held::new(Some(120));
+    h.actor.handle_play("a", "q");
+    h.say_playing(0.0);
+    let guess = guessing(&h, 119.0, true);
+    h.deliver();
+    let shown = |h: &Held| {
+        let p = &h.actor.player;
+        (
+            p.position_approximate,
+            p.duration_approximate,
+            p.remaining_approximate,
+        )
+    };
+    let told = |h: &Held| {
+        let value = h.actor.mcp_now_playing();
+        assert_eq!(
+            h.actor.cli_now_playing()["position_approximate"],
+            value["position_approximate"]
+        );
+        value["position_approximate"].clone()
+    };
+    assert_eq!((shown(&h), told(&h)), ((false, false, false), json!(false)));
+
+    h.actor.handle_playback_event(guess);
+    assert_eq!((shown(&h), told(&h)), ((true, true, true), json!(true)));
+    let played = |h: &Held| h.actor.session.as_ref().unwrap().is_finished();
+    assert!(!played(&h) && h.history().is_empty());
+
+    // A seek isn't sure to be exact before it lands.
+    h.actor.player.position_approximate = false;
+    h.actor.handle_seek(30.0);
+    assert!(h.actor.player.position_approximate);
+    h.say_playing(30.2);
+    h.deliver();
+    assert_eq!((shown(&h), told(&h)), ((false, false, false), json!(false)));
+
+    // What is left was counted, so this is the end though the clock is a guess.
+    h.say_playing(30.4);
+    let counted = guessing(&h, 119.0, false);
+    h.deliver();
+    h.actor.handle_playback_event(counted);
+    assert!(played(&h) && told(&h) == json!(true));
+
+    h.actor.handle_play("b", "q");
+    assert_eq!((shown(&h), told(&h)), ((false, false, false), json!(false)));
 }

@@ -675,7 +675,8 @@ fn playback_session_vectors_match() {
             let emitted = match step.action.as_str() {
                 "play" => tracker.play(step.at),
                 "position" => tracker.position_update(step.at, step.position.unwrap()),
-                "pause" | "exit" | "hidden" | "changeEntry" => tracker.pause(step.at),
+                "pause" | "exit" | "changeEntry" => tracker.pause(step.at),
+                "hidden" => tracker.report(step.at),
                 "seek" => tracker.seek(step.at, step.position.unwrap()),
                 "speed" => tracker.set_speed(step.at, step.position.unwrap_or(tracker.speed)),
                 "cursor" => {

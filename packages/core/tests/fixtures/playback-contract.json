@@ -3546,6 +3546,844 @@
           "decision": "cancel"
         }
       ]
+    },
+    {
+      "name": "Flushing between samples reports once, tells the transport nothing and loses no time",
+      "steps": [
+        {
+          "at": 0,
+          "input": { "_tag": "Flush" },
+          "effects": [],
+          "status": null
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Load",
+            "episodeId": "a",
+            "playlistId": "q",
+            "position": 100,
+            "speed": 1,
+            "duration": 1000,
+            "playedThreshold": null,
+            "play": true
+          },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 1,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 100,
+              "speed": 1,
+              "play": true
+            }
+          ]
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 100 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "SetSleep",
+            "sleep": { "_tag": "ChapterEnd", "starts": [0, 200, 600] }
+          },
+          "effects": [],
+          "status": { "sleep": { "_tag": "ChapterEnd", "position": 200 } }
+        },
+        {
+          "at": 4000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 104 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 6000,
+          "input": { "_tag": "Flush" },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 104,
+              "listenedSeconds": 4
+            }
+          ],
+          "status": {
+            "position": 104,
+            "speed": 1,
+            "playing": true,
+            "buffering": false,
+            "load": 1,
+            "sleep": { "_tag": "ChapterEnd", "position": 200 }
+          }
+        },
+        {
+          "at": 6100,
+          "input": { "_tag": "Flush" },
+          "effects": []
+        },
+        {
+          "at": 8000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 108 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 8000,
+          "input": { "_tag": "Flush" },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 108,
+              "listenedSeconds": 4
+            }
+          ]
+        },
+        {
+          "at": 9000,
+          "input": { "_tag": "Pause" },
+          "effects": [{ "_tag": "Pause", "command": 2 }],
+          "status": { "playing": false, "sleep": { "_tag": "ChapterEnd", "position": 200 } }
+        },
+        {
+          "at": 9000,
+          "input": { "_tag": "Flush" },
+          "effects": []
+        }
+      ]
+    },
+    {
+      "name": "A threshold that arrives late or changes keeps the audio, the Sleep timer and one Played",
+      "steps": [
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Load",
+            "episodeId": "a",
+            "playlistId": "q",
+            "position": 100,
+            "speed": 1,
+            "duration": null,
+            "playedThreshold": null,
+            "play": true
+          },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 1,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 100,
+              "speed": 1,
+              "play": true
+            }
+          ]
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 100 },
+              "duration": null,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "SetSleep",
+            "sleep": { "_tag": "ChapterEnd", "starts": [0, 200, 600] }
+          },
+          "effects": [],
+          "status": { "sleep": { "_tag": "ChapterEnd", "position": 200 } }
+        },
+        {
+          "at": 5000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 105 },
+              "duration": null,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 6000,
+          "input": { "_tag": "SetDetails", "duration": 500, "playedThreshold": 390 },
+          "effects": [],
+          "status": {
+            "duration": 500,
+            "position": 105,
+            "playing": true,
+            "finished": false,
+            "load": 1,
+            "sleep": { "_tag": "ChapterEnd", "position": 200 }
+          }
+        },
+        {
+          "at": 10000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 110 },
+              "duration": null,
+              "playing": true
+            }
+          },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 110,
+              "listenedSeconds": 10
+            },
+            { "_tag": "MarkPlayed", "episodeId": "a", "playlistId": "q" }
+          ],
+          "status": {
+            "finished": true,
+            "playing": true,
+            "sleep": { "_tag": "ChapterEnd", "position": 200 }
+          }
+        },
+        {
+          "at": 10000,
+          "input": { "_tag": "SetDetails", "duration": 500, "playedThreshold": 0 },
+          "effects": [],
+          "status": { "finished": true }
+        },
+        {
+          "at": 12000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 112 },
+              "duration": null,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 12000,
+          "input": { "_tag": "SetDetails", "duration": 500, "playedThreshold": 450 },
+          "effects": []
+        },
+        {
+          "at": 14000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 114 },
+              "duration": null,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 14000,
+          "input": { "_tag": "Flush" },
+          "effects": [
+            { "_tag": "RecordListening", "episodeId": "a", "playlistId": "q", "listenedSeconds": 4 }
+          ],
+          "status": { "finished": true, "sleep": { "_tag": "ChapterEnd", "position": 200 } }
+        }
+      ]
+    },
+    {
+      "name": "The transport's duration stays ahead of the feed's",
+      "steps": [
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Load",
+            "episodeId": "a",
+            "playlistId": "q",
+            "position": 100,
+            "speed": 1,
+            "duration": 1000,
+            "playedThreshold": null,
+            "play": true
+          },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 1,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 100,
+              "speed": 1,
+              "play": true
+            }
+          ]
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 100 },
+              "duration": 800,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 0,
+          "input": { "_tag": "SetDetails", "duration": 120, "playedThreshold": null },
+          "effects": [],
+          "status": { "duration": 800 }
+        },
+        {
+          "at": 1000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 101 },
+              "duration": null,
+              "playing": true
+            }
+          },
+          "effects": [],
+          "status": { "duration": 800, "finished": false }
+        }
+      ]
+    },
+    {
+      "name": "A Position from another Device is taken over without reporting it, and Sleep follows",
+      "steps": [
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Load",
+            "episodeId": "a",
+            "playlistId": "q",
+            "position": 100,
+            "speed": 1,
+            "duration": 1000,
+            "playedThreshold": null,
+            "play": true
+          },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 1,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 100,
+              "speed": 1,
+              "play": true
+            }
+          ]
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 100 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "SetSleep",
+            "sleep": { "_tag": "ChapterEnd", "starts": [0, 200, 600] }
+          },
+          "effects": []
+        },
+        {
+          "at": 5000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 105 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 5000,
+          "input": { "_tag": "AdoptPosition", "position": 300 },
+          "effects": [],
+          "status": {
+            "position": 105,
+            "playing": true,
+            "sleep": { "_tag": "ChapterEnd", "position": 200 }
+          }
+        },
+        {
+          "at": 5000,
+          "input": { "_tag": "Pause" },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 105,
+              "listenedSeconds": 5
+            },
+            { "_tag": "Pause", "command": 2 }
+          ]
+        },
+        {
+          "at": 5100,
+          "input": {
+            "_tag": "Transport",
+            "command": 2,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 105 },
+              "duration": 1000,
+              "playing": false
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 6000,
+          "input": { "_tag": "AdoptPosition", "position": 300 },
+          "effects": [{ "_tag": "Seek", "command": 3, "position": 300 }],
+          "status": {
+            "position": 300,
+            "playing": false,
+            "load": 1,
+            "sleep": { "_tag": "ChapterEnd", "position": 600 }
+          }
+        },
+        {
+          "at": 6100,
+          "input": {
+            "_tag": "Transport",
+            "command": 2,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 105 },
+              "duration": 1000,
+              "playing": false
+            }
+          },
+          "effects": [],
+          "status": { "position": 300 }
+        },
+        {
+          "at": 60000,
+          "input": {
+            "_tag": "Transport",
+            "command": 3,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 300 },
+              "duration": 1000,
+              "playing": false
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 60000,
+          "input": { "_tag": "Flush" },
+          "effects": []
+        },
+        {
+          "at": 61000,
+          "input": { "_tag": "Play" },
+          "effects": [{ "_tag": "Play", "command": 4 }]
+        },
+        {
+          "at": 63000,
+          "input": {
+            "_tag": "Transport",
+            "command": 4,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 302 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": [],
+          "status": { "position": 302 }
+        },
+        {
+          "at": 63000,
+          "input": { "_tag": "Pause" },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 302,
+              "listenedSeconds": 2
+            },
+            { "_tag": "Pause", "command": 5 }
+          ]
+        },
+        {
+          "at": 64000,
+          "input": { "_tag": "AdoptPosition", "position": 2000 },
+          "effects": [{ "_tag": "Seek", "command": 6, "position": 1000 }],
+          "status": { "position": 1000 }
+        }
+      ]
+    },
+    {
+      "name": "A Position from another Device after a failure is where the next load starts",
+      "steps": [
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Load",
+            "episodeId": "a",
+            "playlistId": "q",
+            "position": 100,
+            "speed": 1,
+            "duration": 1000,
+            "playedThreshold": null,
+            "play": true
+          },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 1,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 100,
+              "speed": 1,
+              "play": true
+            }
+          ]
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 100 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 3000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": { "_tag": "Failed", "reason": "network", "position": null }
+          },
+          "effects": [],
+          "status": { "playing": false, "failure": "network" }
+        },
+        {
+          "at": 4000,
+          "input": { "_tag": "AdoptPosition", "position": 300 },
+          "effects": [],
+          "status": { "position": 300, "failure": "network" }
+        },
+        {
+          "at": 5000,
+          "input": { "_tag": "Play" },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 2,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 300,
+              "speed": 1,
+              "play": true
+            }
+          ],
+          "status": { "position": 300, "failure": null }
+        }
+      ]
+    },
+    {
+      "name": "Marked Unplayed reports the next finish once, unless that would be at once",
+      "steps": [
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Load",
+            "episodeId": "a",
+            "playlistId": "q",
+            "position": 940,
+            "speed": 1,
+            "duration": 1000,
+            "playedThreshold": null,
+            "play": true
+          },
+          "effects": [
+            {
+              "_tag": "Load",
+              "command": 1,
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 940,
+              "speed": 1,
+              "play": true
+            }
+          ]
+        },
+        {
+          "at": 0,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 940 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 0,
+          "input": { "_tag": "MarkedUnplayed" },
+          "effects": [],
+          "status": { "finished": false }
+        },
+        {
+          "at": 0,
+          "input": { "_tag": "SetSleep", "sleep": { "_tag": "EpisodeEnd" } },
+          "effects": []
+        },
+        {
+          "at": 30000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 970 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 970,
+              "listenedSeconds": 30
+            },
+            { "_tag": "MarkPlayed", "episodeId": "a", "playlistId": "q" }
+          ],
+          "status": { "finished": true }
+        },
+        {
+          "at": 31000,
+          "input": {
+            "_tag": "Transport",
+            "command": 1,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 971 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 31000,
+          "input": { "_tag": "MarkedUnplayed" },
+          "effects": [],
+          "status": { "finished": true }
+        },
+        {
+          "at": 31000,
+          "input": { "_tag": "Seek", "position": 900 },
+          "effects": [
+            {
+              "_tag": "RecordListening",
+              "episodeId": "a",
+              "playlistId": "q",
+              "listenedSeconds": 1
+            },
+            { "_tag": "Seek", "command": 2, "position": 900 }
+          ]
+        },
+        {
+          "at": 31000,
+          "input": {
+            "_tag": "Transport",
+            "command": 2,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 900 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 33000,
+          "input": {
+            "_tag": "Transport",
+            "command": 2,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 902 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 33000,
+          "input": { "_tag": "MarkedUnplayed" },
+          "effects": [
+            { "_tag": "RecordListening", "episodeId": "a", "playlistId": "q", "listenedSeconds": 2 }
+          ],
+          "status": {
+            "finished": false,
+            "playing": true,
+            "position": 902,
+            "sleep": { "_tag": "EpisodeEnd" }
+          }
+        },
+        {
+          "at": 35000,
+          "input": {
+            "_tag": "Transport",
+            "command": 2,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 904 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 35000,
+          "input": { "_tag": "Flush" },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 904,
+              "listenedSeconds": 2
+            }
+          ]
+        },
+        {
+          "at": 36000,
+          "input": { "_tag": "Seek", "position": 980 },
+          "effects": [
+            {
+              "_tag": "ReportPosition",
+              "episodeId": "a",
+              "playlistId": "q",
+              "position": 980,
+              "listenedSeconds": 0
+            },
+            { "_tag": "MarkPlayed", "episodeId": "a", "playlistId": "q" },
+            { "_tag": "Seek", "command": 3, "position": 980 }
+          ],
+          "status": { "finished": true }
+        },
+        {
+          "at": 36000,
+          "input": {
+            "_tag": "Transport",
+            "command": 3,
+            "event": {
+              "_tag": "State",
+              "position": { "_tag": "Source", "seconds": 980 },
+              "duration": 1000,
+              "playing": true
+            }
+          },
+          "effects": []
+        },
+        {
+          "at": 37000,
+          "input": { "_tag": "Transport", "command": 3, "event": { "_tag": "Ended" } },
+          "effects": [],
+          "status": { "finished": true, "ended": true, "playing": false, "sleep": null }
+        },
+        {
+          "at": 37000,
+          "input": { "_tag": "MarkedUnplayed" },
+          "effects": [],
+          "status": { "finished": true, "ended": true }
+        }
+      ]
     }
   ]
 }

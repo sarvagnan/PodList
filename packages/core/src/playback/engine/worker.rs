@@ -4,6 +4,7 @@
 
 use super::Message;
 use crate::domain::types::ResolvedAudioSettings;
+use crate::playback::demux::Clock;
 use crate::playback::stream::{AudioInput, HttpRangeSource, StreamReader};
 use crate::playback::{AudioDecoder, DecoderError, SourceSpan};
 use std::sync::Arc;
@@ -31,13 +32,17 @@ enum Job {
 }
 
 pub(super) enum Outcome {
-    /// The audio is open, with this duration. `Landed` follows.
-    Opened(Option<f64>),
+    /// The audio is open. `Landed` follows.
+    Opened(Clock),
     /// Where the opening or a seek went. After an error the source is still open.
-    Landed(Result<f64, DecoderError>),
+    Landed(Result<f64, DecoderError>, Clock),
+    /// More is known about how long the audio is.
+    Learned(Clock),
     Audio {
         samples: Vec<f32>,
         spans: Vec<SourceSpan>,
+        /// Where speech began in what was decoded for it.
+        onsets: Vec<f64>,
     },
     /// The last request for audio is done.
     Decoded { ended: bool },
@@ -104,7 +109,8 @@ impl Worker {
         self.busy = None;
     }
 
-    /// Don't decode more than the packet it is on.
+    /// Don't decode more than the packet it is on, nor go to where it was opened for. Only
+    /// for a listener who wants to be elsewhere.
     pub fn interrupt(&self) {
         self.interrupted.store(true, Ordering::Relaxed);
     }
@@ -182,14 +188,21 @@ fn run(
         opening.speed,
         &opening.settings,
     )?;
-    report.say(Outcome::Opened(decoder.duration_seconds()));
-    report.say(Outcome::Landed(match opening.at {
+    report.say(Outcome::Opened(decoder.clock()));
+    // Getting there can take another request, which is of no use to a listener who already
+    // wants to be elsewhere.
+    let at = opening.at.filter(|_| !interrupted.load(Ordering::Relaxed));
+    let landed = match at {
         Some(at) => decoder.seek(at),
         None => Ok(decoder.position_seconds()),
-    }));
+    };
+    report.say(Outcome::Landed(landed, decoder.clock()));
     while let Ok(job) = jobs.recv() {
         match job {
-            Job::Seek(seconds) => report.say(Outcome::Landed(decoder.seek(seconds))),
+            Job::Seek(seconds) => {
+                let landed = decoder.seek(seconds);
+                report.say(Outcome::Landed(landed, decoder.clock()));
+            }
             Job::Speed(speed) => decoder.set_speed(speed),
             Job::Settings(settings) => decoder.set_audio_settings(&settings),
             Job::Decode(wanted) => {
@@ -200,8 +213,15 @@ fn run(
                     frames += samples.len() / 2;
                     if !ended {
                         let spans = decoder.source_spans().to_vec();
-                        report.say(Outcome::Audio { samples, spans });
+                        report.say(Outcome::Audio {
+                            samples,
+                            spans,
+                            onsets: decoder.take_speech(),
+                        });
                     }
+                }
+                if decoder.learn_duration() {
+                    report.say(Outcome::Learned(decoder.clock()));
                 }
                 report.say(Outcome::Decoded { ended });
             }

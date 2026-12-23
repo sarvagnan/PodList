@@ -13,6 +13,9 @@ mod http;
 pub mod platform;
 #[cfg(feature = "playback")]
 pub mod playback;
+/// The unit tests use the same host as those in `tests`.
+#[cfg(all(test, feature = "playback"))]
+extern crate self as podlist_core;
 #[cfg(kani)]
 mod proofs;
 #[cfg(feature = "desktop")]

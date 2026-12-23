@@ -7,7 +7,9 @@
 use super::cache::{StreamCache, StreamKey};
 use super::host::{AudioHost, FetchError, Mode, PIECE, Request, Sink};
 use super::{CHUNK_SIZE, History, Loaded, StreamRequest, changed, stopped};
-use crate::domain::stream_policy::{ByteRange, READ_BUDGET, SourceIdentity, chunk_to_evict};
+use crate::domain::stream_policy::{
+    ByteRange, MAX_WHOLE_BYTES, READ_BUDGET, SourceIdentity, chunk_to_evict,
+};
 use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
@@ -34,6 +36,8 @@ pub(super) type Bytes = Arc<Vec<u8>>;
 pub(super) struct Part {
     pub bytes: Bytes,
     pub offset: usize,
+    /// The file turned out to end here or before.
+    pub ended: bool,
 }
 
 /// A file from a host without usable ranges, in memory from its start. The host won't
@@ -42,10 +46,13 @@ pub(super) struct Part {
 #[derive(Default)]
 struct Whole {
     pieces: Vec<Bytes>,
-    /// Decoders need the length to seek and to know the duration, so without one
-    /// nothing plays before the end has arrived.
     total: Option<u64>,
+    /// Without a length, only play this after the end has arrived: the player was told
+    /// another length before.
+    hold: bool,
     ended: bool,
+    /// Nothing said that this is the end, so it may have been cut there.
+    unsure: bool,
     /// What the player had from ranges of a file as long as this one. A host that only
     /// changed its validator can go on; one that changed the audio can't.
     before: HashMap<u64, Bytes>,
@@ -74,19 +81,23 @@ impl Whole {
     }
 
     fn part(&self, position: u64) -> Option<Part> {
-        self.total?;
-        let piece = usize::try_from(position / PIECE as u64).ok()?;
-        match self.pieces.get(piece) {
-            Some(bytes) => Some(Part {
-                bytes: bytes.clone(),
-                offset: (position % PIECE as u64) as usize,
-            }),
-            // An empty file.
-            None => self.ended.then(|| Part {
-                bytes: Bytes::default(),
-                offset: 0,
-            }),
+        if self.hold && self.total.is_none() {
+            return None;
         }
+        let end = || Part {
+            bytes: Bytes::default(),
+            offset: 0,
+            ended: true,
+        };
+        if self.ended && self.total.is_some_and(|total| position >= total) {
+            return Some(end());
+        }
+        let piece = usize::try_from(position / PIECE as u64).ok()?;
+        self.pieces.get(piece).map(|bytes| Part {
+            bytes: bytes.clone(),
+            offset: (position % PIECE as u64) as usize,
+            ended: false,
+        })
     }
 }
 
@@ -163,6 +174,13 @@ impl State {
 
     fn reading(&self) -> u64 {
         self.position / CHUNK_SIZE
+    }
+
+    /// Nothing but its end tells how long the file is, and that isn't here yet.
+    fn is_endless(&self) -> bool {
+        self.whole
+            .as_ref()
+            .is_some_and(|whole| whole.total.is_none() && !whole.hold)
     }
 
     fn next_turn(&mut self) {
@@ -300,8 +318,29 @@ impl Loader {
         Some(reader)
     }
 
-    pub fn length(&self) -> u64 {
-        self.state().length
+    /// None while the end is all that can tell, and once such a file was replaced.
+    pub fn length(&self) -> Option<u64> {
+        let state = self.state();
+        let undescribed = state.length == 0 && state.whole.is_none() && state.identity.is_none();
+        (!undescribed && !state.is_endless()).then_some(state.length)
+    }
+
+    /// [`Self::length`], after waiting for the end if it takes that.
+    pub fn whole_length(self: &Arc<Self>, reader: u64) -> io::Result<u64> {
+        if let Some(length) = self.length() {
+            return Ok(length);
+        }
+        // No file gets that far, so this is there when the end is.
+        self.part(MAX_WHOLE_BYTES, reader, false)?;
+        Ok(self.state().length)
+    }
+
+    pub fn is_arriving(&self) -> bool {
+        self.state().whole.as_ref().is_some_and(|w| !w.ended)
+    }
+
+    pub fn may_be_cut(&self) -> bool {
+        self.state().whole.as_ref().is_some_and(|w| w.unsure)
     }
 
     /// Whether chunk `index` can be read without the host.
@@ -312,6 +351,19 @@ impl Loader {
                 .as_ref()
                 .zip(state.identity.as_ref())
                 .is_some_and(|((cache, key), identity)| cache.has(key, identity, index))
+    }
+
+    /// Whether these bytes can be read without the host, as far as the file has them.
+    pub fn holds(&self, bytes: Range<u64>) -> bool {
+        let state = self.state();
+        if let Some(whole) = &state.whole {
+            return whole.received() >= whole.total.map_or(bytes.end, |n| n.min(bytes.end));
+        }
+        if state.closed || state.identity.is_none() || state.unconfirmed.is_some() {
+            return false;
+        }
+        let end = bytes.end.min(state.length).div_ceil(CHUNK_SIZE);
+        (bytes.start / CHUNK_SIZE..end).all(|index| self.has(&state, index))
     }
 
     pub fn loaded(&self) -> Option<Loaded> {
@@ -352,6 +404,8 @@ impl Loader {
         }
         // There may be room to load further ahead.
         let advanced = state.reading() != index;
+        // Without a length, nothing says yet whether this is inside the file.
+        let endless = state.is_endless();
         state.position = position;
         state.failure = None;
         let result = loop {
@@ -363,8 +417,8 @@ impl Loader {
                 Some(whole) => whole.total.is_some(),
                 None => state.identity.is_some(),
             };
-            if described && state.unconfirmed.is_none() && position > 0 && position >= state.length
-            {
+            let past_end = position > 0 && position >= state.length;
+            if described && state.unconfirmed.is_none() && past_end && !endless {
                 // Only a new, shorter version ends before a position that was inside the file.
                 break Err(changed());
             }
@@ -376,6 +430,7 @@ impl Loader {
                     break Ok(Part {
                         bytes: bytes.clone(),
                         offset: (position % CHUNK_SIZE) as usize,
+                        ended: false,
                     });
                 }
                 if let Some((cache, key)) = &self.cache
@@ -618,7 +673,11 @@ impl Loader {
                     state.failure = Some(error);
                 }
                 // None of it could be played, so it isn't worth its memory.
-                if state.whole.as_ref().is_some_and(|w| w.total.is_none()) {
+                if state
+                    .whole
+                    .as_ref()
+                    .is_some_and(|w| w.total.is_none() && (w.hold || w.pieces.is_empty()))
+                {
                     state.whole = None;
                 }
                 false
@@ -682,9 +741,12 @@ impl Sink for Delivery<'_> {
             if first {
                 let window = std::mem::take(&mut state.window);
                 let before = if state.played { window } else { HashMap::new() };
+                // Of an earlier version or the one before a host stopped taking ranges.
+                let hold = state.length > 0;
                 state.drop_version();
                 state.whole = Some(Whole {
                     before,
+                    hold,
                     ..Default::default()
                 });
             }
@@ -711,7 +773,7 @@ impl Sink for Delivery<'_> {
         true
     }
 
-    fn whole(&mut self, length: u64) -> bool {
+    fn whole(&mut self, length: u64, unsure: bool) -> bool {
         let mut state = self.loader.state();
         if state.closed || state.turn != self.turn {
             return true;
@@ -724,6 +786,7 @@ impl Sink for Delivery<'_> {
         }
         whole.total = Some(length);
         whole.ended = true;
+        whole.unsure = unsure;
         state.length = length;
         true
     }

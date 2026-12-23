@@ -158,6 +158,23 @@ pub enum PlaybackInput {
     SetSleep {
         sleep: Option<SleepRequest>,
     },
+    /// Report what hasn't been, for example before the app may go away. Nothing
+    /// else changes, and the transport isn't told.
+    Flush,
+    /// The feed's duration and the Played threshold, when they arrive late or
+    /// change. The next `State` decides whether that makes the Entry Played.
+    SetDetails {
+        duration: Option<f64>,
+        played_threshold: Option<f64>,
+    },
+    /// Another Device listened to this Entry since. Goes there without reporting
+    /// that Position. Ignored while playing, which wins, and once Played.
+    AdoptPosition {
+        position: f64,
+    },
+    /// Played was taken back: report it again at the next finish. Ignored at the
+    /// end and within the threshold, where that would undo it at once.
+    MarkedUnplayed,
     /// The time in [`SleepStatus::Until`] has come. Only needed for precision
     /// while no events arrive.
     Tick,
@@ -342,6 +359,7 @@ impl Loaded {
                 playlist_id: &self.playlist_id,
                 position,
                 duration: self.duration,
+                approximate: false,
                 playing: matches!(seen, Seen::State { playing: true }),
                 buffering: matches!(seen, Seen::Opening),
                 failed: matches!(seen, Seen::Failed),
@@ -454,19 +472,64 @@ impl Loaded {
         self.effects(before, reports)
     }
 
+    fn inside(&self, position: f64) -> f64 {
+        position.max(0.0).min(self.duration.unwrap_or(f64::MAX))
+    }
+
     fn seek(&mut self, at: i64, position: f64, last: &mut u64) -> Vec<PlaybackEffect> {
-        let position = position.max(0.0).min(self.duration.unwrap_or(f64::MAX));
+        let position = self.inside(position);
         self.end = None;
         self.recovery = None;
         let before = self.session.position();
         let reports = self.session.seek(at, position);
         let mut effects = self.effects(before, reports);
-        if self.failure.is_none() {
-            let command = next(last);
-            self.session.seek_sent(command);
-            effects.push(PlaybackEffect::Seek { command, position });
-        }
+        effects.extend(self.seek_effect(position, last));
         effects
+    }
+
+    /// None after a failure: the next load starts there.
+    fn seek_effect(&mut self, position: f64, last: &mut u64) -> Option<PlaybackEffect> {
+        if self.failure.is_some() {
+            return None;
+        }
+        let command = next(last);
+        self.session.seek_sent(command);
+        Some(PlaybackEffect::Seek { command, position })
+    }
+
+    /// None when it stays where it is.
+    fn adopt_position(&mut self, position: f64, last: &mut u64) -> Option<Vec<PlaybackEffect>> {
+        if self.session.is_playing() || self.session.is_finished() {
+            return None;
+        }
+        let position = self.inside(position);
+        self.recovery = None;
+        let before = self.session.position();
+        let reports = self.session.adopt_position(position);
+        let mut effects = self.effects(before, reports);
+        effects.extend(self.seek_effect(position, last));
+        Some(effects)
+    }
+
+    fn flush(&mut self, at: i64) -> Vec<PlaybackEffect> {
+        let before = self.session.position();
+        let reports = self.session.report(at);
+        self.effects(before, reports)
+    }
+
+    fn set_details(&mut self, duration: Option<f64>, played_threshold: Option<f64>) {
+        self.feed_duration = known(duration);
+        let duration = self.duration.or(self.feed_duration);
+        self.session.set_details(duration, played_threshold);
+    }
+
+    fn marked_unplayed(&mut self, at: i64) -> Vec<PlaybackEffect> {
+        if self.end.is_some() {
+            return Vec::new();
+        }
+        let before = self.session.position();
+        let reports = self.session.marked_unplayed(at);
+        self.effects(before, reports)
     }
 
     fn set_speed(&mut self, at: i64, speed: f64, last: &mut u64) -> Vec<PlaybackEffect> {
@@ -619,15 +682,37 @@ impl PlaybackContract {
             (PlaybackInput::Pause, Some(loaded)) => loaded.pause(at, last),
             (PlaybackInput::Seek { position }, Some(loaded)) if position.is_finite() => {
                 let effects = loaded.seek(at, position, last);
-                if let Some(Sleep::Chapter { starts, end }) = self.sleep.as_mut() {
-                    *end = chapter_end(starts, loaded.session.position());
-                }
+                self.aim_sleep();
                 effects
             }
+            (PlaybackInput::AdoptPosition { position }, Some(loaded)) if position.is_finite() => {
+                let Some(effects) = loaded.adopt_position(position, last) else {
+                    return Vec::new();
+                };
+                self.aim_sleep();
+                effects
+            }
+            (PlaybackInput::Flush, Some(loaded)) => loaded.flush(at),
+            (
+                PlaybackInput::SetDetails {
+                    duration,
+                    played_threshold,
+                },
+                Some(loaded),
+            ) => {
+                loaded.set_details(duration, played_threshold);
+                Vec::new()
+            }
+            (PlaybackInput::MarkedUnplayed, Some(loaded)) => loaded.marked_unplayed(at),
             (PlaybackInput::SetSpeed { speed }, Some(loaded)) if usable_speed(speed) => {
                 loaded.set_speed(at, speed, last)
             }
-            (PlaybackInput::Seek { .. } | PlaybackInput::SetSpeed { .. }, _) => Vec::new(),
+            (
+                PlaybackInput::Seek { .. }
+                | PlaybackInput::AdoptPosition { .. }
+                | PlaybackInput::SetSpeed { .. },
+                _,
+            ) => Vec::new(),
             (PlaybackInput::Tick, _) => self.sleep_if_due(at),
             (PlaybackInput::Transport { command, event }, _) => self.transport(at, command, event),
         }
@@ -691,6 +776,15 @@ impl PlaybackContract {
             }),
             Some(SleepRequest::EpisodeEnd) => Some(Sleep::Episode),
         };
+    }
+
+    /// Sleep at the end of a Chapter goes by the one moved to.
+    fn aim_sleep(&mut self) {
+        if let (Some(Sleep::Chapter { starts, end }), Some(loaded)) =
+            (self.sleep.as_mut(), self.loaded.as_ref())
+        {
+            *end = chapter_end(starts, loaded.session.position());
+        }
     }
 
     fn sleep_if_due(&mut self, at: i64) -> Vec<PlaybackEffect> {

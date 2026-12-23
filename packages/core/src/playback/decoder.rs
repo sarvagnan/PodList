@@ -1,7 +1,9 @@
 //! Symphonia audio decoder feeding `podlist-audio` pause trimming and DSP, then
 //! WSOLA speed scaling.
 
+use super::demux::{Clock, Demuxer};
 use super::gain_map::{FileGain, GainMap};
+use super::speech::SpeechOnsets;
 use super::stream::AudioInput;
 use super::time_scale::WsolaTimeScaler;
 use super::timeline::{SourceSpan, Timeline};
@@ -9,13 +11,11 @@ use crate::domain::types::{EnhanceSpeech, ResolvedAudioSettings, TrimSilence};
 use podlist_audio::{PauseTrimmer, Run};
 use std::fmt;
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder, DecoderOptions};
+use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
-use symphonia::core::units::{Time, TimeBase};
+
+/// A seek this close to the end of the audio plays nothing and is at the end.
+const AT_END: f64 = 0.03;
 
 #[derive(Debug)]
 pub enum DecoderError {
@@ -73,15 +73,21 @@ impl From<std::io::Error> for DecoderError {
     }
 }
 
+/// Decoded audio, interleaved stereo at the source's rate.
+struct Decoded {
+    stereo: Vec<f32>,
+    rate: u32,
+    /// Source time of its first frame.
+    start: f64,
+}
+
 pub struct AudioDecoder {
-    format: Box<dyn FormatReader>,
+    demuxer: Demuxer,
     decoder: Box<dyn Decoder>,
-    track_id: u32,
-    time_base: TimeBase,
+    /// What a seek decoded from where it landed on.
+    landed: Option<Decoded>,
     source_rate: u32,
     output_rate: u32,
-    is_local: bool,
-    duration_seconds: Option<f64>,
     position_seconds: f64,
     dsp: Option<podlist_audio::StreamProcessor>,
     dsp_effects: podlist_audio::Effects,
@@ -89,6 +95,7 @@ pub struct AudioDecoder {
     gain: Option<FileGain>,
     trim: TrimSilence,
     trimmer: PauseTrimmer,
+    speech: SpeechOnsets,
     scaler: WsolaTimeScaler,
     /// Decoded frames the trimmer has not kept or removed yet.
     undecided: Timeline,
@@ -110,45 +117,12 @@ impl AudioDecoder {
         speed: f64,
         settings: &ResolvedAudioSettings,
     ) -> Result<Self, DecoderError> {
-        let is_local = input.is_local();
-        let mut hint = Hint::new();
-        if let Some(ext) = input.hint() {
-            hint.with_extension(ext);
-        }
         let gain = FileGain::of(&input);
-        let media = input.open()?;
+        let demuxer = Demuxer::open(input)?;
         let mut gain = gain.filter(FileGain::is_current);
-        let mss = MediaSourceStream::new(media, Default::default());
-        let probed = symphonia::default::get_probe().format(
-            &hint,
-            mss,
-            &FormatOptions {
-                enable_gapless: true,
-                ..Default::default()
-            },
-            &MetadataOptions::default(),
-        )?;
-
-        let format = probed.format;
-        let track = format
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-            .ok_or(DecoderError::NoAudioTrack)?;
-
-        let track_id = track.id;
-        let source_rate = track.codec_params.sample_rate.unwrap_or(44_100);
-        let time_base = track
-            .codec_params
-            .time_base
-            .unwrap_or_else(|| TimeBase::new(1, source_rate));
-        let duration_seconds = track.codec_params.n_frames.map(|frames| {
-            let t = time_base.calc_time(frames);
-            t.seconds as f64 + t.frac
-        });
-
-        let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())?;
+        let source_rate = demuxer.params.sample_rate.unwrap_or(44_100);
+        let decoder =
+            symphonia::default::get_codecs().make(&demuxer.params, &DecoderOptions::default())?;
 
         let dsp = podlist_audio::StreamProcessor::new(output_rate as usize, 2);
         let dsp_effects = to_dsp_effects(settings);
@@ -158,20 +132,18 @@ impl AudioDecoder {
         let scaler = WsolaTimeScaler::new(output_rate, speed);
 
         Ok(Self {
-            format,
+            demuxer,
             decoder,
-            track_id,
-            time_base,
+            landed: None,
             source_rate,
             output_rate,
-            is_local,
-            duration_seconds,
             position_seconds: 0.0,
             dsp,
             dsp_effects,
             gain,
             trim: settings.trim_silence,
             trimmer: PauseTrimmer::new(source_rate as usize, 2),
+            speech: SpeechOnsets::default(),
             scaler,
             undecided: Timeline::default(),
             reserve: Vec::new(),
@@ -183,8 +155,35 @@ impl AudioDecoder {
         })
     }
 
+    /// A guess when [`Self::duration_is_approximate`].
     pub fn duration_seconds(&self) -> Option<f64> {
-        self.duration_seconds
+        self.demuxer.clock().duration
+    }
+
+    /// Not all of the audio was counted, and the file doesn't say how much there is.
+    pub fn duration_is_approximate(&self) -> bool {
+        self.demuxer.clock().approximate.duration
+    }
+
+    /// The last seek went to where the audio should be, by what is known of a file that
+    /// doesn't say. Positions from there on are as far off as that was.
+    pub fn position_is_approximate(&self) -> bool {
+        self.demuxer.clock().approximate.position
+    }
+
+    /// The duration less the position isn't exactly what is left.
+    pub fn remaining_is_approximate(&self) -> bool {
+        self.demuxer.clock().approximate.remaining
+    }
+
+    pub(super) fn clock(&self) -> Clock {
+        self.demuxer.clock()
+    }
+
+    /// Find out how much is left where that costs no request. True when [`Self::clock`]
+    /// is another now.
+    pub fn learn_duration(&mut self) -> bool {
+        self.demuxer.learn()
     }
 
     /// Start of the last packet read, or where the last seek landed. Trimming
@@ -198,6 +197,11 @@ impl AudioDecoder {
     /// [`Self::decode_next_into`], in order. Removed pauses are gaps.
     pub fn source_spans(&self) -> &[SourceSpan] {
         &self.spans
+    }
+
+    /// Where speech began in the audio decoded since the last call.
+    pub(super) fn take_speech(&mut self) -> Vec<f64> {
+        self.speech.take()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -216,26 +220,32 @@ impl AudioDecoder {
         self.trim = settings.trim_silence;
     }
 
-    /// Seek to `seconds`. Uses `SeekMode::Accurate` for local/downloaded files
-    /// (exact VBR & chapter seeking) and `SeekMode::Coarse` for live HTTP streams.
+    /// Seek to `seconds`, to the frame if the file says where its frames are. Compressed
+    /// audio needs what came before it, so that is decoded too and dropped. Says where
+    /// the next audio is from, which can be a guess ([`Self::position_is_approximate`]).
     pub fn seek(&mut self, seconds: f64) -> Result<f64, DecoderError> {
-        let clamped = seconds.max(0.0);
-        let secs = clamped.floor() as u64;
-        let frac = clamped - secs as f64;
-        let mode = if self.is_local {
-            SeekMode::Accurate
-        } else {
-            SeekMode::Coarse
-        };
-        let seeked = self.format.seek(
-            mode,
-            SeekTo::Time {
-                time: Time::new(secs, frac),
-                track_id: Some(self.track_id),
-            },
-        )?;
-
+        let target = seconds.max(0.0);
+        self.landed = None;
+        let target = self.demuxer.seek(target)?;
         self.decoder.reset();
+        let mut end = f64::NEG_INFINITY;
+        while self.landed.is_none() {
+            let Some(mut decoded) = self.decode_packet()? else {
+                if target > end + AT_END {
+                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+                }
+                break;
+            };
+            let (rate, frames) = (f64::from(decoded.rate), decoded.stereo.len() / 2);
+            end = decoded.start + frames as f64 / rate;
+            let early = ((target - decoded.start) * rate).round().max(0.0) as usize;
+            if early < frames {
+                decoded.stereo.drain(..early * 2);
+                decoded.start += early as f64 / rate;
+                self.landed = Some(decoded);
+            }
+        }
+
         self.scaler.reset();
         if let Some(dsp) = self.dsp.as_mut() {
             dsp.reset();
@@ -243,9 +253,9 @@ impl AudioDecoder {
         self.resample_phase = 0.0;
         self.last_frame = [0.0, 0.0];
         self.finished = false;
-        let t = self.time_base.calc_time(seeked.actual_ts);
-        self.position_seconds = t.seconds as f64 + t.frac;
+        self.position_seconds = self.landed.as_ref().map_or(end, |landed| landed.start);
         self.trimmer.reset();
+        self.speech.reset();
         self.undecided.reset(self.position_seconds);
         self.reserve.clear();
         self.scaling.reset(self.position_seconds);
@@ -253,41 +263,19 @@ impl AudioDecoder {
         Ok(self.position_seconds)
     }
 
-    /// Decode the next audible audio into stereo f32 PCM at `output_rate`,
-    /// applying Trim Silence, `podlist-audio` DSP and WSOLA pitch-preserving
-    /// speed scaling. Returns `Ok(false)` at clean EOF, after the last held
-    /// audio.
-    pub fn decode_next_into(&mut self, out: &mut Vec<f32>) -> Result<bool, DecoderError> {
-        self.spans.clear();
-        if self.finished {
-            return Ok(false);
-        }
-        let before = out.len();
+    /// The next packet that can be decoded, or None at the end of the file.
+    fn decode_packet(&mut self) -> Result<Option<Decoded>, DecoderError> {
         loop {
-            let packet = match self.format.next_packet() {
-                Ok(p) => p,
-                Err(SymphoniaError::IoError(err))
-                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-                {
-                    self.finished = true;
-                    self.finish(out);
-                    return Ok(out.len() > before);
-                }
+            let unit = match self.demuxer.next() {
+                Ok(Some(unit)) => unit,
+                Ok(None) => return Ok(None),
                 Err(SymphoniaError::ResetRequired) => {
                     self.decoder.reset();
                     continue;
                 }
                 Err(err) => return Err(err.into()),
             };
-
-            if packet.track_id() != self.track_id {
-                continue;
-            }
-
-            let t = self.time_base.calc_time(packet.ts());
-            self.position_seconds = t.seconds as f64 + t.frac;
-
-            let decoded = match self.decoder.decode(&packet) {
+            let decoded = match self.decoder.decode(&unit.packet) {
                 Ok(buf) => buf,
                 Err(SymphoniaError::DecodeError(_)) => continue,
                 Err(err) => return Err(err.into()),
@@ -298,6 +286,8 @@ impl AudioDecoder {
             let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sample_buf.copy_interleaved_ref(decoded);
             let raw = sample_buf.samples();
+            let own = unit.own(raw.len() / channels, spec.rate);
+            let raw = &raw[own.start * channels..own.end * channels];
 
             // Convert to stereo interleaved f32.
             let mut stereo = Vec::with_capacity((raw.len() / channels) * 2);
@@ -312,8 +302,40 @@ impl AudioDecoder {
                     stereo.push(frame[1]);
                 }
             }
+            return Ok(Some(Decoded {
+                stereo,
+                rate: spec.rate.max(1),
+                start: unit.start,
+            }));
+        }
+    }
 
-            let rate = spec.rate.max(1);
+    /// Decode the next audible audio into stereo f32 PCM at `output_rate`,
+    /// applying Trim Silence, `podlist-audio` DSP and WSOLA pitch-preserving
+    /// speed scaling. Returns `Ok(false)` at clean EOF, after the last held
+    /// audio.
+    pub fn decode_next_into(&mut self, out: &mut Vec<f32>) -> Result<bool, DecoderError> {
+        self.spans.clear();
+        if self.finished {
+            return Ok(false);
+        }
+        let before = out.len();
+        loop {
+            let decoded = match self.landed.take() {
+                Some(landed) => Some(landed),
+                None => self.decode_packet()?,
+            };
+            let Some(Decoded {
+                stereo,
+                rate,
+                start,
+            }) = decoded
+            else {
+                self.finished = true;
+                self.finish(out);
+                return Ok(out.len() > before);
+            };
+            self.position_seconds = start;
             if rate != self.source_rate {
                 self.release_held(out);
                 self.source_rate = rate;
@@ -329,6 +351,7 @@ impl AudioDecoder {
             // Detect pauses before any gain, filtering or downmix.
             let mut kept = Vec::with_capacity(stereo.len());
             let mut runs = Vec::new();
+            self.speech.hear(&stereo, start, rate);
             self.trimmer
                 .process(&stereo, trim_strength(self.trim), &mut kept, &mut runs);
             self.render(kept, &runs, out);

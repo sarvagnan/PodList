@@ -173,6 +173,8 @@ export const buildListeningVectors = () => ({
 
 // Player lifecycle vectors complement isolated samples: these run against the actual
 // Playback service as well, so boundary resets cannot drift from the sampler contract.
+// A seek or a new speed starts a sample where it goes, so audio heard from then on counts.
+// Only a jump the player makes by itself loses the time up to the next Position.
 export const listeningSessions = [
   {
     name: "pause-seek-speed-discontinuity",
@@ -192,15 +194,15 @@ export const listeningSessions = [
       { at: 20000, action: "play", expectedSeconds: 10 },
       { at: 30000, action: "position", position: 50, duration: 600, expectedSeconds: 20 },
       { at: 30000, action: "seek", position: 200, expectedSeconds: 20 },
-      { at: 31000, action: "position", position: 201.5, duration: 600, expectedSeconds: 20 },
-      { at: 41000, action: "position", position: 216.5, duration: 600, expectedSeconds: 30 },
-      { at: 41000, action: "speed", speed: 2, expectedSeconds: 30 },
-      { at: 42000, action: "position", position: 218.5, duration: 600, expectedSeconds: 30 },
-      { at: 52000, action: "position", position: 238.5, duration: 600, expectedSeconds: 40 },
-      { at: 52000, action: "discontinuity", expectedSeconds: 40 },
-      { at: 53000, action: "position", position: 300, duration: 600, expectedSeconds: 40 },
-      { at: 63000, action: "position", position: 320, duration: 600, expectedSeconds: 50 },
-      { at: 63000, action: "pause", expectedSeconds: 50 }
+      { at: 31000, action: "position", position: 201.5, duration: 600, expectedSeconds: 21 },
+      { at: 41000, action: "position", position: 216.5, duration: 600, expectedSeconds: 31 },
+      { at: 41000, action: "speed", speed: 2, expectedSeconds: 31 },
+      { at: 42000, action: "position", position: 218.5, duration: 600, expectedSeconds: 32 },
+      { at: 52000, action: "position", position: 238.5, duration: 600, expectedSeconds: 42 },
+      { at: 52000, action: "discontinuity", expectedSeconds: 42 },
+      { at: 53000, action: "position", position: 300, duration: 600, expectedSeconds: 42 },
+      { at: 63000, action: "position", position: 320, duration: 600, expectedSeconds: 52 },
+      { at: 63000, action: "pause", expectedSeconds: 52 }
     ],
     expectedPlayed: false,
     expectedEntryPosition: 320

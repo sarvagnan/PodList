@@ -118,6 +118,7 @@ fn numbers_that_are_not_numbers_change_nothing() {
     for bad in [f64::NAN, f64::INFINITY] {
         for input in [
             PlaybackInput::Seek { position: bad },
+            PlaybackInput::AdoptPosition { position: bad },
             PlaybackInput::SetSpeed { speed: bad },
             state(1, bad, true),
         ] {
@@ -252,12 +253,34 @@ struct Run {
 impl Run {
     fn apply(&mut self, input: PlaybackInput) -> Result<(), TestCaseError> {
         self.now += 200;
+        let finished = |run: &Self| run.contract.status().is_some_and(|s| s.finished);
+        let (was_finished, quiet) = (
+            finished(self),
+            matches!(
+                input,
+                PlaybackInput::Flush
+                    | PlaybackInput::SetDetails { .. }
+                    | PlaybackInput::MarkedUnplayed
+            ),
+        );
+        let adopts = matches!(input, PlaybackInput::AdoptPosition { .. });
         match input {
             PlaybackInput::Load(_) => (self.played, self.may_advance) = (0, true),
             PlaybackInput::Seek { .. } | PlaybackInput::Play => self.may_advance = true,
             _ => {}
         }
-        for effect in self.contract.apply(self.now, input) {
+        let effects = self.contract.apply(self.now, input);
+        if was_finished && quiet && !finished(self) {
+            self.played = 0;
+        }
+        for effect in effects {
+            let reports = matches!(
+                effect,
+                PlaybackEffect::ReportPosition { .. } | PlaybackEffect::RecordListening { .. }
+            );
+            prop_assert!(!quiet || reports, "{effect:?}");
+            let position = matches!(effect, PlaybackEffect::ReportPosition { .. });
+            prop_assert!(!(adopts && position), "reported another Device's Position");
             match effect {
                 PlaybackEffect::Load { command, .. } | PlaybackEffect::Seek { command, .. } => {
                     self.placed = command;
@@ -304,7 +327,7 @@ proptest! {
     /// However late and in whatever order events arrive.
     #[test]
     fn any_order_plays_reports_and_advances_once(
-        steps in prop::collection::vec((0u8..20, 0usize..12), 0..150)
+        steps in prop::collection::vec((0u8..24, 0usize..12), 0..150)
     ) {
         let mut run = Run {
             contract: PlaybackContract::new(),
@@ -332,7 +355,11 @@ proptest! {
                     };
                     run.apply(PlaybackInput::SetSleep { sleep })?;
                 }
-                _ => run.apply(PlaybackInput::Tick)?,
+                19 => run.apply(PlaybackInput::Tick)?,
+                20 => run.apply(PlaybackInput::Flush)?,
+                21 => run.apply(details(Some((n * 5) as f64)))?,
+                22 => run.apply(PlaybackInput::AdoptPosition { position: (n / 4) as f64 * 45.0 })?,
+                _ => run.apply(PlaybackInput::MarkedUnplayed)?,
             }
         }
         // Once everything is heard, both sides agree.
@@ -357,6 +384,70 @@ proptest! {
             run.hear(0)?;
         }
         prop_assert_eq!((run.played, run.may_advance), (1, false));
+    }
+}
+
+fn details(played_threshold: Option<f64>) -> PlaybackInput {
+    PlaybackInput::SetDetails {
+        duration: Some(LENGTH),
+        played_threshold,
+    }
+}
+
+/// Commands and Played, then the seconds listened.
+fn outcome(inputs: &[(i64, PlaybackInput)]) -> (Vec<PlaybackEffect>, f64) {
+    let mut contract = PlaybackContract::new();
+    let (mut decided, mut listened) = (Vec::new(), 0.0);
+    for (at, input) in inputs {
+        for effect in contract.apply(*at, input.clone()) {
+            match effect {
+                PlaybackEffect::ReportPosition {
+                    listened_seconds, ..
+                }
+                | PlaybackEffect::RecordListening {
+                    listened_seconds, ..
+                } => listened += listened_seconds,
+                other => decided.push(other),
+            }
+        }
+    }
+    (decided, listened)
+}
+
+proptest! {
+    /// Hiding a page or a change to a Subscription can come at any moment, also
+    /// between two samples. A repeated speed or load would lose the time since the last.
+    #[test]
+    fn flushing_and_repeated_details_change_no_decision_and_no_listening(
+        steps in prop::collection::vec((0u8..12, 1i64..4_000, 0u8..4), 1..80)
+    ) {
+        let mut inputs = vec![(0, load(0.0)), (0, state(1, 0.0, true))];
+        let (mut at, mut position, mut speed, mut playing, mut command) = (0, 0.0, 1.0, true, 1);
+        let mut noisy = inputs.clone();
+        for (step, millis, extra) in steps {
+            for n in 1..=i64::from(extra) {
+                let input = if n % 2 == 0 { details(None) } else { PlaybackInput::Flush };
+                noisy.push((at + millis * n / 4, input));
+            }
+            at += millis;
+            if playing {
+                position = (position + millis as f64 / 1000.0 * speed).min(LENGTH);
+            }
+            let input = match step {
+                0 => { (command, playing) = (command + 1, !playing);
+                    if playing { PlaybackInput::Play } else { PlaybackInput::Pause } }
+                1 => { (command, position) = (command + 1, 10.0); PlaybackInput::Seek { position } }
+                2 => { (command, speed) = (command + 1, 3.0 - speed); PlaybackInput::SetSpeed { speed } }
+                _ => state(command, position, playing),
+            };
+            inputs.push((at, input.clone()));
+            noisy.push((at, input));
+        }
+        inputs.push((at, PlaybackInput::Stop));
+        noisy.push((at, PlaybackInput::Stop));
+        let ((quiet, expected), (decided, listened)) = (outcome(&inputs), outcome(&noisy));
+        prop_assert_eq!(quiet, decided);
+        prop_assert!((expected - listened).abs() < 1e-6, "{} {}", expected, listened);
     }
 }
 

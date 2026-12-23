@@ -5,13 +5,19 @@
 //! speed scaling, outputs via `cpal`, and publishes OS media controls via `souvlaki`.
 
 pub mod decoder;
+mod demux;
 pub mod engine;
+mod frames;
 mod gain_map;
 mod gain_scan;
 pub mod media_controls;
+mod priming;
+mod seek_table;
+mod speech;
 pub mod stream;
 pub mod time_scale;
 mod timeline;
+mod trail;
 
 pub use decoder::{AudioDecoder, DecoderError};
 pub use engine::{AudioTrack, PlaybackCommand, PlaybackEngine, PlaybackEvent, SleepMode};

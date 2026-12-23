@@ -60,8 +60,9 @@ pub(super) trait Sink {
         false
     }
 
-    /// Such a file has ended. False when an earlier response went on.
-    fn whole(&mut self, _length: u64) -> bool {
+    /// Such a file has ended. False when an earlier response went on. `unsure` when the
+    /// host just stopped, without having said how much or that this was all.
+    fn whole(&mut self, _length: u64, _unsure: bool) -> bool {
         false
     }
 }
@@ -165,6 +166,8 @@ fn read_whole(
     heard: &mut Instant,
     sink: &mut dyn Sink,
 ) -> Result<bool, FetchError> {
+    let chunked = header(&resp, "transfer-encoding")
+        .is_some_and(|coding| coding.to_ascii_lowercase().contains("chunked"));
     let mut reader = resp.into_body().into_reader();
     let mut index = 0;
     let mut piece = Vec::with_capacity(PIECE);
@@ -203,7 +206,7 @@ fn read_whole(
             *heard = Instant::now();
         }
         if ended {
-            return if sink.whole(received) {
+            return if sink.whole(received, total.is_none() && !chunked) {
                 Ok(true)
             } else {
                 Err(FetchError::Changed)

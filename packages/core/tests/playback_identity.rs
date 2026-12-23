@@ -18,6 +18,7 @@ const SEEN: PlaybackObservation = PlaybackObservation {
     playlist_id: "q",
     position: 0.0,
     duration: Some(1000.0),
+    approximate: false,
     playing: true,
     buffering: false,
     failed: false,

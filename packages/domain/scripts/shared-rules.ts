@@ -75,7 +75,7 @@ export const sharedRules: Rule[] = [
     clients: devices,
     fixtures: ["playback-sessions.json"],
     swift: "PlaybackPolicyTests",
-    kotlin: "PlaybackPolicyTest"
+    kotlin: "PlaybackPolicyTest (sources), PlaybackContractFixtureTest, PlaybackCoordinatorTest"
   },
   {
     name: "Migration backfills",

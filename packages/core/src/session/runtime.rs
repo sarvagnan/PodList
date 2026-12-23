@@ -61,6 +61,7 @@ mod feed_jobs;
 mod playback_tests;
 mod podcasts;
 mod queue_view;
+mod resume_context;
 mod server_reads;
 mod stream;
 mod stream_cache;
@@ -273,6 +274,7 @@ struct SessionActor {
     last_playback: Option<LastPlayback>,
     last_reported_position: f64,
     streams: stream_cache::Streams,
+    context: resume_context::ResumeContext,
 
     // Active secondary panel
     active_panel: PanelState,
@@ -372,6 +374,7 @@ impl SessionActor {
             last_playback: None,
             last_reported_position: 0.0,
             streams: stream_cache::Streams::default(),
+            context: resume_context::ResumeContext::default(),
             active_panel: PanelState::None,
             queue: queue_view::QueueViews::default(),
             podcasts: podcasts::PodcastViews::default(),
@@ -716,6 +719,7 @@ impl SessionActor {
             self.active_track_loaded = false;
         }
         self.close_streams();
+        self.context.clear();
         self.session = None;
         self.last_playback = None;
         self.gains = None;
@@ -1083,6 +1087,7 @@ impl SessionActor {
             "sleep" => self.handle_sleep(&cmd.value, cmd.number),
             "networkCost" => self.set_network_cost(&cmd.value),
             "lookahead" => self.set_lookahead(cmd.number != 0.0),
+            "resumeContext" => self.context.set(cmd.number != 0.0),
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -2337,6 +2342,9 @@ impl SessionActor {
             buffering: true,
             duration: detail.duration.unwrap_or(0.0),
             position: start_position,
+            position_approximate: false,
+            duration_approximate: false,
+            remaining_approximate: false,
             art: art.clone(),
             sleep: self.player.sleep,
             sleep_mode: self.player.sleep_mode.clone(),
@@ -2390,6 +2398,7 @@ impl SessionActor {
 
     /// The audio for a load that is about to be sent, and the stream it replaces ends.
     fn resolve_audio_input(&mut self, episode_id: &str, remote_url: &str) -> AudioInput {
+        self.context.clear();
         let hint = remote_url
             .split('?')
             .next()
@@ -2430,6 +2439,7 @@ impl SessionActor {
             } else if let Some(session) = self.session.as_mut() {
                 let reports = session.play(now_millis());
                 self.apply_session_reports(reports);
+                self.replay_context();
                 self.send_playing(PlaybackCommand::Play);
             }
             return;
@@ -2551,7 +2561,9 @@ impl SessionActor {
             let reports = session.seek(now_millis(), clamped);
             self.apply_session_reports(reports);
         }
+        self.context.clear();
         self.player.position = clamped;
+        self.player.position_approximate |= self.player.duration_approximate;
         let command = self.playback.send(PlaybackCommand::Seek(clamped));
         if let Some(session) = self.session.as_mut() {
             session.seek_sent(command);
@@ -2623,6 +2635,7 @@ impl SessionActor {
                         playlist_id: &snap.playlist_id,
                         position: snap.position,
                         duration: Some(snap.duration),
+                        approximate: snap.remaining_approximate,
                         playing: snap.playing,
                         buffering: snap.buffering,
                         failed: !snap.error.is_empty(),
@@ -2631,13 +2644,22 @@ impl SessionActor {
                     return;
                 };
                 let position = session.position();
+                // Before the engine takes a play or pause, it says nothing about it.
+                if !snap.buffering && snap.playing == session.is_playing() {
+                    self.context
+                        .observe(now_millis(), position, snap.playing, snap.speech);
+                }
                 let was_playing = self.player.playing;
-                self.player.playing = session.is_playing() && !snap.buffering;
+                let wanted = session.is_playing();
+                self.player.playing = wanted && !snap.buffering;
                 self.player.buffering = snap.buffering;
                 if snap.duration > 0.0 {
                     self.player.duration = snap.duration;
                 }
                 self.player.position = position;
+                self.player.position_approximate = snap.position_approximate;
+                self.player.duration_approximate = snap.duration_approximate;
+                self.player.remaining_approximate = snap.remaining_approximate;
                 self.player.speed = snap.speed;
                 self.show_sleep(snap.sleep);
                 self.player.sleep = snap.sleep_active;
@@ -2645,9 +2667,12 @@ impl SessionActor {
 
                 self.apply_session_reports(reports);
 
-                if (was_playing && !self.player.playing)
-                    || (position - self.last_reported_position).abs() >= 10.0
-                {
+                let stopped = was_playing && !self.player.playing;
+                let moved = (position - self.last_reported_position).abs() >= 10.0;
+                // A replay is behind the saved Position, and waiting for its audio is
+                // no reason to save that.
+                let replaying = wanted && self.context.is_replaying(position);
+                if (stopped || moved) && !replaying {
                     self.persist_position_now(position);
                 }
                 self.save_last_playback();
@@ -2683,6 +2708,7 @@ impl SessionActor {
                     }
                     AudioEnd::Completed { reports, advance } => (reports, advance),
                 };
+                self.context.clear();
                 self.apply_session_reports(reports);
                 self.emit_library();
 
@@ -3786,6 +3812,7 @@ impl SessionActor {
             "title": if has_track { json!(self.player.title) } else { Value::Null },
             "podcast": if has_track { json!(self.player.podcast) } else { Value::Null },
             "position": if has_track { json!(self.player.position) } else { Value::Null },
+            "position_approximate": has_track && self.player.position_approximate,
             "playing": self.player.playing,
             "active_playlist": {
                 "id": self.state.active_playlist_id,

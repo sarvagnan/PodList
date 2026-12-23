@@ -158,6 +158,11 @@ pub struct Player {
     pub buffering: bool,
     pub duration: f64,
     pub position: f64,
+    /// `position` is a guess, for audio that doesn't say where a seek went.
+    pub position_approximate: bool,
+    pub duration_approximate: bool,
+    /// `duration` less `position` isn't exactly what is left.
+    pub remaining_approximate: bool,
     pub art: String,
     pub sleep: bool,
     /// What the sleep timer waits for: `timer`, `chapter`, `episode`, or empty.
