@@ -529,20 +529,17 @@ impl Structure {
         groups
     }
 
-    /// Which segments to merge so that at most `most` are next to each other. Includes older
-    /// ones that aren't much larger, so that nothing is merged again and again.
+    /// Which segments to merge so that at most `most` are next to each other: the smallest, so
+    /// that a large one isn't copied again and again for the few Episodes that each build adds.
     pub fn to_merge(&self, ours: &RangeInclusive<i64>, most: usize) -> Option<Vec<Segment>> {
-        let mut group = self
+        let group = self
             .neighbours(ours)
             .into_iter()
-            .find(|group| group.len() > most)?;
-        let mut start = most.saturating_sub(1);
-        let mut pages: i64 = group[start..].iter().map(Segment::pages).sum();
-        while start > 0 && group[start - 1].pages() <= 2 * pages {
-            start -= 1;
-            pages += group[start].pages();
-        }
-        Some(group.split_off(start))
+            .find(|group| group.len() > most.max(1))?;
+        group
+            .windows(group.len() - most.max(1) + 1)
+            .min_by_key(|parts| parts.iter().map(Segment::pages).sum::<i64>())
+            .map(<[Segment]>::to_vec)
     }
 
     /// Put `merged` in the place of `parts`. False, and nothing changed, if those aren't next to

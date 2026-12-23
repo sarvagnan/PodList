@@ -471,6 +471,7 @@ fn levels_and_merges_follow_the_size_of_segments() {
         index.add_newest(&OURS, segment(id, pages));
     }
     assert_eq!(index.levels.len(), 6);
+    assert_eq!(index.to_merge(&OURS, 1).map(|all| all.len()), Some(3));
     let sizes = |group: Vec<Segment>| group.iter().map(Segment::pages).collect::<Vec<_>>();
     assert_eq!(index.to_merge(&OURS, 3), None);
     assert_eq!(

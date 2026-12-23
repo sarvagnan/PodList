@@ -15,8 +15,8 @@
 //!   dropped and made again.
 //! - **One at a time:** starting takes over `episode_search_build`. Whoever had it before finds out
 //!   in its next transaction and stops.
-//! - **Runs are merged** at the end if there are many, since a search has to look in each. The same
-//!   rules apply: until the merged segment takes their place in one transaction, it means nothing.
+//! - **Runs are merged** at the end if there are too many, since a search has to look in each. The
+//!   same rules apply: until the merged segment takes their place in one transaction, it means nothing.
 
 mod postings;
 mod segment;
@@ -54,7 +54,8 @@ struct Limits {
     run_bytes: usize,
     /// Taking Episodes off the waiting list is most of a run's last transaction.
     run_rows: usize,
-    /// Runs that searches may have to look in.
+    /// Runs that searches may have to look in, about as many as FTS5 leaves. A million Episodes
+    /// fit without a merge, which writes their lists again and leaves the old pages unused.
     runs: usize,
 }
 
@@ -62,7 +63,7 @@ const LIMITS: Limits = Limits {
     fewest: 2_000,
     run_bytes: 32 << 20,
     run_rows: 65_536,
-    runs: 4,
+    runs: 16,
 };
 
 /// Why a build ends before all is indexed.
