@@ -518,6 +518,13 @@ fn levels_and_merges_follow_the_size_of_segments() {
     let parts = index.to_merge(&OURS, 2).unwrap();
     assert!(index.replace(&OURS, &parts, segment(1_004, 16_000)));
     assert!(!index.replace(&OURS, &parts, segment(1_005, 16_000)));
+    // Not all at once.
+    let mut many = Structure::parse(&[0; 7]).unwrap();
+    for (id, pages) in (1_001..).zip([50, 9, 9, 1, 2, 3, 4, 9]) {
+        many.add_newest(&OURS, segment(id, pages));
+    }
+    let first = many.to_merge(&OURS, 1).map(sizes).unwrap();
+    assert_eq!((first.len(), first.iter().sum::<i64>()), (4, 10));
     let index = index.settled(&OURS).unwrap();
     assert_eq!(index.settled(&OURS), None);
     let at = |id| {

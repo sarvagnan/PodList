@@ -529,15 +529,16 @@ impl Structure {
         groups
     }
 
-    /// Which segments to merge so that at most `most` are next to each other: the smallest, so
-    /// that a large one isn't copied again and again for the few Episodes that each build adds.
+    /// Which segments to merge first so that at most `most` end up next to each other: the
+    /// smallest, so that a large one isn't copied again and again for the few Episodes that each
+    /// build adds. And no more than four, because a kill loses what is merged at the time.
     pub fn to_merge(&self, ours: &RangeInclusive<i64>, most: usize) -> Option<Vec<Segment>> {
         let group = self
             .neighbours(ours)
             .into_iter()
             .find(|group| group.len() > most.max(1))?;
         group
-            .windows(group.len() - most.max(1) + 1)
+            .windows((group.len() - most.max(1) + 1).min(4))
             .min_by_key(|parts| parts.iter().map(Segment::pages).sum::<i64>())
             .map(<[Segment]>::to_vec)
     }
