@@ -53,12 +53,15 @@ const freePort = async () => {
   await new Promise((done) => probe.close(done))
   return port
 }
-const cpu = (pid) => execFileSync("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8" }).trim()
+const cpu = (pid) =>
+  execFileSync("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8" }).trim()
 
 /** Runs to the end, or kills it after `limit` milliseconds. Resolves to what it printed. */
 const start = async (command, limit) => {
   const child = spawn(command[0], command.slice(1))
-  const [out, err] = [child.stdout, child.stderr].map((stream) => stream.setEncoding("utf8").toArray())
+  const [out, err] = [child.stdout, child.stderr].map((stream) =>
+    stream.setEncoding("utf8").toArray()
+  )
   const timer = limit && setTimeout(() => child.kill("SIGKILL"), limit)
   const [status, signal] = await new Promise((done) => child.on("close", (...how) => done(how)))
   clearTimeout(timer)
@@ -107,7 +110,9 @@ for (let run = 0; run < Number(options.runs); run++) {
   }
   const prefix = options.prefix.split(" ").filter(Boolean)
   const report = ({ lines, stderr }) => {
-    const [value, kernel] = [lines, stderr.split("\n")].map((l) => l.findLast((line) => line.startsWith("{")))
+    const [value, kernel] = [lines, stderr.split("\n")].map((l) =>
+      l.findLast((line) => line.startsWith("{"))
+    )
     return { ...JSON.parse(value), ...(kernel && { process: JSON.parse(kernel) }) }
   }
   const importTo = async (limit) => {
@@ -119,7 +124,8 @@ for (let run = 0; run < Number(options.runs); run++) {
   try {
     copyFileSync(fixture, db, constants.COPYFILE_FICLONE)
     const starred = []
-    const keep = (lines) => starred.push(...lines.flatMap((l) => l.match(/^starred (.*)$/)?.[1] ?? []))
+    const keep = (lines) =>
+      starred.push(...lines.flatMap((l) => l.match(/^starred (.*)$/)?.[1] ?? []))
     let kills = 0
     while (kills < Number(options.kills)) {
       const attempt = await importTo(200 + Math.random() * 700)
@@ -145,7 +151,8 @@ for (let run = 0; run < Number(options.runs); run++) {
     }
     if (options.digest && run === Number(options.runs) - 1)
       result.digest = JSON.parse(execFileSync(importer, ["digest", library], { encoding: "utf8" }))
-    if (options.again) result.again = report(await start([...prefix, importer, "again", library, await serve()]))
+    if (options.again)
+      result.again = report(await start([...prefix, importer, "again", library, await serve()]))
     console.log(JSON.stringify(result))
     if (options.out) appendFileSync(options.out, JSON.stringify(result) + "\n")
   } finally {
