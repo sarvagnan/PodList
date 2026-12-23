@@ -1014,7 +1014,7 @@ impl SessionActor {
                 let result = LocalDatabase::open(&db_path)
                     .map_err(|e| e.to_string())
                     .and_then(|mut db| {
-                        db.configure_import().map_err(|e| e.to_string())?;
+                        db.configure_catalogue().map_err(|e| e.to_string())?;
                         let transport = HttpTransport::new(addr, access);
                         let mut client = SyncClient::new(transport).merging_first();
                         let mut progress = |step: ImportStep| {

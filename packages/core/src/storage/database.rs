@@ -1,6 +1,9 @@
 //! Local SQLite database implementation using the shared PodList schema.
 
 use super::edit_state;
+#[cfg(feature = "sync")]
+use super::import::{CatalogueBatch, CatalogueRow};
+use super::notes::{Derived, NotesColumn};
 use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
 use super::schema;
@@ -14,6 +17,7 @@ use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, params_from_iter};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
@@ -112,7 +116,7 @@ pub struct PodcastCount {
 /// SQLite's busy wait isn't fair: an import or index that commits and starts again
 /// can hold off an edit for as long as it runs. A connection that finds the database
 /// locked says so here, and background writers pause until it has had its turn.
-mod turns {
+pub(super) mod turns {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread::sleep;
@@ -134,11 +138,16 @@ mod turns {
         attempt < 4_000
     }
 
+    /// Whether another connection is waiting to write.
+    pub fn asked() -> bool {
+        let last = WAITING.load(Ordering::Acquire);
+        last != 0 && clock().saturating_sub(last) <= 8
+    }
+
     /// Before a background write. Bounded, so steady edits only slow it down.
     pub fn give_way() {
         for _ in 0..50 {
-            let last = WAITING.load(Ordering::Acquire);
-            if last == 0 || clock().saturating_sub(last) > 8 {
+            if !asked() {
                 return;
             }
             sleep(Duration::from_millis(2));
@@ -239,7 +248,7 @@ impl LocalDatabase {
     /// Every change to the Library goes through here or [`Self::atomically`]: a connection must
     /// not write once the client that lent the Library has taken it back. Joins a transaction
     /// that is already open, which then decides whether the change is kept.
-    fn write<T>(
+    pub(super) fn write<T>(
         &self,
         work: impl FnOnce(&Connection) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
@@ -282,7 +291,7 @@ impl LocalDatabase {
         })
     }
 
-    fn bump_revision(&self) {
+    pub(super) fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -772,7 +781,10 @@ impl LocalDatabase {
         Ok(())
     }
 
-    fn write_subscriptions(tx: &Connection, subs: &[Subscription]) -> Result<(), StorageError> {
+    pub(super) fn write_subscriptions(
+        tx: &Connection,
+        subs: &[Subscription],
+    ) -> Result<(), StorageError> {
         {
             let mut stmt_with_url = tx.prepare(
                 "INSERT INTO subscription (
@@ -861,10 +873,24 @@ impl LocalDatabase {
     }
 
     fn write_episodes(tx: &Connection, episodes: &[Episode]) -> Result<(), StorageError> {
+        Self::write_derived(tx, episodes.iter().map(|e| Ok((e, Derived::of(e)?))))
+    }
+
+    #[cfg(feature = "sync")]
+    pub(super) fn write_rows(tx: &Connection, rows: &[CatalogueRow]) -> Result<(), StorageError> {
+        Self::write_derived(tx, rows.iter().map(|r| Ok((&r.episode, &r.derived))))
+    }
+
+    fn write_derived<'a, D: Borrow<Derived>>(
+        tx: &Connection,
+        rows: impl Iterator<Item = Result<(&'a Episode, D), StorageError>>,
+    ) -> Result<(), StorageError> {
+        let column = NotesColumn::of(tx)?;
+        let notes = column.name();
         {
-            let mut stmt_with_url = tx.prepare(
+            let mut stmt_with_url = tx.prepare(&format!(
                 "INSERT INTO episode (
-                    id, subscription_id, guid, title, title_folded, description, description_folded,
+                    id, subscription_id, guid, title, title_folded, description, {notes},
                     published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
@@ -873,7 +899,7 @@ impl LocalDatabase {
                     title = excluded.title,
                     title_folded = excluded.title_folded,
                     description = excluded.description,
-                    description_folded = excluded.description_folded,
+                    {notes} = excluded.{notes},
                     published = excluded.published,
                     duration = excluded.duration,
                     audio_url = excluded.audio_url,
@@ -892,11 +918,11 @@ impl LocalDatabase {
                         THEN NULL
                         ELSE episode.chapters_fetched_at
                     END,
-                    audio_updated_at = excluded.audio_updated_at",
-            )?;
-            let mut stmt_preserve_url = tx.prepare(
+                    audio_updated_at = excluded.audio_updated_at"
+            ))?;
+            let mut stmt_preserve_url = tx.prepare(&format!(
                 "INSERT INTO episode (
-                    id, subscription_id, guid, title, title_folded, description, description_folded,
+                    id, subscription_id, guid, title, title_folded, description, {notes},
                     published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
@@ -905,7 +931,7 @@ impl LocalDatabase {
                     title = excluded.title,
                     title_folded = excluded.title_folded,
                     description = excluded.description,
-                    description_folded = excluded.description_folded,
+                    {notes} = excluded.{notes},
                     published = excluded.published,
                     duration = excluded.duration,
                     audio_url = excluded.audio_url,
@@ -923,13 +949,17 @@ impl LocalDatabase {
                         THEN NULL
                         ELSE episode.chapters_fetched_at
                     END,
-                    audio_updated_at = excluded.audio_updated_at",
-            )?;
-            for e in episodes {
-                let title_folded = mentions::fold(&e.title);
-                let desc_folded = mentions::fold(&e.description);
+                    audio_updated_at = excluded.audio_updated_at"
+            ))?;
+            for row in rows {
+                let (e, derived) = row?;
+                let Derived {
+                    title_folded,
+                    notes,
+                    chapters,
+                } = derived.borrow();
+                let desc_folded = column.value(e, notes);
                 let art = e.artwork.as_ref().map(|a| a.url.as_str());
-                let chapters = serde_json::to_string(&e.chapters)?;
                 match &e.website_url {
                     Some(website_url) => {
                         stmt_with_url.execute(rusqlite::params![
@@ -976,9 +1006,7 @@ impl LocalDatabase {
     /// into the database. The writer that filled it does that, or closing does.
     #[cfg(feature = "desktop")]
     pub(crate) fn configure_interactive(&self) -> Result<(), StorageError> {
-        self.conn
-            .execute_batch("PRAGMA wal_autocheckpoint=16384;")?;
-        Ok(())
+        Ok(checkpoint_every(&self.conn, LARGE_LOG)?)
     }
 
     /// Dedicated desktop writer only. Keep the per-statement rollback journal
@@ -991,10 +1019,16 @@ impl LocalDatabase {
         self.conn.execute_batch(
             "PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-49152;
-             PRAGMA wal_autocheckpoint=16384;
              PRAGMA busy_timeout=5000;",
         )?;
-        Ok(())
+        Ok(checkpoint_every(&self.conn, LARGE_LOG)?)
+    }
+
+    /// [`Self::configure_import`] with room left for the pages that a catalogue import reads ahead.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn configure_catalogue(&self) -> Result<(), StorageError> {
+        self.configure_import()?;
+        Ok(self.conn.pragma_update(None, "cache_size", -32_768)?)
     }
 
     #[cfg(feature = "sync")]
@@ -1014,6 +1048,31 @@ impl LocalDatabase {
         Ok(saved.and_then(|s| s.parse().ok()).unwrap_or(0))
     }
 
+    #[cfg(feature = "sync")]
+    pub(super) fn save_library_cursor(conn: &Connection, cursor: i64) -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO sync_meta(key,value) VALUES ('libraryCursor',?1)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [cursor.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Episodes inserted by `work` wait for the search index.
+    #[cfg(feature = "sync")]
+    pub(super) fn deferring_search(
+        conn: &Connection,
+        work: impl FnOnce(&Connection) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        conn.execute(
+            "INSERT INTO sync_meta(key,value) VALUES ('deferSearch','1')",
+            [],
+        )?;
+        work(conn)?;
+        conn.execute("DELETE FROM sync_meta WHERE key='deferSearch'", [])?;
+        Ok(())
+    }
+
     /// Publish a whole page and its resume point together. The deferral marker
     /// is transaction-local, including on crash or rollback.
     ///
@@ -1022,10 +1081,8 @@ impl LocalDatabase {
     #[cfg(feature = "sync")]
     pub(crate) fn commit_catalogue_page(
         &mut self,
-        subs: &[Subscription],
-        episodes: &[Episode],
+        page: &CatalogueBatch,
         since: i64,
-        cursor: Option<i64>,
         defer: bool,
     ) -> Result<bool, StorageError> {
         turns::give_way();
@@ -1033,27 +1090,18 @@ impl LocalDatabase {
             if self.library_cursor()? != since {
                 return Ok(false);
             }
-            if !subs.is_empty() {
-                Self::write_subscriptions(conn, subs)?;
+            if !page.subscriptions.is_empty() {
+                Self::write_subscriptions(conn, &page.subscriptions)?;
             }
-            if !episodes.is_empty() {
+            if !page.rows.is_empty() {
                 if defer {
-                    conn.execute(
-                        "INSERT INTO sync_meta(key,value) VALUES ('deferSearch','1')",
-                        [],
-                    )?;
-                }
-                Self::write_episodes(conn, episodes)?;
-                if defer {
-                    conn.execute("DELETE FROM sync_meta WHERE key='deferSearch'", [])?;
+                    Self::deferring_search(conn, |conn| Self::write_rows(conn, &page.rows))?;
+                } else {
+                    Self::write_rows(conn, &page.rows)?;
                 }
             }
-            if let Some(cursor) = cursor {
-                conn.execute(
-                    "INSERT INTO sync_meta(key,value) VALUES ('libraryCursor',?1)
-                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    [cursor.to_string()],
-                )?;
+            if let Some(cursor) = page.cursor {
+                Self::save_library_cursor(conn, cursor)?;
             }
             Ok(true)
         })?;
@@ -1869,16 +1917,39 @@ fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// For new Libraries.
+const PAGE_BYTES: i64 = 16_384;
+/// SQLite's default for 4 KB pages. It would keep as many larger ones, in four times the memory.
+const CACHE_KIB: i64 = 2_000;
+/// When a commit copies the log back into the database: SQLite's default for 4 KB pages.
+const SMALL_LOG: i64 = 4_096_000;
+/// The same for connections that import or index.
+#[cfg(feature = "desktop")]
+const LARGE_LOG: i64 = 64 << 20;
+
+/// SQLite counts the log in pages.
+fn checkpoint_every(conn: &Connection, bytes: i64) -> rusqlite::Result<()> {
+    let page: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    conn.pragma_update(None, "wal_autocheckpoint", bytes / page)
+}
+
 fn configure_connection(conn: &mut Connection) -> rusqlite::Result<Claim> {
     // Switching to WAL rewrites the header of a rollback-journal backup.
     // Direct migration callers also need the guard in migrate_shared_up_to.
     let claim = Claim::preflight(conn)?;
+    if conn.pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))? == 0 {
+        // Only an empty file takes this. Most Episodes leave a fifth of a 4 KB page unused, and
+        // writing four pages at a time costs SQLite and the system about a third as much.
+        conn.pragma_update(None, "page_size", PAGE_BYTES)?;
+    }
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )?;
+    conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
+    checkpoint_every(conn, SMALL_LOG)?;
     if claim.profile()?.is_some() {
         conn.execute_batch("PRAGMA synchronous = FULL;")?;
     }
