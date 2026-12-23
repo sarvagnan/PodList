@@ -85,7 +85,6 @@ async fn ingestion_to_catalogue_and_web_before_play() {
         data_version: -1,
         paging_key: [0; 32],
         announcements: Default::default(),
-        prefetch: catalogue::Prefetch::new(path),
         page_total: None,
     }));
     let mut headers = HeaderMap::new();
@@ -108,9 +107,14 @@ async fn ingestion_to_catalogue_and_web_before_play() {
     assert!(!process(app.clone(), &client).await.unwrap());
     let q = serde_json::from_value(json!({"since":before.library})).unwrap();
     let page = body(
-        catalogue::changes(State(app.clone()), headers, Query(q))
-            .await
-            .unwrap(),
+        catalogue::changes(
+            State(catalogue::Pages::new(path)),
+            axum::http::Method::HEAD,
+            headers,
+            Query(q),
+        )
+        .await
+        .unwrap(),
     )
     .await;
     assert_eq!(page["episodes"].as_array().unwrap().len(), 1);

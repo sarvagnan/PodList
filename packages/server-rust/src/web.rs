@@ -51,20 +51,31 @@ pub fn compress(
             || mime.contains("svg"))
         && header(h, "content-length").parse::<usize>().unwrap_or(512) >= 512
 }
+pub const VARY: &str = "Accept-Encoding, X-PodList-Protocol-Version";
+/// Whether an `If-None-Match` header names this weak validator.
+pub fn matches(header: &str, tag: &str) -> bool {
+    header
+        .split(',')
+        .map(str::trim)
+        .any(|x| x == "*" || x.trim_start_matches("W/") == &tag[2..])
+}
 pub async fn conditional(req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let eligible = req.method() == "GET"
         && path != "/api/health"
         && path != "/api/live"
         && !path.ends_with("/audio");
-    let matches = header(req.headers(), "if-none-match").to_owned();
+    let known = header(req.headers(), "if-none-match").to_owned();
     let mut r = next.run(req).await;
     if r.status() == StatusCode::UNPROCESSABLE_ENTITY
         && header(r.headers(), "content-type").starts_with("text/plain")
     {
         return bad().into_response();
     }
-    if !eligible || r.status() != StatusCode::OK {
+    if !eligible
+        || r.status() != StatusCode::OK
+        || r.extensions().get::<encode::Finished>().is_some()
+    {
         return r;
     }
     let body = std::mem::take(r.body_mut());
@@ -73,17 +84,8 @@ pub async fn conditional(req: Request, next: Next) -> Response {
     };
     let tag = format!("W/\"{:x}\"", Sha256::digest(&bytes));
     r.headers_mut().insert(h::ETAG, tag.parse().unwrap());
-    r.headers_mut().append(
-        h::VARY,
-        "Accept-Encoding, X-PodList-Protocol-Version"
-            .parse()
-            .unwrap(),
-    );
-    if matches
-        .split(',')
-        .map(str::trim)
-        .any(|x| x == "*" || x.trim_start_matches("W/") == &tag[2..])
-    {
+    r.headers_mut().append(h::VARY, VARY.parse().unwrap());
+    if matches(&known, &tag) {
         *r.status_mut() = StatusCode::NOT_MODIFIED;
         r.headers_mut().remove(h::CONTENT_LENGTH);
     } else {
