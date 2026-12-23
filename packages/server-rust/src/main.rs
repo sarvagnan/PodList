@@ -3,6 +3,8 @@ mod access;
 mod catalogue;
 mod db;
 mod duration;
+mod encode;
+mod leaves;
 mod library;
 mod live;
 mod maintenance;
@@ -39,7 +41,6 @@ struct Server {
     data_version: i64,
     paging_key: [u8; 32],
     announcements: live::Announcements,
-    prefetch: catalogue::Prefetch,
     /// Last offset read: list identity, state and library cursors, and its total.
     page_total: Option<(String, i64, i64, i64)>,
 }
@@ -97,6 +98,7 @@ fn cursors(db: &Connection) -> Result<Cursors> {
 }
 
 // One serialized SQLite connection, like the Node server. Don't block Tokio workers.
+// Catalogue pages and reads by position have connections of their own.
 async fn run(
     app: Shared,
     job: impl FnOnce(&mut Server) -> Result<Response> + Send + 'static,
@@ -216,7 +218,6 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         data_version,
         paging_key,
         announcements: Default::default(),
-        prefetch: catalogue::Prefetch::new(&path),
         page_total: None,
     }));
     let reads = Router::new()
@@ -243,7 +244,10 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         )
         .route("/api/live/cursors", get(revision))
         .route("/api/live", get(live::socket))
-        .route("/api/library/changes", get(catalogue::changes))
+        .route(
+            "/api/library/changes",
+            get(catalogue::changes).with_state(catalogue::Pages::new(&path)),
+        )
         .route("/api/devices", post(sync::register))
         .route("/api/sync/pull", get(sync::pull))
         .route("/api/sync/push", post(sync::push))

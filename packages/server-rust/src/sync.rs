@@ -1,5 +1,5 @@
 use super::*;
-use axum::extract::Query;
+use axum::{extract::Query, http::Method};
 use podlist_core::domain::{
     protocol,
     types::{Change, Device, Operation, PlayedSource},
@@ -16,20 +16,24 @@ pub struct Since {
 
 pub async fn pull(
     State(app): State<Shared>,
+    method: Method,
     headers: HeaderMap,
     Query(q): Query<Since>,
 ) -> Result<Response> {
     let version = version(&headers);
-    run(app, move |s| {
+    let answer = query(app, move |s| {
         let tx = s.db.transaction()?;
         let cursor = cursors(&tx)?.state;
         let mut tags = BTreeSet::<String>::new();
         let mut operations = Vec::<Value>::new();
         let snapshot = if q.since <= 0 {
             db::refresh(&tx, &mut s.state, &mut s.data_version)?;
-            let sql = "SELECT DISTINCT change_tag FROM operation_log WHERE change_tag IS NOT NULL UNION SELECT
-            DISTINCT json_extract(operation, '$.change._tag') FROM operation_log WHERE change_tag IS
-            NULL";
+            // Steps from tag to tag in the index, instead of reading the whole log's.
+            let sql =
+                "WITH RECURSIVE tag(name) AS (SELECT min(change_tag) FROM operation_log UNION ALL
+            SELECT (SELECT min(change_tag) FROM operation_log WHERE change_tag>name) FROM tag WHERE
+            name IS NOT NULL) SELECT name FROM tag WHERE name IS NOT NULL UNION SELECT
+            json_extract(operation, '$.change._tag') FROM operation_log WHERE change_tag IS NULL";
             let mut stmt = tx.prepare_cached(sql)?;
             for tag in stmt.query_map([], |r| r.get(0))? {
                 tags.insert(tag?);
@@ -41,17 +45,23 @@ pub async fn pull(
             let mut rows = stmt.query([q.since])?;
             while let Some(r) = rows.next()? {
                 let op: Value = serde_json::from_str(&r.get::<_, String>(0)?)?;
-                let tag = r.get::<_, Option<String>>(1)?.unwrap_or_else(|| op["change"]["_tag"].as_str().unwrap_or_default().to_owned());
+                let tag = r.get::<_, Option<String>>(1)?.unwrap_or_else(|| {
+                    op["change"]["_tag"].as_str().unwrap_or_default().to_owned()
+                });
                 tags.insert(tag);
                 operations.push(op);
             }
             None
         };
         tx.commit()?;
-        let unsupported: Vec<_> = tags.iter().filter(|t| protocol::minimum_version(t).unwrap_or(PROTOCOL_VERSION + 1) > version).collect();
+        let unsupported: Vec<_> = tags
+            .iter()
+            .filter(|t| protocol::minimum_version(t).unwrap_or(PROTOCOL_VERSION + 1) > version)
+            .collect();
         if version < protocol::LEGACY_VERSION || !unsupported.is_empty() {
-            let required = protocol::required_version(&tags.iter().map(String::as_str).collect::<Vec<_>>());
-            return Ok((
+            let required =
+                protocol::required_version(&tags.iter().map(String::as_str).collect::<Vec<_>>());
+            return Ok(Err((
                 StatusCode::UPGRADE_REQUIRED,
                 Json(json!({
                     "_tag": "UpdateRequired",
@@ -59,7 +69,7 @@ pub async fn pull(
                     "unsupportedOperations": unsupported
                 })),
             )
-                .into_response());
+                .into_response()));
         }
         #[derive(Serialize)]
         struct Pull<'a> {
@@ -67,9 +77,24 @@ pub async fn pull(
             snapshot: Option<&'a Library>,
             operations: Vec<Value>,
         }
-        Ok(Json(Pull { cursor, snapshot, operations }).into_response())
+        Ok(Ok(serde_json::to_vec(&Pull {
+            cursor,
+            snapshot,
+            operations,
+        })?))
     })
-    .await
+    .await?;
+    let body = match answer {
+        Ok(body) => body,
+        Err(refusal) => return Ok(refusal),
+    };
+    if method != Method::GET {
+        return Ok(([("content-type", "application/json")], body).into_response());
+    }
+    // The State of a large Library takes a while to compress. Other requests needn't wait for that.
+    tokio::task::spawn_blocking(move || encode::finish(&headers, &body, &mut encode::Gzip::new()))
+        .await
+        .map_err(internal)?
 }
 
 pub async fn register(State(app): State<Shared>, Json(body): Json<Value>) -> Result<Response> {
@@ -258,7 +283,6 @@ mod tests {
             data_version: -1,
             paging_key: [0; 32],
             announcements: Default::default(),
-            prefetch: catalogue::Prefetch::new(":memory:"),
             page_total: None,
         };
         let edit = |id: &str, change: Value| {
@@ -315,7 +339,6 @@ mod tests {
             data_version: -1,
             paging_key: [0; 32],
             announcements: Default::default(),
-            prefetch: catalogue::Prefetch::new(":memory:"),
             page_total: None,
         };
         let operation: Operation = serde_json::from_value(json!({

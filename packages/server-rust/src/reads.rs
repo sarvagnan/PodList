@@ -738,7 +738,6 @@ mod tests {
             data_version: 0,
             paging_key: [3; 32],
             announcements: Default::default(),
-            prefetch: catalogue::Prefetch::new(":memory:"),
             page_total: None,
         }));
         let read = async |body: Data| -> std::result::Result<Data, StatusCode> {
