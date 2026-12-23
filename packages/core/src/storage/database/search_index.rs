@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 /// Episodes that FTS5 indexes in one transaction. An edit may have to wait for one.
 const SMALL_BATCH: u32 = 64;
 /// Episodes that a thread reads at once.
-const CHUNK: i64 = 256;
+const CHUNK: i64 = 128;
 /// Rows of the index's tables written in one transaction.
 const BLOCKS: usize = 256;
 /// Runs that may wait for the merge. FTS5 stops at 64 levels, and each run has its own.

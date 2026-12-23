@@ -120,14 +120,6 @@ pub(super) fn text(key: u64) -> String {
     [part(2), part(1), part(0)].into_iter().flatten().collect()
 }
 
-#[derive(Clone, Copy, Default)]
-struct Slot {
-    /// The last row that had this trigram.
-    row: u32,
-    /// Rows of this chunk that have it.
-    count: u32,
-}
-
 /// The rows that have one trigram: `first`, then the deltas in `bytes` up to `end`.
 pub(super) struct List {
     pub key: u64,
@@ -148,7 +140,9 @@ pub(super) struct Chunk {
 
 /// Reused from chunk to chunk.
 pub(super) struct Trigrams {
-    slots: Vec<Slot>,
+    /// The last row of this chunk that had the trigram, above the number of rows that have it,
+    /// with 16 bits each. While the chunk is finished, where the trigram's next row goes.
+    slots: Vec<u32>,
     /// Trigrams with other characters, in the slots after the direct ones.
     others: Keys<u32>,
     other_keys: Vec<u64>,
@@ -165,7 +159,7 @@ pub(super) struct Trigrams {
 impl Trigrams {
     pub fn new() -> Self {
         Self {
-            slots: vec![Slot::default(); DIRECT],
+            slots: vec![0; DIRECT],
             others: Keys::default(),
             other_keys: Vec::new(),
             row: 0,
@@ -178,6 +172,7 @@ impl Trigrams {
         }
     }
 
+    /// At most 65,535 rows go into a chunk.
     pub fn add(&mut self, rowid: i64, columns: [&str; 2]) {
         self.row += 1;
         for (column, text) in columns.into_iter().enumerate() {
@@ -239,19 +234,18 @@ impl Trigrams {
 
     fn mark(&mut self, slot: usize) {
         let entry = &mut self.slots[slot];
-        if entry.row != self.row {
-            entry.row = self.row;
-            if entry.count == 0 {
+        if *entry >> 16 != self.row {
+            if *entry == 0 {
                 self.used.push(slot as u32);
             }
-            entry.count += 1;
+            *entry = (self.row << 16) | ((*entry & 0xffff) + 1);
             self.found.push(slot as u32);
         }
     }
 
     fn other(&mut self, key: u64) -> usize {
         let slot = *self.others.entry(key).or_insert_with(|| {
-            self.slots.push(Slot::default());
+            self.slots.push(0);
             self.other_keys.push(key);
             self.slots.len() as u32 - 1
         });
@@ -277,15 +271,15 @@ impl Trigrams {
         // From rows with their trigrams to trigrams with their rows.
         let mut start = 0;
         for &slot in &self.used {
-            let count = &mut self.slots[slot as usize].count;
-            start += std::mem::replace(count, start);
+            let entry = &mut self.slots[slot as usize];
+            start += std::mem::replace(entry, start) & 0xffff;
         }
         self.sorted.clear();
         self.sorted.resize(self.found.len(), 0);
         let mut from = 0;
         for (row, &end) in self.ends.iter().enumerate() {
             for &slot in &self.found[from..end] {
-                let next = &mut self.slots[slot as usize].count;
+                let next = &mut self.slots[slot as usize];
                 self.sorted[*next as usize] = row as u32;
                 *next += 1;
             }
@@ -299,7 +293,7 @@ impl Trigrams {
         };
         let mut from = 0;
         for &slot in &self.used {
-            let end = std::mem::take(&mut self.slots[slot as usize].count) as usize;
+            let end = std::mem::take(&mut self.slots[slot as usize]) as usize;
             let mut rows = self.sorted[from..end]
                 .iter()
                 .map(|&row| self.rowids[row as usize]);
@@ -316,6 +310,7 @@ impl Trigrams {
                 end: chunk.bytes.len(),
             });
         }
+        self.row = 0;
         self.used.clear();
         self.found.clear();
         self.ends.clear();
