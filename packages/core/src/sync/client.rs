@@ -619,7 +619,7 @@ impl<T: SyncTransport> SyncClient<T> {
         mut hooks: Option<ImportHooks<'_>>,
     ) -> Result<(), SyncError> {
         db.require_owner()?;
-        let mut catalogue = Catalogue::new(db, OWN)?;
+        let mut catalogue = Catalogue::new(db)?;
         let mut received = 0usize;
         let mut next_preview = 1usize;
         let defer = hooks.as_ref().is_some_and(|h| h.defer);
@@ -627,7 +627,7 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut first = true;
 
         thread::scope(|scope| {
-            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, OWN.ahead);
+            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, OWN_AHEAD);
             let mut log = match defer && catalogue.first_import {
                 true => LogKeeper::start(scope, db)?,
                 false => None,
@@ -852,22 +852,17 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut catalogue = {
             let guard = lock(db)?;
             guard.require_owner()?;
-            Catalogue::new(&guard, SHARED)?
+            Catalogue::new(&guard)?
         };
         let mut received = 0usize;
         let mut push = self.blocked.is_none();
 
         thread::scope(|scope| {
-            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED.ahead);
+            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED_AHEAD);
             loop {
                 let page = pages.next()?;
                 let defer = progress.is_some();
                 let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, defer)?;
-                if catalogue.more {
-                    // The next page may be here already, and a mutex isn't fair: whoever waits
-                    // for this one needs a moment to take it.
-                    thread::sleep(Duration::from_millis(1));
-                }
                 let Some(rows) = saved else {
                     continue;
                 };
@@ -894,27 +889,15 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 }
 
-/// What a sync of the catalogue may take up.
-#[derive(Clone, Copy)]
-struct Pace {
-    /// How long a transaction of a first import goes on taking pages.
-    turn: Duration,
-    /// Pages to read ahead of the one being saved.
-    ahead: usize,
-}
-
-/// Through a connection of its own. Other writers are let in after the page being saved. The
-/// server answers one request at a time, so more pages would only hold up someone browsing.
-const OWN: Pace = Pace {
-    turn: Duration::from_millis(500),
-    ahead: 4,
-};
-/// Through the connection of a phone or a Mac that also reads and edits with it, which waits for
-/// the whole turn.
-const SHARED: Pace = Pace {
-    turn: Duration::from_millis(100),
-    ahead: 1,
-};
+/// How long a transaction of a first import goes on taking pages that were read ahead. Other
+/// writers are let in after the page being saved.
+const TURN: Duration = Duration::from_millis(500);
+/// Pages to read ahead through a connection of its own. The server answers one request at a time,
+/// so more would only hold up someone browsing.
+const OWN_AHEAD: usize = 4;
+/// Through the connection of a phone or a Mac that also reads and edits with it, which would wait
+/// for every page saved in the same turn. Each page read ahead also takes two megabytes.
+const SHARED_AHEAD: usize = 0;
 
 /// How far a sync of the catalogue has got.
 struct Catalogue {
@@ -925,13 +908,11 @@ struct Catalogue {
     more: bool,
     /// The whole catalogue has never been here.
     first_import: bool,
-    turn: Duration,
 }
 
 impl Catalogue {
-    fn new(db: &LocalDatabase, pace: Pace) -> Result<Self, SyncError> {
+    fn new(db: &LocalDatabase) -> Result<Self, SyncError> {
         Ok(Self {
-            turn: pace.turn,
             saved: db.library_cursor()?,
             known_subs: db.subscription_ids()?,
             waiting: Vec::new(),
@@ -970,16 +951,11 @@ impl Catalogue {
         let since = self.saved;
         let batch = self.batch(page);
         let done = if defer && self.first_import {
-            db.import_catalogue(
-                since,
-                batch,
-                self.turn,
-                &mut |wait| match pages.ready(wait) {
-                    Ready::Page(page) => More::Batch(self.batch(page)),
-                    Ready::NotYet => More::NotYet,
-                    Ready::Nothing => More::Nothing,
-                },
-            )?
+            db.import_catalogue(since, batch, TURN, &mut |wait| match pages.ready(wait) {
+                Ready::Page(page) => More::Batch(self.batch(page)),
+                Ready::NotYet => More::NotYet,
+                Ready::Nothing => More::Nothing,
+            })?
         } else {
             let done = Imported {
                 cursor: batch.cursor.unwrap_or(since),

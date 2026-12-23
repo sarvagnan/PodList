@@ -162,9 +162,10 @@ impl<'scope, 'env, T: SyncTransport> ReadAhead<'scope, 'env, T> {
         }
         // Where the log has gaps, only the next page's start is known.
         self.window = match span == PAGE && page.entries == PAGE {
-            true => (self.window * 2).clamp(1, self.most),
+            true => (self.window * 2).max(1),
             false => 1,
-        };
+        }
+        .min(self.most);
         let mut since = self
             .asked
             .back()
