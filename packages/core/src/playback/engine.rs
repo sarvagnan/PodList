@@ -315,7 +315,7 @@ struct SharedAudioBuffer {
     /// Source time of `samples`, so the Position is the audio being heard.
     timeline: Timeline,
     /// Play nothing from this source time on: the end of the Chapter to sleep
-    /// at. The worker pauses once playback gets there.
+    /// at, or the start of the outro. The worker stops once playback gets there.
     stop_at: Option<f64>,
     /// The most frames the output device asked for at once.
     request: usize,
@@ -1313,10 +1313,22 @@ impl Player {
         self.emit();
     }
 
+    /// Where to stop for the outro, once it's known where the audio ends.
+    fn outro(&self) -> Option<f64> {
+        let duration = self.snapshot.duration;
+        let known = duration > 0. && !self.snapshot.remaining_approximate && self.seek.is_none();
+        (self.skip_outro > 0. && known).then_some(duration - self.skip_outro)
+    }
+
     /// Everything that time brings: the clock, sleep, the end and the next audio.
     fn pass(&mut self) {
         self.pursue_seek();
-        self.output().stop_at = self.sleep.chapter_end;
+        let outro = self.outro();
+        // Whichever comes first.
+        self.output().stop_at = [self.sleep.chapter_end, outro]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
         if !self.playing || self.loading {
             return;
         }
@@ -1353,22 +1365,24 @@ impl Player {
             return self.fall_asleep();
         }
 
-        // Use the usual drain/end event so queue advance and Sleep still agree.
-        let duration = self.snapshot.duration;
-        let reached_outro = self.skip_outro > 0.
-            && !self.snapshot.remaining_approximate
-            && duration > 0.
-            && self.seek.is_none()
-            && decoded_to >= duration - self.skip_outro;
-        let ended = self.ended || reached_outro;
+        // The output stops here too, however much is queued past it.
+        if let Some(at) = outro
+            && position >= at - 0.001
+        {
+            self.snapshot.position = position.max(at);
+            return self.finish();
+        }
+
         // Wait until buffered audio drains before signaling end-of-track.
-        if ended && queued == 0 {
+        if self.ended && queued == 0 {
+            let duration = self.snapshot.duration;
             let heard = duration > 0.0 && (position - duration).abs() <= END_SLACK;
-            if self.ended && self.resumed && !heard {
+            if self.resumed && !heard {
                 return self.fail(GONE.into());
             }
             return self.finish();
         }
+        let ended = self.ended || outro.is_some_and(|at| decoded_to >= at);
 
         let now = Instant::now();
         self.dry = (queued == 0).then(|| self.dry.unwrap_or(now));
@@ -1763,6 +1777,43 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// After a slow moment more is queued, which may reach far into the outro.
+    #[test]
+    fn the_outro_is_not_heard_however_much_is_queued() {
+        let (sender, inbox) = channel();
+        let (events, heard) = async_channel::unbounded();
+        let mut player = Player::new(inbox, sender, events, true, Arc::new(NoopMediaControls));
+        player.load(AudioTrack {
+            episode_id: "a".into(),
+            playlist_id: String::new(),
+            title: String::new(),
+            podcast: String::new(),
+            artwork_url: String::new(),
+            input: speech(44_100, 3.0),
+            start_position: 0.0,
+            duration_hint: None,
+            speed: 2.0,
+            skip_outro: 1.5,
+            audio_settings: ResolvedAudioSettings::default(),
+            chapters: Vec::new(),
+            autoplay: true,
+        });
+        player.lead.slowest = MOST_AHEAD;
+        player.lead.slowest_at = Some(Instant::now());
+        player.closed = true;
+        player.run();
+        let mut last = 0.0;
+        let mut ended = 0;
+        while let Ok(event) = heard.try_recv() {
+            match event {
+                PlaybackEvent::Snapshot(s) => last = s.position,
+                PlaybackEvent::TrackEnded { .. } => ended += 1,
+            }
+        }
+        assert_eq!(ended, 1);
+        assert!((1.5..1.501).contains(&last), "{last}");
     }
 
     #[test]
