@@ -63,9 +63,9 @@ fn episode(n: usize) -> Episode {
     serde_json::from_value(json!({
         "id": id(n), "subscriptionId": format!("pod-{:02}", n * 31 % 997 % PODCASTS),
         "guid": format!("g-{n}"),
-        "title": format!("{} {n}", if n % 60 == 0 { "Railways" } else { "Harbours" }),
-        "description": if n % 50 == 0 { "About tramlines" } else { "A walk along the coast" },
-        "published": published, "duration": (n % 9 > 0).then_some(n % 50 * 60),
+        "title": format!("{} {n}", if n.is_multiple_of(60) { "Railways" } else { "Harbours" }),
+        "description": if n.is_multiple_of(50) { "About tramlines" } else { "A walk along the coast" },
+        "published": published, "duration": (!n.is_multiple_of(9)).then_some(n % 50 * 60),
         "audioUrl": "https://example.test/a.mp3", "chapters": [],
     }))
     .unwrap()
