@@ -80,22 +80,52 @@ fn coding(headers: &HeaderMap) -> Coding {
         .map_or(Coding::Layer, |(_, _, coding)| coding)
 }
 
-/// A compressor and its output buffer, to use again.
-pub struct Gzip(libdeflater::Compressor, Vec<u8>);
+/// The zstd level. It takes the server no longer than gzip at level 1, and realistic pages come out
+/// a fifth smaller. Level 1 saves half as much. Level 6 takes three times as long for 4% less.
+const LEVEL: i32 = 3;
 
-impl Gzip {
+/// Compressors and their output buffer, to use again. Each is made when a client first needs it.
+#[derive(Default)]
+pub struct Compressors {
+    gzip: Option<libdeflater::Compressor>,
+    zstd: Option<zstd::bulk::Compressor<'static>>,
+    room: Vec<u8>,
+}
+
+impl Compressors {
     /// Level 1 takes a tenth of the time of the usual level 6. Notes come out about 6% larger.
-    pub fn new() -> Self {
-        let level = libdeflater::CompressionLvl::new(1).unwrap_or_default();
-        Self(libdeflater::Compressor::new(level), vec![])
+    fn gzip(&mut self, body: &[u8]) -> Result<Vec<u8>> {
+        let gzip = self.gzip.get_or_insert_with(|| {
+            let level = libdeflater::CompressionLvl::new(1).unwrap_or_default();
+            libdeflater::Compressor::new(level)
+        });
+        self.room.resize(gzip.gzip_compress_bound(body.len()), 0);
+        let n = gzip.gzip_compress(body, &mut self.room).map_err(internal)?;
+        Ok(self.take(n))
     }
-    fn compress(&mut self, body: &[u8]) -> Result<Vec<u8>> {
-        let Self(gzip, room) = self;
-        room.resize(gzip.gzip_compress_bound(body.len()), 0);
-        let n = gzip.gzip_compress(body, room).map_err(internal)?;
-        let out = room[..n].to_vec();
-        recycle(room);
-        Ok(out)
+
+    fn zstd(&mut self, body: &[u8]) -> Result<Vec<u8>> {
+        let zstd = match &mut self.zstd {
+            Some(zstd) => zstd,
+            none => {
+                let mut zstd = zstd::bulk::Compressor::new(LEVEL).map_err(internal)?;
+                // gzip always has one, so a damaged page is noticed either way.
+                zstd.include_checksum(true).map_err(internal)?;
+                none.insert(zstd)
+            }
+        };
+        self.room
+            .resize(zstd::zstd_safe::compress_bound(body.len()), 0);
+        let n = zstd
+            .compress_to_buffer(body, &mut self.room[..])
+            .map_err(internal)?;
+        Ok(self.take(n))
+    }
+
+    fn take(&mut self, n: usize) -> Vec<u8> {
+        let out = self.room[..n].to_vec();
+        recycle(&mut self.room);
+        out
     }
 }
 
@@ -108,7 +138,7 @@ pub fn recycle(buffer: &mut Vec<u8>) {
 /// The answer to a GET for `body`, or 304 if the client has it. The validator covers every byte
 /// before compression. It only has to tell versions of one resource apart, so it isn't a
 /// cryptographic digest.
-pub fn finish(headers: &HeaderMap, body: &[u8], gzip: &mut Gzip) -> Result<Response> {
+pub fn finish(headers: &HeaderMap, body: &[u8], with: &mut Compressors) -> Result<Response> {
     let tag = format!("W/\"{:032x}\"", twox_hash::XxHash3_128::oneshot(body));
     let mut r = Response::new(Body::empty());
     let set = r.headers_mut();
@@ -119,8 +149,8 @@ pub fn finish(headers: &HeaderMap, body: &[u8], gzip: &mut Gzip) -> Result<Respo
         *r.status_mut() = StatusCode::NOT_MODIFIED;
     } else {
         let (name, bytes) = match coding(headers) {
-            Coding::Gzip => ("gzip", gzip.compress(body)?),
-            Coding::Zstd => ("zstd", zstd::bulk::compress(body, 1).map_err(internal)?),
+            Coding::Gzip => ("gzip", with.gzip(body)?),
+            Coding::Zstd => ("zstd", with.zstd(body)?),
             Coding::Layer => ("", body.to_vec()),
         };
         if !name.is_empty() {
@@ -162,6 +192,7 @@ mod tests {
             ("x-gzip", Coding::Gzip),
             ("gzip, deflate, br", Coding::Gzip),
             ("gzip, deflate, br, zstd", Coding::Zstd),
+            ("zstd, gzip", Coding::Zstd),
             ("br;q=1.0, gzip;q=0.8, *;q=0.1", Coding::Layer),
             ("gzip;q=0, br", Coding::Layer),
             ("gzip;q=0", Coding::Layer),
@@ -173,5 +204,24 @@ mod tests {
             assert_eq!(coding(&headers), expected, "{accept}");
         }
         assert_eq!(coding(&HeaderMap::new()), Coding::Layer);
+    }
+
+    #[test]
+    fn a_damaged_zstd_body_is_noticed() {
+        let body = "Notes that repeat, and notes that do not: 5f0c. ".repeat(40);
+        let mut with = Compressors::default();
+        for _ in 0..2 {
+            let sent = with.zstd(body.as_bytes()).unwrap();
+            assert_eq!(
+                zstd::stream::decode_all(&sent[..]).unwrap(),
+                body.as_bytes()
+            );
+            for at in 0..sent.len() {
+                let mut damaged = sent.clone();
+                damaged[at] ^= 1;
+                let read = zstd::stream::decode_all(&damaged[..]);
+                assert!(read.is_err() || read.unwrap() == body.as_bytes(), "{at}");
+            }
+        }
     }
 }

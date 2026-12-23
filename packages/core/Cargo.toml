@@ -8,7 +8,7 @@ publish = false
 title-preview = ["storage"]
 default = ["desktop"]
 storage = ["dep:dirs", "dep:memchr", "dep:rusqlite", "dep:sha2"]
-sync = ["storage", "dep:base64", "dep:image", "dep:tungstenite", "dep:ureq", "dep:uuid"]
+sync = ["storage", "dep:base64", "dep:image", "dep:tungstenite", "dep:ureq", "dep:uuid", "dep:zstd"]
 keyring = ["dep:keyring"]
 playback = [
   "dep:async-channel",
@@ -69,6 +69,7 @@ ureq = { version = "3.5", default-features = false, features = [
   "platform-verifier"
 ], optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
+zstd = { version = "0.14", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

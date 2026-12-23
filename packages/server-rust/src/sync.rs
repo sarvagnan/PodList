@@ -92,9 +92,11 @@ pub async fn pull(
         return Ok(([("content-type", "application/json")], body).into_response());
     }
     // The State of a large Library takes a while to compress. Other requests needn't wait for that.
-    tokio::task::spawn_blocking(move || encode::finish(&headers, &body, &mut encode::Gzip::new()))
-        .await
-        .map_err(internal)?
+    tokio::task::spawn_blocking(move || {
+        encode::finish(&headers, &body, &mut encode::Compressors::default())
+    })
+    .await
+    .map_err(internal)?
 }
 
 pub async fn register(State(app): State<Shared>, Json(body): Json<Value>) -> Result<Response> {

@@ -6,9 +6,10 @@ use super::client::{SyncCompatibilityFailure, SyncError};
 use crate::domain::protocol::{PROTOCOL_VERSION, VERSION_HEADER};
 use crate::storage::ArtworkCache;
 use base64::prelude::*;
-use std::io::Cursor;
+use std::io::{self, Cursor, Read};
 use std::time::Duration;
-use ureq::Agent;
+use ureq::http::{HeaderMap, Response, header};
+use ureq::{Agent, Body};
 use url::Url;
 
 /// Long enough for a cold search of a very large Library.
@@ -19,6 +20,13 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 /// `connectTimeout`, and `readTimeout` for a sync, in Android's `HttpTransport.kt`.
 const ANDROID_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const ANDROID_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the server may compress an answer with, best first. ureq unpacks gzip itself.
+const ENCODINGS: &str = "zstd, gzip";
+/// The most an answer may hold, before and after it is unpacked. ureq's own limit for the others.
+const MOST: u64 = 10 * 1024 * 1024;
+/// 8 MB, the largest window a server may use over HTTP (RFC 9659), so it can't ask for more memory.
+const WINDOW_LOG: u32 = 23;
 
 /// What a timeout limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +166,7 @@ impl SyncTransport for HttpTransport {
                     .get(url.as_str())
                     .header("User-Agent", &self.user_agent)
                     .header("Accept", "application/json")
+                    .header(header::ACCEPT_ENCODING, ENCODINGS)
                     .header(VERSION_HEADER, &version_str);
                 if let Some(bearer) = &auth {
                     req = req.header("Authorization", bearer);
@@ -169,6 +178,7 @@ impl SyncTransport for HttpTransport {
                     .post(url.as_str())
                     .header("User-Agent", &self.user_agent)
                     .header("Accept", "application/json")
+                    .header(header::ACCEPT_ENCODING, ENCODINGS)
                     .header("Content-Type", "application/json; charset=utf-8")
                     .header(VERSION_HEADER, &version_str);
                 if let Some(bearer) = &auth {
@@ -182,6 +192,7 @@ impl SyncTransport for HttpTransport {
                     .delete(url.as_str())
                     .header("User-Agent", &self.user_agent)
                     .header("Accept", "application/json")
+                    .header(header::ACCEPT_ENCODING, ENCODINGS)
                     .header(VERSION_HEADER, &version_str);
                 if let Some(bearer) = &auth {
                     req = req.header("Authorization", bearer);
@@ -201,10 +212,7 @@ impl SyncTransport for HttpTransport {
             .get("X-PodList-Pairing")
             .and_then(|v| v.to_str().ok())
             == Some("required");
-        let text = response
-            .into_body()
-            .read_to_string()
-            .map_err(|e| SyncError::Network(e.to_string()))?;
+        let text = read_text(response).map_err(|e| SyncError::Network(e.to_string()))?;
 
         if pairing_required || status == 401 {
             return Err(SyncError::Unauthorized);
@@ -220,6 +228,31 @@ impl SyncTransport for HttpTransport {
         }
         Ok(text)
     }
+}
+
+/// The whole answer, unpacked. One that ends early, is damaged or is too large is an error.
+fn read_text(response: Response<Body>) -> io::Result<String> {
+    let zstd = is_zstd(response.headers());
+    let mut body = response.into_body();
+    if !zstd {
+        return body.read_to_string().map_err(ureq::Error::into_io);
+    }
+    let sent = body.into_with_config().limit(MOST).reader();
+    let mut decoder = zstd::stream::read::Decoder::new(sent)?;
+    decoder.window_log_max(WINDOW_LOG)?;
+    let mut text = String::new();
+    // To the end of the answer, so that the connection can be used again.
+    decoder.take(MOST + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MOST {
+        return Err(ureq::Error::BodyExceedsLimit(MOST).into_io());
+    }
+    Ok(text)
+}
+
+fn is_zstd(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|v| v.as_bytes().trim_ascii().eq_ignore_ascii_case(b"zstd"))
 }
 
 fn is_same_origin(url: &Url, origin: &ServerAddress) -> bool {
@@ -424,5 +457,205 @@ mod tests {
         assert_eq!(config.timeout_per_read(), Some(Duration::from_secs(30)));
         assert_eq!(config.max_redirects(), 0);
         assert!(!config.tls_config().disable_verification());
+    }
+
+    /// Answers each request on one connection with the next of `answers`, then hangs up. Gives the
+    /// requests' own headers back.
+    fn answering(answers: Vec<Vec<u8>>) -> (HttpTransport, JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(stream.try_clone().unwrap());
+            let mut asked = vec![];
+            for answer in answers {
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    input.read_line(&mut line).unwrap();
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length: ") {
+                        length = n.parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                    head += &line;
+                    head.push('\n');
+                }
+                input.read_exact(&mut vec![0; length]).unwrap();
+                asked.push(head);
+                // The client may have given up.
+                let _ = stream.write_all(&answer);
+            }
+            asked
+        });
+        let address = ServerAddress::parse(&origin, true).unwrap();
+        let access = ServerAccess::new(Arc::<MemorySecretsStore>::default());
+        (HttpTransport::new(address, access), server)
+    }
+
+    fn answer(status: u16, headers: &str, body: &[u8]) -> Vec<u8> {
+        let length = body.len();
+        let head = format!("HTTP/1.1 {status} X\r\n{headers}Content-Length: {length}\r\n\r\n");
+        [head.as_bytes(), body].concat()
+    }
+
+    fn chunked(headers: &str, body: &[u8], size: usize) -> Vec<u8> {
+        let head = format!("HTTP/1.1 200 OK\r\n{headers}Transfer-Encoding: chunked\r\n\r\n");
+        let mut out = head.into_bytes();
+        for part in body.chunks(size) {
+            out.extend(format!("{:x}\r\n", part.len()).bytes());
+            out.extend(part);
+            out.extend(b"\r\n");
+        }
+        out.extend(b"0\r\n\r\n");
+        out
+    }
+
+    /// As the server makes it.
+    fn packed(text: &[u8]) -> Vec<u8> {
+        let mut zstd = zstd::bulk::Compressor::new(3).unwrap();
+        zstd.include_checksum(true).unwrap();
+        zstd.compress(text).unwrap()
+    }
+
+    fn ask(answer: Vec<u8>) -> Result<String, SyncError> {
+        let (transport, server) = answering(vec![answer]);
+        let text = transport.request("GET", PULL, None);
+        server.join().unwrap();
+        text
+    }
+
+    const ZSTD: &str = "Content-Encoding: zstd\r\n";
+
+    #[test]
+    fn answers_may_come_as_zstd_gzip_or_plain() {
+        let long = "An answer long enough to need more than one read. 🎧 ".repeat(9_000);
+        // `{"from":"gzip"}`
+        let gzip = [
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xab, 0x56, 0x4a, 0x2b,
+            0xca, 0xcf, 0x55, 0xb2, 0x52, 0x4a, 0xaf, 0xca, 0x2c, 0x50, 0xaa, 0x05, 0x00, 0xc7,
+            0xa5, 0x41, 0x7f, 0x0f, 0x00, 0x00, 0x00,
+        ];
+        // All on one connection, so each was read to its end.
+        let (transport, server) = answering(vec![
+            answer(200, ZSTD, &packed(long.as_bytes())),
+            chunked("content-encoding: ZSTD\r\n", &packed(long.as_bytes()), 700),
+            answer(200, ZSTD, &[packed(b"two "), packed(b"frames")].concat()),
+            answer(200, ZSTD, &packed(b"")),
+            answer(200, "Content-Encoding: gzip\r\n", &gzip),
+            answer(200, "", b"plain"),
+        ]);
+        for (method, body, expected) in [
+            ("GET", None, long.as_str()),
+            ("GET", None, &long),
+            ("POST", Some("{}"), "two frames"),
+            ("GET", None, ""),
+            ("GET", None, r#"{"from":"gzip"}"#),
+            ("DELETE", None, "plain"),
+        ] {
+            assert_eq!(transport.request(method, PULL, body).unwrap(), expected);
+        }
+        for head in server.join().unwrap() {
+            assert!(head.contains("\naccept-encoding: zstd, gzip\n"), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_may_come_as_zstd() {
+        let refusal = br#"{"_tag":"UpdateRequired","minimumProtocolVersion":99}"#;
+        let failure = ask(answer(426, ZSTD, &packed(refusal))).unwrap_err();
+        assert!(
+            matches!(&failure, SyncError::Compatibility(c) if c.minimum_protocol_version == Some(99)),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_or_damaged_zstd_answer_is_an_error() {
+        let text = "Notes that repeat, and some that do not: 5f0c. ".repeat(20);
+        let whole = packed(text.as_bytes());
+        for cut in (1..whole.len()).step_by(3).chain([whole.len() - 1]) {
+            // With the length it has, so only the decoder can tell.
+            let failure = ask(answer(200, ZSTD, &whole[..cut])).unwrap_err();
+            assert!(
+                matches!(failure, SyncError::Network(_)),
+                "{cut}: {failure:?}"
+            );
+        }
+        for at in 0..whole.len() {
+            let mut damaged = whole.clone();
+            damaged[at] ^= 1;
+            match ask(answer(200, ZSTD, &damaged)) {
+                Err(failure) => assert!(matches!(failure, SyncError::Network(_)), "{failure:?}"),
+                // A bit that no decoder has to look at.
+                Ok(read) => assert_eq!(read, text, "{at}"),
+            }
+        }
+        let trailing = [&whole[..], b"<html>"].concat();
+        assert!(ask(answer(200, ZSTD, &trailing)).is_err());
+        assert!(ask(answer(200, ZSTD, b"plain after all")).is_err());
+        assert!(ask(answer(200, ZSTD, &packed(b"\xff\xfe"))).is_err());
+        // The connection ends first.
+        let mut short = answer(200, ZSTD, &whole);
+        short.truncate(short.len() - 9);
+        assert!(ask(short).is_err());
+    }
+
+    #[test]
+    fn a_zstd_answer_may_not_unpack_to_more_than_any_other() {
+        let most = vec![b' '; MOST as usize];
+        assert_eq!(
+            ask(answer(200, ZSTD, &packed(&most))).unwrap().len(),
+            most.len()
+        );
+        let more = vec![b' '; MOST as usize + 1];
+        let failure = ask(answer(200, ZSTD, &packed(&more))).unwrap_err();
+        assert!(matches!(failure, SyncError::Network(_)), "{failure:?}");
+        // Frames that hold nothing are counted as they arrive.
+        let nothing = packed(b"").repeat(MOST as usize / packed(b"").len() + 1);
+        assert!(ask(answer(200, ZSTD, &nothing)).is_err());
+
+        // A window of 16 MB.
+        let mut zstd = zstd::bulk::Compressor::new(1).unwrap();
+        zstd.window_log(WINDOW_LOG + 1).unwrap();
+        zstd.include_contentsize(false).unwrap();
+        let wide = zstd.compress(&vec![b' '; 9 << 20]).unwrap();
+        assert!(ask(answer(200, ZSTD, &wide)).is_err());
+    }
+
+    #[test]
+    fn a_zstd_answer_that_stalls_times_out() {
+        let whole = answer(200, ZSTD, &packed("Stalls. ".repeat(500).as_bytes()));
+        for android in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let part = whole[..whole.len() - 8].to_vec();
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                stream.write_all(&part).unwrap();
+                let _ = wait.recv();
+            });
+            let address = ServerAddress::parse(&origin, true).unwrap();
+            let access = ServerAccess::new(Arc::<MemorySecretsStore>::default());
+            let mut transport = HttpTransport::new(address, access);
+            let limit = Duration::from_millis(300);
+            if android {
+                transport = transport.waiting(limit);
+            } else {
+                transport.sync_agent = HttpTransport::agent(Limit::Request, limit);
+            }
+            let failure = transport.request("GET", PULL, None).unwrap_err();
+            let SyncError::Network(why) = failure else {
+                panic!("{failure:?}");
+            };
+            assert!(why.contains("timeout"), "{why}");
+            drop(done);
+            server.join().unwrap();
+        }
     }
 }
