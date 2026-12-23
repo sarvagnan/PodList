@@ -251,9 +251,12 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
     }
     var inspectingGuid by rememberSaveable { mutableStateOf<String?>(null) }
     var resolvingGuid by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(id, revision) {
-        localRows = withContext(Dispatchers.IO) { id?.let { session.db.withPlaybackDurations(session.db.podcastEpisodes(it)) }.orEmpty() }
-        localLoaded = true
+    LaunchedEffect(session, id) {
+        // Finish a read before starting the next, or an import that keeps reporting pages would never show one.
+        snapshotFlow { revision }.collect {
+            localRows = id?.let { readList { read -> session.db.withPlaybackDurations(session.db.listPodcast(it, read)) } }.orEmpty()
+            localLoaded = true
+        }
     }
     fun load() {
         confirmation = confirmation.disarm()

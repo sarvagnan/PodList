@@ -49,6 +49,8 @@ import app.podlist.data.EpisodeSwipeAction
 import app.podlist.data.EpisodeSwipeDirection
 import app.podlist.data.EpisodeSwipeSettings
 import app.podlist.data.Row
+import app.podlist.data.browsesDuringImport
+import app.podlist.data.isWaitingForImport
 import app.podlist.data.loadBrowsingContext
 import app.podlist.data.saveBrowsingContext
 import app.podlist.domain.*
@@ -240,9 +242,11 @@ private fun DestinationStack(
             val data = cache[route ?: "root"]
             // Include the Add route's child Podcast pages until Back closes the flow.
             val adding = stack.contains("add-podcasts") || route == "add-podcasts" || route?.startsWith("podcast:") == true
-            val loaded = withContext(Dispatchers.IO) {
+            // The first rows are for a screen that is still empty. They must not replace a longer list.
+            val loaded = readList<ScreenData>(early = { if (cache[route ?: "root"] == null) cache[route ?: "root"] = it }) { read, early ->
                 // Compare here, before the route cache and directory both publish on Main.
-                ScreenData.read(session.db, route, addFlowOpen = adding, episodeLimit = episodeLimit).reuseIfUnchanged(data)
+                ScreenData.read(session.db, route, addFlowOpen = adding, episodeLimit = episodeLimit, read = read,
+                    early = early.takeIf { data == null }).reuseIfUnchanged(data)
             }
             val id = route?.substringAfter(':')
             val available = when (route?.substringBefore(':')) {
@@ -250,7 +254,8 @@ private fun DestinationStack(
                 "playlist", "playlist-settings" -> id != null && id in loaded.playlistsById
                 "subscription" -> id != null && id in loaded.subscriptionsById
                 "subscription-settings" -> id != null && loaded.subscriptionsById[id]?.get("unsubscribed_at") == null && id in loaded.subscriptionsById
-                "episode" -> loaded.episodes.isNotEmpty()
+                // A list can show an Episode before the first import brings its row.
+                "episode" -> loaded.episodes.isNotEmpty() || withContext(Dispatchers.IO) { session.db.browsesDuringImport() }
                 else -> true
             }
             if (!available) scope.closeMissingDetail(navigator, route)
@@ -675,8 +680,9 @@ private fun Detail(route: String?, data: ScreenData, session: Session, nameFocus
                 empty = R.string.no_matches,
                 hasMore = data.episodes.size < data.totalEpisodeCount,
                 onLoadMore = onLoadMore,
+                partial = data.partial,
                 summary = {
-                    Text(pluralStringResource(R.plurals.episode_count, data.totalEpisodeCount, data.totalEpisodeCount), style = MaterialTheme.typography.titleSmall)
+                    Text(episodeCountLabel(data.totalEpisodeCount, data.partial), style = MaterialTheme.typography.titleSmall)
                     Text(viewDescription(view, data, compact = false), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             )
@@ -693,6 +699,11 @@ private fun Detail(route: String?, data: ScreenData, session: Session, nameFocus
 
 internal val ListHeaderGap = 8.dp
 
+/** A list that is still being read has no count to show yet. */
+@Composable
+internal fun episodeCountLabel(count: Int, partial: Boolean) =
+    if (partial) stringResource(R.string.podcast_loading) else pluralStringResource(R.plurals.episode_count, count, count)
+
 @Composable
 internal fun EpisodeList(
     rows: List<Row>,
@@ -702,6 +713,8 @@ internal fun EpisodeList(
     empty: Int,
     hasMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
+    /** [rows] are the first of a list that is still being read. */
+    partial: Boolean = false,
     summary: (@Composable () -> Unit)? = null,
 ) {
     val selection = LocalEpisodeSelection.current
@@ -713,13 +726,14 @@ internal fun EpisodeList(
     SideEffect {
         if (selection != null) {
             if (selection.order != rowIds) selection.order = rowIds
-            val pruned = selection.ids.intersect(rowIdSet)
+            // A selected Episode can still come with the rest.
+            val pruned = if (partial) selection.ids else selection.ids.intersect(rowIdSet)
             if (pruned != selection.ids) selection.ids = pruned
         }
     }
-    val list = rememberBrowsingListState(keys = listKeys)
+    val list = rememberBrowsingListState(keys = listKeys, partial = partial)
     val loadMoreCallback by rememberUpdatedState(onLoadMore)
-    if (hasMore && onLoadMore != null) {
+    if (hasMore && !partial && onLoadMore != null) {
         val shouldLoadMore by remember(list, rows.size) {
             derivedStateOf {
                 val lastVisible = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -783,7 +797,9 @@ internal fun EpisodeRow(
     val denseRow = entryPlaylist != null || stacked || compactHeight() || LocalShortTabletop.current
     val resolvedPlaylist = if (previewEntry) null else entryPlaylistObj ?: entryPlaylist?.let { pid -> data.playlistsById[pid] }
     fun addEpisode() { if (addAction != null) addAction() else add(id) }
+    val playable = !row.isWaitingForImport
     fun playEpisode() {
+        if (!playable) return
         if (playAction != null) playAction() else {
             if (entryPlaylist == null) model.playNow(id) else model.playEntry(entryPlaylist, id)
             started()
@@ -799,7 +815,7 @@ internal fun EpisodeRow(
     val transport = pauseEntry ?: ::playEpisode
     val actions: @Composable () -> Unit = {
         if (entryPlaylist == null) ActionIcon(R.drawable.ic_playlist_add, stringResource(R.string.add_to_playlist), enabled = actionsEnabled, action = ::addEpisode)
-        ActionIcon(if (pauseEntry != null) R.drawable.ic_pause else R.drawable.ic_play, transportLabel, enabled = actionsEnabled, action = transport)
+        ActionIcon(if (pauseEntry != null) R.drawable.ic_pause else R.drawable.ic_play, transportLabel, enabled = actionsEnabled && playable, action = transport)
     }
     val downloads = model.downloads(session)
     val downloadsState = downloads.status.collectAsStateWithLifecycle()

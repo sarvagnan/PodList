@@ -16,6 +16,7 @@ import app.podlist.domain.BrowsingContext
 import app.podlist.domain.ScrollAnchor
 import app.podlist.domain.restoredScrollIndex
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 @Stable
 internal class BrowsingState(initial: BrowsingContext) {
@@ -82,8 +83,9 @@ internal fun EpisodeResults(
     }
 }
 
+/** [partial] keys are the first of a list that is still being read, which may not reach the saved place yet. */
 @Composable
-internal fun rememberBrowsingListState(name: String = "list", keys: List<String>? = null, ready: Boolean = true): LazyListState {
+internal fun rememberBrowsingListState(name: String = "list", keys: List<String>? = null, ready: Boolean = true, partial: Boolean = false): LazyListState {
     val browsing = LocalBrowsingState.current
     val route = LocalBrowsingRoute.current
     val key = "$route/$name"
@@ -93,8 +95,14 @@ internal fun rememberBrowsingListState(name: String = "list", keys: List<String>
     // Appearance is handled in place, so it retains this very same list and measured viewport.
     // Do not replay the older database anchor over that saved position.
     var restored by rememberSaveable(key) { mutableStateOf(false) }
-    LaunchedEffect(list, key, ready) {
+    LaunchedEffect(list, key, ready, partial) {
         if (!ready || restored) return@LaunchedEffect
+        if (partial) {
+            // Someone who scrolls the first rows has chosen a place of their own.
+            snapshotFlow { list.isScrollInProgress }.first { it }
+            restored = true
+            return@LaunchedEffect
+        }
         val index = if (keys == null) anchor.index else restoredScrollIndex(anchor, keys)
         list.scrollToItem(index, anchor.offset)
         restored = true

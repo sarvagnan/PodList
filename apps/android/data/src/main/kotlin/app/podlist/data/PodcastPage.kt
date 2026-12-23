@@ -37,7 +37,8 @@ fun mergePodcastEpisodeRows(local: List<Row>, feed: List<Row>?): List<Row> {
     if (feed == null) return local
     val localByGuid = local.associateBy { it["guid"] }
     val feedGuids = feed.mapTo(HashSet()) { it["guid"] }
-    return feed.map { localByGuid[it["guid"]] ?: it } + local.filter { it["guid"] !in feedGuids }
+    // The feed has its own row for an Episode that the first import still has to bring.
+    return feed.map { localByGuid[it["guid"]] ?: it } + local.filter { it["guid"] !in feedGuids && !it.isWaitingForImport }
 }
 
 fun filterPodcastEpisodes(rows: List<Row>, query: String): List<Row> {

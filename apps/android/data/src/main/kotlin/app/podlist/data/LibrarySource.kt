@@ -198,7 +198,7 @@ class DeviceLibrary(
     override fun subscribe(feedUrl: String): Subscription = synchronized(lock) {
         db.query("SELECT id, unsubscribed_at FROM subscription WHERE feed_url = ?", listOf(feedUrl)).firstOrNull()?.let {
             val id = it["id"] as String
-            if (it["unsubscribed_at"] != null && db.query("SELECT subscription_id FROM feed_state WHERE subscription_id = ?", listOf(id)).isEmpty()) {
+            if (it["unsubscribed_at"] != null && db.query("SELECT subscription_id FROM ${db.owner().feedChecks} WHERE subscription_id = ?", listOf(id)).isEmpty()) {
                 val feed = readPodcast(feedUrl)
                 db.transaction { store(id, feed); remember(id, null, null) }
             }
@@ -293,8 +293,9 @@ class DeviceLibrary(
 
     private fun isStillCurrentLocked(id: String, generation: Long, snapshot: FeedStateSnapshot): Boolean {
         if ((feedGenerations[id] ?: 0L) != generation) return false
+        val owner = db.owner()
         val row = db.query(
-            "SELECT checked_at, COALESCE(failures, 0) AS failures, etag, last_modified, last_error FROM feed_state WHERE subscription_id = ?",
+            "SELECT checked_at, COALESCE(failures, 0) AS failures, etag, last_modified, ${owner.feedError} AS last_error FROM ${owner.feedChecks} WHERE subscription_id = ?",
             listOf(id)
         ).firstOrNull()
         val current = FeedStateSnapshot(
@@ -354,12 +355,14 @@ class DeviceLibrary(
                         val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
                         if (!active) return@transaction FeedOutcome.Missing
                         if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
-                        db.requireKotlinOwner()
+                        val checks = db.requireWriter().feedChecks
                         db.execute(
-                            """INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
-                            ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""",
-                            listOf(target.id, now(), e.message)
+                            """INSERT INTO $checks (subscription_id, checked_at, failures) VALUES (?, ?, 1)
+                            ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = $checks.failures + 1""",
+                            listOf(target.id, now())
                         )
+                        if (checks == Writer.Kotlin.feedChecks)
+                            db.execute("UPDATE feed_state SET last_error = ? WHERE subscription_id = ?", listOf(e.message, target.id))
                         bumpGeneration(target.id)
                         notified = true
                         FeedOutcome.Failed(e)
@@ -407,8 +410,9 @@ class DeviceLibrary(
         val claimed = mutableListOf<ClaimedFeed>()
         val inProgress = mutableListOf<CompletableFuture<FeedOutcome>>()
         synchronized(lock) {
-            val rows = db.query("""SELECT s.id, s.feed_url, f.etag, f.last_modified, f.checked_at, COALESCE(f.failures, 0) AS failures, f.last_error
-                FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
+            val owner = db.owner()
+            val rows = db.query("""SELECT s.id, s.feed_url, f.etag, f.last_modified, f.checked_at, COALESCE(f.failures, 0) AS failures, ${owner.feedError} AS last_error
+                FROM subscription s LEFT JOIN ${owner.feedChecks} f ON f.subscription_id = s.id
                 WHERE s.unsubscribed_at IS NULL""")
             val currentTime = now()
             for (row in rows) {
@@ -504,7 +508,7 @@ class DeviceLibrary(
                 .firstOrNull()?.get("feed_url") as? String ?: throw SubscriptionNotFound()
             existingFuture = inFlightFeeds[id]
             if (existingFuture == null) {
-                val state = db.query("SELECT * FROM feed_state WHERE subscription_id = ?", listOf(id)).firstOrNull()
+                val state = db.query("SELECT * FROM ${db.owner().feedChecks} WHERE subscription_id = ?", listOf(id)).firstOrNull()
                 val checked = (state?.get("checked_at") as? Number)?.toLong()
                 val failures = (state?.get("failures") as? Number)?.toInt() ?: 0
                 if (!FeedPolling.decide(checked, failures, now(), intervalMinutes).due) {
@@ -542,7 +546,7 @@ class DeviceLibrary(
             is FeedOutcome.Failed -> throw PublisherRefreshFailed(outcome.cause)
             FeedOutcome.Stale -> {
                 val checked = synchronized(lock) {
-                    (db.query("SELECT checked_at FROM feed_state WHERE subscription_id = ?", listOf(id))
+                    (db.query("SELECT checked_at FROM ${db.owner().feedChecks} WHERE subscription_id = ?", listOf(id))
                         .firstOrNull()?.get("checked_at") as? Number)?.toLong()
                 }
                 if (checked != null) {
@@ -555,11 +559,12 @@ class DeviceLibrary(
         }
     }
     private fun remember(id: String, etag: String?, lastModified: String?) {
-        db.requireKotlinOwner()
+        val checks = db.requireWriter().feedChecks
         val current = now()
         db.setMeta("feedRefreshed:$id", current.toString())
-        db.execute("""INSERT INTO feed_state (subscription_id, etag, last_modified, checked_at, failures) VALUES (?, ?, ?, ?, 0)
-        ON CONFLICT(subscription_id) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, checked_at = excluded.checked_at, failures = 0, last_error = NULL""", listOf(id, etag, lastModified, current))
+        db.execute("""INSERT INTO $checks (subscription_id, etag, last_modified, checked_at, failures) VALUES (?, ?, ?, ?, 0)
+        ON CONFLICT(subscription_id) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, checked_at = excluded.checked_at, failures = 0""", listOf(id, etag, lastModified, current))
+        if (checks == Writer.Kotlin.feedChecks) db.execute("UPDATE feed_state SET last_error = NULL WHERE subscription_id = ?", listOf(id))
     }
 
     private class ExistingEpisode(

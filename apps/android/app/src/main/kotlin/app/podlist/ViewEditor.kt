@@ -31,6 +31,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import app.podlist.data.countEpisodes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
@@ -93,7 +94,9 @@ internal fun ViewEditor(view: View, data: ScreenData, session: Session, nameFocu
     var count by remember { mutableStateOf<Int?>(null) }
     var completing by remember { mutableStateOf(false) }
     val revision by model.revision.collectAsStateWithLifecycle()
-    LaunchedEffect(draft, revision) { count = withContext(Dispatchers.IO) { session.db.evaluate(draft, System.currentTimeMillis()).size } }
+    LaunchedEffect(draft) {
+        snapshotFlow { revision }.collect { count = readList { session.db.countEpisodes(draft, System.currentTimeMillis(), it) } }
+    }
     fun update(next: View, typingGroup: String? = null) {
         drafts.put(draftPrefix + "view", ProtocolJson.encodeToString(next))
         draft = next

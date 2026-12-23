@@ -220,13 +220,13 @@ class BringOver(
             // were unplayed then. Sending it again would also mark server-only Episodes Played.
             val operations = seeds + snapshot.operations.filterNot { it.change is Change.MarkSubscriptionPlayed }.map(ids::rewrite)
             destination.transaction {
-                requireKotlinOwner()
+                val writer = requireWriter()
                 // Each origin has its own sequence. Reserve destination numbers atomically with
                 // the exact push payload; ids, Device, clocks and source replay order stay stable.
-                val sequence = getMeta("sequence")?.toLong() ?: 0
+                val sequence = getMeta(writer.sequence)?.toLong() ?: 0
                 val queued = operations.mapIndexed { index, o -> o.copy(sequence = sequence + index) }
                 for (operation in queued) execute("INSERT INTO outbox (id, operation) VALUES (?, ?)", listOf(operation.id, operation.encode()))
-                setMeta("sequence", (sequence + queued.size).toString())
+                setMeta(writer.sequence, (sequence + queued.size).toString())
                 saveState(StateRules.replay(loadState(), queued).state)
                 job = job.copy(phase = "operations", ids = ids, queued = true, issues = emptyList())
                 saveBringOver(job)

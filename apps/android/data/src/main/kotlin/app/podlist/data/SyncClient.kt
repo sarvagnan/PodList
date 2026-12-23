@@ -41,11 +41,16 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
 
     fun sync(refreshHealth: Boolean = false, initialPage: (Int) -> Unit = {}): Unit = synchronized(db.syncLock) {
         blocked?.let { throw it }
-        db.requireKotlinOwner()
+        val portable = db.portable
+        if (portable == null) db.requireKotlinOwner()
         var checkedVersion: Int? = null
         if (refreshHealth) {
             checkedVersion = runCatching { health().protocolVersion }.getOrNull()
             lastHealthRefreshed = checkedVersion != null
+        }
+        if (portable != null) {
+            try { portable.sync(initialPage) } catch (error: SyncCompatibilityFailure) { blocked = error; throw error }
+            return
         }
         if (db.getMeta("registered") != "true") {
             val device = db.installation()

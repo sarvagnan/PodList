@@ -65,6 +65,14 @@ class SettingsNavigationTest {
         compose.onNodeWithText("Settings").assertIsDisplayed()
     }
 
+    private fun settingsList(): SemanticsNodeInteraction {
+        // The toolbar appears before the first database snapshot mounts the list.
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag(SettingsListTag).fetchSemanticsNodes().isNotEmpty()
+        }
+        return compose.onNodeWithTag(SettingsListTag).assertIsDisplayed()
+    }
+
     private fun assertTabsWithoutSelection() {
         for (label in listOf("Views", "Playlists", "Library")) {
             compose.onNode(hasText(label) and hasClickAction()).assertIsDisplayed().assertIsEnabled().assertIsNotSelected()
@@ -163,7 +171,7 @@ class SettingsNavigationTest {
     @Test fun nestedPageReturnsToSameSettingsListAndThenOrigin() {
         launch(BrowsingContext(destination = "Library"))
         settings()
-        compose.onNodeWithTag(SettingsListTag).performScrollToNode(hasText("Listening stats"))
+        settingsList().performScrollToNode(hasText("Listening stats"))
         compose.onNodeWithText("Listening stats").performClick()
         compose.onNodeWithTag(SettingsListTag).assertDoesNotExist()
         assertTabsWithoutSelection()
@@ -178,7 +186,7 @@ class SettingsNavigationTest {
     fun tabletSettingsHasItsOwnListAndDetailWithOneBackAction() {
         launch(BrowsingContext(destination = "Library", settingsPage = SettingsPage.ListeningStats))
         assertTabsWithoutSelection()
-        compose.onNodeWithTag(SettingsListTag).assertIsDisplayed()
+        settingsList()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Settings").assertIsDisplayed()
         back()

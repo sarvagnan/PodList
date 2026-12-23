@@ -710,6 +710,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         } finally { connecting.value = false }
     }
 
+    /** Kotlin does everything itself for a Library that Rust can't have, or not yet. */
+    private fun attachRust(db: LocalDatabase, address: ServerAddress?) {
+        if (BuildConfig.RUST_LIBRARY) RustTrust.prepare(getApplication())
+        try { PortableLibrary.attach(db, address, keep = BuildConfig.RUST_LIBRARY) }
+        catch (error: PortableHandoffRefused) { android.util.Log.w("PodList", "The Library stays as it is", error) }
+        catch (error: PortableLibraryFailure) { android.util.Log.w("PodList", "Rust couldn't open the Library", error) }
+    }
+
     internal suspend fun sessionFor(address: ServerAddress?): Session = sessionLock.withLock {
         val key = address?.origin ?: "standalone"
         sessions[key]?.let { return@withLock it }
@@ -723,6 +731,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (address == null) it.initializeStandalone()
                 it.setMeta("deviceId", installationId)
                 it.setMeta("registeredAt", registeredAt.toString())
+                it.onListFailure = { error -> android.util.Log.w("PodList", "Rust couldn't read a list", error) }
+                attachRust(it, address)
             }
         }
         val source = if (address == null) DeviceLibrary(db) else ServerLibrary(db, address, http = flowRunTransport(address),
@@ -777,12 +787,22 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (_bringOver.value?.job?.let { !it.complete } == true) bringOverVisible.value = true
     }
 
+    /** A first import can take minutes. It goes on from its last page when this Library is opened again. */
+    private suspend fun stop(work: Job, of: Session?) {
+        work.cancel()
+        while (!work.isCompleted) {
+            // Again, in case it was just about to start.
+            of?.db?.portable?.stop()
+            withTimeoutOrNull(100) { work.join() }
+        }
+    }
+
     private suspend fun activate(address: ServerAddress?) {
         val previous = _session.value
         val next = sessionFor(address)
         val db = next.db
         playbackHost?.close()
-        worker?.cancelAndJoin()
+        worker?.let { stop(it, previous) }
         initialEpisodes.value = 0
         previous?.db?.onChanged = null
         previous?.db?.onEdit = null
@@ -822,8 +842,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                                 while (canContinue() && upgrade.indexNextBatch()) delay(16)
                             }
                         }
+                        // A Library that Kotlin was still indexing or bringing over may be ready for
+                        // Rust now. This waits for a sync in progress, so not without a reason.
+                        if (BuildConfig.RUST_LIBRARY && db.portable == null && canContinue()) attachRust(db, address)
+                        db.portable?.index(::canContinue)
                     } catch (error: app.podlist.data.PodListSqliteException) {
                         android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
+                    } catch (error: PortableLibraryFailure) {
+                        android.util.Log.w("PodList", "Search indexing paused until the next sync", error)
                     }
                 }
             }
@@ -857,6 +883,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (address == null) status.value = SyncStatus.Ready else {
                         syncFailed(error)
                         retryDelay = backoff.failed()
+                        // Rust leaves what an interrupted import saved unindexed.
+                        if (db.portable != null) launchSearchUpgradeIfNeeded()
                     }
                     if (_bringOver.value?.job?.let { !it.complete } == true) {
                         withContext(Dispatchers.IO) { next.db.setMeta("bringOverError", "true") }
@@ -882,6 +910,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connectivity.unregisterNetworkCallback(callback)
         // Wait for model/download children and queued drafts before closing their databases.
         val databases = sessions.values.associate { it.db to loadedFormDrafts(it) }
+        databases.keys.forEach { it.portable?.stop() }
         checkNotNull(viewModelScope.coroutineContext[Job]).invokeOnCompletion {
             databases.forEach { (db, drafts) ->
                 if (drafts == null) db.close() else drafts.close(db::close)

@@ -4,6 +4,7 @@ import app.podlist.domain.*
 import kotlinx.serialization.encodeToString
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 class UnsupportedServerChange : IllegalArgumentException("Update the PodList server to save this change")
 
@@ -55,9 +56,18 @@ private const val MaxCachedStatements = 128
 /** Native bundled SQLite on both Android and JVM. A connection is serialized by this owner.
  * HTTP runs outside transactions; readers and durable commits share this lock.
  */
-class LocalDatabase(private val path: String, internal val standalone: Boolean = false) : AutoCloseable {
+class LocalDatabase(internal val path: String, internal val standalone: Boolean = false) : AutoCloseable {
     // Regular sync and bring-over can create separate clients over this connection.
     internal val syncLock = Any()
+    /** The loan to Rust that this connection may edit in. See [joinLoan]. */
+    @Volatile internal var joinedLoan: Long? = null
+    /** Rust's side of this Library, while the app shares it. */
+    @Volatile var portable: PortableLibrary? = null
+        internal set
+    /** Told when Rust couldn't read a list and Kotlin read it instead. */
+    @Volatile var onListFailure: ((Exception) -> Unit)? = null
+    /** Kotlin transactions waiting for SQLite's write lock, which isn't fair. */
+    internal val waitingWriters = AtomicInteger()
     private var transactionDepth = 0
     private val connection: PodListSqliteConnection = RustSqliteDriver.open(path)
     private val statementCache = LinkedHashMap<String, PodListSqliteStatement>(MaxCachedStatements, 0.75f, true)
@@ -112,6 +122,13 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
     internal fun searchReady() =
         query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='android_search_progress'").isEmpty()
 
+    /** Whether the search index covers every Episode. Rust also leaves some of an import for later. */
+    private fun searchCovers(): Boolean = searchReady() && (owner() == Writer.Kotlin ||
+        query("SELECT 1 FROM episode_search_pending LIMIT 1").isEmpty())
+
+    /** The index a search may use. Without it a search reads every Episode, and still finds them all. */
+    internal fun canSearchIndex(filter: ViewFilter) = filter.text == null || searchCovers()
+
     /** Defer live FTS5 trigram maintenance during a multi-page initial catalogue
      * sync so thousands of HTML descriptions don't lock the writer mid-sync. The
      * existing background SearchUpgrade job indexes them in 512-row batches. */
@@ -132,7 +149,8 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
     @Synchronized
     fun hasCompletedLibrarySync(): Boolean =
         getMeta("starterViewsMade") != null ||
-            (getMeta("catalogueCursor") != null && getMeta("catalogueInitialSyncPending") != "true")
+            if (owner() == Writer.Rust) getMeta("librarySyncCompleted") == "true"
+            else getMeta("catalogueCursor") != null && getMeta("catalogueInitialSyncPending") != "true"
 
     // Use a dedicated WAL connection. Both sorting a covering index and
     // merging FTS segments can take hundreds of milliseconds. Neither should
@@ -396,7 +414,10 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
     ): T {
         val depth = transactionDepth
         val savepoint = "android_nested_$depth"
-        execRaw(if (depth == 0) beginSql else "SAVEPOINT $savepoint")
+        if (depth == 0 && syncWriteSnapshot) {
+            waitingWriters.incrementAndGet()
+            try { execRaw(beginSql) } finally { waitingWriters.decrementAndGet() }
+        } else execRaw(if (depth == 0) beginSql else "SAVEPOINT $savepoint")
         transactionDepth++
         return try {
             if (depth == 0 && cacheEnabled) {
@@ -860,7 +881,7 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
             SELECT s.*, f.failures AS refresh_failures, f.checked_at AS refresh_checked_at,
               COALESCE(ec.cnt, 0) AS episode_count, rm.value AS refreshed_at
             FROM subscription s
-            LEFT JOIN feed_state f ON f.subscription_id = s.id
+            LEFT JOIN ${owner().feedChecks} f ON f.subscription_id = s.id
             LEFT JOIN (SELECT subscription_id, count(*) AS cnt FROM episode GROUP BY subscription_id) ec ON ec.subscription_id = s.id
             LEFT JOIN sync_meta rm ON rm.key = 'feedRefreshed:' || s.id
             ORDER BY s.title COLLATE NOCASE, s.id
@@ -875,18 +896,19 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
         return rows
     }
 
-    data class PagedRows(val rows: List<Row>, val totalCount: Int)
+    /** [partial] rows are the first of a list that is still being read. */
+    data class PagedRows(val rows: List<Row>, val totalCount: Int, val partial: Boolean = false)
 
     @Synchronized
     fun evaluate(view: View, now: Long): List<Row> {
-        val compiled = ViewQuery.compile(view.filter, view.sort, view.limit, now, view.filter.text == null || searchReady())
+        val compiled = ViewQuery.compile(view.filter, view.sort, view.limit, now, canSearchIndex(view.filter))
         return query(compiled.sql, compiled.params)
     }
 
     /** Evaluate a View with a bounded row cap while computing the true match count. */
     @Synchronized
     fun evaluatePaged(view: View, now: Long, pageLimit: Int): PagedRows {
-        val ready = view.filter.text == null || searchReady()
+        val ready = canSearchIndex(view.filter)
         val effectiveLimit = minOf(view.limit ?: Long.MAX_VALUE, pageLimit.toLong())
         val compiled = ViewQuery.compile(view.filter, view.sort, effectiveLimit, now, ready)
         val rows = query(compiled.sql, compiled.params)
@@ -998,9 +1020,9 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
             if (changes.any { SyncProtocol.minimumVersion(it) > version }) throw UnsupportedServerChange()
         }
         val result = transaction {
-            requireKotlinOwner()
+            val writer = requireWriter()
             val deviceId = getMeta("deviceId") ?: UUID.randomUUID().toString().also { setMeta("deviceId", it) }
-            val sequence = getMeta("sequence")?.toLong() ?: 0L
+            val sequence = getMeta(writer.sequence)?.toLong() ?: 0L
             val initialState = loadState()
             var state = initialState
             var nextSequence = sequence
@@ -1031,7 +1053,7 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
                     operation
                 }
             }
-            setMeta("sequence", nextSequence.toString())
+            setMeta(writer.sequence, nextSequence.toString())
             persistState(initialState, state)
             operations
         }
@@ -1053,7 +1075,7 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
      */
     @Synchronized
     fun coalesceOutbox(): List<Operation> = transaction {
-        requireKotlinOwner()
+        requireWriter()
         val current = outbox()
         if (current.size < 2) return@transaction current
         val pushedSeq = getMeta("pushedOutboxSeq")?.toLong() ?: 0L
@@ -1146,6 +1168,11 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
             }
         }
         StateRules.replay(state, changes.asIterable(), onTimelinePoint = { add(it.id) })
+    }
+
+    /** Rust doesn't record what it sends, so call this wherever it may have sent the queue. */
+    internal fun markOutboxPushAttempted() = transaction {
+        outbox().lastOrNull()?.let { markOutboxPushAttempted(it.id) }
     }
 
     /** The batch is an ordered prefix. Edits recorded after it was read have higher row sequences. */
@@ -1241,8 +1268,14 @@ class LocalDatabase(private val path: String, internal val standalone: Boolean =
         notifyChanged()
     }
 
-    @Synchronized
+    /** Closes Rust's side first. Both leave the Library as it is, lent or not. */
     override fun close() {
+        portable?.close()
+        closeConnection()
+    }
+
+    @Synchronized
+    private fun closeConnection() {
         val statements = statementCache.values.toList()
         statementCache.clear()
         cacheEnabled = false

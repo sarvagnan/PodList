@@ -14,14 +14,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.podlist.data.ListRead
 import app.podlist.data.LocalDatabase
 import app.podlist.data.Row
+import app.podlist.data.latestSubscribed
+import app.podlist.data.listAll
+import app.podlist.data.pendingEpisodes
+import app.podlist.data.pendingRows
 import app.podlist.data.withPlaybackDurations
 import app.podlist.domain.Entry
 import app.podlist.domain.Playlist
 import app.podlist.domain.View
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private const val PreviewSize = 8
 
@@ -51,7 +54,7 @@ internal fun previewRowsOrLatest(rows: List<Row>, latest: () -> List<Row>): Prev
     return PreviewRows(suggestions, showLatest = suggestions.isNotEmpty())
 }
 
-private fun LocalDatabase.latestSubscribedEpisodes() = query("""
+private fun LocalDatabase.latestSubscribedEpisodes(read: ListRead) = latestSubscribed(PreviewSize, System.currentTimeMillis(), read) ?: query("""
     SELECT $episodeSummaryColumns
     $episodeSummaryTables
     WHERE s.unsubscribed_at IS NULL
@@ -67,14 +70,18 @@ private fun rememberDirectoryRows(destination: Destination, data: ScreenData, se
     // The directory is replaced after its revision has loaded. Keying on both
     // would launch an extra query with the preceding revision's Playlist.
     val preview by produceState<PreviewRows?>(null, data, session, destination, limit) {
-        value = withContext(Dispatchers.IO) {
+        value = readList { read ->
             val rows = when (destination) {
-                Destination.Views -> session.db.evaluate(checkNotNull(view).forPreview(), System.currentTimeMillis())
-                Destination.Playlists -> checkNotNull(playlist).previewRows(limit, session.db::episodeSummaryRows)
-                Destination.Library -> session.db.latestSubscribedEpisodes()
+                Destination.Views -> session.db.listAll(checkNotNull(view).forPreview(), System.currentTimeMillis(), read)
+                Destination.Playlists -> checkNotNull(playlist).previewRows(limit) { ids ->
+                    val pending = session.db.pendingEpisodes(ids, read)
+                    val here = session.db.episodeSummaryRows(ids)
+                    here + session.db.pendingRows(ids - here.mapTo(HashSet()) { it["id"] as String }, pending)
+                }
+                Destination.Library -> session.db.latestSubscribedEpisodes(read)
             }
             val result = if (destination == Destination.Library || data.activeSubscriptions.isEmpty()) PreviewRows(rows)
-            else previewRowsOrLatest(rows) { session.db.latestSubscribedEpisodes() }
+            else previewRowsOrLatest(rows) { session.db.latestSubscribedEpisodes(read) }
             val positions = if (destination == Destination.Playlists && !result.showLatest)
                 playlist?.previewEntries(limit)?.associate { it.episodeId to it.position }.orEmpty() else emptyMap()
             result.copy(episodes = session.db.withPlaybackDurations(result.episodes.take(limit)), positions = positions)

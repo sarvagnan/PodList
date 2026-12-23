@@ -10,8 +10,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 
 /*
- * Lends this Library to Rust's `CoreLibrary` and takes it back. Nothing in the app calls this yet:
- * [LocalDatabase] still owns the file.
+ * Lends this Library to Rust's `CoreLibrary` and takes it back. [PortableLibrary] decides when.
  *
  * Both clients share the catalogue, State, outbox and State cursor. Each keeps its own sequence,
  * catalogue cursor and feed checks, so exactly one of them may write at a time and those values are
@@ -22,6 +21,10 @@ import kotlinx.serialization.encodeToString
  * that this is still the loan it opened. An older `CoreLibrary`, or a late answer from a server or
  * publisher, can't change a Library that has been taken back, even once it is lent again. Close
  * `CoreLibrary` first all the same: whatever it still has to write is lost.
+ *
+ * The app's own [LocalDatabase] can join a loan with [joinLoan]. It then edits beside Rust, in its own
+ * transactions but under Rust's names ([Writer]), so there is still one sequence and one record of
+ * feed checks. Any other connection stays refused.
  *
  * [NativeProfileKey] makes Rust commit as durably as Kotlin and add standalone edits to
  * `local_operation`, which is what a bring-over sends.
@@ -143,9 +146,34 @@ private fun LocalDatabase.requireWholeHistory(lent: Handoff, history: History, n
     if (expected != next) refuse("A standalone edit by Rust is missing")
 }
 
+/** Where the client that has the Library now keeps what the two clients name differently. */
+internal enum class Writer(val sequence: String, val feedChecks: String, val feedError: String) {
+    Kotlin("sequence", "feed_state", "last_error"),
+    /** Rust keeps no error text. */
+    Rust("nextSequence", "feed_poll", "NULL")
+}
+
+/** For reads. A Library with an unreadable record is read as Kotlin's, and refused when written. */
+internal fun LocalDatabase.owner(): Writer =
+    if (runCatching { handoff() }.getOrNull()?.owner == Owner.Rust) Writer.Rust else Writer.Kotlin
+
+/** Lets this connection edit for as long as this loan lasts. */
+internal fun LocalDatabase.joinLoan() {
+    val lent = handoff()?.takeIf { it.owner == Owner.Rust } ?: refuse("This Library isn't lent to Rust")
+    joinedLoan = lent.generation
+}
+
+/** Call inside the transaction of a write that uses a sequence or feed check, and use the names it returns. */
+internal fun LocalDatabase.requireWriter(): Writer {
+    val handoff = handoff()
+    if (handoff?.owner == Owner.Rust && handoff.generation == joinedLoan) return Writer.Rust
+    requireKotlinOwner()
+    return Writer.Kotlin
+}
+
 /**
- * Call inside the transaction of any Kotlin write that uses a sequence, cursor or feed check.
- * This is what makes an interrupted handoff safe: Kotlin can't edit until the Library is returned.
+ * Call inside the transaction of a write that moves a cursor. Only Kotlin's own sync does.
+ * This is what makes an interrupted handoff safe: Kotlin can't sync until the Library is returned.
  */
 internal fun LocalDatabase.requireKotlinOwner() {
     val handoff = handoff() ?: return
@@ -246,7 +274,7 @@ internal fun LocalDatabase.returnFromPortableLibrary() {
         if (getMeta("registeredAt") == null) getMeta("deviceRegisteredAt")?.let { setMeta("registeredAt", it) }
         // Rust doesn't record what it tried to push. Merging a report the server already has into a
         // later one would count its listening twice, so treat the whole queue as sent.
-        outbox().lastOrNull()?.let { markOutboxPushAttempted(it.id) }
+        markOutboxPushAttempted()
         takeFeedChecks()
         forget(NativeProfileKey)
 

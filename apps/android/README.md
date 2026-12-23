@@ -312,6 +312,10 @@ Two recording checks in `AudioBridgeTest` and `PauseTrimmerTest` skip when
 of the `adapters` directory from a [listening run](../../docs/performance/playback-effects.md).
 Gradle tracks that directory and both host libraries as test inputs.
 
+Trim Silence and speed use `PauseTrimmer` and Media3's Sonic. To try the shared Rust
+renderer in their place, build with `-PpodlistSharedRenderer=true`. It has only run in
+[host tests](../../docs/performance/android-shared-renderer.md).
+
 `AdaptiveLayoutTest` uses Robolectric and simulated WindowManager folds to check
 live resizing, selected Episodes, navigation and player geometry. The inner-to-cover
 tests also check every measured pane width, a partially visible row’s scroll offset
@@ -460,6 +464,61 @@ Connected Library Artwork uses `/api/artwork?url=…&size=128`; Standalone and
 directory-result Artwork comes straight from publishers, with Episode → Subscription fallback,
 an 8 MiB memory cache and 64 MiB disk cache. Cached Artwork remains usable offline.
 No image-loading or HTTP-stack dependency was added.
+
+### Rust behind a Library
+
+`PortableLibrary` gives sync, indexing and Episode lists to Rust's `CoreLibrary`,
+the engine the desktop client uses. It is off unless a build asks for it with
+`-PpodlistRustLibrary=true` (`BuildConfig.RUST_LIBRARY`), until pod-ya2s.8 has qualified it.
+
+- **Ownership.** Both clients use the same file. `PortableHandoff.kt` lends it to Rust, and a
+  Library that can't be lent stays with Kotlin unchanged. That includes one still being indexed or
+  brought over, which is tried again after the next sync.
+- **Edits** stay in Kotlin's own transactions, so a batch, its undo and a form draft commit
+  together. The app's connection joins the loan and uses Rust's sequence. Rust sends the outbox.
+- **First import.** Each page is saved with the place to go on from. Views and Library open once
+  it has brought a Podcast. Views, Search, previews, counts and Podcast pages (their newest 960
+  Episodes) ask the server for the rest. After 4 seconds without an answer they show what this
+  Device has, and leave the server alone for 30 seconds. A Playlist asks for the titles of 192
+  missing Entries at a time, from the cursor on. An Episode without a row here can't be played yet,
+  so car lists never ask the server.
+- **Lists** (`EpisodeLists.kt`). Rust decides the order, and Kotlin adds this Device's own columns.
+  A Playlist's order comes from its State. Rust only describes Entries that aren't here. In a
+  Library of more than 20,000 Episodes the first rows of a View or search show before its order is
+  complete. While the index is behind, the server can supply them. They only fill an empty screen,
+  leave a selection as it was, and have no count or further pages. If Rust can't read a list,
+  Kotlin's own query does.
+- **Indexing** runs after every sync, also one that failed. Until it is done, Kotlin's own searches
+  read every Episode.
+- **Standalone** Libraries are lent too, but Kotlin still fetches their feeds: Rust doesn't
+  report a result for each one.
+- **Certificates.** `RustTrust` lets Rust ask the trust manager `HttpsURLConnection` uses, so both
+  follow the app's network security policy: the system's authorities, not ones the user added.
+  Rust checks the host name itself. If this can't be set up, Rust keeps its bundled WebPki roots
+  and logs a warning, and a server with any other authority can't sync. Once it is set up, a failed
+  check always refuses the server. `CertificateVerifier` says why the `rustls-platform-verifier` AAR
+  isn't used. None of this has run on a device yet (pod-ya2s.28). One known difference: where
+  Android requires Certificate Transparency, Rust accepts only timestamps inside the certificate,
+  not ones the server sends in the handshake.
+- **Timeouts** of a sync are Kotlin's: 30 seconds for each wait, however long the whole answer
+  takes. Two differ. Connecting may take 10 seconds plus one such wait, because Rust counts the TLS
+  handshake in, and sending also gives up after a wait, where Kotlin has no limit.
+- **Switching it off.** A build without the property finishes the index of a Library it finds lent,
+  takes it back, and needs no new sync. A build from before the loan existed doesn't
+  know about it: never install one over a Library that is lent.
+
+A Podcast page reads `CoreEpisodeList.RetainedPodcast`: every Episode this Device has, also after
+Unsubscribe, when `Podcast` leaves out what is neither Starred nor an Entry. Only a subscribed
+Podcast asks the server during the first import. The search field on the page filters the rows it
+shows, so until then it can't find words in notes that haven't arrived.
+
+The car never asks the server. Rust still gives it the place of an Entry that isn't here, which
+shows as pending. One list stays Kotlin's: a Standalone Library's car Playlist with such an Entry,
+because Rust leaves it out when there is no server.
+
+UniFFI's checksums don't notice a new kind of list. Rebuild all four ABIs with
+`scripts/core/build-android.sh --android-abis` whenever `CoreEpisodeList` changes, or opening one
+throws.
 
 ## Bringing a Standalone Library to a server
 

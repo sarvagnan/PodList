@@ -69,7 +69,14 @@ class DatabaseCarSource(private val db: LocalDatabase, private val now: () -> Lo
     override fun playlistName(id: String) = name("playlist", id)
     override fun viewName(id: String) = name("view", id)
 
-    override fun playlistEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? = db.transaction {
+    override fun playlistEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? =
+        db.readEntries(id, offset + limit)?.takeIf { it.totalCount > 0 }?.let { page ->
+            val here = db.pagedRows(page).rows.associateBy { it["id"] }
+            // Entries whose Episode has not synced yet still show, as pending.
+            page.ids.drop(offset).map { entry -> here[entry]?.let(CarLibrary::episode) ?: CarEpisode(entry, null, null, null) }
+        } ?: kotlinPlaylistEpisodes(id, offset, limit)
+
+    private fun kotlinPlaylistEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? = db.transaction {
         if (name("playlist", id) == null) return@transaction null
         // Entries whose Episode has not synced yet still show, as pending.
         query("""SELECT x.episode_id AS id, $episodeColumns FROM entry_index x
@@ -77,9 +84,17 @@ class DatabaseCarSource(private val db: LocalDatabase, private val now: () -> Lo
             WHERE x.playlist_id = ? ORDER BY x.ordinal LIMIT ? OFFSET ?""", listOf(id, limit, offset)).map(CarLibrary::episode)
     }
 
-    override fun viewEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? = db.transaction {
+    override fun viewEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? {
+        val view = view(id) ?: return null
+        val end = minOf(offset + limit, CarLibrary.Cap)
+        // A car can only play what is here, so this never asks the server.
+        val page = db.readPage(view.copy(limit = minOf(view.limit ?: Long.MAX_VALUE, end.toLong())), now(), end, local = true)
+        return page?.let { db.pagedRows(it).rows.drop(offset).map(CarLibrary::episode) } ?: kotlinViewEpisodes(id, offset, limit)
+    }
+
+    private fun kotlinViewEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? = db.transaction {
         val view = view(id) ?: return@transaction null
-        val page = CarLibrary.viewPage(view, now(), offset, limit, view.filter.text == null || searchReady())
+        val page = CarLibrary.viewPage(view, now(), offset, limit, canSearchIndex(view.filter))
         query(page.sql, page.params).map(CarLibrary::episode)
     }
 
@@ -94,7 +109,8 @@ class DatabaseCarSource(private val db: LocalDatabase, private val now: () -> Lo
 
     override fun search(query: String): List<CarEpisode> {
         val view = CarLibrary.searchView(query) ?: return emptyList()
-        return db.evaluate(view, now()).map(CarLibrary::episode)
+        val page = db.readPage(view, now(), CarLibrary.Cap, local = true)
+        return (page?.let { db.pagedRows(it).rows } ?: db.evaluate(view, now())).map(CarLibrary::episode)
     }
 
     override fun activePlaylist(): String? =

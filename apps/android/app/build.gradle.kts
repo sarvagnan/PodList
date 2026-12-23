@@ -24,6 +24,10 @@ android {
             it.toInt().also { code -> require(code in 1..2_100_000_000) }
         }.getOrElse(1)
         versionName = "0.1.0"
+        // Rust's CoreLibrary syncs, indexes and lists only in builds that ask for it, until
+        // pod-ya2s.8 has qualified it. A build without it takes a Library it finds lent back.
+        buildConfigField("boolean", "RUST_LIBRARY",
+            (providers.gradleProperty("podlistRustLibrary").orNull == "true").toString())
         // Trim Silence and speed in the shared Rust renderer instead of PauseTrimmer and Sonic.
         // See docs/performance/android-shared-renderer.md.
         buildConfigField("boolean", "SHARED_RENDERER",
@@ -130,6 +134,7 @@ val hostAudio = tasks.register<Exec>("hostAudio") {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostAudio)
+    systemProperty("podlistRustLibrary", providers.gradleProperty("podlistRustLibrary").orElse("false").get())
     // These libraries and the optional recording comparisons live outside the test classpath.
     inputs.dir(hostAudioDir)
     inputs.dir(rootProject.file("build/core-host"))

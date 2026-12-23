@@ -36,13 +36,20 @@ import uniffi.podlist_core_ffi.CoreSearchIndexListener
 import uniffi.podlist_core_ffi.CoreSearchIndexProgress
 import uniffi.podlist_core_ffi.CoreSecretsStore
 import uniffi.podlist_core_ffi.CoreSelection
+import uniffi.podlist_core_ffi.CoreSyncEnd
+import uniffi.podlist_core_ffi.CoreSyncListener
+import uniffi.podlist_core_ffi.CoreSyncProgress
+import uniffi.podlist_core_ffi.CoreSyncStep
 import uniffi.podlist_core_ffi.coreListBlockSize
 
 private const val Count = 700
+private const val PageSize = 500
 
 /** A protocol 12 server on 127.0.0.1. A search for [held] waits for [release]. */
 private class LibraryServer(private val held: String?) : AutoCloseable {
     val credentials = CopyOnWriteArrayList<String?>()
+    /** Where each catalogue page was asked for. */
+    val pages = CopyOnWriteArrayList<Int>()
     val waiting = CountDownLatch(1)
     private val release = CountDownLatch(1)
     @Volatile var status = 200
@@ -51,7 +58,7 @@ private class LibraryServer(private val held: String?) : AutoCloseable {
         executor = threads
         createContext("/") { exchange ->
             val body = exchange.requestBody.readBytes().decodeToString()
-            val reply = reply(exchange.requestURI.path, body, exchange.requestHeaders.getFirst("Authorization"))
+            val reply = reply(exchange.requestURI.path, exchange.requestURI.query, body, exchange.requestHeaders.getFirst("Authorization"))
             val code = if (reply == null) 404 else if (exchange.requestURI.path == "/api/reads/filter") status else 200
             val bytes = reply.orEmpty().toByteArray().takeIf { code == 200 } ?: ByteArray(0)
             exchange.sendResponseHeaders(code, if (bytes.isEmpty()) -1 else bytes.size.toLong())
@@ -61,16 +68,21 @@ private class LibraryServer(private val held: String?) : AutoCloseable {
     }
     val origin = "http://127.0.0.1:${server.address.port}"
 
-    private fun reply(path: String, body: String, authorization: String?): String? = when (path) {
+    private fun reply(path: String, query: String?, body: String, authorization: String?): String? = when (path) {
         "/api/devices" -> body
         "/api/sync/push" -> """{"cursor":2,"accepted":1}"""
         "/api/sync/pull" -> """{"cursor":2,"snapshot":null,"operations":[]}"""
-        "/api/library/changes" -> """{"cursor":$Count,"more":false,"subscriptions":[{"id":"pod","feedUrl":"https://example.test/feed",
+        "/api/library/changes" -> {
+            val since = query.orEmpty().removePrefix("since=").toInt()
+            val end = minOf(Count, since + PageSize)
+            pages += since
+            """{"cursor":$end,"more":${end < Count},"subscriptions":[{"id":"pod","feedUrl":"https://example.test/feed",
             "websiteUrl":null,"title":"Podcast","author":null,"description":null,"artwork":null,"subscribedAt":1,"unsubscribedAt":null,
-            "playedThreshold":null,"playbackSettings":{}}],"episodes":[${(0 until Count).joinToString {
+            "playedThreshold":null,"playbackSettings":{}}],"episodes":[${(since until end).joinToString {
             """{"id":"ep-$it","subscriptionId":"pod","guid":"$it","title":"Episode $it","description":"","published":${1_000_000 - it},
                 "duration":null,"audioUrl":"https://example.test/a.mp3","websiteUrl":null,"artwork":null,"chapters":[],"audioUpdatedAt":null}"""
-        }}]}"""
+            }}]}"""
+        }
         "/api/reads/filter" -> {
             credentials += authorization
             val asked = Json.parseToJsonElement(body).jsonObject
@@ -106,11 +118,22 @@ private class Secrets(private val sessions: Map<String, String>) : CoreSecretsSt
 private class Phone(token: String? = null, held: String? = null) : AutoCloseable {
     private val directory: Path = Files.createTempDirectory("podlist-rust-browser")
     val server = LibraryServer(held)
-    val library = CoreLibrary.open(
-        directory.resolve("podlist.sqlite").toString(),
-        Secrets(token?.let { mapOf(server.origin to """{"token":"$it","serverId":"test"}""") }.orEmpty())
-    )
-    val browser = library.browser(CoreBrowserServer(server.origin, "PodList test", true))
+    private val secrets = token?.let { mapOf(server.origin to """{"token":"$it","serverId":"test"}""") }.orEmpty()
+    private val address = CoreBrowserServer(server.origin, "PodList test", true)
+    var library = openLibrary()
+        private set
+    var browser = library.browser(address)
+        private set
+
+    private fun openLibrary() = CoreLibrary.open(directory.resolve("podlist.sqlite").toString(), Secrets(secrets))
+
+    /** As a new process would find it. */
+    fun restart() {
+        browser.close()
+        library.close()
+        library = openLibrary()
+        browser = library.browser(address)
+    }
 
     fun open(query: String) = browser.open(CoreEpisodeList.Search(query), 0uL, CoreListSource.AUTOMATIC)
 
@@ -128,6 +151,7 @@ private class Phone(token: String? = null, held: String? = null) : AutoCloseable
     fun star(id: String) =
         library.recordEditJson("android", """{"_tag":"SetStar","episodeId":"$id","starred":true}""", 5, false)
     fun sync() = library.syncServerAs(server.origin, "Android", "android", "PodList test", true)
+    fun syncInPages(listener: Pages = Pages()) = library.syncInPages(address, "Android", "android", listener.cancel, listener)
 
     override fun close() {
         browser.close()
@@ -143,6 +167,14 @@ private class Steps(private val stopAfter: Int = Int.MAX_VALUE) : CoreSearchInde
     override fun progressed(progress: CoreSearchIndexProgress) {
         waiting += progress.waiting
         if (waiting.size == stopAfter) cancel.cancel()
+    }
+}
+
+/** [onPage] runs inside the sync, after each page is saved. */
+private class Pages(private val onPage: Pages.(CoreSyncProgress) -> Unit = {}) : CoreSyncListener {
+    val cancel = CoreCancelToken()
+    override fun progressed(progress: CoreSyncProgress) {
+        if (progress.step == CoreSyncStep.CATALOGUE) onPage(progress)
     }
 }
 
@@ -212,16 +244,42 @@ class RustBrowserTest {
         assertTrue(page.isCancelled())
     }
 
-    @Test fun `indexing reports progress, stops when asked and goes on later`() = Phone().use { phone ->
-        phone.library.setMeta("deferSearch", "1")
-        phone.sync()
-        phone.library.deleteMeta("deferSearch")
+    @Test fun `an import can be searched from its first page, stopped, and continued after a restart`() = Phone().use { phone ->
+        val seen = CopyOnWriteArrayList<Any>()
+        val stopped = phone.syncInPages(Pages { progress ->
+            seen += progress
+            val here = phone.browser.open(CoreEpisodeList.Search("episode 499"), 0uL, CoreListSource.DEVICE)
+            seen += phone.settle(here).list.total
+            // The rest is found on the server, whose rows are shown until this Device has them all.
+            seen += phone.settle(phone.open("episode 699")).list.stage
+            cancel.cancel()
+        })
+        assertEquals(CoreSyncEnd.Cancelled, stopped)
+        val first = CoreSyncProgress(CoreSyncStep.CATALOGUE, PageSize.toULong(), PageSize.toULong())
+        assertEquals(listOf(first, 1uL, CoreListStage.SERVER), seen.toList())
+
+        phone.restart()
+        assertEquals(CoreSearchIndexProgress(PageSize.toULong(), PageSize.toULong(), false), phone.library.searchIndexProgress())
+        val shown = phone.settle(phone.open(""))
+        assertEquals(CoreListStage.SERVER, shown.list.stage)
+        assertEquals(CoreSyncEnd.Complete, phone.syncInPages())
+        assertEquals(listOf(0, PageSize), phone.server.pages.toList())
+        val done = phone.settle(phone.browser.refresh())
+        assertEquals(CoreListStage.COMPLETE, done.list.stage)
+        assertEquals(CoreListChange.KEPT, done.change)
+        assertEquals(shown.list.generation, done.list.generation)
+    }
+
+    @Test fun `indexing reports progress, stops when asked and goes on after a restart`() = Phone().use { phone ->
+        assertEquals(CoreSyncEnd.Complete, phone.syncInPages())
         val all = Count.toULong()
         assertEquals(CoreSearchIndexProgress(all, all, true), phone.library.searchIndexProgress())
         val some = Steps(stopAfter = 1)
         val left = phone.library.indexSearch(some.cancel, some).waiting
         assertEquals(listOf(left), some.waiting)
         assertTrue(left > 0uL && left < all)
+        phone.restart()
+        assertEquals(left, phone.library.searchIndexProgress().waiting)
         assertEquals(1uL, phone.settle(phone.open("episode 699")).list.total)
         val rest = Steps()
         assertEquals(0uL, phone.library.indexSearch(rest.cancel, rest).waiting)

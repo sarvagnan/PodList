@@ -12,6 +12,7 @@ import kotlin.test.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.io.TempDir
+import uniffi.podlist_core_ffi.CoreEdit
 import uniffi.podlist_core_ffi.CoreFfiException
 import uniffi.podlist_core_ffi.CoreLibrary
 import uniffi.podlist_core_ffi.CoreSecretsStore
@@ -995,8 +996,10 @@ class PortableHandoffTest {
     }
 
     /** Everything `CoreLibrary` can be asked to save. */
-    private fun writes(server: PairedServer): Map<String, (CoreLibrary) -> Unit> = mapOf(
+    private fun writes(server: PairedServer, undo: List<CoreEdit>): Map<String, (CoreLibrary) -> Unit> = mapOf(
         "edit" to { it.edit(Change.SetStar("e8", true), now + 100) },
+        "batch" to { it.recordEdits(device, undo, now + 101, false) },
+        "undo" to { it.undoEdits(device, undo, now + 101, false) },
         "State" to { it.saveStateJson(it.loadStateJson()) },
         "cursor" to { it.setMeta("libraryCursor", "500") },
         "forgotten" to { it.deleteMeta("formDraft:add-podcast") },
@@ -1004,6 +1007,8 @@ class PortableHandoffTest {
         "deleted download" to { it.deleteDownload("e2") },
         "sync" to { it.sync(server) },
         "feeds" to { it.refreshDueStandaloneFeeds() },
+        "refresh one feed" to { it.refreshStandaloneFeed("science", true) },
+        "unsubscribe" to { it.unsubscribeStandaloneFeed("science") },
         "subscribe" to { it.subscribeStandaloneFeedJson("${server.origin}/feed") },
     )
     private fun late(block: () -> Unit) = assertContains(assertFailsWith<CoreFfiException> { block() }.toString(), "changed hands")
@@ -1012,12 +1017,14 @@ class PortableHandoffTest {
         val path = directory.resolve("late-rust.sqlite").also(::populate)
         kotlin(path) { assertTrue(prepareForPortableLibrary()) }
         PairedServer().use { server -> rust(path).use { first -> kotlin(path) {
+            val star = CoreEdit(ProtocolJson.encodeToString<Change>(Change.SetStar("e8", true)))
+            val undo = first.recordEdits(device, listOf(star), now + 100, false)
+            assertTrue(undo.isNotEmpty())
             fun refusedEverywhere(library: CoreLibrary) {
                 val before = contents()
-                for ((name, write) in writes(server)) { late { write(library) }; assertEquals(before, contents(), name) }
+                for ((name, write) in writes(server, undo)) { late { write(library) }; assertEquals(before, contents(), name) }
                 assertEquals(emptyList(), server.requests.toList(), "It no longer has anything to send or fetch")
             }
-            first.edit(Change.SetStar("e8", true), now + 100)
             returnFromPortableLibrary()
             refusedEverywhere(first)
             assertEquals(true, first.state().episodeStates["e8"]?.starred)
