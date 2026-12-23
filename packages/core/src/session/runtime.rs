@@ -1039,8 +1039,8 @@ impl SessionActor {
                     profile_epoch: epoch,
                     result,
                 });
-                // Yield the write lock between batches. Pending records survive
-                // shutdown and are also drained on an unchanged/retried sync.
+                // Edits go ahead meanwhile. Pending records survive shutdown and are
+                // also drained on an unchanged/retried sync.
                 if !stop.load(Ordering::Acquire)
                     && let Ok(mut db) = LocalDatabase::open(&db_path)
                 {
@@ -1048,17 +1048,8 @@ impl SessionActor {
                         eprintln!("Search indexing paused: {e}");
                         return;
                     }
-                    while !stop.load(Ordering::Acquire) {
-                        match db.index_pending_episodes(256) {
-                            Ok(0) => break,
-                            // index_pending_episodes yields to waiting edits before
-                            // each transaction. Avoid a fixed delay on idle machines.
-                            Ok(_) => thread::yield_now(),
-                            Err(e) => {
-                                eprintln!("Search indexing paused: {e}");
-                                break;
-                            }
-                        }
+                    if let Err(e) = db.index_search(&mut |_| !stop.load(Ordering::Acquire)) {
+                        eprintln!("Search indexing paused: {e}");
                     }
                 }
             });

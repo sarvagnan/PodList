@@ -294,6 +294,27 @@ pub const PORTABLE_MIGRATIONS: &[Migration] = &[
             )",
         ],
     },
+    Migration {
+        id: 9,
+        name: "search_index_build",
+        statements: &[
+            // For `search_index.rs`. `changes` counts the changes to text that waits, so that
+            // text read earlier isn't indexed. Text that doesn't wait has its own trigger.
+            "CREATE TABLE episode_search_build (
+                id INTEGER PRIMARY KEY CHECK (id = 1), owner INTEGER NOT NULL, changes INTEGER NOT NULL
+            )",
+            "INSERT INTO episode_search_build VALUES (1, 0, 0)",
+            "CREATE TRIGGER episode_search_waiting_update AFTER UPDATE OF title_folded, description_folded ON episode
+             WHEN (old.title_folded IS NOT new.title_folded OR old.description_folded IS NOT new.description_folded)
+                AND EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid=new.rowid) BEGIN
+                UPDATE episode_search_build SET changes=changes+1;
+            END",
+            "CREATE TRIGGER episode_search_waiting_delete BEFORE DELETE ON episode
+             WHEN EXISTS (SELECT 1 FROM episode_search_pending WHERE episode_rowid=old.rowid) BEGIN
+                UPDATE episode_search_build SET changes=changes+1;
+            END",
+        ],
+    },
 ];
 
 /// Opt-in for new imports. External content requires every title from the
@@ -580,6 +601,7 @@ fn run_scope(
             ("portable", 2) => has_column(&tx, "download_rule", "ordinal")?,
             ("portable", 3) => table_exists(&tx, "episode_search")?,
             ("portable", 4) => table_exists(&tx, "feed_poll")?,
+            ("portable", 9) => table_exists(&tx, "episode_search_build")?,
             // Never stall an existing user's launch freeing hundreds of MB
             // of index pages. This optimization targets the first import.
             // Keep populated positional indexes intact. Both index formats
