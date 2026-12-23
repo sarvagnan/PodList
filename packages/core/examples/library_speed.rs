@@ -158,7 +158,7 @@ mod fixture {
     pub fn state(size: usize) -> serde_json::Value {
         let mut states = serde_json::Map::new();
         for n in 0..size {
-            let (played, starred) = (mix(n, 3) % 30 == 0, mix(n, 4) % 100 == 0);
+            let (played, starred) = (mix(n, 3).is_multiple_of(30), mix(n, 4).is_multiple_of(100));
             if played || starred {
                 let id = episode_id(n);
                 let source = match n % 2 {

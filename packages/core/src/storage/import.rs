@@ -343,8 +343,8 @@ mod tests {
             "id": format!("ep-{:03}", n * 37 % 1000), "subscriptionId": format!("pod-{}", n % 3),
             "guid": format!("g-{n}"), "title": format!("Épisode {n}"),
             "description": NOTES[n % NOTES.len()], "published": 1_000 - (n / 2) as i64,
-            "duration": (n % 4 > 0).then_some(n), "audioUrl": "https://example.test/a.mp3",
-            "websiteUrl": (n % 2 == 0).then_some("https://example.test/"), "chapters": chapters,
+            "duration": (!n.is_multiple_of(4)).then_some(n), "audioUrl": "https://example.test/a.mp3",
+            "websiteUrl": n.is_multiple_of(2).then_some("https://example.test/"), "chapters": chapters,
         }))
         .unwrap()
     }
