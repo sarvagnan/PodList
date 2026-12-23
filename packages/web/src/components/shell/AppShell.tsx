@@ -840,7 +840,10 @@ const Sidebar = memo(function Sidebar() {
         Settings
       </Link>
       <button type="button" onClick={openShortcuts} className={`${link} text-muted-foreground`}>
-        Keyboard shortcuts
+        {/* Smaller beside the longer "Ctrl+/", so that the row keeps to one line. */}
+        <span className={/Mac/.test(navigator.platform) ? "" : "text-small"}>
+          Keyboard shortcuts
+        </span>
         <kbd className="rounded border border-input px-1.5 font-sans text-xs whitespace-nowrap">
           {/Mac/.test(navigator.platform) ? "⌘/" : "Ctrl+/"}
         </kbd>
