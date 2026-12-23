@@ -667,10 +667,8 @@ impl<T: SyncTransport> SyncClient<T> {
                 }
             };
             let done = import();
-            if let Some(log) = log {
-                log.stop(db)?;
-            }
-            done
+            let stopped = log.map_or(Ok(()), |log| log.stop(db));
+            done.and(stopped.map_err(Into::into))
         })?;
         catalogue.finish(db)
     }
@@ -908,7 +906,7 @@ struct Pace {
 /// Through a connection of its own. Other writers are let in after the page being saved. The
 /// server answers one request at a time, so more pages would only hold up someone browsing.
 const OWN: Pace = Pace {
-    turn: Duration::from_secs(1),
+    turn: Duration::from_millis(500),
     ahead: 6,
 };
 /// Through the connection of a phone or a Mac that also reads and edits with it, which waits for

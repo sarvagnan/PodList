@@ -12,7 +12,7 @@ use std::thread::Scope;
 
 /// The log starts from the beginning again only when all of it has been copied and nothing was
 /// added meanwhile. Past this size the writer waits for that.
-const MOST_LOG: i64 = 128 << 20;
+const MOST_LOG: i64 = 64 << 20;
 
 pub(crate) struct LogKeeper {
     ask: SyncSender<()>,
