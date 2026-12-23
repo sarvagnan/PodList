@@ -585,6 +585,52 @@ fn pause_indexing(db: &LocalDatabase) {
         .unwrap();
 }
 
+/// No complete search ends before [`let_searches_end`], however fast the replica compares
+/// text. Every Episode is waiting for indexing, and until then the list of them never gets
+/// past the first one. It does for connections that can write: the session keeps
+/// `query_only` for those that read lists. As in [`pause_indexing`], nothing is indexed.
+/// Returns the Library's file.
+fn hold_searches(db: &LocalDatabase) -> PathBuf {
+    db.connection()
+        .execute_batch(
+            "CREATE TABLE search_held AS SELECT 1 AS held;
+             DROP TABLE episode_search_pending;
+             CREATE VIEW episode_search_pending AS
+             WITH RECURSIVE
+                hold(held) AS MATERIALIZED (
+                    SELECT query_only AND EXISTS (SELECT 1 FROM search_held) FROM pragma_query_only),
+                n(i, again) AS (
+                    SELECT 1, 0 UNION ALL SELECT i + NOT held, held FROM n, hold
+                    WHERE i < (SELECT max(rowid) FROM episode))
+             SELECT i AS episode_rowid FROM n WHERE NOT again;
+             CREATE TRIGGER pause_indexing INSTEAD OF DELETE ON episode_search_pending
+             BEGIN SELECT RAISE(ABORT, 'paused by the test'); END;",
+        )
+        .unwrap();
+    db.connection().path().unwrap().into()
+}
+
+/// For searches from now on. Those under way still see the Library as it was, and would never
+/// end by themselves.
+fn let_searches_end(library: &rusqlite::Connection) {
+    library.execute("DELETE FROM search_held", []).unwrap();
+}
+
+/// Waits until nothing reads the Library as it was before the last change. While something
+/// does, SQLite can't empty its log.
+fn older_reads_ended(library: &rusqlite::Connection) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let held_up = || {
+        library.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, bool>(0)
+        })
+    };
+    while held_up().unwrap() {
+        assert!(Instant::now() < deadline, "a search is still running");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn whole_library_is_usable_before_the_replica_exists_and_hands_over_in_place() {
     let (origin, server) = serve(5_000);
@@ -950,30 +996,26 @@ fn a_large_search_shows_matches_before_the_complete_count() {
 
 #[test]
 fn an_older_match_from_the_server_shows_while_the_replica_is_still_looking() {
-    // Comparing this with notes that nearly match takes the replica minutes in all, far
-    // past the 20 seconds `until` allows. So the server always answers first.
-    let nearly = "1".repeat(4_000);
-    let (text, missing) = (format!("{nearly}2"), format!("{nearly}3"));
+    let (text, missing) = ("harbour", "lighthouse");
+    let mut file = PathBuf::new();
     let (mut s, server) = seeded_replica(
         30_000,
         true,
         |_| {},
         |db| {
-            let update = "UPDATE episode SET description_folded = ?1 WHERE id BETWEEN ?2 AND ?3";
-            let long = "1".repeat(20_000);
             // Past the newest Episodes, which are looked through before asking.
             db.connection()
-                .execute(update, [&long, &id(10_000), &id(10_999)])
+                .execute(
+                    "UPDATE episode SET description_folded = 'a harbour' WHERE id = ?1",
+                    [id(29_000)],
+                )
                 .unwrap();
-            db.connection()
-                .execute(update, [&text, &id(29_000), &id(29_000)])
-                .unwrap();
-            pause_indexing(db);
+            file = hold_searches(db);
         },
     );
     s.online();
-    server.lock().unwrap().noted = Some((text.clone(), 29_000));
-    s.send("search", "", &text, 0.0);
+    server.lock().unwrap().noted = Some((text.into(), 29_000));
+    s.send("search", "", text, 0.0);
     s.list("the server's match", |l| l.query == text && l.total > 0);
     assert_eq!(s.library.rows[0].id, id(29_000));
     assert_eq!(s.library.total, 1);
@@ -982,7 +1024,7 @@ fn an_older_match_from_the_server_shows_while_the_replica_is_still_looking() {
 
     // A failure isn't an answer: the list keeps waiting for the replica.
     server.lock().unwrap().lists_fail = true;
-    s.send("search", "", &missing, 0.0);
+    s.send("search", "", missing, 0.0);
     s.list("still looking", |l| l.query == missing && l.busy);
     lists_asked(&server, 2);
     s.server_answers_applied();
@@ -991,9 +1033,12 @@ fn an_older_match_from_the_server_shows_while_the_replica_is_still_looking() {
     assert!(s.errors.is_empty());
 
     // Leaving stops looking, and the next search is answered as usual.
+    let library = rusqlite::Connection::open(file).unwrap();
+    let_searches_end(&library);
     s.send("search", "", "episode", 0.0);
     s.list("next search", |l| l.query == "episode" && l.total == 29_700);
     lists_asked(&server, 2);
+    older_reads_ended(&library);
     s.quit();
 }
 
@@ -1172,20 +1217,31 @@ fn offline_title_matches_follow_ids_when_notes_insert_newer_hits() {
         },
     );
     server.lock().unwrap().lists_fail = true;
-    s.send("search", "", "needle", 0.);
-    s.list("titles", |l| l.query == "needle" && l.title_preview);
-    assert_eq!(s.library.total, 2);
-    assert_eq!(s.row(0).id, id(20_000));
-    assert_eq!(s.row(1).id, id(40_000));
-    let generation = s.library.generation;
-    s.send("select", &id(40_000), &generation.to_string(), 1.);
-    let selection = json!({"generation": generation, "ranges": [[0,1]]});
-    s.send("batch", "star", &selection.to_string(), 0.);
-    s.list("complete", |l| l.query == "needle" && !l.search_preview);
-    assert_eq!(s.library.total, 4);
+    // A selection only counts in the list it was made in. If the complete result comes first,
+    // search again.
+    for attempt in 1.. {
+        s.send("search", "", "needle", 0.);
+        s.list("titles", |l| l.query == "needle" && l.title_preview);
+        assert_eq!(s.library.total, 2);
+        assert_eq!(s.row(0).id, id(20_000));
+        assert_eq!(s.row(1).id, id(40_000));
+        let generation = s.library.generation;
+        s.send("select", &id(40_000), &generation.to_string(), 1.);
+        let selection = json!({"generation": generation, "ranges": [[0,1]]});
+        s.send("batch", "star", &selection.to_string(), 0.);
+        s.list("complete", |l| l.query == "needle" && !l.search_preview);
+        assert_eq!(s.library.total, 4);
+        if s.library.selection == 3 || attempt == 10 {
+            break;
+        }
+        s.send("search", "", "", 0.);
+        s.list("no search", |l| l.query.is_empty() && !l.rows.is_empty());
+    }
     assert_eq!(s.library.selection, 3);
     assert_eq!(s.library.title_positions, [1, 3]);
-    s.list("star", |l| l.rows.iter().any(|r| r.starred));
+    if !s.library.rows.iter().any(|r| r.starred) {
+        s.list("star", |l| l.rows.iter().any(|r| r.starred));
+    }
     assert!(!s.row(0).starred);
     assert!(s.row(1).starred);
     assert!(!s.row(2).starred);
