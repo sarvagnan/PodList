@@ -273,6 +273,7 @@ mod shapes {
         DROP TRIGGER episode_total_insert; DROP TRIGGER episode_total_delete; DROP TRIGGER episode_total_move;
         DROP TABLE episode_totals;
         DROP TRIGGER episode_search_insert; DROP TRIGGER episode_search_delete; DROP TRIGGER episode_search_update;
+        DROP TRIGGER episode_search_waiting_update; DROP TRIGGER episode_search_waiting_delete; DROP TABLE episode_search_build;
         DROP TABLE episode_search_pending;";
 
     /// As the Rust client left its Library before portable migration 5: positional search
