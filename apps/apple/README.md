@@ -299,6 +299,49 @@ value. `MarkSubscriptionPlayed` and `SetSubscriptionOverrides` remain server int
 shared replay. A Standalone Device database expands them locally and stores local Operations
 without putting them in the server outbox.
 
+### Trying the shared engine on a Library
+
+Every launch opens Swift's own Library unless you ask for the shared engine. The option is for qualifying the move (`bd show pod-ya2s`), not for daily use. Quit PodList, then launch a build with `-useSharedLibrary YES`:
+
+```sh
+open -n /path/to/PodList.app --args -useSharedLibrary YES
+```
+
+The app then lends the Library to `CoreLibrary` and stays on Rust's copy, also across launches with the option. The next launch without it takes the Library back first, however the last one ended. With the option on:
+
+- **Screens** read Rust's file through `LocalDatabase`, with views under Swift's table names (`SharedLibraryTables`). The queries, lists and change journal are the same code.
+- **Edits, Undo, sync, feed checks, Chapters and finished Downloads** go through `CoreLibrary`. Triggers on Swift's connection refuse any other write, so a feature that was missed fails instead of changing a file that Rust owns.
+- **Search** is indexed in the background after each open. Until that ends, searches find the same Episodes more slowly.
+- **A server's Library stays in Swift** while the one on this Device can still be brought to it.
+
+Whenever the shared engine can't be used, the app logs why and opens the Library as before.
+
+`SharedLibraryHandoff` lends a Library to `CoreLibrary` as a second file and merges the changes back:
+
+| File | What it is |
+| --- | --- |
+| `<library>.sqlite` | Swift's Library. It stays complete while Rust has the copy, and refuses every write. |
+| `<library>.sqlite.rust` | Rust's copy, with the edits made since. `.rust.unfinished` is one that is still being made. |
+| `<library>.sqlite.handoff-lock` | Empty. Held while a process lends, returns or recovers the Library. |
+| `<library>.sqlite.abandoned-<id>` | A copy that someone gave up. Nothing reads or deletes it. |
+
+- **One owner:** triggers in Swift's file refuse writes from any process, including older builds of the app. Rust checks its own claim before each write. The Share extensions and widgets never open a Library: they send links or read the App Group folder.
+- **Crashes:** every step can be repeated. The next launch takes the Library back before opening it, however the last one ended.
+- **Another copy of the app that is saving:** lending waits up to 10 seconds for its turn, and asks for SQLite's lock every millisecond so that a busy writer can't keep it out. If it still gets no turn it reports the Library as busy and changes nothing. Edits saved before the fence goes up are in the copy, and later ones are refused.
+- **Space:** lending needs twice the size of the Library free, and returning a quarter of it. Both leave 256 MB beyond that. A disk that fills up anyway undoes the step.
+- **Search:** a new copy isn't in Rust's search index yet. Searches find the same Episodes, more slowly, until `CoreLibrary.indexSearch` has finished.
+- **Refusals:** if the copy is missing, or the two files come from different backups, the app doesn't open the Library and deletes nothing. The same goes for a copy that can't be read.
+- **Going on without the copy:** if Swift's own file is readable, the connection screens on Mac, iPhone and iPad then offer **Open Without Latest Changes…**. It names what can be lost and asks first. After that it tries both files once more, and calls `SharedLibraryHandoff.abandonCopy()` only if that fails too. Settings then says where the abandoned file is: **Show Kept Files in Finder** on Mac, **Save Kept Files…** on iPhone and iPad. PodList GPUI and Apple TV only show the error.
+- **Older builds:** launch the current build once before installing an older one. An older build can't edit a Library that is still lent.
+
+To rehearse the move on a test profile, launch with `-rehearseSharedLibrary YES`. Each launch lends the Library, compares what both clients read, takes it back and only then opens it. A large Library takes minutes. Read the result with:
+
+```sh
+log show --last 10m --predicate 'subsystem == "app.podlist" && category == "SharedLibrary"'
+```
+
+`SharedLibrary` is the client for a Library that stays with Rust. `LocalDatabase.open(_:sharing:)` puts the screens on it, `SharedLibrarySession` runs its long work and stops it for a return, and `SharedLibraryWriter` records edits.
+
 ## Verification
 
 `swift test` exercises all 21 operation-vector files, every checkpoint, Operation/State JSON

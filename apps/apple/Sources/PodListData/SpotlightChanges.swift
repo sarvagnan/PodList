@@ -19,7 +19,8 @@ package struct SpotlightChange: Sendable {
 
 extension LocalDatabase {
     package func spotlightChanges(limit: Int64 = 200) async throws -> [SpotlightChange] {
-        try await episodeStore.spotlightChanges(limit: limit)
+        if shared != nil { try SharedLibraryTables.queueSpotlight(storage) }
+        return try await episodeStore.spotlightChanges(limit: limit)
     }
 
     package func spotlightCheckpoint() throws -> String? { try getMeta("spotlightCheckpoint") }

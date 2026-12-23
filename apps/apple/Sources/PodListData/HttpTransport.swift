@@ -118,7 +118,7 @@ public struct HttpTransport: SyncTransport {
         }
     }
 
-    private let address: ServerAddress
+    let address: ServerAddress
     private let state: State
 
     public init(address: ServerAddress) {

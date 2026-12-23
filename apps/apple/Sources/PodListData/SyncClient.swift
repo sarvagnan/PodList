@@ -143,6 +143,7 @@ public actor SyncClient {
     private func performSync() async throws {
         let interval = PerformanceSignposts.begin("Sync")
         defer { PerformanceSignposts.end("Sync", interval) }
+        if db.shared != nil { return try await syncShared() }
         if try await db.getMeta("registered") != "true" {
             let interval = PerformanceSignposts.begin("SyncRegistration")
             let started = measurement == nil ? nil : ContinuousClock.now
@@ -165,6 +166,17 @@ public actor SyncClient {
             throw error
         }
         if let failure { throw failure }
+    }
+    /// Rust registers this Device, sends the queue and saves the pages. `onFailure` hears of a failure of
+    /// State, which for Rust ends the sync.
+    private func syncShared() async throws {
+        guard let address = (transport as? HttpTransport)?.address else {
+            throw SharedLibraryUnavailable(description: "The shared engine connects to servers itself")
+        }
+        do { try await db.syncShared(with: address, onPage: onLibraryPage) } catch {
+            if !(error is CancellationError) { await onFailure(error) }
+            throw error
+        }
     }
     private func syncState() async throws {
         let interval = PerformanceSignposts.begin("SyncState")

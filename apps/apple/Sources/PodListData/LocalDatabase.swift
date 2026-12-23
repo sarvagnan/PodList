@@ -6,6 +6,8 @@ import struct PodListDomain.Operation
 public actor LocalDatabase {
     let storage: SQLite
     let standalone: Bool
+    /// Rust owns this Library, and this reads its file. See `SharedLibraryTables`.
+    nonisolated let shared: SharedLibrarySession?
     let reader: CatalogueReader?
     let countReader: CatalogueReader?
     let metadataReader: CatalogueReader?
@@ -19,6 +21,10 @@ public actor LocalDatabase {
     private static let confirmedDeltaCompactionThreshold = 256
     private var externalChangeObserver: Task<Void, Never>?
     private var lastPlaybackReport: ContinuousClock.Instant?
+    /// The finished Downloads that Rust knows, once this told it.
+    var recordedDownloads: [String: DownloadStatus]?
+    var waitingDownloads: [String: DownloadStatus]?
+    var recordingDownloads = false
     private var cachedConfirmedState: State?
     private var cachedConfirmedDelta: [Operation]?
     private var cachedSeenOperations: Set<String>?
@@ -33,12 +39,19 @@ public actor LocalDatabase {
     func setCatalogueWriterHoldsForTesting(_ holds: [Duration]) { catalogueWriterHoldsForTesting = holds }
     #endif
 
+    /// Throws `LibraryLent`, changing nothing, while Rust has this Library.
     public init(path: String, standalone: Bool = false) throws {
+        try self.init(path: path, standalone: standalone, passingFence: false)
+    }
+
+    init(path: String, standalone: Bool, passingFence: Bool) throws {
         let canonical = LibraryWriter.canonicalPath(path)
         let reservation = try canonical.map(LibraryWriter.init(path:))
         let path = canonical ?? path
         let storage = try SQLite(path: path)
         storage.writerReservation = reservation
+        if passingFence { try storage.passFence() }
+        else if try LibraryFence.read(storage) != nil { throw LibraryLent() }
         try storage.execute("PRAGMA journal_mode = WAL")
         try storage.execute("PRAGMA synchronous = NORMAL")
         // Keep hot write pages across catalogue commits within a fixed 32 MiB budget.
@@ -83,6 +96,7 @@ public actor LocalDatabase {
         self.metadataReader = self.reader == nil ? nil :
             try CatalogueReader(path: path, cacheKiB: 4 * 1024, statistics: catalogueStatistics)
         self.standalone = standalone
+        self.shared = nil
         let publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
         self.publishedRevision = publishedRevision
         #if os(macOS)
@@ -205,6 +219,32 @@ public actor LocalDatabase {
         if path != ":memory:", !path.isEmpty { storage.usePassiveCheckpoints(path: path) }
     }
 
+    /// Opens Rust's file for the screens. Rust keeps its own schema, repairs, statistics and checkpoints.
+    init(shared library: SharedLibrary) throws {
+        guard let path = LibraryWriter.canonicalPath(library.handoff.copy) else { throw SharedLibraryClosed() }
+        let reservation = try LibraryWriter(path: path)
+        let storage = try SQLite(path: path, create: false)
+        storage.writerReservation = reservation
+        try storage.execute("PRAGMA synchronous = FULL")
+        try storage.execute("PRAGMA cache_size = -32768")
+        try SharedLibraryTables.prepare(storage, for: library)
+        try SharedLibraryTables.addViews(to: storage)
+        try SharedLibraryTables.guardWrites(of: storage, for: library)
+        let session = SharedLibrarySession(library)
+        self.storage = storage
+        shared = session
+        standalone = library.standalone
+        reader = try CatalogueReader(path: path, cacheKiB: 16 * 1024, shared: true)
+        countReader = try CatalogueReader(path: path, cacheKiB: 8 * 1024, shared: true)
+        metadataReader = try CatalogueReader(path: path, cacheKiB: 4 * 1024, shared: true)
+        publishedRevision = PublishedLibraryRevision(try storage.libraryRevision())
+        #if os(macOS)
+        pasteboardLookup = try? EpisodePasteboardLookup(path: path)
+        #endif
+        try storage.startLibraryJournal(publishedRevision: publishedRevision, countingEpisodes: false)
+        storage.shared = try SharedLibraryWriter(session, storage: storage)
+    }
+
     private static func repairDownloadRules(_ storage: SQLite) throws {
         // Pre-validation clients offered zero. Preserve All New intent by removing the cap.
         try storage.execute("UPDATE download_rule SET keep_at_most = NULL WHERE keep_at_most < 1 OR keep_at_most > 9007199254740991")
@@ -322,6 +362,7 @@ public actor LocalDatabase {
     }
 
     public func resetCatalogueProgress() throws {
+        if shared != nil { return try resetSharedCatalogue() }
         try storage.transaction {
             try storage.execute("""
                 DELETE FROM sync_meta WHERE key IN (
@@ -377,7 +418,19 @@ public actor LocalDatabase {
     }
 
     package func seedGettingStarted(_ views: [View], at: Int64) throws -> Bool {
-        try storage.transaction {
+        if shared != nil {
+            // Rust records the Views, so the mark can't be made with them. Interrupted in between, the
+            // next launch finds them and only makes the mark.
+            guard try getMeta("macGettingStartedSeeded") == nil, try initialCatalogueComplete(),
+                  try (standalone || getMeta("userCursor") != nil) else { return false }
+            if try storage.query("SELECT 1 FROM view LIMIT 1").isEmpty,
+               try storage.query("SELECT 1 FROM subscription LIMIT 1").isEmpty {
+                try recordAll(views.map { .saveView(view: $0) }, at: at)
+            }
+            try storage.transaction { try setMeta("macGettingStartedSeeded", "true") }
+            return true
+        }
+        return try storage.transaction {
             guard try getMeta("macGettingStartedSeeded") == nil, try initialCatalogueComplete(),
                   try (standalone || getMeta("userCursor") != nil) else { return false }
             if try storage.query("SELECT 1 FROM view LIMIT 1").isEmpty,
@@ -437,7 +490,7 @@ public actor LocalDatabase {
                 guard let previous = remaining.removeValue(forKey: try key(row)) else {
                     if scoped { storage.trackStateMetadata(table, row: row) }
                     storage.trackStateImpact(table: table, old: nil, new: row)
-                    try storage.insert(table, row)
+                    try writeState(table) { try storage.insert(table, row) }
                     continue
                 }
                 let changed = row.keys.filter { column in
@@ -450,14 +503,21 @@ public actor LocalDatabase {
                 if scoped { storage.trackStateMetadata(table, row: row) }
                 storage.trackStateImpact(table: table, old: previous, new: row)
                 let assignments = changed.map { "\($0) = ?" }.joined(separator: ", ")
-                try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(predicate)", changed.map { row[$0]! } + columns.map { row[$0]! })
+                try writeState(table) {
+                    try storage.execute("UPDATE \(table) SET \(assignments) WHERE \(predicate)", changed.map { row[$0]! } + columns.map { row[$0]! })
+                }
             }
             for row in remaining.values {
                 if scoped { storage.trackStateMetadata(table, row: row) }
                 storage.trackStateImpact(table: table, old: row, new: nil)
-                try storage.execute("DELETE FROM \(table) WHERE \(predicate)", columns.map { row[$0]! })
+                try writeState(table) { try storage.execute("DELETE FROM \(table) WHERE \(predicate)", columns.map { row[$0]! }) }
             }
         }
+    }
+
+    /// Rust writes State from the edits that this transaction queues, so then this only says what changes.
+    private func writeState(_ table: String, _ write: () throws -> Void) throws {
+        if shared == nil { try write() } else { storage.markStatePartChanged(table) }
     }
     @discardableResult
     public func ensureState(settings: PlaybackSettings = State.initial().playbackSettings) throws -> State {
@@ -659,14 +719,16 @@ public actor LocalDatabase {
         let change = operation.change
         if standalone {
             switch change {
-            case .setSubscriptionOverrides: try applySubscriptionMetadata(change)
+            case .setSubscriptionOverrides where shared == nil: try applySubscriptionMetadata(change)
             case let .markSubscriptionPlayed(id):
                 for row in try storage.query("SELECT id FROM episode WHERE subscription_id = ? ORDER BY published ASC", [.text(id)]) {
                     let episodeId = row["id"]!.string!
                     if state.episodeStates[episodeId]?.played == nil {
                         var concrete = operation
                         concrete.id += ":\(episodeId)"; concrete.change = .markPlayed(episodeId: episodeId, source: .user)
-                        try storage.execute("INSERT INTO local_operation (id, operation) VALUES (?, ?)", [.text(concrete.id), .text(try ProtocolJSON.encode(concrete))])
+                        if shared == nil {
+                            try storage.execute("INSERT INTO local_operation (id, operation) VALUES (?, ?)", [.text(concrete.id), .text(try ProtocolJSON.encode(concrete))])
+                        }
                         state = StateRules.apply(state, change: concrete.change, at: at)
                     }
                 }
@@ -681,19 +743,26 @@ public actor LocalDatabase {
                           apply: (Operation) throws -> Void) throws -> [Operation] {
         guard ids.count == changes.count else { throw DatabaseFailure(description: "Operation ids must match Changes") }
         let device = try installation()
-        var sequence = try getMeta("sequence").flatMap(Int64.init) ?? 0
+        var sequence = try getMeta(shared == nil ? "sequence" : "nextSequence").flatMap(Int64.init) ?? 0
         var operations: [Operation] = []
-        for (change, id) in zip(changes, ids) {
+        for (index, (change, id)) in zip(changes, ids).enumerated() {
             try requireServerSupport(change)
             let operation = Operation(id: id, deviceId: device.id, sequence: sequence, recordedAt: at, change: change)
             try ProtocolValidation.validate(operation)
             sequence += 1
-            try storage.execute("INSERT INTO \(standalone ? "local_operation" : "outbox") (id, operation) VALUES (?, ?)",
-                                [.text(id), .text(try ProtocolJSON.encode(operation))])
+            if let writer = storage.shared {
+                // Rust renames a restored Playlist itself if its name is taken.
+                if case let .renamePlaylist(renamed, _) = change, index > 0, changes[index - 1] == .restorePlaylist(playlistId: renamed) {} else {
+                    writer.edits.append(.init(change: change, id: id, at: at))
+                }
+            } else {
+                try storage.execute("INSERT INTO \(standalone ? "local_operation" : "outbox") (id, operation) VALUES (?, ?)",
+                                    [.text(id), .text(try ProtocolJSON.encode(operation))])
+            }
             try apply(operation)
             operations.append(operation)
         }
-        try setMeta("sequence", String(sequence))
+        if shared == nil { try setMeta("sequence", String(sequence)) }
         return operations
     }
 

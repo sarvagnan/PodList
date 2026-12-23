@@ -1,4 +1,5 @@
 import Foundation
+import PodListCore
 import PodListDomain
 
 public struct DirectoryPodcast: Codable, Equatable, Identifiable, Sendable {
@@ -321,21 +322,23 @@ public actor PodcastLibrary {
     public func readPodcast(_ feed: String) async throws -> ParsedFeed {
         if let transport {
             let parsed = try ProtocolJSON.decode(ParsedFeed.self, from: await transport.request(method: "POST", path: "/api/podcasts/read", body: json(["feedUrl": feed])))
-            try await db.cachePublisherLinks(feed, parsed: parsed, preserveMissing: true)
+            // Rust gets the links with the catalogue.
+            if db.shared == nil { try await db.cachePublisherLinks(feed, parsed: parsed, preserveMissing: true) }
             return parsed
         }
         guard let url = URL(string: feed) else { throw SyncResponseFailure("Invalid feed address") }
         let data = try await publisher.read(url)
         guard let xml = String(data: data, encoding: .utf8) else { throw SyncResponseFailure("Feed is not UTF-8") }
         let parsed = try FeedParser.parse(xml)
-        try await db.cachePublisherLinks(feed, parsed: parsed)
+        if db.shared == nil { try await db.cachePublisherLinks(feed, parsed: parsed) }
         return parsed
     }
     public func subscribe(_ feed: String) async throws -> Subscription {
         if let transport {
             let sub = try ProtocolJSON.decode(Subscription.self, from: await transport.request(method: "POST", path: "/api/subscriptions", body: json(["feedUrl": feed])))
-            try await db.upsertLibrary(subscriptions: [sub], episodes: []); return sub
+            try await save(sub, using: transport); return sub
         }
+        if db.shared != nil { return try await db.subscribeShared(feed) }
         if var existing = try await db.readSubscription(feedURL: feed) {
             let complete = try await db.getMeta("feedComplete:" + existing.id) == "true"
             if existing.unsubscribedAt == nil || complete {
@@ -353,10 +356,18 @@ public actor PodcastLibrary {
     public func unsubscribe(_ id: String) async throws {
         if let transport {
             let sub = try ProtocolJSON.decode(Subscription.self, from: await transport.request(method: "DELETE", path: "/api/subscriptions/" + escaped(id), body: nil))
-            try await db.upsertLibrary(subscriptions: [sub], episodes: [])
+            try await save(sub, using: transport)
+        } else if db.shared != nil {
+            try await db.unsubscribeShared(id)
         } else {
             try await db.execute("UPDATE subscription SET unsubscribed_at = COALESCE(unsubscribed_at, ?) WHERE id = ?", [.integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(id)])
         }
+    }
+    /// The server has accepted this. Rust saves only what a sync brings, so if that fails now, the next one
+    /// brings it.
+    private func save(_ sub: Subscription, using transport: any SyncTransport) async throws {
+        guard db.shared != nil else { return try await db.upsertLibrary(subscriptions: [sub], episodes: []) }
+        do { try await SyncClient(db: db, transport: transport).sync() } catch is CancellationError { throw CancellationError() } catch {}
     }
     public func bringEpisode(_ feed: String, guid: String) async throws -> String {
         if let transport {
@@ -366,6 +377,7 @@ public actor PodcastLibrary {
             guard try await db.hasEpisode(id: result.episodeId) else { throw SyncResponseFailure("Episode details are still loading. Try again") }
             return result.episodeId
         }
+        if db.shared != nil { return try await db.bringSharedEpisode(feed, guid: guid) }
         let parsed = try await readPodcast(feed)
         guard parsed.episodes.contains(where: { $0.guid == guid }) else { throw SyncResponseFailure("Episode is no longer in the feed") }
         let sub = try await db.storePodcast(feed, parsed: parsed, subscribe: false, guid: guid)
@@ -462,6 +474,17 @@ public actor PodcastLibrary {
         guard let sub = try await db.readSubscription(id: id), sub.unsubscribedAt == nil else {
             throw FeedRefreshFailure.subscriptionNotFound
         }
+        if db.shared != nil {
+            switch try await db.refreshShared(id) {
+            case .updated: return RefreshSummary(checked: 1, updated: 1, notModified: 0, failed: 0)
+            case .notModified: return RefreshSummary(checked: 1, updated: 0, notModified: 1, failed: 0)
+            case let .notDue(checkedAt):
+                return RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0,
+                                      skipped: [SkippedFeed(subscriptionId: id, checkedAt: checkedAt)])
+            case .notSubscribed: throw FeedRefreshFailure.subscriptionNotFound
+            case .failed: throw FeedRefreshFailure.publisherFailed
+            }
+        }
         let state = try await db.feedPollState(id)
         if let checkedAt = state.checkedAt, !state.isDue(now: now(), intervalMinutes: try await db.feedRefreshMinutes()) {
             return RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0,
@@ -516,6 +539,30 @@ public actor PodcastLibrary {
         let subscriptions = try await db.readSubscriptions(activeOnly: true)
         let intervalMinutes = try await db.feedRefreshMinutes()
         await progress?(0, subscriptions.count)
+
+        if db.shared != nil {
+            // Rust decides which are due, reads them and saves each on its own.
+            try await withThrowingTaskGroup(of: (String, CoreFeedRefresh).self) { group in
+                var rest = subscriptions.map(\.id).makeIterator()
+                func next() { if let id = rest.next() { group.addTask { [db] in (id, try await db.refreshShared(id)) } } }
+                for _ in 0..<Self.maxConcurrentFeedPolls { next() }
+                while let (id, result) = try await group.next() {
+                    try Task.checkCancellation()
+                    switch result {
+                    case .updated: updated += 1
+                    case .notModified: notModified += 1
+                    case let .notDue(checkedAt): skipped.append(SkippedFeed(subscriptionId: id, checkedAt: checkedAt))
+                    // Unsubscribed while this ran.
+                    case .notSubscribed: break
+                    case .failed: failed += 1
+                    }
+                    await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
+                    next()
+                }
+            }
+            return RefreshSummary(checked: updated + notModified + failed, updated: updated, notModified: notModified,
+                                  failed: failed, skipped: skipped)
+        }
 
         var due: [(Subscription, FeedPollState)] = []
         due.reserveCapacity(subscriptions.count)

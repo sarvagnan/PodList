@@ -20,7 +20,8 @@ extension LocalDatabase {
     func refreshCatalogueStatistics(reset: String?, now: Int64 = Int64(Date().timeIntervalSince1970),
                                     budgetMilliseconds: Int? = nil,
                                     whileIdle isIdle: (@Sendable () async -> Bool)? = nil) async throws -> Duration {
-        guard !refreshingCatalogueStatistics, try getMeta("catalogueReset") == reset else { return .zero }
+        // Rust analyzes its own file.
+        guard shared == nil, !refreshingCatalogueStatistics, try getMeta("catalogueReset") == reset else { return .zero }
         let pending = try getMeta("catalogueStatisticsPending").map { try ProtocolJSON.decode(Set<String>.self, from: $0) } ?? []
         let success = try getMeta("lastCatalogueOptimize").flatMap(Int64.init)
         let lastDaily = try getMeta("lastCatalogueOptimizeDailyAttempt").flatMap(Int64.init) ?? success

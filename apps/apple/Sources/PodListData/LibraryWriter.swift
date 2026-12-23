@@ -48,4 +48,20 @@ extension LocalDatabase {
             return database
         }
     }
+    /// The database that some client in this process still has open.
+    static func cached(_ path: String) -> LocalDatabase? { libraryWriters.withLock { $0[path]?.database } }
+
+    /// Another client may have opened it in the meantime.
+    static func caching(_ path: String, _ open: () throws -> LocalDatabase) throws -> LocalDatabase {
+        try libraryWriters.withLock { writers in
+            if let database = writers[path]?.database { return database }
+            let database = try open()
+            writers[path] = CachedLibraryWriter(database)
+            return database
+        }
+    }
+
+    static func forget(_ database: LocalDatabase) {
+        libraryWriters.withLock { writers in writers = writers.filter { $0.value.database.map { $0 !== database } ?? false } }
+    }
 }

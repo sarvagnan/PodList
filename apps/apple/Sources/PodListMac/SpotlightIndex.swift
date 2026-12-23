@@ -238,7 +238,7 @@ actor SpotlightIndex {
 
         while !needsUpdate {
             let more = try await database.seedSpotlightRebuildChunk()
-            let changes = try await database.episodeStore.spotlightChanges()
+            let changes = try await database.spotlightChanges()
             if changes.isEmpty {
                 if !more { return }
                 await Task.yield()

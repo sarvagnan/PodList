@@ -268,8 +268,8 @@ struct RustUpgradeTests {
             #expect(after.tables[table] == before.tables[table], Comment(rawValue: table))
         }
         #expect(after.tables["feed_poll"]?.first?["etag"] == .text("\"etag\""))
-        // Lending only reads Swift's file, and Swift can't take the copy for its own.
-        #expect(try profile.contents() == before)
+        // Lending only fences Swift's file, and Swift can't take the copy for its own.
+        #expect(try profile.contents().unfenced == before.unfenced)
         #expect(throws: DatabaseFailure.self) { try LocalDatabase(path: profile.handoff.copy, standalone: standalone) }
         #expect(try profile.lentContents() == after)
     }

@@ -10,10 +10,23 @@ public struct DownloadStatus: Codable, Equatable, Sendable {
     public var error: String?
     public var progress: DownloadProgress { DownloadProgress(received: received, total: total) }
 }
-private struct DownloadManifest: Codable {
+/// downloads.json. Only `DownloadStore` writes it, or a handoff while no store is running.
+struct DownloadManifest: Codable, Equatable {
     var statuses: [String: DownloadStatus] = [:]
     var sources: [String: [URL]] = [:]
     var legacySince: [String: Int64] = [:]
+
+    static func file(in directory: URL) -> URL { directory.appendingPathComponent("downloads.json") }
+
+    init(_ directory: URL) throws {
+        let file = Self.file(in: directory)
+        if FileManager.default.fileExists(atPath: file.path) { self = try JSONDecoder().decode(Self.self, from: Data(contentsOf: file)) }
+    }
+
+    func save(in directory: URL) throws {
+        guard try self != Self(directory) else { return }
+        try JSONEncoder().encode(self).write(to: Self.file(in: directory), options: .atomic)
+    }
 }
 
 /// Persists ownership, failed state and queued requests separately from shared State. At most two
@@ -36,10 +49,8 @@ public actor DownloadStore {
                 changed: @escaping @Sendable ([String: DownloadStatus]) -> Void = { _ in }) throws {
         self.identifier = identifier
         files = try AudioFiles(directory: directory)
-        manifestURL = directory.appendingPathComponent("downloads.json")
-        if FileManager.default.fileExists(atPath: manifestURL.path) {
-            manifest = try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: manifestURL))
-        } else { manifest = DownloadManifest() }
+        manifestURL = DownloadManifest.file(in: directory)
+        manifest = try DownloadManifest(directory)
         self.transport = transport ?? URLSessionAudioTransport(identifier: identifier, directory: directory)
         self.onStored = onStored
         self.changed = changed

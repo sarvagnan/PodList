@@ -65,9 +65,8 @@ public enum ChapterResolver {
         // at the next play or download.
         if chapters.isEmpty && failed { throw ChapterLookupFailure() }
         if !failed || !chapters.isEmpty {
-            try await database.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ? AND chapters_url IS ? AND audio_url IS ?", [
-                .text(try ProtocolJSON.encode(chapters)), failed ? .null : .integer(Int64(Date().timeIntervalSince1970 * 1000)), .text(episodeID),
-                .optional(row?.chaptersURL), .optional(row?.audioURL)])
+            try await database.saveChapters(chapters, episodeID: episodeID, fetchedAt: failed ? nil : Int64(Date().timeIntervalSince1970 * 1000),
+                                            chaptersURL: row?.chaptersURL, audioURL: row?.audioURL)
         }
         return chapters
     }

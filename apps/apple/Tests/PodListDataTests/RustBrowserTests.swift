@@ -4,16 +4,19 @@ import Testing
 
 /// A protocol 12 server on 127.0.0.1. Searches for `held` wait until `release`.
 private final class LibraryServer: @unchecked Sendable {
-    static let count = 700
+    static let count = 700, pageSize = 500
     private let listening: Int32
     private let port: UInt16
     private let state = NSCondition()
     private var stateHeld: String?
     private var stateStatus = 200
     private var reads: [(text: String?, authorization: String?)] = []
+    private var pagesAsked: [Int] = []
 
     var origin: String { "http://127.0.0.1:\(port)" }
     var searches: [String?] { state.withLock { reads.map(\.text) } }
+    /// Where each catalogue page was asked for.
+    var pages: [Int] { state.withLock { pagesAsked } }
     var credentials: Set<String?> { state.withLock { Set(reads.map(\.authorization)) } }
     func hold(_ text: String?) { state.withLock { stateHeld = text; state.broadcast() } }
     func answer(_ status: Int) { state.withLock { stateStatus = status } }
@@ -81,11 +84,13 @@ private final class LibraryServer: @unchecked Sendable {
         case "/api/sync/push": return json(["cursor": 2, "accepted": 1])
         case "/api/sync/pull": return json(["cursor": 2, "snapshot": NSNull(), "operations": []])
         case "/api/library/changes":
-            return json(["cursor": count, "more": false,
+            let since = Int(path.components(separatedBy: "since=")[1])!, end = min(count, since + Self.pageSize)
+            state.withLock { pagesAsked.append(since) }
+            return json(["cursor": end, "more": end < count,
                 "subscriptions": [["id": "pod", "feedUrl": "https://example.test/feed", "websiteUrl": nil, "title": "Podcast", "author": nil,
                     "description": nil, "artwork": nil, "subscribedAt": 1, "unsubscribedAt": nil, "playedThreshold": nil,
                     "playbackSettings": [:]] as [String: Any?]],
-                "episodes": (0..<count).map { ["id": "ep-\($0)", "subscriptionId": "pod", "guid": "\($0)", "title": "Episode \($0)",
+                "episodes": (since..<end).map { ["id": "ep-\($0)", "subscriptionId": "pod", "guid": "\($0)", "title": "Episode \($0)",
                     "description": "", "published": 1_000_000 - $0, "duration": nil, "audioUrl": "https://example.test/a.mp3",
                     "websiteUrl": nil, "artwork": nil, "chapters": [], "audioUpdatedAt": nil] as [String: Any?] }])
         case "/api/reads/filter":
@@ -127,15 +132,24 @@ private final class Secrets: CoreSecretsStore {
 private final class Phone {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PodListRustBrowser-" + UUID().uuidString)
     let server: LibraryServer
-    let library: CoreLibrary
-    let browser: CoreLibraryBrowser
+    private let secrets: Secrets
+    private let address: CoreBrowserServer
+    private(set) var library: CoreLibrary
+    private(set) var browser: CoreLibraryBrowser
 
     init(token: String? = nil) throws {
         let server = try LibraryServer()
         self.server = server
         let session = token.map { [server.origin: #"{"token":"\#($0)","serverId":"test"}"#] } ?? [:]
-        library = try CoreLibrary.open(dbPath: directory.appendingPathComponent("podlist.sqlite").path, secrets: Secrets(session))
-        browser = try library.browser(server: CoreBrowserServer(origin: server.origin, userAgent: "PodList test", allowInsecureLocalhost: true))
+        secrets = Secrets(session)
+        address = CoreBrowserServer(origin: server.origin, userAgent: "PodList test", allowInsecureLocalhost: true)
+        library = try CoreLibrary.open(dbPath: directory.appendingPathComponent("podlist.sqlite").path, secrets: secrets)
+        browser = try library.browser(server: address)
+    }
+    /// As a new process would find it.
+    func restart() throws {
+        library = try CoreLibrary.open(dbPath: directory.appendingPathComponent("podlist.sqlite").path, secrets: secrets)
+        browser = try library.browser(server: address)
     }
     deinit { server.stop(); try? FileManager.default.removeItem(at: directory) }
 
@@ -159,6 +173,19 @@ private final class Phone {
     }
     func sync() throws {
         _ = try library.syncServerAs(origin: server.origin, deviceName: "Mac", deviceKind: "desktop", userAgent: "PodList test", allowInsecureLocalhost: true)
+    }
+    func syncInPages(_ listener: Pages = Pages()) throws -> CoreSyncEnd {
+        try library.syncInPages(server: address, deviceName: "Mac", deviceKind: "desktop", cancel: listener.cancel, listener: listener)
+    }
+}
+
+/// `onPage` runs inside the sync, after each page is saved.
+private final class Pages: CoreSyncListener, @unchecked Sendable {
+    let cancel = CoreCancelToken()
+    private let onPage: (CoreSyncProgress, CoreCancelToken) -> Void
+    init(onPage: @escaping (CoreSyncProgress, CoreCancelToken) -> Void = { _, _ in }) { self.onPage = onPage }
+    func progressed(progress: CoreSyncProgress) {
+        if progress.step == .catalogue { onPage(progress, cancel) }
     }
 }
 
@@ -241,17 +268,45 @@ struct RustBrowserTests {
         #expect(page.isCancelled())
     }
 
-    @Test("Indexing reports progress, stops when asked and goes on later")
+    @Test("An import can be searched from its first page, stopped, and continued after a restart")
+    func interruptedImport() throws {
+        let phone = try Phone()
+        let page = UInt64(LibraryServer.pageSize)
+        var saved: [CoreSyncProgress] = [], here: UInt64?, elsewhere: CoreListStage?
+        let stopped = try phone.syncInPages(Pages { progress, cancel in
+            saved.append(progress)
+            let open = try? phone.browser.open(list: .search(query: "episode 499"), near: 0, source: .device)
+            here = open.flatMap { try? phone.settle($0).last?.list.total }
+            // The rest is found on the server, whose rows are shown until this Device has them all.
+            elsewhere = try? phone.settle(phone.open("episode 699")).last?.list.stage
+            cancel.cancel()
+        })
+        #expect(stopped == .cancelled)
+        #expect(saved == [.init(step: .catalogue, received: page, episodes: page)])
+        #expect(here == 1 && elsewhere == .server)
+
+        try phone.restart()
+        #expect(try phone.library.searchIndexProgress() == .init(episodes: page, waiting: page, catalogueComplete: false))
+        let shown = try #require(phone.settle(phone.open("")).last)
+        #expect(shown.list.stage == .server)
+        #expect(try phone.syncInPages() == .complete)
+        #expect(phone.server.pages == [0, LibraryServer.pageSize])
+        let done = try #require(phone.settle(phone.browser.refresh()).last)
+        #expect(done.list.stage == .complete && done.change == .kept)
+        #expect(done.list.generation == shown.list.generation)
+    }
+
+    @Test("Indexing reports progress, stops when asked and goes on after a restart")
     func indexing() throws {
         let phone = try Phone()
-        try phone.library.setMeta(key: "deferSearch", value: "1")
-        try phone.sync()
-        try phone.library.deleteMeta(key: "deferSearch")
+        #expect(try phone.syncInPages() == .complete)
         let all = UInt64(LibraryServer.count)
         #expect(try phone.library.searchIndexProgress() == .init(episodes: all, waiting: all, catalogueComplete: true))
         let some = Steps(stopAfter: 1)
         let left = try phone.library.indexSearch(cancel: some.cancel, listener: some).waiting
         #expect(some.waiting == [left] && left > 0 && left < all)
+        try phone.restart()
+        #expect(try phone.library.searchIndexProgress().waiting == left)
         #expect(try phone.settle(phone.open("episode 699")).last?.list.total == 1)
         let rest = Steps()
         #expect(try phone.library.indexSearch(cancel: rest.cancel, listener: rest).waiting == 0)

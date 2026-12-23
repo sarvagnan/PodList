@@ -16,7 +16,11 @@ public typealias StateRows = [String: [Row]]
 
 public struct DatabaseFailure: Error, Sendable, CustomStringConvertible {
     public let description: String
-    public init(description: String) { self.description = description }
+    /// Another connection kept the lock for as long as this one would wait. Nothing was changed, and
+    /// trying again can work.
+    let isBusy: Bool
+    public init(description: String) { self.init(description: description, isBusy: false) }
+    init(description: String, isBusy: Bool) { (self.description, self.isBusy) = (description, isBusy) }
 }
 
 /// A paired Library's stored server version is older than a change needs. The stored version
@@ -27,8 +31,36 @@ public struct ServerVersionRequired: Error, Sendable, Equatable, CustomStringCon
     public var description: String { "Update the PodList server to save this change." }
 }
 
+/// Asks for a lock every millisecond until the limit. `sqlite3_busy_timeout` soon asks only every
+/// 100 ms, so another process that commits back to back can lock this one out for its whole wait.
+final class LockWait {
+    var limit: Duration
+    /// Hears of each wait for one lock, counted from 0, before the limit is checked.
+    var waiting: ((Int32) -> Void)?
+    private var deadline = SuspendingClock.now
+
+    init(limit: Duration) { self.limit = limit }
+
+    func install(on connection: OpaquePointer?) {
+        sqlite3_busy_handler(connection, { context, count in
+            guard let context else { return 0 }
+            return Unmanaged<LockWait>.fromOpaque(context).takeUnretainedValue().retry(count) ? 1 : 0
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func retry(_ count: Int32) -> Bool {
+        if count == 0 { deadline = .now + limit }
+        waiting?(count)
+        guard .now < deadline else { return false }
+        usleep(1_000)
+        return true
+    }
+}
+
 /// Connection use is confined to an actor or one maintenance task.
 final class SQLite {
+    /// SQLite's busy handler points at this, so it lives as long as the connection.
+    let lockWait: LockWait
     private var connection: OpaquePointer?
     private var depth = 0
     private(set) var checkpoints: WALCheckpoint?
@@ -40,6 +72,10 @@ final class SQLite {
     private var resetChangesOnCommit = false
     private var revisionWrites: Int64 = 0
     var suppressSpotlightWakeup = false
+    /// This connection reads Rust's file through `SharedLibraryTables`.
+    var readsSharedLibrary = false
+    /// Set on the writer while Rust owns this Library.
+    var shared: SharedLibraryWriter?
     var episodeCounts = EpisodeCountCache()
     var lastStatementChanges: Int32 { sqlite3_changes(connection) }
 
@@ -88,6 +124,7 @@ final class SQLite {
 
     init(path: String, readOnly: Bool = false, create: Bool = true, busyTimeout: Int32 = 2_000) throws {
         let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
+        lockWait = LockWait(limit: .milliseconds(Int(busyTimeout)))
         let status = sqlite3_open_v2(path, &connection, mode | SQLITE_OPEN_FULLMUTEX, nil)
         guard status == SQLITE_OK else {
             let error = failure()
@@ -95,7 +132,7 @@ final class SQLite {
             connection = nil
             throw error
         }
-        sqlite3_busy_timeout(connection, busyTimeout)
+        lockWait.install(on: connection)
         do { try registerSearchFunctions() }
         catch {
             sqlite3_close(connection)
@@ -104,7 +141,7 @@ final class SQLite {
         }
     }
 
-    func startLibraryJournal(publishedRevision: PublishedLibraryRevision) throws {
+    func startLibraryJournal(publishedRevision: PublishedLibraryRevision, countingEpisodes: Bool = true) throws {
         let revision = try libraryRevision()
         publishedRevision.publish(revision)
         libraryJournal = LibraryChangeJournal(revision: revision, publishedRevision: publishedRevision)
@@ -114,7 +151,7 @@ final class SQLite {
             Unmanaged<SQLite>.fromOpaque(context).takeUnretainedValue()
                 .captureLibraryChange(operation, table: table, rowID: rowID)
         }, Unmanaged.passUnretained(self).toOpaque())
-        try startEpisodeCountTracking()
+        if countingEpisodes { try startEpisodeCountTracking() }
     }
 
     func libraryRevision() throws -> Int64 {
@@ -159,11 +196,13 @@ final class SQLite {
                 }
             }
             if old == nil || new == nil || crossedZero { pendingLibraryChanges?.episodeListFactsChanged = true }
+            if shared != nil, old == nil || new == nil { pendingLibraryChanges?.spotlightChanged = true }
         case "episode_state":
             let played = (old?["played_at"]?.int != nil) != (new?["played_at"]?.int != nil)
             let starred = (old?["starred"]?.int == 1) != (new?["starred"]?.int == 1)
             if played || starred {
                 pendingLibraryChanges?.episodeListFactsChanged = true
+                if shared != nil, starred { pendingLibraryChanges?.spotlightChanged = true }
                 if let id = (new ?? old)?["episode_id"]?.string {
                     if played { pendingLibraryChanges?.countChanges.played.insert(id) }
                     if starred, pendingLibraryChanges?.countChanges.starredBefore[id] == nil {
@@ -171,6 +210,11 @@ final class SQLite {
                     }
                 }
             }
+        case "playlist" where shared != nil:
+            func name(_ row: Row?) -> String? {
+                (row?["doc"]?.string).flatMap { try? ProtocolJSON.decode(Playlist.self, from: $0).name }
+            }
+            if name(old) != name(new) { pendingLibraryChanges?.spotlightChanged = true }
         default: break
         }
         switch table {
@@ -229,6 +273,10 @@ final class SQLite {
     }
 
     func refreshExternalChanges() throws {
+        if let shared {
+            guard shared.importing == 0, try libraryRevision() != libraryJournal?.revision else { return }
+            return try transaction {}
+        }
         let version = try dataVersion()
         guard version != externalVersion, let journal = libraryJournal else { return }
         let revision = try libraryRevision()
@@ -334,6 +382,7 @@ final class SQLite {
             }
             sqlite3_result_int(context, haystack.contains(needle) ? 1 : 0)
         }
+        try register("podlist_may_pass_fence", arguments: 0) { context, _, _ in sqlite3_result_int(context, 0) }
         try register("podlist_store_folded_notes") { context, _, values in
             guard let input = SQLite.textArgument(values) else { sqlite3_result_null(context); return }
             let folded = Mentions.fold(input)
@@ -360,6 +409,11 @@ final class SQLite {
             }
             SQLite.resultText(plain, context: context)
         }
+    }
+
+    /// For the connection that moves a Library to or from Rust. See `LibraryFence`.
+    func passFence() throws {
+        try register("podlist_may_pass_fence", arguments: 0) { context, _, _ in sqlite3_result_int(context, 1) }
     }
 
     private func register(_ name: String, arguments: Int32 = 1, _ function: ScalarFunction) throws {
@@ -393,7 +447,8 @@ final class SQLite {
         sqlite3_close(connection)
     }
     private func failure() -> DatabaseFailure {
-        DatabaseFailure(description: connection.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite is closed")
+        DatabaseFailure(description: connection.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite is closed",
+                        isBusy: connection.map { sqlite3_errcode($0) & 0xff == SQLITE_BUSY } ?? false)
     }
     private func withStatement<T>(_ sql: String, _ params: [SQLValue], _ body: (OpaquePointer) throws -> T) throws -> T {
         let started = statementTimings == nil ? nil : ContinuousClock.now
@@ -405,8 +460,9 @@ final class SQLite {
             statement = prepared
         } else {
             var prepared: OpaquePointer?
+            let text = readsSharedLibrary ? SharedLibraryTables.translate(sql) : sql
             // The deadline also covers SQL compilation, before the first step.
-            let status = sqlite3_prepare_v2(connection, sql, -1, &prepared, nil)
+            let status = sqlite3_prepare_v2(connection, text, -1, &prepared, nil)
             if status == SQLITE_INTERRUPT { throw CancellationError() }
             guard status == SQLITE_OK, let prepared else { throw failure() }
             // Bound the cache, including statements with dynamically sized IN clauses.
@@ -564,8 +620,104 @@ final class SQLite {
         return ChangeStamp(otherWriters: otherWriters, localChanges: sqlite3_total_changes64(connection) - revisionWrites)
     }
 
+    /// Rust owns this Library, so only it records edits: `body` decides them, and they are recorded once its
+    /// own transaction has ended. Rust can't write while that lasts, so they are decided on current State.
+    private func transaction<T>(_ shared: SharedLibraryWriter, _ body: () throws -> T) throws -> T {
+        try execute("BEGIN IMMEDIATE")
+        var open = true
+        depth += 1
+        pendingLibraryChanges = LibraryChanges(revision: 0)
+        shared.edits = []
+        defer {
+            depth -= 1
+            pendingLibraryChanges = nil
+            catalogueInserts.removeAll(keepingCapacity: true)
+            shared.edits = []
+        }
+        do {
+            let previous = libraryJournal!.revision, base = try libraryRevision(), written = sqlite3_total_changes64(connection)
+            let result = try body()
+            let wrote = sqlite3_total_changes64(connection) != written || pendingLibraryChanges?.updatedEpisodes.isEmpty == false
+            if !shared.edits.isEmpty {
+                // These two can't be made together.
+                guard !wrote else { throw DatabaseFailure(description: "An edit can't share a transaction with another write") }
+                try execute("COMMIT")
+                open = false
+                try shared.record()
+                // It is recorded, so nothing from here on may say that it failed. Without a description the
+                // next change covers this one too, because the revision has moved.
+                do {
+                    try execute("BEGIN IMMEDIATE")
+                    open = true
+                    try describe(shared, after: previous, missed: try base != previous || libraryRevision() != base + 1)
+                    open = false
+                } catch { if open { try? execute("ROLLBACK") } }
+                return result
+            }
+            guard wrote || base != previous else {
+                try execute("COMMIT")
+                return result
+            }
+            if wrote { try execute("UPDATE library_revision SET revision = revision + 1") }
+            try describe(shared, after: previous, missed: base != previous)
+            open = false
+            return result
+        } catch {
+            if open { try? execute("ROLLBACK") }
+            throw error
+        }
+    }
+
+    /// Tells the screens to read one Episode again, after Rust changed it without moving the revision.
+    func publishEpisode(_ id: String) throws {
+        try transaction {
+            guard let row = try read("SELECT rowid FROM main.episode WHERE id = ?", [.text(id)], map: { $0.int(0)! }).first else { return }
+            pendingLibraryChanges?.updatedEpisodes.insert(row)
+        }
+    }
+
+    /// Commits and publishes what `pendingLibraryChanges` has. `missed` says that Rust committed something too.
+    private func describe(_ shared: SharedLibraryWriter, after previous: Int64, missed: Bool) throws {
+        var changes = pendingLibraryChanges!
+        changes.follows = previous
+        changes.insertedEpisodes.formUnion(catalogueInserts)
+        var lastEpisode = shared.lastEpisode, complete = shared.catalogueComplete
+        if missed {
+            changes.catalogueNeedsReload = true
+            changes.downloadScopeReset = true
+            changes.downloadStateResolved = false
+            changes.requiresStateSnapshot = true
+            changes.episodeListFactsChanged = true
+            changes.spotlightChanged = true
+            changes.stateParts = Self.stateParts
+            complete = try shared.session.library.standalone || meta("initialCatalogueComplete") == "true"
+            changes.catalogueComplete = complete
+            if shared.catalogueComplete {
+                try changes.insertedEpisodes.formUnion(read("SELECT rowid FROM main.episode WHERE rowid > ?", [.integer(lastEpisode)]) { $0.int(0)! })
+            }
+            lastEpisode = try number("SELECT coalesce(max(rowid), 0) FROM main.episode")
+        }
+        let catalogue = changes.catalogueNeedsReload || !changes.updatedEpisodes.isEmpty
+        changes.revision = try read("""
+            UPDATE library_revision SET
+                catalogue = CASE WHEN ? THEN revision ELSE catalogue END,
+                episode_state = CASE WHEN ? THEN revision ELSE episode_state END,
+                entries = CASE WHEN ? THEN revision ELSE entries END,
+                episode_lists = CASE WHEN ? THEN revision ELSE episode_lists END
+            WHERE singleton = 1 RETURNING revision
+            """, [.integer(catalogue ? 1 : 0),
+                   .integer(changes.catalogueNeedsReload || changes.stateParts.contains("episode_state") ? 1 : 0),
+                   .integer(changes.catalogueNeedsReload || changes.stateParts.contains("entry_index") ? 1 : 0),
+                   .integer(changes.affectsEpisodeRows ? 1 : 0)]) { $0.int(0)! }.first!
+        try execute("COMMIT")
+        (shared.lastEpisode, shared.catalogueComplete) = (lastEpisode, complete)
+        libraryJournal?.publish(changes)
+    }
+
     func transaction<T>(readOnly: Bool = false, _ body: () throws -> T) throws -> T {
         let outer = depth == 0
+        if outer, !readOnly, let shared { return try transaction(shared, body) }
+        let queuedEdits = shared?.edits.count ?? 0
         let savepoint = "apple_nested_\(depth)"
         var timing = outer ? catalogueTimingStart() : nil
         try execute(outer ? (readOnly ? "BEGIN" : "BEGIN IMMEDIATE") : "SAVEPOINT \(savepoint)")
@@ -618,6 +770,7 @@ final class SQLite {
             return result
         } catch {
             pendingLibraryChanges = previousChanges
+            if let shared, shared.edits.count > queuedEdits { shared.edits.removeLast(shared.edits.count - queuedEdits) }
             if !outer, catalogueInserts.count > priorCatalogueInsertCount {
                 catalogueInserts.removeLast(catalogueInserts.count - priorCatalogueInsertCount)
             }
@@ -686,23 +839,27 @@ actor CatalogueReader {
     private let statistics: CatalogueStatisticsRevision?
     private var statisticsRevision: Int
 
-    init(path: String, cacheKiB: Int, statistics: CatalogueStatisticsRevision? = nil) throws {
+    private let shared: Bool
+
+    init(path: String, cacheKiB: Int, statistics: CatalogueStatisticsRevision? = nil, shared: Bool = false) throws {
         self.path = path
         self.cacheKiB = cacheKiB
         self.statistics = statistics
+        self.shared = shared
         statisticsRevision = statistics?.value ?? 0
-        storage = try Self.open(path, cacheKiB: cacheKiB)
+        storage = try Self.open(path, cacheKiB: cacheKiB, shared: shared)
     }
 
-    private static func open(_ path: String, cacheKiB: Int) throws -> SQLite {
+    private static func open(_ path: String, cacheKiB: Int, shared: Bool) throws -> SQLite {
         let connection = try SQLite(path: path, readOnly: true)
         try connection.execute("PRAGMA cache_size = -\(cacheKiB)")
+        if shared { try SharedLibraryTables.addViews(to: connection) }
         return connection
     }
 
     func refreshStatistics() throws {
         guard let current = statistics?.value, current != statisticsRevision else { return }
-        storage = try Self.open(path, cacheKiB: cacheKiB)
+        storage = try Self.open(path, cacheKiB: cacheKiB, shared: shared)
         statisticsRevision = current
     }
 

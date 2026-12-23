@@ -148,6 +148,9 @@ public enum ViewQuery {
         }
     }
 
+    /// Every Episode that waits for the index. A Library that Rust has keeps them in a table of their own.
+    static let pendingSearch = "SELECT ep.rowid FROM episode_notes n CROSS JOIN episode ep ON ep.id = n.episode_id WHERE n.search_pending = 1"
+
     static func searchPredicate(_ text: String, useSearchIndex: Bool = true, placeholders: Bool = false) -> CompiledQuery {
         var conditions: [String] = []
         var params: [SQLValue] = []
@@ -175,8 +178,7 @@ public enum ViewQuery {
                 // Keep the intermediate candidate B-trees on integer rowids.
                 conditions.append("""
                 (\(placeholders ? "e.rowid IS NULL OR " : "")e.rowid IN (
-                    SELECT ep.rowid FROM episode_notes n
-                    CROSS JOIN episode ep ON ep.id = n.episode_id WHERE n.search_pending = 1
+                    \(pendingSearch)
                     UNION ALL
                     SELECT row_id FROM (\(indexed.joined(separator: "\nINTERSECT ")))
                 ))

@@ -85,7 +85,12 @@ struct CompactConnectForm: View {
                 }
             }
             if let error = app.connectionError {
-                Section { Text(error).foregroundStyle(.red) }
+                Section {
+                    Text(error).foregroundStyle(.red)
+                    #if os(iOS)
+                    LibraryRecoveryOptions(app: app)
+                    #endif
+                }
             }
         }
         .navigationTitle("Welcome to PodList")

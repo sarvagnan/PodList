@@ -7,6 +7,7 @@ import struct PodListDomain.Operation
 /// A populated Apple Library in its own temporary directory. Nothing here reads a real profile.
 /// The Library starts at the shared v4 schema and is upgraded by the current Swift code, so it
 /// has the row ID gap an old install has after an Episode was removed.
+/// A benchmark can name a directory instead, which outlives this object so another process can go on with it.
 final class RustUpgradeProfile: Sendable {
     static let now: Int64 = 1_760_000_000_000
     static let userCursor: Int64 = 40
@@ -18,16 +19,18 @@ final class RustUpgradeProfile: Sendable {
 
     let directory: URL
     let standalone: Bool
+    private let temporary: Bool
     var path: String { directory.appendingPathComponent("podlist.sqlite").path }
     var audio: URL { directory.appendingPathComponent("Audio") }
 
-    init(standalone: Bool = false) throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("PodListRustUpgrade-" + UUID().uuidString)
+    init(standalone: Bool = false, keptIn kept: URL? = nil) throws {
+        directory = kept ?? FileManager.default.temporaryDirectory.appendingPathComponent("PodListRustUpgrade-" + UUID().uuidString)
+        temporary = kept == nil
         self.standalone = standalone
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    deinit { if temporary { try? FileManager.default.removeItem(at: directory) } }
 
     static let subscriptions = [
         Subscription(id: "sub-a", feedUrl: "https://a.example/feed", title: "Čaj a věda", author: "Åsa", description: "Tea",

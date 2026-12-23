@@ -164,6 +164,7 @@ public struct LibrarySettingsScreen: SwiftUI.View {
                         }
                         if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
                     }
+                    LibraryRecoveryOptions(app: app)
                 }
             }.formStyle(.grouped)
                 .contentSizedSettingsForm(pane: "general")

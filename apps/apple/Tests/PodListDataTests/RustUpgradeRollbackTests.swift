@@ -43,7 +43,7 @@ struct RustUpgradeRollbackTests {
 
     /// Everything but the bytes of downloads.json, whose key order varies.
     private static func contents(_ profile: Profile) throws -> RustUpgradeContents {
-        var contents = try profile.contents()
+        var contents = try profile.contents().unfenced
         contents.files["downloads.json"] = nil
         return contents
     }
@@ -266,7 +266,7 @@ struct RustUpgradeRollbackTests {
     @Test("Lending that fails or crashes leaves Swift's Library alone, and can be repeated", arguments: Handoff.LendStep.allCases)
     func interruptedLoan(at step: Handoff.LendStep) async throws {
         let profile = try await Self.populated(standalone: false)
-        let before = try profile.contents()
+        let before = try profile.contents(), state = try await profile.openSwift().loadState()
         var crashed: Profile?
         #expect(throws: Interrupted.self) {
             try profile.handoff.lend { reached, storage in
@@ -277,19 +277,31 @@ struct RustUpgradeRollbackTests {
                 throw Interrupted()
             }
         }
-        #expect(!Handoff.exists(profile.handoff.copy) && !Handoff.exists(profile.handoff.unfinished))
-        #expect(try profile.contents() == before)
+        #expect(!Handoff.exists(profile.handoff.unfinished))
+        // Only a copy that got its name survives a failure. It is whole, and Swift doesn't open meanwhile.
+        #expect(Handoff.exists(profile.handoff.copy) == (step == .published))
+        if step != .published { #expect(try profile.contents() == before) }
 
         let crash = try #require(crashed)
-        #expect(Handoff.exists(crash.handoff.unfinished) && !Handoff.exists(crash.handoff.copy))
-        #expect(Handoff.exists(crash.handoff.unfinished + "-journal") == ![.guarded, .committed].contains(step))
+        #expect(Handoff.exists(crash.handoff.unfinished) == ![.fenced, .published].contains(step))
+        #expect(Handoff.exists(crash.handoff.unfinished + "-journal") == ![.fenced, .guarded, .committed, .published].contains(step))
         // Half a conversion never passes for a Library. A whole one does, even before it gets its name.
-        let opened = (try? CoreLibrary.open(dbPath: crash.handoff.unfinished, secrets: RustUpgradeSecrets())) != nil
+        let opened = Handoff.exists(crash.handoff.unfinished)
+            && (try? CoreLibrary.open(dbPath: crash.handoff.unfinished, secrets: RustUpgradeSecrets())) != nil
         #expect(opened == (step == .committed))
+        #expect(throws: LibraryLent.self) { try crash.openSwift() }
+
+        // The app was started again without a trial.
+        let settled = try crash.crashCopy()
+        try await settled.handoff.settle()
+        #expect(try await settled.openSwift().loadState() == state)
+        #expect(!Handoff.exists(settled.handoff.copy) && !Handoff.exists(settled.handoff.unfinished))
+        if step != .published { #expect(try settled.contents() == before) }
+
         for profile in [profile, crash] {
-            #expect(try profile.contents() == before)
+            #expect(try profile.contents().unfenced == before.unfenced)
             try profile.handoff.lend()
-            #expect(try Self.rustState(profile) == (try await profile.openSwift().loadState()))
+            #expect(try Self.rustState(profile) == state)
         }
     }
 
@@ -329,12 +341,14 @@ struct RustUpgradeRollbackTests {
             }
         }
         let crash = try #require(crashed.withLock { $0 })
-        let committed = step == .committed || step == .downloads
+        let committed = [.committed, .downloads, .released].contains(step)
         for profile in [lent, crash] {
             #expect(Handoff.exists(profile.handoff.copy))
             #expect(try Self.contents(profile).tables["local_operation"] == (committed ? expected : before).tables["local_operation"])
             if !committed { #expect(try Self.contents(profile).changed(from: before) == []) }
         }
+        // Swift stays out until its Downloads are back too.
+        for profile in [lent, crash] { #expect(((try? profile.openSwift()) != nil) == (step == .released)) }
         // A refused return hands the copy back to Rust. A crash leaves it with neither until one side goes on.
         #expect((try? Self.rustState(lent)) == (committed ? nil : state))
         #expect((try? Self.rustState(crash)) == nil)
@@ -343,8 +357,8 @@ struct RustUpgradeRollbackTests {
             try resumed.handoff.lend()
             #expect(try Self.rustState(resumed) == state)
         }
-        for profile in [lent, crash] {
-            try await profile.handoff.takeBack()
+        for (profile, takeBack) in [(lent, false), (crash, true)] {
+            if takeBack { try await profile.handoff.takeBack() } else { try await profile.handoff.settle() }
             try Self.relaunch(profile)
             #expect(try Self.contents(profile).changed(from: expected) == [])
             #expect(try DownloadManifest(profile.audio) == DownloadManifest(whole.audio))
@@ -387,7 +401,6 @@ struct RustUpgradeRollbackTests {
     }
 
     @Test("A return is refused, and both Libraries kept, when either side isn't what was lent", arguments: [
-        ("Swift changed this Library", false, nil),
         ("missing 1 episode rows", false, "DELETE FROM episode WHERE id = 'episode-20'"),
         ("moved backwards", false, "UPDATE sync_meta SET value = '1' WHERE key = 'nextSequence'"),
         ("moved backwards", false, "UPDATE sync_meta SET value = '900' WHERE key = 'libraryCursor'"),
@@ -398,13 +411,12 @@ struct RustUpgradeRollbackTests {
         ("by Rust is missing", true, "DELETE FROM local_operation WHERE seq = (SELECT max(seq) FROM local_operation)"),
         ("Older standalone edits changed", true, "DELETE FROM local_operation WHERE seq = 2"),
         ("as a paired one", true, "INSERT INTO sync_meta VALUES ('registered', 'true')"),
-    ] as [(String, Bool, String?)])
-    func refusedReturn(_ reason: String, standalone: Bool, damage: String?) async throws {
+    ])
+    func refusedReturn(_ reason: String, standalone: Bool, damage: String) async throws {
         let profile = try await Self.populated(standalone: standalone)
         try profile.handoff.lend()
         try Self.edit(profile)
-        if let damage { try SQLite(path: profile.handoff.copy).execute(damage) }
-        else { try await profile.openSwift().record(.setStar(episodeId: "episode-15", starred: true), at: 970) }
+        try SQLite(path: profile.handoff.copy).execute(damage)
         let (swift, rust) = try (profile.contents(), Self.lentContents(profile))
         let error = await #expect(throws: Handoff.Refused.self) { try await profile.handoff.takeBack() }
         #expect(error?.description.contains(reason) == true, "\(String(describing: error))")

@@ -1,24 +1,30 @@
 import CryptoKit
-import Darwin
 import Foundation
 import PodListCore
 import PodListDomain
-import Synchronization
 import Testing
 @testable import PodListData
 
 private let benchmarkCount = ProcessInfo.processInfo.environment["PODLIST_RUST_UPGRADE_BENCH"].flatMap(Int.init)
 
-/// Lends a synthetic Library of a chosen size and takes it back, and prints one JSON line of times and
-/// sizes. It needs a release build and several times the Library's size in free space:
+/// Lends a synthetic Library of a chosen size and takes it back, and prints one JSON line of costs.
+/// It needs a release build and several times the Library's size in free space. Use
+/// `scripts/bench-rust-upgrade.sh`, which runs each stage in a process of its own: filling the Library
+/// takes more memory than converting it, and would hide what converting it takes.
 ///
-///     PODLIST_RUST_UPGRADE_BENCH=90000 swift test -c release -Xswiftc -enable-testing --filter RustUpgradeBenchmark
-///
-/// PODLIST_RUST_UPGRADE_BENCH_MIN_FREE_GB (default 25) stops it before the disk runs low.
+/// - PODLIST_RUST_UPGRADE_BENCH: how many Episodes.
+/// - PODLIST_RUST_UPGRADE_BENCH_STAGE: `seed`, `lend` or `return`.
+/// - PODLIST_RUST_UPGRADE_BENCH_DIR: where the stages find each other's files. Nothing deletes it.
+/// - PODLIST_RUST_UPGRADE_BENCH_MIN_FREE_GB (default 25) stops it before the disk runs low.
+/// - PODLIST_RUST_UPGRADE_BENCH_BROWSE=0 leaves out the browsing and edits during the work. Without it their
+///   instructions and memory count too, and a slower run does more of them. Compare costs with 0.
 @Suite("Rust upgrade benchmark", .enabled(if: benchmarkCount != nil))
 struct RustUpgradeBenchmark {
     typealias Handoff = RustUpgradeHandoff
-    private static let minimumFree = Int64(ProcessInfo.processInfo.environment["PODLIST_RUST_UPGRADE_BENCH_MIN_FREE_GB"].flatMap(Int.init) ?? 25) << 30
+    private static let settings = ProcessInfo.processInfo.environment
+    private static func setting(_ name: String) -> String? { settings["PODLIST_RUST_UPGRADE_BENCH_" + name] }
+    private static let minimumFree = Int64(setting("MIN_FREE_GB").flatMap(Int.init) ?? 25) << 30
+    private static let edited: Int64 = 1_000
     private static let perPodcast = 350
 
     private struct LowDisk: Error {}
@@ -87,106 +93,200 @@ struct RustUpgradeBenchmark {
         for index in 0..<500 {
             try await db.record(.setStar(episodeId: id(index * 11 + 3), starred: true), at: 300 + Int64(index))
         }
-        try await db.truncateCheckpoint()
     }
 
     private static func requireSpace(_ profile: RustUpgradeProfile) throws {
-        guard try free(profile) > minimumFree else { throw LowDisk() }
-    }
-    private static func free(_ profile: RustUpgradeProfile) throws -> Int64 {
-        var info = statfs()
-        guard statfs(profile.directory.path, &info) == 0 else { throw POSIXError(.EIO) }
-        return Int64(info.f_bavail) * Int64(info.f_bsize)
-    }
-    private static func megabytes(_ paths: String...) -> Double {
-        let bytes = paths.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1)[.size] as? Int) ?? 0) }
-        return (Double(bytes) / 10_485.76).rounded() / 100
-    }
-    /// The highest footprint so far, which is what iOS limits.
-    private static func peakMemory() -> Double {
-        var info = task_vm_info_data_t()
-        var size = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-        let status = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(size)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &size) }
-        }
-        return status == KERN_SUCCESS ? (Double(info.ledger_phys_footprint_peak) / 10_485.76).rounded() / 100 : -1
+        guard try rustUpgradeFreeBytes(profile.directory.path) > minimumFree else { throw LowDisk() }
     }
 
-    private final class Laps: Sendable {
-        private let state = Mutex((last: ContinuousClock.now, seconds: [String: Double](), peaks: [String: Double]()))
-        func lap(_ name: String) {
-            state.withLock { state in
-                let now = ContinuousClock.now
-                state.seconds[name] = ((now - state.last) / .milliseconds(1)).rounded() / 1_000
-                state.peaks[name] = peakMemory()
-                state.last = now
-            }
-        }
-        var seconds: [String: Double] { state.withLock { $0.seconds } }
-        /// The peak so far as each step ended, so a rise belongs to that step.
-        var peaks: [String: Double] { state.withLock { $0.peaks } }
+    private struct Report: Encodable {
+        let stage: String
+        let episodes: Int
+        let steps: [RustUpgradeCost]
+        let megabytes: [String: Double]
+        /// How long browsing and edits took while each stage worked.
+        var meanwhile: [String: RustUpgradeProbe.Report] = [:]
     }
-
-    @Test func roundTrip() async throws {
-        let count = try #require(benchmarkCount)
-        let profile = try RustUpgradeProfile()
-        try Self.requireSpace(profile)
-        let laps = Laps()
-        var sizes: [String: Double] = [:]
-        try await Self.populate(profile, count: count)
-        laps.lap("0 populate")
-        sizes["swift"] = Self.megabytes(profile.path)
-        // Filling the Library can leave a log behind, which the return's log then includes.
-        sizes["log before"] = Self.megabytes(profile.path + "-wal")
-        let handoff = profile.handoff
-
-        var phase = 1
-        try handoff.lend { step, _ in
-            laps.lap("\(phase) lend \(step)")
-            phase += 1
-            sizes["journal"] = max(sizes["journal"] ?? 0, Self.megabytes(handoff.unfinished + "-journal"))
-            try Self.requireSpace(profile)
-        }
-        laps.lap("9 lend published")
-        sizes["rust"] = Self.megabytes(handoff.copy)
-
-        // A small trial: an edit, and notes and titles that arrive for 1,000 Episodes.
-        let device = try #require(try SQLite(path: handoff.copy).meta("deviceId"))
-        let (matches, state) = try profile.withLent { rust in
-            laps.lap("a rust open")
-            let matches = try rust.queryViewIds(inputJson: RustUpgradeTests.input(.init(text: "quasarberry")), now: RustUpgradeProfile.now, useFts5: true)
-            laps.lap("b rust search")
-            _ = try RustUpgradeTests.record(.setStar(episodeId: Self.id(5), starred: true), with: rust, device: device)
-            return (matches, try ProtocolJSON.decode(State.self, from: rust.loadStateJson()))
-        }
-        #expect(matches.count == (count - 1) / 9_973 + 1)
-        try SQLite(path: handoff.copy).execute("""
-            UPDATE episode SET description = description || ' persimmon', description_folded = description_folded || ' persimmon'
-            WHERE rowid IN (SELECT rowid FROM episode ORDER BY id LIMIT 1000)
-            """)
-        laps.lap("c rust changes")
-        let log = Mutex(0.0)
-        try await handoff.takeBack { step in
-            laps.lap("d return \(step)")
-            if step == .committed { log.withLock { $0 = Self.megabytes(profile.path + "-wal") } }
-        }
-        laps.lap("e return cleaned up")
-        sizes["return log"] = log.withLock { $0 }
-        sizes["swift after"] = Self.megabytes(profile.path, profile.path + "-wal")
-
-        let db = try profile.openSwift()
-        #expect(try await db.loadState() == state)
-        #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "quasarberry")) == matches)
-        #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "persimmon")).count == min(1_000, count))
-        let pending = try await db.query("SELECT count(*) AS n FROM episode_notes WHERE search_pending = 1").first?["n"]?.int
-        #expect(pending == Int64(min(1_000, count)))
-        laps.lap("f swift checks")
-
-        struct Report: Encodable { let episodes: Int; let seconds: [String: Double]; let megabytes: [String: Double]; let peakMemoryMB: [String: Double] }
+    private static func write(_ report: Report) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let report = Report(episodes: count, seconds: laps.seconds, megabytes: sizes,
-                            peakMemoryMB: laps.peaks)
         print("RUST-UPGRADE-BENCH " + String(decoding: try encoder.encode(report), as: UTF8.self))
+    }
+
+    /// Until a list can show rows, and not until all of it is read.
+    private static func firstRows(_ browser: CoreLibraryBrowser, _ query: String) throws {
+        var update = try browser.open(list: .search(query: query), near: 0, source: .device)
+        var requests = update.requests
+        while update.blocks.isEmpty, !requests.isEmpty {
+            update = try browser.apply(answer: browser.load(request: requests.removeFirst()), keep: 0)
+            requests += update.requests
+        }
+        #expect(update.failure == nil && !update.blocks.isEmpty)
+        browser.cancelAll()
+    }
+
+    private final class Quiet: CoreSearchIndexListener { func progressed(progress: CoreSearchIndexProgress) {} }
+
+    /// What the return has to preserve, written when the Library is lent.
+    private struct Expected: Codable {
+        let matches: [String]
+        let state: State
+        let unedited: String
+    }
+    private static let editedRows = "SELECT rowid FROM episode ORDER BY id LIMIT \(edited)"
+    /// Everything Swift stores of the notes that Rust doesn't edit, packed or not, and whether they are indexed.
+    private static func uneditedNotes(_ storage: SQLite) throws -> String {
+        try storage.digest("""
+            SELECT n.search_id, n.episode_id, n.title_folded, n.description, n.description_folded, n.search_pending
+            FROM episode_notes n JOIN episode e ON e.id = n.episode_id
+            WHERE e.rowid NOT IN (\(editedRows)) ORDER BY n.search_id
+            """, columns: 6)
+    }
+
+    private static var probes: Bool { setting("BROWSE") != "0" }
+    private static func browser(_ profile: RustUpgradeProfile, growing: [String: String]) -> RustUpgradeProbe? {
+        guard probes else { return nil }
+        return .browsing(profile, growing: growing)
+    }
+
+    @Test func stage() async throws {
+        let count = try #require(benchmarkCount)
+        let directory = try #require(Self.setting("DIR"), "Use scripts/bench-rust-upgrade.sh")
+        let profile = try RustUpgradeProfile(keptIn: URL(fileURLWithPath: directory))
+        try Self.requireSpace(profile)
+        switch Self.setting("STAGE") {
+        case "seed": try await Self.seed(profile, count: count)
+        case "lend": try await Self.lend(profile, count: count)
+        case "return": try await Self.takeBack(profile, count: count)
+        case let stage: Issue.record("There is no stage \(stage ?? "without a name")")
+        }
+    }
+
+    private static func seed(_ profile: RustUpgradeProfile, count: Int) async throws {
+        let meter = RustUpgradeMeter()
+        try await populate(profile, count: count)
+        // A log left here would count as the return's. The Library's own checkpointer can still be at work.
+        let storage = try SQLite(path: profile.path)
+        let deadline = ContinuousClock.now + .seconds(120)
+        while try storage.query("PRAGMA wal_checkpoint(TRUNCATE)").first?["busy"]?.int != 0 {
+            try #require(ContinuousClock.now < deadline, "The log can't be emptied")
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        meter.lap("seed")
+        try write(.init(stage: "seed", episodes: count, steps: meter.costs,
+                        megabytes: ["swift": rustUpgradeMegabytes(profile.path), "log": rustUpgradeMegabytes(profile.path + "-wal")]))
+    }
+
+    private static func lend(_ profile: RustUpgradeProfile, count: Int) async throws {
+        let handoff = profile.handoff
+        let growing = ["copy": handoff.unfinished, "journal": handoff.unfinished + "-journal", "copy log": handoff.unfinished + "-wal"]
+        // The same reads with nothing else going on, to compare with.
+        let idle = browser(profile, growing: growing)
+        if idle != nil { try await Task.sleep(for: .seconds(5)) }
+        let before = try await idle?.stop()
+
+        let browser = browser(profile, growing: growing)
+        let meter = RustUpgradeMeter()
+        try handoff.lend { step, _ in
+            meter.lap("lend \(step)")
+            try requireSpace(profile)
+        }
+        meter.lap("lend finished")
+        let during = try await browser?.stop()
+
+        // A small trial: edits, and notes that arrive for some Episodes.
+        let device = try #require(try SQLite(path: handoff.copy).meta("deviceId"))
+        let rust = try CoreLibrary.open(dbPath: handoff.copy, secrets: RustUpgradeSecrets())
+        meter.lap("rust open")
+        let first = #"{"filter":\#(try ProtocolJSON.encode(ViewFilter())),"sort":"publishedDesc","limit":40}"#
+        let search = try RustUpgradeTests.input(.init(text: "quasarberry"))
+        #expect(try rust.queryViewIds(inputJson: first, now: RustUpgradeProfile.now, useFts5: true).count == min(40, count))
+        meter.lap("rust first screen")
+        let matches = try rust.queryViewIds(inputJson: search, now: RustUpgradeProfile.now, useFts5: true)
+        meter.lap("rust search")
+        _ = try RustUpgradeTests.record(.setStar(episodeId: id(5), starred: true), with: rust, device: device)
+        meter.lap("rust edit")
+        let using = !probes ? nil : RustUpgradeProbe(directory: profile.directory, growing: ["copy log": handoff.copy + "-wal"]) {
+            // As a client browses, on Rust's own reading connection. The searches are for a common and a rare word.
+            let browser = try rust.browser(server: nil)
+            var next = 6
+            return [
+                ("list", { try firstRows(browser, "") }),
+                ("search", { try firstRows(browser, "ka") }),
+                ("rare search", { try firstRows(browser, "quasarberry") }),
+                ("edit", {
+                    _ = try RustUpgradeTests.record(.setStar(episodeId: id(next), starred: true), with: rust, device: device)
+                    next = (next + 7) % count
+                }),
+            ]
+        }
+        #expect(try rust.indexSearch(cancel: CoreCancelToken(), listener: Quiet()).waiting == 0)
+        meter.lap("rust search index")
+        let indexing = try await using?.stop()
+        meter.lap("rust stopped")
+        #expect(try rust.queryViewIds(inputJson: search, now: RustUpgradeProfile.now, useFts5: true) == matches)
+        meter.lap("rust search, indexed")
+        try firstRows(rust.browser(server: nil), "quasarberry")
+        meter.lap("rust first rows, indexed")
+        let state = try ProtocolJSON.decode(State.self, from: rust.loadStateJson())
+        #expect(matches.count == (count - 1) / 9_973 + 1)
+
+        // Checks from here. They read both files whole, and aren't part of the upgrade.
+        let swift = try SQLite(path: profile.path, readOnly: true)
+        // The notes are changed below, on this connection.
+        let copy = try SQLite(path: handoff.copy)
+        #expect(try swift.digest("SELECT e.rowid, e.id, e.title, n.description, \(ViewQuery.foldedNotes) FROM episode e JOIN episode_notes n ON n.episode_id = e.id ORDER BY e.rowid", columns: 5)
+            == copy.digest("SELECT rowid, id, title, description, description_folded FROM episode ORDER BY rowid", columns: 5))
+        #expect(try copy.text("PRAGMA quick_check") == "ok")
+        let indexes = "SELECT name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = 'episode' ORDER BY name"
+        let fresh = try RustUpgradeProfile()
+        _ = try CoreLibrary.open(dbPath: fresh.path, secrets: RustUpgradeSecrets())
+        let schema = try SQLite(path: fresh.path).query(indexes)
+        #expect(try copy.query(indexes) == schema, "Episodes keep the indexes and triggers Rust made")
+        try JSONEncoder().encode(Expected(matches: matches, state: state, unedited: uneditedNotes(swift)))
+            .write(to: profile.directory.appendingPathComponent("expected.json"))
+        meter.lap("checks")
+        try copy.execute("""
+            UPDATE episode SET description = description || ' persimmon', description_folded = description_folded || ' persimmon'
+            WHERE rowid IN (\(editedRows))
+            """)
+        meter.lap("rust changes")
+        var report = Report(stage: "lend", episodes: count, steps: meter.costs,
+                            megabytes: ["swift": rustUpgradeMegabytes(profile.path), "copy": rustUpgradeMegabytes(handoff.copy)])
+        report.meanwhile["idle"] = before
+        report.meanwhile["lend"] = during
+        report.meanwhile["rust search index"] = indexing
+        try write(report)
+    }
+
+    private static func takeBack(_ profile: RustUpgradeProfile, count: Int) async throws {
+        let expected = try JSONDecoder().decode(Expected.self, from: Data(contentsOf: profile.directory.appendingPathComponent("expected.json")))
+        let handoff = profile.handoff
+        let browser = browser(profile, growing: ["log": profile.path + "-wal"])
+        let meter = RustUpgradeMeter()
+        try await handoff.takeBack { step in meter.lap("return \(step)") }
+        meter.lap("return finished")
+        let during = try await browser?.stop()
+        let sizes = ["swift": rustUpgradeMegabytes(profile.path), "log left": rustUpgradeMegabytes(profile.path + "-wal")]
+
+        let db = try profile.openSwift()
+        meter.lap("swift open")
+        #expect(try await db.loadState() == expected.state)
+        #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "quasarberry")) == expected.matches)
+        meter.lap("swift search")
+        let changed = min(Int(edited), count)
+        #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "persimmon")).count == changed)
+        let pending = try await db.query("SELECT count(*) AS n FROM episode_notes WHERE search_pending = 1").first?["n"]?.int
+        #expect(pending == Int64(changed))
+        while try await db.indexPendingEpisodes(limit: 256) > 0 {}
+        #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "persimmon")).count == changed)
+        meter.lap("swift indexes the changes")
+        let storage = try SQLite(path: profile.path, readOnly: true)
+        #expect(try uneditedNotes(storage) == expected.unedited, "Other notes keep their bytes")
+        #expect(try storage.text("PRAGMA quick_check") == "ok")
+        meter.lap("checks")
+        var report = Report(stage: "return", episodes: count, steps: meter.costs, megabytes: sizes)
+        report.meanwhile["return"] = during
+        try write(report)
     }
 }

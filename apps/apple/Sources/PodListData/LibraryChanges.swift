@@ -3,6 +3,9 @@ import Synchronization
 
 package struct LibraryChanges: Sendable, Equatable {
     package var revision: Int64
+    /// The revision this change follows. Rust can make several commits before Swift describes them together.
+    var follows: Int64?
+    var base: Int64 { follows ?? revision - 1 }
     package var insertedEpisodes: Set<Int64> = []
     package var updatedEpisodes: Set<Int64> = []
     package var deletedEpisodes: Set<Int64> = []
@@ -75,7 +78,7 @@ final class PublishedLibraryRevision: Sendable {
 
     func record(_ change: LibraryChanges) {
         history.withLock { history in
-            if history.last?.revision != change.revision - 1 { history.removeAll(keepingCapacity: true) }
+            if history.last?.revision != change.base { history.removeAll(keepingCapacity: true) }
             history.append(change)
             if history.count > 64 { history.removeFirst() }
         }
@@ -89,7 +92,9 @@ final class PublishedLibraryRevision: Sendable {
         guard previous != through else { return .changes(through: through, []) }
         return history.withLock { history in
             guard previous < through, let first = history.first, let last = history.last,
-                  previous >= first.revision - 1, through <= last.revision else { return .reset(to: through) }
+                  previous >= first.base, through <= last.revision,
+                  // A reader can see the middle of commits that were described together.
+                  history.contains(where: { $0.revision == through }) else { return .reset(to: through) }
             return .changes(through: through, history.filter { $0.revision > previous && $0.revision <= through })
         }
     }

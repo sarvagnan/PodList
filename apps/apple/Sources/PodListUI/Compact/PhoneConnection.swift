@@ -66,6 +66,7 @@ struct PhoneConnection: View {
             if let issue = app.connectionError ?? app.syncError ?? app.bringOverError {
                 Text(issue).foregroundStyle(.red)
             }
+            LibraryRecoveryOptions(app: app)
             Button("Switch Library", role: .destructive) { disconnect = true }
                 .disabled(working || app.connecting || app.syncing || app.editing?.busy == true || app.libraryEditing?.busy == true)
                 .confirmationDialog("Leave this Library?", isPresented: $disconnect, titleVisibility: .visible) {

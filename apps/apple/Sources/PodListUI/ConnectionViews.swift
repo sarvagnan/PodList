@@ -28,6 +28,7 @@ struct WelcomeView: SwiftUI.View {
                     Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Color.podListError).fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel("Connection error: " + error)
                 }
+                LibraryRecoveryOptions(app: app)
                 HStack {
                     Button(app.connecting ? "Checking…" : "Check and Connect") { connect() }
                         .macDefaultAction()

@@ -1,7 +1,9 @@
 import Foundation
 import Network
 import Observation
+import os
 import PodListAutomation
+import PodListCore
 import PodListData
 import PodListDomain
 #if canImport(UIKit)
@@ -60,6 +62,7 @@ public enum ConnectionValidation {
         "Pair this device: paste a new pairing link or code from Settings → Devices on your server."
         #endif
     }
+    fileprivate static let unusableCopyMessage = "This Library can’t open, because a file with its latest changes is missing, damaged or doesn’t match it. Nothing was deleted. Restore both files from the same backup."
     public static func message(for error: any Error) -> String {
         LibraryMessages.log(error, operation: "Open or sync Library")
         if let failure = error as? SyncCompatibilityFailure { return failure.message }
@@ -68,6 +71,9 @@ public enum ConnectionValidation {
         if let failure = error as? HttpFailure, failure.status == 403 { return "Check administrator access or create a fresh pairing code." }
         if let failure = error as? HttpFailure { return "The server returned HTTP \(failure.status). Try again." }
         if error is SyncResponseFailure { return "The server response could not be read. Check the server address and try again. If it keeps failing, check for updates." }
+        if let refusal = error as? SharedLibraryHandoff.Refused { return refusal.message }
+        if error is SharedCopyLost { return unusableCopyMessage }
+        if error is LibraryLent { return "Another copy of PodList is using this Library. Quit it, then try again." }
         if error is DecodingError { return "The server returned an unreadable response. Check the address and try again." }
         if let failure = error as? URLError {
             switch failure.code {
@@ -77,6 +83,16 @@ public enum ConnectionValidation {
             }
         }
         return "Could not open or sync the local Library. Try again. If it keeps failing, reopen PodList."
+    }
+}
+
+private extension SharedLibraryHandoff.Refused {
+    var message: String {
+        switch reason {
+        case .busy: "Another copy of PodList is moving this Library. Try again when it has finished."
+        case .space: "This Library can’t open until there is more free space. \(description)."
+        case .missing, .changed: ConnectionValidation.unusableCopyMessage
+        }
     }
 }
 
@@ -147,6 +163,10 @@ public final class ApplicationModel {
     public private(set) var connecting = false
     public private(set) var starting = true
     public private(set) var connectionError: String? { didSet { announcements.error(connectionError) } }
+    /// Set while the Library that last failed to open can open without the shared engine's changes.
+    private(set) var libraryRecovery: LibraryRecovery?
+    /// Files that this Library, or the one that failed to open, was opened without.
+    private(set) var keptLibraryFiles: [URL] = []
     private var compatibilityFailure: SyncCompatibilityFailure?
     public private(set) var syncError: String? { didSet { announcements.error(syncError) } }
     public private(set) var syncing = false
@@ -329,7 +349,7 @@ public final class ApplicationModel {
     private static let libraryPageReloadInterval: Duration = .milliseconds(400)
 
     @ObservationIgnored private let store: any ConnectionStore
-    @ObservationIgnored private let databaseFactory: @Sendable (String) throws -> LocalDatabase
+    @ObservationIgnored private let databaseFactory: @Sendable (String) async throws -> LocalDatabase
     @ObservationIgnored private let transportFactory: @Sendable (ServerAddress) -> any SyncTransport
     @ObservationIgnored package private(set) var database: LocalDatabase?
     #if os(macOS)
@@ -346,7 +366,7 @@ public final class ApplicationModel {
 
     public init(store: any ConnectionStore = UserDefaultsConnectionStore(),
                 automaticSync: Bool = true,
-                databaseFactory: @escaping @Sendable (String) throws -> LocalDatabase = ApplicationModel.openDatabase,
+                databaseFactory: @escaping @Sendable (String) async throws -> LocalDatabase = ApplicationModel.openDatabase,
                 transportFactory: @escaping @Sendable (ServerAddress) -> any SyncTransport = { HttpTransport(address: $0) },
                 donations: ActionDonations = ActionDonations()) {
         self.store = store; self.databaseFactory = databaseFactory; self.transportFactory = transportFactory
@@ -354,15 +374,56 @@ public final class ApplicationModel {
         self.donations = donations
     }
 
-    nonisolated public static func openDatabase(_ id: String) throws -> LocalDatabase {
-        let directory = try ApplicationStorage.directory()
+    @concurrent nonisolated public static func openDatabase(_ id: String) async throws -> LocalDatabase {
+        try await openDatabase(id, in: ApplicationStorage.directory())
+    }
+
+    /// Turned on by `-rehearseSharedLibrary YES`. Lends this Library to the shared engine and takes it
+    /// back before each launch opens it, and logs how long that took and what differed. This is how to
+    /// try the move on a real device before anything depends on it.
+    nonisolated package static let rehearsalKey = "rehearseSharedLibrary"
+
+    /// Turned on by `-useSharedLibrary YES`. The screens then work on the copy that the shared engine
+    /// has. The next launch without it takes the Library back. Off unless asked for, on every platform.
+    nonisolated package static let sharingKey = "useSharedLibrary"
+
+    @concurrent nonisolated private static func rehearse(_ handoff: SharedLibraryHandoff) async {
+        let log = Logger(subsystem: "app.podlist", category: "SharedLibrary")
+        do {
+            let result = try await handoff.rehearse()
+            log.notice("Rehearsal lent in \(result.lend.description, privacy: .public), compared in \(result.compare.description, privacy: .public), took back in \(result.takeBack.description, privacy: .public). Differences: \(result.differences.count)")
+            for difference in result.differences { log.error("Rehearsal differs: \(difference, privacy: .public)") }
+        } catch let refusal as SharedLibraryHandoff.Refused {
+            log.error("Rehearsal refused: \(refusal.description, privacy: .public)")
+        } catch { log.error("Rehearsal failed: \(String(describing: error))") }
+    }
+
+    @concurrent nonisolated package static func openDatabase(_ id: String, in directory: URL,
+                                                             rehearsing: Bool = UserDefaults.standard.bool(forKey: rehearsalKey),
+                                                             sharing: Bool = UserDefaults.standard.bool(forKey: sharingKey),
+                                                             secrets: any CoreSecretsStore = KeychainCoreSecretsStore()) async throws -> LocalDatabase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try LocalDatabase.open(path: directory.appendingPathComponent(id + ".sqlite").path, standalone: id == "standalone")
+        let path = directory.appendingPathComponent(id + ".sqlite").path, standalone = id == "standalone"
+        let handoff = SharedLibraryHandoff(library: path, audio: audioDirectory(id, in: directory), standalone: standalone)
+        if rehearsing, !sharing {
+            try await handoff.settleOrReportLoss()
+            await rehearse(handoff)
+        }
+        let log = Logger(subsystem: "app.podlist", category: "SharedLibrary")
+        // A server's Library stays with Swift while the one from this Device can still be brought to it.
+        let other = SharedLibraryHandoff(library: directory.appendingPathComponent("standalone.sqlite").path,
+                                         audio: audioDirectory("standalone", in: directory), standalone: true)
+        let share = sharing && (standalone || (try? handoff.awaitsBringOver(from: other)) == false)
+        if sharing, !share { log.notice("The shared engine isn’t used while a Library on this Device can be brought over") }
+        // Without sharing, this brings back what the shared engine changed, however a trial of it ended.
+        return try await LocalDatabase.open(handoff, sharing: share, secrets: secrets) {
+            log.error("The shared engine isn’t used: \(String(describing: $0))")
+        }
     }
 
     private func loadDatabase(_ id: String) async throws -> LocalDatabase {
         let open = databaseFactory
-        return try await Task.detached { try open(id) }.value
+        return try await Task.detached { try await open(id) }.value
     }
 
     @ObservationIgnored private var launchWaiters: [CheckedContinuation<Void, Never>] = []
@@ -409,6 +470,10 @@ public final class ApplicationModel {
         #endif
         guard let saved = store.currentOrigin else { return }
         if saved == "standalone" { await startStandalone(); return }
+        await openSavedServer(saved)
+    }
+
+    private func openSavedServer(_ saved: String) async {
         serverInput = saved
         let token = generation
         do {
@@ -418,7 +483,7 @@ public final class ApplicationModel {
             try await install(db: db, address: address, token: token)
         } catch {
             guard generation == token else { return }
-            connectionError = ConnectionValidation.message(for: error)
+            connectionFailed(error, server: saved)
             return
         }
         finishLaunch()
@@ -426,9 +491,42 @@ public final class ApplicationModel {
         await offerBringOver(showPreview: false)
     }
 
+    private func connectionFailed(_ error: any Error, server: String?) {
+        connectionError = ConnectionValidation.message(for: error)
+        libraryRecovery = (error as? SharedCopyLost).map { LibraryRecovery(lost: $0, server: server) }
+    }
+
+    /// Call this only once the user has confirmed `LibraryRecovery.warning`. Then does what failed again.
+    func openWithoutLatestChanges() async {
+        guard !connecting, let recovery = libraryRecovery else { return }
+        connecting = true; connectionError = nil
+        let token = generation
+        do { try await recovery.lost.openWithoutCopy() }
+        catch {
+            guard generation == token else { return }
+            connecting = false
+            // Trying to open it again says whether this can still help.
+            connectionFailed(error, server: recovery.server)
+            return
+        }
+        guard generation == token else { return }
+        connecting = false; libraryRecovery = nil
+        keptLibraryFiles = recovery.lost.keptFiles()
+        guard let server = recovery.server else { return await startStandalone() }
+        // A server that this Device already used may be out of reach.
+        if library == nil, store.currentOrigin == server {
+            starting = true
+            defer { if starting { finishLaunch() } }
+            await openSavedServer(server)
+        } else {
+            serverInput = server
+            await connect()
+        }
+    }
+
     public func startStandalone() async {
         guard !connecting, library == nil else { return }
-        connecting = true; connectionError = nil
+        connecting = true; connectionError = nil; libraryRecovery = nil
         let token = generation
         defer { if generation == token { connecting = false } }
         do {
@@ -442,19 +540,21 @@ public final class ApplicationModel {
             if automaticSync { requestSync() }
         } catch {
             guard generation == token else { return }
-            connectionError = ConnectionValidation.message(for: error)
+            connectionFailed(error, server: nil)
         }
     }
 
     public func connect() async {
         guard !connecting, origin == nil else { return }
-        connecting = true; connectionError = nil
+        connecting = true; connectionError = nil; libraryRecovery = nil
         var token = generation
+        var server: String?
         defer { if generation == token { connecting = false } }
         do {
             let address: ServerAddress
             do { address = try ConnectionValidation.address(serverInput) }
             catch { connectionError = "Enter an HTTPS server address, or http://127.0.0.1:PORT for the local demo. Use only the address, without a path or sign-in details."; return }
+            server = address.origin.absoluteString
             try await pairIfNeeded(address)
             let db = try await loadDatabase(store.databaseID(for: address.origin.absoluteString))
             guard generation == token else { return }
@@ -484,7 +584,7 @@ public final class ApplicationModel {
             await offerBringOver(showPreview: true)
         } catch {
             guard generation == token else { return }
-            connectionError = ConnectionValidation.message(for: error)
+            connectionFailed(error, server: server)
         }
     }
 
@@ -578,6 +678,9 @@ public final class ApplicationModel {
         playback?.refresh()
         scheduleRules()
         startAutomaticSync(token: token)
+        let kept = (try? await db.keptSharedCopies()) ?? []
+        guard generation == token else { return }
+        if keptLibraryFiles != kept { keptLibraryFiles = kept }
         scheduleEpisodeSearchIndexing()
     }
 
@@ -834,7 +937,11 @@ public final class ApplicationModel {
     }
 
     nonisolated private static func audioDirectory(_ key: String) throws -> URL {
-        try ApplicationStorage.directory().appendingPathComponent("Audio/" + key, isDirectory: true)
+        try audioDirectory(key, in: ApplicationStorage.directory())
+    }
+
+    nonisolated private static func audioDirectory(_ key: String, in directory: URL) -> URL {
+        directory.appendingPathComponent("Audio/" + key, isDirectory: true)
     }
 
     /// Not now writes no transfer checkpoint; Settings can offer the retained Library again.
@@ -966,7 +1073,9 @@ public final class ApplicationModel {
         isPlaying: @escaping @Sendable () async -> Bool
     ) async {
         do {
-            while true {
+            // Rust yields to edits, syncs and playback reports itself.
+            try await database.indexSharedSearch()
+            while !database.isShared {
                 let playing = await isPlaying()
                 let batchLimit: Int64 = playing ? 16 : 32
                 let byteBudget = playing ? 256 * 1024 : 2 * 1024 * 1024
@@ -1143,6 +1252,12 @@ public final class ApplicationModel {
             return safe
         }
         updateDownloadStatuses(sanitized)
+        if let database, database.isShared {
+            Task {
+                do { try await database.recordDownloads(statuses) }
+                catch { if !(error is CancellationError) { LibraryMessages.log(error, operation: "Record Downloads") } }
+            }
+        }
         guard !completed.isEmpty else { return }
         resolveDownloadedChapters(completed.compactMap { $0.1 ? $0.0 : nil })
         let token = generation
@@ -1209,7 +1324,7 @@ public final class ApplicationModel {
         store.currentOrigin = nil
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
-        connecting = false; syncing = false; connectionError = nil; syncError = nil; compatibilityFailure = nil; lastSync = nil
+        connecting = false; syncing = false; connectionError = nil; libraryRecovery = nil; keptLibraryFiles = []; syncError = nil; compatibilityFailure = nil; lastSync = nil
         resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
     }
 }
