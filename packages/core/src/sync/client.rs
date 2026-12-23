@@ -10,6 +10,7 @@ use crate::domain::protocol::{
 };
 use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State, Subscription};
 use crate::storage::import::{CatalogueBatch, CatalogueRow, Imported, More};
+use crate::storage::importing::{Aside, Seen};
 use crate::storage::log_keeper::LogKeeper;
 use crate::storage::{EditState, LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
@@ -702,12 +703,19 @@ impl<T: SyncTransport> SyncClient<T> {
                 if !catalogue.more {
                     return Ok::<_, SyncError>(());
                 }
+                while defer && catalogue.set_aside(db)? {}
             };
             let done = import();
             let stopped = log.map_or(Ok(()), |log| log.stop(db));
             done.and(stopped.map_err(Into::into))
         })?;
-        catalogue.finish(db)
+        catalogue.complete()?;
+        db.release_memory()?;
+        built(match db.reopen()? {
+            Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
+            None => db.build_indexes(&Arc::default())?,
+        })?;
+        Ok(db.set_meta("librarySyncCompleted", "true")?)
     }
 
     /// Non-blocking sync variant that locks `db` only for short SQLite reads/writes,
@@ -886,6 +894,14 @@ impl<T: SyncTransport> SyncClient<T> {
             guard.require_owner()?;
             Catalogue::new(&guard)?
         };
+        // Reading all that an earlier import saved could hold up an edit.
+        let reader = lock(db)?.reopen()?;
+        if let Some(reader) = reader {
+            catalogue
+                .seen
+                .catch_up(reader.connection())
+                .map_err(StorageError::from)?;
+        }
         let mut received = 0usize;
         let mut push = self.blocked.is_none();
 
@@ -906,6 +922,9 @@ impl<T: SyncTransport> SyncClient<T> {
                     return Ok::<_, SyncError>(());
                 }
                 thread::sleep(SHARED_GAP);
+                while turn.is_some() && catalogue.set_aside(&*lock(db)?)? {
+                    thread::sleep(SHARED_GAP);
+                }
                 // As in `import_pages`: a failure leaves the outbox to the next sync.
                 if let Some(progress) = progress.as_mut()
                     && push
@@ -918,8 +937,25 @@ impl<T: SyncTransport> SyncClient<T> {
                 }
             }
         })?;
-        catalogue.finish(&*lock(db)?)
+        catalogue.complete()?;
+        // An edit waits for that lock where a build can't see it.
+        let own = {
+            let db = lock(db)?;
+            db.release_memory()?;
+            db.reopen()?
+        };
+        built(match own {
+            Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
+            None => lock(db)?.build_indexes(&Arc::default())?,
+        })?;
+        Ok(lock(db)?.set_meta("librarySyncCompleted", "true")?)
     }
+}
+
+/// Fails unless every index is there.
+fn built(done: bool) -> Result<(), SyncError> {
+    done.then_some(())
+        .ok_or_else(|| SyncError::InvalidResponse("Stopped".into()))
 }
 
 /// How long a transaction of a first import goes on taking pages that were read ahead. Other
@@ -945,6 +981,9 @@ struct Catalogue {
     more: bool,
     /// The whole catalogue has never been here.
     first_import: bool,
+    /// Its indexes will be built at the end.
+    aside: bool,
+    seen: Seen,
 }
 
 impl Catalogue {
@@ -955,6 +994,8 @@ impl Catalogue {
             waiting: Vec::new(),
             more: true,
             first_import: !db.catalogue_complete()?,
+            aside: false,
+            seen: Seen::default(),
         })
     }
 
@@ -973,6 +1014,7 @@ impl Catalogue {
             subscriptions: page.subscriptions,
             rows,
             cursor: self.waiting.is_empty().then_some(page.cursor),
+            more: self.more,
         }
     }
 
@@ -988,11 +1030,15 @@ impl Catalogue {
         let since = self.saved;
         let batch = self.batch(page);
         let done = if let Some(turn) = turn.filter(|_| self.first_import) {
-            db.import_catalogue(since, batch, turn, &mut |wait| match pages.ready(wait) {
+            let mut seen = std::mem::take(&mut self.seen);
+            let mut more = |wait| match pages.ready(wait) {
                 Ready::Page(page) => More::Batch(self.batch(page)),
                 Ready::NotYet => More::NotYet,
                 Ready::Nothing => More::Nothing,
-            })?
+            };
+            let done = db.import_catalogue(since, batch, turn, &mut more, &mut seen)?;
+            self.seen = seen;
+            done
         } else {
             let done = Imported {
                 cursor: batch.cursor.unwrap_or(since),
@@ -1012,13 +1058,22 @@ impl Catalogue {
         Ok(done.map(|done| done.rows))
     }
 
-    fn finish(self, db: &LocalDatabase) -> Result<(), SyncError> {
+    /// Between pages of a first import, go on without some indexes. True if that takes more calls.
+    fn set_aside(&mut self, db: &LocalDatabase) -> Result<bool, SyncError> {
+        if !self.first_import || self.aside {
+            return Ok(false);
+        }
+        let now = db.set_indexes_aside()?;
+        self.aside = now == Aside::Done;
+        Ok(now == Aside::Partly)
+    }
+
+    fn complete(self) -> Result<(), SyncError> {
         if !self.waiting.is_empty() {
             return Err(SyncError::InvalidResponse(
                 "Episodes still waiting for their Subscription".into(),
             ));
         }
-        db.set_meta("librarySyncCompleted", "true")?;
         Ok(())
     }
 }

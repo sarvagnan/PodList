@@ -269,7 +269,7 @@ impl SyncTransport for Large {
         } else {
             drop(asked);
         }
-        let end = start + Self::EACH;
+        let end = (Self::PAGES * Self::EACH).min(start + Self::EACH);
         // One entry of the last page is the Podcast.
         let podcast = json!([{ "id": "pod", "feedUrl": "https://example.test/feed",
             "websiteUrl": null, "title": "Podcast", "author": null, "description": null,
@@ -326,6 +326,34 @@ fn a_cancelled_import_does_not_save_the_pages_it_read_ahead() {
     let end = library.sync_over(server.clone(), "Phone", DeviceKind::Android, end, &steps);
     assert_eq!(end, CoreSyncEnd::Complete);
     assert_eq!(library.search_index_progress().unwrap().episodes, 2_999);
+}
+
+/// The indexes of a first import are made after its last page.
+#[test]
+fn an_import_cancelled_after_its_last_page_is_not_complete_until_its_indexes_are_made() {
+    let (home, server) = (Home::new(), Large::new(None));
+    let library = home.open();
+    let cancel = CoreCancelToken::new();
+    let stop = StopAt(2_999, cancel.clone());
+    let end = library.sync_over(server.clone(), "Phone", DeviceKind::Android, cancel, &stop);
+    assert_eq!(end, CoreSyncEnd::Cancelled);
+    let progress = library.search_index_progress().unwrap();
+    assert_eq!(progress.episodes, 2_999);
+    assert!(!progress.catalogue_complete);
+    drop(library);
+
+    let library = home.open();
+    star(&library, "ep-1500", false);
+    server.asked.lock().unwrap().clear();
+    let (end, steps) = (CoreCancelToken::new(), Steps::default());
+    let end = library.sync_over(server.clone(), "Phone", DeviceKind::Android, end, &steps);
+    assert_eq!(end, CoreSyncEnd::Complete);
+    assert_eq!(*server.asked.lock().unwrap(), [6], "asked for pages it had");
+    let done = library.index_search(CoreCancelToken::new(), Box::new(Quiet));
+    let done = done.unwrap();
+    assert_eq!((done.episodes, done.waiting), (2_999, 0));
+    assert!(done.catalogue_complete);
+    assert_eq!(found(&library, "episode 1500"), 1);
 }
 
 #[test]

@@ -6,6 +6,7 @@
 //! The reducer runs on that partial State, and the difference is what gets written.
 
 use super::database::{LocalDatabase, StorageError};
+use super::importing::ById;
 use crate::domain::types::{Change, DownloadMode, EpisodeState, Playlist, State};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[derive(Debug, Clone)]
 pub(crate) struct EditState {
     pub state: State,
-    episodes: BTreeSet<String>,
+    pub(super) episodes: BTreeSet<String>,
 }
 
 impl EditState {
@@ -113,9 +114,10 @@ impl LocalDatabase {
         for change in changes {
             episodes.extend(named_by(change, &state).into_iter().map(str::to_owned));
             if let Change::MarkSubscriptionPlayed { subscription_id } = change {
+                let these = ById::now(self.connection())?.of_podcast("episode", "?");
                 let mut stmt = self
                     .connection()
-                    .prepare_cached("SELECT id FROM episode WHERE subscription_id = ?")?;
+                    .prepare_cached(&format!("SELECT id FROM episode WHERE {these}"))?;
                 for id in stmt.query_map([subscription_id], |r| r.get(0))? {
                     episodes.insert(id?);
                 }

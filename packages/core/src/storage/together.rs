@@ -8,6 +8,7 @@
 //! caller's own connection.
 
 use super::database::{LocalDatabase, StorageError};
+use super::importing;
 use super::provisional;
 use crate::domain::mentions;
 use crate::domain::types::{PlayedFilter, PodcastFilterMode, ViewSort};
@@ -350,7 +351,7 @@ fn by_date(
 ) -> Result<Option<Vec<String>>, StorageError> {
     // One connection stops at the limit.
     let limited = input.limit.is_some_and(|limit| limit >= 0);
-    if limited || narrow(input) {
+    if limited || narrow(input) || importing::without_dates(db.connection())? {
         return Ok(None);
     }
     let Some(last) = large(db.connection())? else {
@@ -531,6 +532,7 @@ struct Search {
     by_row: String,
     by_part: String,
     of_podcast: String,
+    rows_of_podcast: String,
     facts: Vec<SqlValue>,
 }
 
@@ -637,12 +639,21 @@ impl Search {
                 1,
             ),
             by_part: select("e.rowid BETWEEN ? AND ?"),
-            of_podcast: format!(
-                "SELECT e.id, e.published, e.duration, e.rowid {}
-                 WHERE e.subscription_id = ?{}",
-                facts.sql.replace(" NOT INDEXED", ""),
-                facts.and
-            ),
+            of_podcast: importing::for_lists(
+                conn,
+                &format!(
+                    "SELECT e.id, e.published, e.duration, e.rowid {}
+                     WHERE e.subscription_id = ?{}",
+                    facts.sql.replace(" NOT INDEXED", ""),
+                    facts.and
+                ),
+            )?
+            .into_owned(),
+            rows_of_podcast: importing::for_lists(
+                conn,
+                "SELECT e.rowid FROM episode e WHERE e.subscription_id = ?",
+            )?
+            .into_owned(),
             facts: super::database::to_rusqlite_params(&facts.params),
         }))
     }
@@ -860,8 +871,7 @@ impl Shared {
                 }
             }
             Job::Named(_, podcasts) => {
-                let mut stmt =
-                    conn.prepare("SELECT rowid FROM episode WHERE subscription_id = ?")?;
+                let mut stmt = conn.prepare(&self.search.rows_of_podcast)?;
                 for podcast in podcasts {
                     let mut rows = stmt.query([podcast])?;
                     while let Some(row) = rows.next()? {

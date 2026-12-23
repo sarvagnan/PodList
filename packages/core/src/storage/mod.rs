@@ -9,6 +9,7 @@ pub mod database;
 mod edit_state;
 #[cfg(feature = "sync")]
 pub(crate) mod import;
+pub(crate) mod importing;
 #[cfg(feature = "sync")]
 pub(crate) mod log_keeper;
 pub(crate) mod notes;

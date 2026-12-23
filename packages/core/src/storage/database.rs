@@ -3,6 +3,7 @@
 use super::edit_state;
 #[cfg(feature = "sync")]
 use super::import::{CatalogueBatch, CatalogueRow};
+use super::importing::{self, ById, current};
 use super::notes::{Derived, NotesColumn};
 use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
@@ -119,7 +120,7 @@ pub struct PodcastCount {
 /// locked says so here, and background writers pause until it has had its turn.
 pub(super) mod turns {
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -136,7 +137,25 @@ pub(super) mod turns {
     pub fn wait(attempt: i32) -> bool {
         WAITING.store(clock(), Ordering::Release);
         sleep(Duration::from_millis(1));
-        attempt < 4_000
+        attempt < 4_000 || BUILDING.load(Ordering::Acquire) > 0
+    }
+
+    /// Imports that are building an index. An edit may have to wait longer for one than for
+    /// anything else, but not for ever.
+    static BUILDING: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct Building;
+
+    #[cfg(feature = "sync")]
+    pub fn building() -> Building {
+        BUILDING.fetch_add(1, Ordering::AcqRel);
+        Building
+    }
+
+    impl Drop for Building {
+        fn drop(&mut self) {
+            BUILDING.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     /// Whether another connection is waiting to write.
@@ -260,6 +279,11 @@ impl LocalDatabase {
         &self.conn
     }
 
+    #[cfg(feature = "sync")]
+    pub(super) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Every change to the Library goes through here or [`Self::atomically`]: a connection must
     /// not write once the client that lent the Library has taken it back. Joins a transaction
     /// that is already open, which then decides whether the change is kept.
@@ -334,7 +358,11 @@ impl LocalDatabase {
 
     /// The first import finished, so an order read here covers the whole catalogue.
     pub fn catalogue_complete(&self) -> Result<bool, StorageError> {
-        Ok(self.get_meta("librarySyncCompleted")?.as_deref() == Some("true"))
+        // An older build doesn't know that indexes are missing.
+        Ok(
+            self.get_meta("librarySyncCompleted")?.as_deref() == Some("true")
+                && !importing::unfinished(&self.conn)?,
+        )
     }
 
     pub fn delete_meta(&self, key: &str) -> Result<(), StorageError> {
@@ -902,13 +930,19 @@ impl LocalDatabase {
     ) -> Result<(), StorageError> {
         let column = NotesColumn::of(tx)?;
         let notes = column.name();
+        // An import may have no key for the id. The rowid that has it does as well then.
+        let row = ById::now(tx)?.row("?1");
+        let (key, rowid, row) = match &row {
+            Some(row) => ("rowid", "rowid, ", format!("{row}, ")),
+            None => ("id", "", String::new()),
+        };
         {
             let mut stmt_with_url = tx.prepare(&format!(
                 "INSERT INTO episode (
-                    id, subscription_id, guid, title, title_folded, description, {notes},
+                    {rowid}id, subscription_id, guid, title, title_folded, description, {notes},
                     published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
+                 ) VALUES ({row}?1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT({key}) DO UPDATE SET
                     subscription_id = excluded.subscription_id,
                     guid = excluded.guid,
                     title = excluded.title,
@@ -937,10 +971,10 @@ impl LocalDatabase {
             ))?;
             let mut stmt_preserve_url = tx.prepare(&format!(
                 "INSERT INTO episode (
-                    id, subscription_id, guid, title, title_folded, description, {notes},
+                    {rowid}id, subscription_id, guid, title, title_folded, description, {notes},
                     published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
+                 ) VALUES ({row}?1, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                 ON CONFLICT({key}) DO UPDATE SET
                     subscription_id = excluded.subscription_id,
                     guid = excluded.guid,
                     title = excluded.title,
@@ -1115,6 +1149,7 @@ impl LocalDatabase {
                     Self::write_rows(conn, &page.rows)?;
                 }
             }
+            importing::merge_runs(conn)?;
             if let Some(cursor) = page.cursor {
                 Self::save_library_cursor(conn, cursor)?;
             }
@@ -1166,17 +1201,18 @@ impl LocalDatabase {
         // Start the played count with the sparse state table. Otherwise SQLite can
         // walk every Episode a second time just to probe for a played timestamp.
         let _snapshot = self.snapshot()?;
-        let sql = with_facts(
-            &self.conn,
+        let same = ById::now(&self.conn)?.is("e", "st.episode_id");
+        let sql = format!(
             "SELECT ec.subscription_id, ec.episodes, COALESCE(pc.played, 0)
          FROM episode_totals ec
          LEFT JOIN (
             SELECT e.subscription_id, count(*) AS played
-            FROM episode_state st CROSS JOIN episode e ON e.id = st.episode_id
+            FROM episode_state st CROSS JOIN episode e ON {same}
             WHERE st.played_at IS NOT NULL
             GROUP BY e.subscription_id
          ) pc ON pc.subscription_id = ec.subscription_id",
-        )?;
+        );
+        let sql = with_facts(&self.conn, &sql)?;
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([], |row| {
             let episodes: i64 = row.get(1)?;
@@ -1252,15 +1288,17 @@ impl LocalDatabase {
     }
 
     pub fn episode_detail(&self, id: &str) -> Result<Option<EpisodeDetail>, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let same = ById::now(&self.conn)?.is("e", "?");
         let row = self
             .conn
             .query_row(
-                "SELECT e.id, e.subscription_id, e.guid, e.title, e.description, e.published,
+                &format!("SELECT e.id, e.subscription_id, e.guid, e.title, e.description, e.published,
                         e.duration, e.audio_url, e.website_url, e.artwork_url, e.chapters,
                         e.audio_updated_at, s.title, s.artwork_url, s.played_threshold, s.playback_settings
                  FROM episode e
                  JOIN subscription s ON s.id = e.subscription_id
-                 WHERE e.id = ?",
+                 WHERE {same}"),
                 [id],
                 |r| {
                     let art: Option<String> = r.get(9)?;
@@ -1306,15 +1344,19 @@ impl LocalDatabase {
     }
 
     pub fn contains_episode(&self, id: &str) -> Result<bool, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let same = ById::now(&self.conn)?.is("e", "?");
         let found: Option<i64> = self
             .conn
             .query_row(
-                "SELECT 1 FROM episode e
+                &format!(
+                    "SELECT 1 FROM episode e
                  JOIN subscription s ON s.id = e.subscription_id
                  LEFT JOIN episode_state st ON st.episode_id = e.id
-                 WHERE e.id = ?
+                 WHERE {same}
                    AND (s.unsubscribed_at IS NULL OR st.starred = 1
-                        OR EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id))",
+                        OR EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id))"
+                ),
                 [id],
                 |r| r.get(0),
             )
@@ -1330,8 +1372,9 @@ impl LocalDatabase {
     ) -> Result<(), StorageError> {
         let chapters = serde_json::to_string(chapters)?;
         self.write(|conn| {
+            let same = ById::now(conn)?.is("episode", "?");
             Ok(conn.execute(
-                "UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?",
+                &format!("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE {same}"),
                 rusqlite::params![chapters, fetched_at, episode_id],
             )?)
         })?;
@@ -1352,9 +1395,12 @@ impl LocalDatabase {
     ) -> Result<bool, StorageError> {
         let chapters = serde_json::to_string(chapters)?;
         let saved = self.write(|conn| {
+            let same = ById::now(conn)?.is("episode", "?");
             Ok(conn.execute(
-                "UPDATE episode SET chapters = ?, chapters_fetched_at = ?
-                 WHERE id = ? AND chapters_url IS ? AND audio_url = ?",
+                &format!(
+                    "UPDATE episode SET chapters = ?, chapters_fetched_at = ?
+                 WHERE {same} AND chapters_url IS ? AND audio_url = ?"
+                ),
                 rusqlite::params![
                     chapters,
                     fetched_at,
@@ -1470,10 +1516,11 @@ impl LocalDatabase {
         let result = (|| {
             let mut best = keys[0];
             if keys.len() > 1 {
-                let mut probe = self.conn.prepare(&format!(
+                let probe = format!(
                     "SELECT COUNT(*) FROM ({} LIMIT 2048)",
                     view_query::TITLE_CANDIDATES
-                ))?;
+                );
+                let mut probe = self.conn.prepare(&current(&self.conn, &probe)?)?;
                 let mut least = i64::MAX;
                 for key in keys {
                     let count: i64 = probe.query_row(
@@ -1526,7 +1573,7 @@ impl LocalDatabase {
     ) -> Result<Vec<String>, StorageError> {
         let sql_params = to_rusqlite_params(&compiled.params);
         let _snapshot = self.snapshot()?;
-        let mut stmt = self.conn.prepare(&with_facts(&self.conn, &compiled.sql)?)?;
+        let mut stmt = self.conn.prepare(&current(&self.conn, &compiled.sql)?)?;
         let rows = stmt.query_map(params_from_iter(sql_params), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1547,7 +1594,7 @@ impl LocalDatabase {
         );
         let sql_params = to_rusqlite_params(&compiled.params);
         let _snapshot = self.snapshot()?;
-        let sql = with_facts(&self.conn, &compiled.sql)?;
+        let sql = current(&self.conn, &compiled.sql)?;
         Ok(self
             .conn
             .query_row(&sql, params_from_iter(sql_params), |r| r.get(0))?)
@@ -1576,7 +1623,7 @@ impl LocalDatabase {
         ]);
         let sql = format!("SELECT * FROM ({}) LIMIT ? OFFSET ?", compiled.sql);
         let _snapshot = self.snapshot()?;
-        let mut stmt = self.conn.prepare(&with_facts(&self.conn, &sql)?)?;
+        let mut stmt = self.conn.prepare(&current(&self.conn, &sql)?)?;
         let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1591,13 +1638,51 @@ impl LocalDatabase {
         Ok(n.max(0) as usize)
     }
 
+    /// The place of the first of these ids, a JSON array, whose folded title starts with `prefix`.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn first_titled(
+        &self,
+        ids: &str,
+        prefix: &str,
+    ) -> Result<Option<u32>, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let same = ById::now(&self.conn)?.is("e", "j.value");
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT min(j.key) FROM json_each(?1) j CROSS JOIN episode e
+                 ON {same} WHERE instr(e.title_folded, ?2)=1"
+            ),
+            [ids, prefix],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The GUIDs of a Podcast's Episodes.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn guids_of(
+        &self,
+        podcast: &str,
+    ) -> Result<std::collections::HashSet<String>, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let these = ById::now(&self.conn)?.of_podcast("episode", "?");
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("SELECT guid FROM episode WHERE {these}"))?;
+        let guids = stmt.query_map([podcast], |r| r.get(0))?;
+        Ok(guids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether the catalogue is missing any of these Episodes.
     pub fn lacks_episodes(&self, ids: &[String]) -> Result<bool, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let same = ById::now(&self.conn)?.is("e", "j.value");
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM json_each(?) j LEFT JOIN episode e ON e.id = j.value
-                 WHERE e.id IS NULL LIMIT 1",
+                &format!(
+                    "SELECT 1 FROM json_each(?) j LEFT JOIN episode e ON {same}
+                 WHERE e.id IS NULL LIMIT 1"
+                ),
                 [serde_json::to_string(ids)?],
                 |_| Ok(()),
             )
@@ -1635,14 +1720,16 @@ impl LocalDatabase {
                 playlist_id,
                 search,
             } => {
+                let _snapshot = self.snapshot()?;
+                let same = ById::now(&self.conn)?.is("e", "x.episode_id");
                 let search_text = search.as_deref().map(str::trim).unwrap_or("");
                 if search_text.is_empty() {
-                    let mut stmt = self.conn.prepare(
+                    let mut stmt = self.conn.prepare(&format!(
                         "SELECT x.episode_id FROM entry_index x
-                         JOIN episode e ON e.id = x.episode_id
+                         JOIN episode e ON {same}
                          WHERE x.playlist_id = ?
-                         ORDER BY x.ordinal ASC",
-                    )?;
+                         ORDER BY x.ordinal ASC"
+                    ))?;
                     let rows = stmt.query_map([playlist_id], |r| r.get::<_, String>(0))?;
                     return Ok(rows.collect::<rusqlite::Result<_>>()?);
                 }
@@ -1665,7 +1752,7 @@ impl LocalDatabase {
                 }
                 let sql = format!(
                     "SELECT x.episode_id FROM entry_index x
-                     JOIN episode e ON e.id = x.episode_id
+                     JOIN episode e ON {same}
                      JOIN subscription s ON s.id = e.subscription_id
                      WHERE {}
                      ORDER BY x.ordinal ASC",
@@ -1694,12 +1781,12 @@ impl LocalDatabase {
             }
             EpisodeListQuery::Downloads { episode_ids } => Ok(episode_ids.clone()),
             EpisodeListQuery::RetainedPodcast { subscription_id } => {
-                let mut stmt = self.conn.prepare(
-                    "SELECT e.id FROM episode e
+                let _snapshot = self.snapshot()?;
+                let sql = "SELECT e.id FROM episode e
                      JOIN subscription s ON s.id = e.subscription_id
                      WHERE s.id = ?
-                     ORDER BY e.published DESC, e.id",
-                )?;
+                     ORDER BY e.published DESC, e.id";
+                let mut stmt = self.conn.prepare(&importing::for_lists(&self.conn, sql)?)?;
                 let rows = stmt.query_map([subscription_id], |r| r.get::<_, String>(0))?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             }
@@ -1714,6 +1801,7 @@ impl LocalDatabase {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+        let _snapshot = self.snapshot()?;
         let cursor_id: Option<String> = match playlist_id {
             Some(pid) => self
                 .conn
@@ -1727,6 +1815,7 @@ impl LocalDatabase {
         };
 
         let placeholders = vec!["?"; ids.len()].join(", ");
+        let these = ById::now(&self.conn)?.is_in("e", &placeholders);
         let (sql, params): (String, Vec<SqlValue>) = if let Some(pid) = playlist_id {
             let mut p = Vec::with_capacity(ids.len() + 1);
             p.push(SqlValue::Text(pid.to_string()));
@@ -1742,7 +1831,7 @@ impl LocalDatabase {
                      JOIN subscription s ON s.id = e.subscription_id
                      LEFT JOIN episode_state st ON st.episode_id = e.id
                      LEFT JOIN entry_index x ON x.playlist_id = ? AND x.episode_id = e.id
-                     WHERE e.id IN ({placeholders})"
+                     WHERE {these}"
                 ),
                 p,
             )
@@ -1756,7 +1845,7 @@ impl LocalDatabase {
                      FROM episode e
                      JOIN subscription s ON s.id = e.subscription_id
                      LEFT JOIN episode_state st ON st.episode_id = e.id
-                     WHERE e.id IN ({placeholders})"
+                     WHERE {these}"
                 ),
                 p,
             )

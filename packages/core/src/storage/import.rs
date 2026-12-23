@@ -12,8 +12,9 @@
 //! - A Library that has no Episodes yet stops storing a second copy of notes that only differ in
 //!   ASCII case. See [`compact_notes`].
 
-use super::database::native::mark_computed_notes;
+use super::database::native::{Own, mark_own};
 use super::database::{LocalDatabase, StorageError, turns};
+use super::importing::{NewIds, Seen, add_run, copied_to, merge_runs, unfinished, without_keys};
 use super::notes::{Derived, NotesColumn};
 use crate::domain::types::{Episode, Subscription};
 use rusqlite::config::DbConfig;
@@ -75,7 +76,7 @@ fn compact_notes(conn: &Connection) -> rusqlite::Result<bool> {
             "UPDATE OF title_folded, description, notes_folded ON",
         ))?;
     }
-    mark_computed_notes(conn)?;
+    mark_own(conn, Own::ComputedNotes)?;
     Ok(true)
 }
 
@@ -85,6 +86,8 @@ pub(crate) struct CatalogueBatch {
     pub rows: Vec<CatalogueRow>,
     /// Where to go on from once these are saved. `None` while Episodes before it are missing.
     pub cursor: Option<i64>,
+    /// Whether the server has more after these.
+    pub more: bool,
 }
 
 /// What an import can save next in the same transaction.
@@ -125,8 +128,13 @@ const REPLACED: [(&str, &str); 2] = [
 /// Whether inserting an Episode sets off those triggers and no others. Otherwise they all run.
 fn known_triggers(conn: &Connection) -> rusqlite::Result<bool> {
     let words = |sql: &str| -> Vec<String> { sql.split_whitespace().map(str::to_owned).collect() };
+    // What `importing.rs` adds is done by `add_run`, once it covers every Podcast.
+    if unfinished(conn)? && copied_to(conn)?.is_some() {
+        return Ok(false);
+    }
     let mut stmt = conn.prepare(
-        "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='episode'",
+        "SELECT name, sql FROM sqlite_schema
+         WHERE type='trigger' AND tbl_name='episode' AND name NOT GLOB 'importing_*'",
     )?;
     let mut rows = stmt.query([])?;
     let mut found = 0;
@@ -174,7 +182,9 @@ fn insert_new(
     rows: &[CatalogueRow],
     column: NotesColumn,
     totals: &mut BTreeMap<String, i64>,
+    seen: &mut Seen,
 ) -> Result<usize, StorageError> {
+    let mut ids = NewIds::start(conn, seen)?;
     let _off = WithoutTriggers::new(conn)?;
     let last: i64 = conn.query_row("SELECT coalesce(max(rowid), 0) FROM episode", [], |r| {
         r.get(0)
@@ -184,11 +194,18 @@ fn insert_new(
         let mut insert = conn.prepare_cached(&format!(
             "INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, {},
                 published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-            column.name()
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {}",
+            column.name(),
+            // Without a key there is nothing to conflict with.
+            if ids.is_some() { "" } else { "ON CONFLICT(id) DO NOTHING" }
         ))?;
         for row in rows {
             let e = &row.episode;
+            if let Some(ids) = &mut ids
+                && !ids.is_new(&e.id)?
+            {
+                break;
+            }
             let new = insert.execute(params![
                 e.id,
                 e.subscription_id,
@@ -220,6 +237,7 @@ fn insert_new(
         "INSERT INTO episode_search_pending SELECT rowid FROM episode WHERE rowid > ?",
     )?
     .execute([last])?;
+    add_run(conn, &rows[..inserted], last)?;
     Ok(inserted)
 }
 
@@ -237,7 +255,7 @@ fn add_totals(conn: &Connection, totals: BTreeMap<String, i64>) -> rusqlite::Res
 impl LocalDatabase {
     /// Save `first` and what `more` adds within `turn`, with the place to go on from, and leave
     /// them waiting for the search index. `more` may wait for as long as it is told. The start of
-    /// the catalogue is saved by itself.
+    /// the catalogue is saved by itself. Use the same `seen` for one import.
     ///
     /// `None`, with nothing saved, when the resume point is no longer `since`, as in
     /// [`Self::commit_catalogue_page`].
@@ -247,6 +265,7 @@ impl LocalDatabase {
         first: CatalogueBatch,
         turn: Duration,
         more: &mut dyn FnMut(Duration) -> More,
+        seen: &mut Seen,
     ) -> Result<Option<Imported>, StorageError> {
         turns::give_way();
         let started = Instant::now();
@@ -254,9 +273,11 @@ impl LocalDatabase {
             if self.library_cursor()? != since {
                 return Ok(None);
             }
-            if since == 0 {
-                compact_notes(conn)?;
+            // One page is soon indexed.
+            if since == 0 && compact_notes(conn)? && first.more {
+                without_keys(conn)?;
             }
+            seen.catch_up(conn)?;
             let column = NotesColumn::of(conn)?;
             let skip_triggers = known_triggers(conn)?;
             let mut totals = BTreeMap::new();
@@ -267,7 +288,7 @@ impl LocalDatabase {
                     Self::write_subscriptions(conn, &batch.subscriptions)?;
                 }
                 let new = if skip_triggers {
-                    insert_new(conn, &batch.rows, column, &mut totals)?
+                    insert_new(conn, &batch.rows, column, &mut totals, seen)?
                 } else {
                     0
                 };
@@ -293,6 +314,7 @@ impl LocalDatabase {
                 }
             }
             add_totals(conn, totals)?;
+            merge_runs(conn)?;
             if let Some(cursor) = cursor {
                 Self::save_library_cursor(conn, cursor)?;
             }
@@ -353,6 +375,7 @@ mod tests {
         CatalogueBatch {
             subscriptions: (0..3).map(subscription).collect(),
             cursor: Some(numbers.end as i64),
+            more: false,
             rows: numbers
                 .map(|n| CatalogueRow::new(episode(n)).unwrap())
                 .collect(),
@@ -383,8 +406,14 @@ mod tests {
     }
 
     fn import(db: &mut LocalDatabase, since: i64, first: CatalogueBatch) -> Option<Imported> {
-        db.import_catalogue(since, first, TURN, &mut |_| More::Nothing)
-            .unwrap()
+        db.import_catalogue(
+            since,
+            first,
+            TURN,
+            &mut |_| More::Nothing,
+            &mut Seen::default(),
+        )
+        .unwrap()
     }
 
     /// Saved a page at a time, as a later sync does.
@@ -414,7 +443,7 @@ mod tests {
             let More::Batch(first) = more(TURN) else {
                 panic!("nothing left");
             };
-            let done = db.import_catalogue(since, first, TURN, &mut more);
+            let done = db.import_catalogue(since, first, TURN, &mut more, &mut Seen::default());
             assert_eq!(done.unwrap(), Some(Imported { cursor, rows }));
         }
         assert!(contents(&db) == contents(&expected));
@@ -564,7 +593,7 @@ mod tests {
         let mut bad = batch(10..20);
         bad.rows[9].episode.subscription_id = "nobody".into();
         assert!(
-            db.import_catalogue(10, bad, TURN, &mut |_| More::Nothing)
+            db.import_catalogue(10, bad, TURN, &mut |_| More::Nothing, &mut Seen::default())
                 .is_err()
         );
         assert!(contents(&db) == before);
@@ -585,17 +614,24 @@ mod tests {
         import(&mut db, 0, batch(0..10)).unwrap();
         std::thread::scope(|scope| {
             let (mut at, mut other) = (20, None);
-            let done = db.import_catalogue(10, batch(10..20), TURN, &mut |_| {
-                let path = &path;
-                other.get_or_insert_with(|| {
-                    scope.spawn(move || LocalDatabase::open(path).unwrap().set_meta("edit", "1"))
-                });
-                while !turns::asked() {
-                    std::thread::yield_now();
-                }
-                at += 10;
-                More::Batch(batch(at - 10..at))
-            });
+            let done = db.import_catalogue(
+                10,
+                batch(10..20),
+                TURN,
+                &mut |_| {
+                    let path = &path;
+                    other.get_or_insert_with(|| {
+                        scope
+                            .spawn(move || LocalDatabase::open(path).unwrap().set_meta("edit", "1"))
+                    });
+                    while !turns::asked() {
+                        std::thread::yield_now();
+                    }
+                    at += 10;
+                    More::Batch(batch(at - 10..at))
+                },
+                &mut Seen::default(),
+            );
             // The page that was already here is saved, and no other.
             assert_eq!(done.unwrap().unwrap().rows, 20);
             other.unwrap().join().unwrap().unwrap();
