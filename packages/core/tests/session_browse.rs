@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use tungstenite::handshake::derive_accept_key;
+use tungstenite::protocol::{Role, WebSocket};
 
 const PAGE: usize = 200;
 
@@ -43,6 +45,8 @@ struct Server {
     second: Option<Subscription>,
     /// Episodes that came later than the rest, from [`LATER`] on.
     later: usize,
+    /// Tells of new edits on `/api/live`, which older servers don't have.
+    live: bool,
     state: State,
     operations: Vec<Operation>,
     requests: HashMap<String, usize>,
@@ -306,7 +310,7 @@ fn respond(stream: TcpStream, server: &Shared) -> std::io::Result<()> {
         let mut parts = line.split_whitespace();
         let method = parts.next().unwrap_or("").to_string();
         let path = parts.next().unwrap_or("").to_string();
-        let (mut length, mut upgrade) = (0, false);
+        let (mut length, mut upgrade, mut key) = (0, false, String::new());
         loop {
             let mut header = String::new();
             if reader.read_line(&mut header)? == 0 || header == "\r\n" {
@@ -316,8 +320,12 @@ fn respond(stream: TcpStream, server: &Shared) -> std::io::Result<()> {
             match name.to_ascii_lowercase().as_str() {
                 "content-length" => length = value.trim().parse().unwrap_or(0),
                 "upgrade" => upgrade = true,
+                "sec-websocket-key" => key = value.trim().into(),
                 _ => {}
             }
+        }
+        if upgrade && server.lock().unwrap().live {
+            return announce(out, &key, server);
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body)?;
@@ -361,6 +369,30 @@ fn respond(stream: TcpStream, server: &Shared) -> std::io::Result<()> {
     }
 }
 
+/// The cursor of edits, now and whenever there is another.
+fn announce(mut out: TcpStream, key: &str, server: &Shared) -> std::io::Result<()> {
+    write!(
+        out,
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        derive_accept_key(key.as_bytes())
+    )?;
+    let mut socket = WebSocket::from_raw_socket(out, Role::Server, None);
+    let mut told = 0;
+    loop {
+        let edits = server.lock().unwrap().operations.len() + 1;
+        if edits != told {
+            let notice = json!({ "state": edits, "library": 1, "reset": false }).to_string();
+            if socket.send(tungstenite::Message::text(notice)).is_err() {
+                return Ok(());
+            }
+            told = edits;
+            let mut server = server.lock().unwrap();
+            *server.requests.entry("/api/live".into()).or_default() += 1;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn serve(episodes: usize) -> (String, Shared) {
     let shared = Arc::new(Mutex::new(Server {
         episodes,
@@ -374,6 +406,7 @@ fn serve(episodes: usize) -> (String, Shared) {
         noted: None,
         second: None,
         later: 0,
+        live: false,
         state: state(&[]),
         operations: Vec::new(),
         requests: HashMap::new(),
@@ -875,6 +908,47 @@ fn edits_and_bulk_edits_during_the_import_reach_the_server_between_pages() {
     release(&server);
     s.list("done", |l| !l.busy);
     assert!(!s.row(1_100).starred);
+    s.quit();
+}
+
+/// The server says so, and the import asks for them after the page it is at.
+#[test]
+fn edits_from_elsewhere_show_before_the_import_ends() {
+    let (origin, server) = serve(2_000);
+    server.lock().unwrap().live = true;
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 2_000);
+    s.settled(&server);
+    assert!(!s.row(5).starred);
+    let told = |times| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count(&server, "/api/live") < times {
+            assert!(Instant::now() < deadline, "nobody listens");
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    told(1);
+    {
+        let mut server = server.lock().unwrap();
+        let star = json!({ "id": "other-1", "deviceId": "other", "sequence": 1, "recordedAt": 1,
+            "change": { "_tag": "SetStar", "episodeId": id(5), "starred": true } });
+        let star: Operation = serde_json::from_value(star).unwrap();
+        server.state = apply_operations(&server.state, std::slice::from_ref(&star), None).state;
+        server.operations.push(star);
+    }
+    told(2);
+    // The session has heard of it as well once it has answered this.
+    s.server_answers_applied();
+    server.lock().unwrap().open_pages = 2;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !s.row(5).starred {
+        assert!(Instant::now() < deadline, "only after the import");
+        s.within(Duration::from_millis(5), |_, _| false);
+    }
+    assert!(s.library.busy, "still importing");
+    release(&server);
+    s.list("done", |l| !l.busy);
+    assert!(s.row(5).starred);
     s.quit();
 }
 
