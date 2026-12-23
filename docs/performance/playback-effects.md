@@ -8,7 +8,7 @@
 | Enhance Speech | Off, Light, Strong | Same | Same | Same |
 | Mono Audio | Yes | Yes | Yes | Yes |
 | Trim Silence | Off, Gentle, Balanced, Aggressive | Same strengths | Same strengths | Same strengths |
-| Resume with context | Device preference | Device preference | Device preference | Pending |
+| Resume with context | Device preference | Device preference | Device preference | Device preference |
 
 Set Library defaults in Playback Settings. In a podcast’s Subscription settings, choose Default to follow later changes or explicitly turn an effect off. A client preserves saved fields it does not play. The Mono Audio setting mixes both channels at equal weights. Normalize Volume takes precedence over the saved Volume Boost choice. Speed and skip intervals are independent.
 
@@ -23,6 +23,8 @@ Mac, web and Electron use fixed-length audio callbacks. They shorten long pauses
 On Mac the tap publishes time ranges into a bounded atomic buffer. The player accelerates only when its playhead enters confirmed quiet audio with at least 60 ms of headroom. On web the worklet hears the media element after speed adjustment, so the threshold is in audible time. It asks the element to accelerate for short renewable intervals and restores speed on the first non-quiet window, a seek, pause, stall or when disabled. Browser scheduling and decoder latency can affect the leading edge of speech. There is no second download or speculative seek. The three transports can save different amounts of time on the same recording.
 
 Resume with context remembers pauses in the current playback session on this device. After 10 seconds, one minute and ten minutes away, the fallback replay is 2, 5 or 10 seconds respectively. It prefers a detected pause near that point, caps replay at 12 seconds and respects the current Chapter and skip-intro boundaries. Changing Position, selecting another Entry or disabling the preference clears the pending replay. The normal listening reports handle subsequent progress. A process restart resumes the saved Position. The preference stays local. In browsers the speech detector needs a usable worklet and an audio source accessible to Web Audio. Without recent boundaries, the Rust resume policy uses elapsed time. If the WebAssembly module itself is unavailable, playback continues from the original Position.
+
+GPUI listens for speech in the decoded audio before effects, with Trim Silence on or off. It counts time away by the system clock, so it includes time the computer slept. A stop by the sleep timer counts as a pause. The replay doesn't change the saved Position. The next report does, normally 15 seconds after resuming or at the next pause.
 
 ## Signal processing
 

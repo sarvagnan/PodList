@@ -15,5 +15,6 @@ if [ ! -f "$JAVA_HOME/include/jni.h" ] && [ -f /opt/homebrew/opt/openjdk/include
     JAVA_HOME=/opt/homebrew/opt/openjdk
 fi
 cc -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/$platform" \
-   -Iapps/apple/Sources/PodListAudio/include apps/android/app/src/main/cpp/AudioBridge.c \
+   -Iapps/apple/Sources/PodListAudio/include -Ipackages/audio/include \
+   apps/android/app/src/main/cpp/AudioBridge.c packages/audio/jni/render_jni.c \
    "$dest/libpodlist_dsp.a" -lm -o "$dest/libpodlist_audio.$ext"

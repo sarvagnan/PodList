@@ -16,6 +16,10 @@ panic = "abort"
 lto = true
 codegen-units = 1
 
+# Seconds of PCM per case. Overflow checks and debug assertions stay on.
+[profile.test]
+opt-level = 1
+
 [lints.rust]
 unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)"] }
 unsafe_op_in_unsafe_fn = "deny"

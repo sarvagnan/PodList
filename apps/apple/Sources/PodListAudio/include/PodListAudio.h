@@ -2,6 +2,9 @@
 
 #include <stdint.h>
 
+// The streaming renderer keeps its contract beside its Rust source.
+#include "../../../../../packages/audio/include/podlist_render.h"
+
 typedef struct PLAudio PLAudio;
 // Only mono and stereo PCM. One instance per stream, owned by the render thread.
 PLAudio *pl_create(int rate, int channels);

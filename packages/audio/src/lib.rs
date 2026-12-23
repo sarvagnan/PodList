@@ -2,13 +2,19 @@
 //! thread. The browser owns one instance per worklet and shares no audio memory.
 #![deny(unsafe_op_in_unsafe_fn, unused_must_use)]
 mod dsp;
+mod render;
+mod render_ffi;
+mod time_scale;
 mod timing;
 mod trim;
 #[cfg(feature = "buffered-prototype")]
 pub use dsp::buffered;
 pub use dsp::Effects;
 use dsp::{Processor, SLICE};
+pub use render::{Piece, Renderer};
 use std::slice;
+pub use time_scale::{Mark, WsolaTimeScaler};
+pub use timing::{resume, Analysis};
 pub use trim::{PauseTrimmer, Run};
 #[cfg(test)]
 mod boundary_check;
@@ -16,7 +22,7 @@ mod boundary_check;
 mod proofs;
 #[cfg(all(test, not(miri), not(kani)))]
 mod properties;
-use timing::{Analysis, Detector};
+use timing::Detector;
 
 /// Safe Rust entry point for in-process Rust callers (such as `podlist-core`).
 pub struct StreamProcessor {

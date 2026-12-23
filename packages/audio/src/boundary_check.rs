@@ -122,3 +122,80 @@ fn scan_abi_and_mapped_seek() {
         pl_destroy(audio);
     }
 }
+
+// 8 kHz keeps the renderer's windows small enough for Miri.
+#[test]
+fn stream_abi() {
+    use crate::render_ffi::*;
+    assert!(pl_stream_create(-1, 2).is_null());
+    assert!(pl_stream_create(8000, 3).is_null());
+    let mut source = [0f64; 2];
+    // SAFETY: each handle is live and used by one call at a time. Every buffer
+    // has the frames passed with it, and null is documented for the rest.
+    unsafe {
+        assert_eq!(pl_stream_write(None, null(), null(), 1), 0);
+        assert_eq!(
+            pl_stream_read(None, null_mut(), null_mut(), 1, null_mut()),
+            0
+        );
+        pl_stream_destroy(null_mut());
+        for channels in [1, 2] {
+            let handle = pl_stream_create(8000, channels);
+            let s = &mut *handle;
+            assert_eq!(pl_stream_channels(Some(s)), channels);
+            pl_stream_speed(Some(s), 1.5);
+            pl_stream_trim(Some(s), 1);
+            pl_stream_effects(Some(s), 0, 1, 0, 0);
+            pl_stream_reset(Some(s), 7.0);
+            assert_eq!(pl_stream_write(Some(s), null(), null(), 1), 0);
+            assert_eq!(pl_stream_write_i16(Some(s), null(), 1), 0);
+
+            // PCM16 in and out.
+            let pcm: Vec<i16> = (0..900 * channels).map(|i| (i % 64 * 100) as i16).collect();
+            assert_eq!(pl_stream_write_i16(Some(s), pcm.as_ptr(), -1), 0);
+            assert_eq!(pl_stream_write_i16(Some(s), pcm.as_ptr(), 900), 900);
+            pl_stream_finish(Some(s));
+            assert_eq!(pl_stream_waiting(Some(s)), 600);
+            let mut out = vec![0i16; 257 * channels as usize];
+            let (mut made, mut end) = (0, 7.0);
+            loop {
+                assert_eq!(pl_stream_position(Some(s)), end);
+                let n = pl_stream_read_i16(Some(s), out.as_mut_ptr(), 257, source.as_mut_ptr());
+                if n == 0 {
+                    break;
+                }
+                assert_eq!(source[0], end);
+                (made, end) = (made + n, source[1]);
+            }
+            assert_eq!((made, pl_stream_ended(Some(s))), (600, 1));
+            assert!((end - 7.1125).abs() < 1e-9);
+
+            // Float, planar for stereo. A right plane is refused for mono.
+            pl_stream_reset(Some(s), 0.0);
+            pl_stream_speed(Some(s), 1.0);
+            pl_stream_trim(Some(s), 0);
+            pl_stream_effects(Some(s), 0, 0, 0, 0);
+            pl_stream_reset(Some(s), 0.0);
+            let left: Vec<f32> = (0..300).map(|i| i as f32 / 300.0).collect();
+            let right: Vec<f32> = left.iter().map(|v| -v).collect();
+            let (mut l, mut r) = (vec![0f32; 300], vec![0f32; 300]);
+            let (from, to) = if channels == 2 {
+                (right.as_ptr(), r.as_mut_ptr())
+            } else {
+                assert_eq!(
+                    pl_stream_write(Some(s), left.as_ptr(), right.as_ptr(), 300),
+                    0
+                );
+                (null(), null_mut())
+            };
+            assert_eq!(pl_stream_write(Some(s), left.as_ptr(), from, 300), 300);
+            assert_eq!(
+                pl_stream_read(Some(s), l.as_mut_ptr(), to, 300, null_mut()),
+                300
+            );
+            assert_eq!(l, left);
+            assert!(channels == 1 || r == right);
+            pl_stream_destroy(handle);
+        }
+    }
+}
