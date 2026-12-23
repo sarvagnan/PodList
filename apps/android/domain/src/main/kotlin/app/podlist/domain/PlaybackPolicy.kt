@@ -7,8 +7,6 @@ sealed interface SleepTimer {
 }
 data class PlaybackTarget(val playlist: Playlist, val entry: Entry)
 
-enum class PlaybackBoundary { Continue, Sleep, Advance }
-
 /** The queue as it stood when the loaded Entry became Played. Played moves the Cursor while up to
  * a threshold of audio is left, so this records which Cursor was automatic and where the Entry sat. */
 data class FinishedEntry(
@@ -16,7 +14,8 @@ data class FinishedEntry(
     val before: List<String>, val next: String?, val edits: Set<PlaylistEdit>
 )
 
-/** Native playback decisions. Clocks, audio, files and durable Operations are adapter boundaries. */
+/** What to load and where it starts. Reports, Played, ends, Sleep and prefetching are decided by the
+ * shared Rust contract. Clocks, audio, files and durable Operations are adapter boundaries. */
 object PlaybackPolicy {
     fun target(state: State): PlaybackTarget? {
         val playlist = state.playlists.find { it.id == state.activePlaylistId } ?: return null
@@ -74,25 +73,6 @@ object PlaybackPolicy {
     fun startPosition(position: Double, duration: Double?, skipIntro: Double): Double =
         if (skipIntro > 0 && position < skipIntro && (duration == null || duration > skipIntro)) skipIntro else position
 
-    fun boundary(position: Double, duration: Double?, skipOutro: Double, ended: Boolean, sleep: SleepTimer?, elapsedMillis: Long): PlaybackBoundary {
-        val end = ended || (skipOutro > 0 && duration != null && position >= duration - skipOutro)
-        if (sleep is SleepTimer.Until && elapsedMillis >= sleep.elapsedRealtimeMillis ||
-            sleep is SleepTimer.ChapterEnd && position >= sleep.position || sleep == SleepTimer.EpisodeEnd && end) return PlaybackBoundary.Sleep
-        return if (end) PlaybackBoundary.Advance else PlaybackBoundary.Continue
-    }
-    /** Within three listening minutes of the end, with 30 seconds or everything left already buffered.
-     * Never when the Sleep timer will stop playback before the next Entry. */
-    fun shouldPrefetch(position: Double, duration: Double?, buffered: Double, speed: Double, skipOutro: Double,
-                       sleep: SleepTimer?, elapsedMillis: Long): Boolean {
-        val end = (duration ?: return false) - skipOutro
-        val left = end - position
-        if (left > 180 * speed || buffered < minOf(end, position + 30 * speed) - 1) return false
-        return when (sleep) {
-            null -> true
-            is SleepTimer.Until -> sleep.elapsedRealtimeMillis > elapsedMillis + left / speed * 1000
-            is SleepTimer.ChapterEnd, SleepTimer.EpisodeEnd -> false
-        }
-    }
     fun holdLoaded(playing: Boolean, finished: Boolean, ended: Boolean) = playing || (finished && !ended)
     fun sources(stored: String?, host: String?, proxy: String?): List<String> = if (stored != null) listOf(stored) else listOfNotNull(host, proxy).distinct()
     fun settings(global: PlaybackSettings, override: PlaybackSettingsOverride) = PlaybackSettings(

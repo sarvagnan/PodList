@@ -135,13 +135,18 @@ Subscription overrides and refresh timestamps are applied before the rows leave
 the database. Keep these results private to the read until publication. The
 constructor and `copy` still snapshot rows supplied by other callers.
 
-`ListeningSession` emits durable batches with the final Position before Played,
-15-second reports, explicit seek/rate/pause/failure/lifecycle flushing, and
-`RecordListening` for the Played tail. Another Device's Position is adopted while
-paused without echoing an Operation. A newly observed Played fact also switches
-the loaded Episode to listening-only reporting. `PlaybackPolicy` owns target
-selection, intro position, actual-end/outro advancement, monotonic duration sleep,
-Chapter/Episode sleep, effective Subscription overrides and Artwork resolution.
+Playback decisions come from the Rust contract that every client shares
+(`packages/core/src/domain/playback_contract.rs`). `PlaybackCoordinator` sends it each command and
+each thing the player says, one at a time, and carries out its numbered answers. It stores the final
+Position and Played before asking for the next Entry. The contract decides which player events still
+count, the 15-second and explicit reports, Played, the end of an Entry, Sleep, and when to prefetch.
+`Media3Transport` runs its commands on ExoPlayer and marks each player event with the newest command
+taken, so late events from before a seek or load are ignored. It keeps the publisher/proxy fallback,
+the buffering timeout and Skip outro's end. `PlaybackPolicy` selects the Entry to load, its intro
+Position, Subscription overrides and Artwork.
+
+Another Device's Position is adopted while paused without echoing an Operation. A newly observed
+Played fact also switches the loaded Episode to listening-only reporting.
 The speed slider previews the rate and remaining time while dragging and changes
 playback once on release. Presets and step buttons apply immediately. The player
 saves each choice in order and respects per-podcast overrides. Media3 drains the
@@ -302,6 +307,11 @@ both debug APKs and lint as well, run from `apps/android`:
 ```
 
 The app APK is `app/build/outputs/apk/debug/app-debug.apk`. These commands use no device.
+Two recording checks in `AudioBridgeTest` and `PauseTrimmerTest` skip when
+`PODLIST_AUDIO_FIXTURES` is unset. To include them, set it to the absolute path
+of the `adapters` directory from a [listening run](../../docs/performance/playback-effects.md).
+Gradle tracks that directory and both host libraries as test inputs.
+
 `AdaptiveLayoutTest` uses Robolectric and simulated WindowManager folds to check
 live resizing, selected Episodes, navigation and player geometry. The inner-to-cover
 tests also check every measured pane width, a partially visible row’s scroll offset

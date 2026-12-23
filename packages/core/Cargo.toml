@@ -13,6 +13,7 @@ keyring = ["dep:keyring"]
 playback = [
   "dep:async-channel",
   "dep:cpal",
+  "dep:fs4",
   "dep:podlist-audio",
   "dep:souvlaki",
   "dep:symphonia",
@@ -33,6 +34,7 @@ async-channel = { version = "2", optional = true }
 base64 = { version = "0.23", optional = true }
 cpal = { version = "0.16", optional = true }
 dirs = { version = "6", optional = true }
+fs4 = { version = "1.1.1", default-features = false, optional = true }
 image = { version = "0.25", default-features = false, features = [
   "png",
   "jpeg",
@@ -59,7 +61,7 @@ symphonia = { version = "0.5", features = [
   "pcm"
 ], optional = true }
 tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"], optional = true }
-ureq = { version = "3", default-features = false, features = [
+ureq = { version = "3.5", default-features = false, features = [
   "json",
   "gzip",
   "rustls",

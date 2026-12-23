@@ -55,7 +55,7 @@ private const val MaxCachedStatements = 128
 /** Native bundled SQLite on both Android and JVM. A connection is serialized by this owner.
  * HTTP runs outside transactions; readers and durable commits share this lock.
  */
-class LocalDatabase(private val path: String, private val standalone: Boolean = false) : AutoCloseable {
+class LocalDatabase(private val path: String, internal val standalone: Boolean = false) : AutoCloseable {
     // Regular sync and bring-over can create separate clients over this connection.
     internal val syncLock = Any()
     private var transactionDepth = 0
@@ -118,6 +118,8 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
     @Synchronized
     internal fun deferEpisodeSearchForBulkSync() = transaction {
         if (!searchReady()) return@transaction
+        // Rust's triggers keep a prepared Library indexed. A second set would index each Episode twice.
+        if (query("SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'episode_search_insert'").isNotEmpty()) return@transaction
         val maxRowid = query("SELECT MAX(rowid) AS last FROM episode").single()["last"] as Long?
         execRaw("CREATE TABLE IF NOT EXISTS android_search_progress (last_rowid INTEGER)")
         execRaw("DELETE FROM android_search_progress")
@@ -905,6 +907,7 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
         cursor: Long? = null,
         initialSyncPending: Boolean? = null,
     ) = transaction {
+        if (cursor != null) requireKotlinOwner()
         for (s in subscriptions) {
             val web = s.websiteUrl as? WebsiteUrl.Published
             val sql = if (web != null) SQL_UPSERT_SUB_WITH_WEB else SQL_UPSERT_SUB_NO_WEB
@@ -995,6 +998,7 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
             if (changes.any { SyncProtocol.minimumVersion(it) > version }) throw UnsupportedServerChange()
         }
         val result = transaction {
+            requireKotlinOwner()
             val deviceId = getMeta("deviceId") ?: UUID.randomUUID().toString().also { setMeta("deviceId", it) }
             val sequence = getMeta("sequence")?.toLong() ?: 0L
             val initialState = loadState()
@@ -1049,6 +1053,7 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
      */
     @Synchronized
     fun coalesceOutbox(): List<Operation> = transaction {
+        requireKotlinOwner()
         val current = outbox()
         if (current.size < 2) return@transaction current
         val pushedSeq = getMeta("pushedOutboxSeq")?.toLong() ?: 0L
@@ -1206,6 +1211,7 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
     /** Acknowledgement, confirmed State, deduplication, cursor and optimistic rebuild commit together. */
     @Synchronized
     fun commitPull(page: PullPage, sent: List<Operation>) {
+        requireKotlinOwner()
         if (page.operations.isEmpty() && page.snapshot == null && sent.isEmpty()) {
             val cursorText = page.cursor.toString()
             val existingCursor = getMeta("userCursor")
@@ -1216,6 +1222,7 @@ class LocalDatabase(private val path: String, private val standalone: Boolean = 
             }
         }
         transaction {
+            requireKotlinOwner() // It may have been lent since the check above.
             val seen = if (page.snapshot != null) emptySet() else loadSeenOperations()
             val baseState = page.snapshot ?: confirmedState() ?: State.initial()
             val replayed = StateRules.replay(baseState, page.operations, seen)

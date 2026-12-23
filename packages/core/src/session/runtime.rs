@@ -16,7 +16,8 @@ use crate::domain::id3_chapters;
 use crate::domain::links::{self, PodListLink};
 use crate::domain::listening;
 use crate::domain::playback_session::{
-    AudioEndAction, PlaybackSessionTracker, SessionReport, at_audio_end,
+    AudioEnd, AudioEndAction, PlaybackObservation, PlaybackSession, SessionReport, at_audio_end,
+    chapter_target, should_report,
 };
 use crate::domain::reducer::{self, available_trash, resolve_audio_settings};
 use crate::domain::types::{
@@ -26,14 +27,15 @@ use crate::domain::types::{
 use crate::domain::view_query::ViewQueryInput;
 use crate::platform::{MemorySecretsStore, OsKeyringStore, SecretsStore};
 use crate::playback::{
-    AudioInput, AudioTrack, MediaControlAction, OsMediaControls, PlaybackCommand, PlaybackEngine,
-    PlaybackEvent, SleepMode,
+    AudioInput, AudioTrack, DownloadGains, MediaControlAction, OsMediaControls, PlaybackCommand,
+    PlaybackEngine, PlaybackEvent, SleepMode,
 };
 use crate::storage::{
     ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EpisodeListQuery,
     EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
 };
 use crate::sync::client::{ImportHooks, ImportStep};
+use crate::sync::first_merge::{self, Recorded};
 use crate::sync::{
     HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
     export_opml, fetch_artwork_base64, fetch_episode_audio, refresh_due_feeds, subscribe_feed,
@@ -55,11 +57,14 @@ mod bring_over_plan;
 mod browse;
 mod devices;
 mod feed_jobs;
+#[cfg(test)]
+mod playback_tests;
 mod podcasts;
 mod queue_view;
 mod server_reads;
 mod stream;
-use browse::{Browse, ListSource};
+mod stream_cache;
+use browse::{Browse, LastEdit, ListSource};
 use stream::PlaybackDetail;
 
 // ============================================================================
@@ -94,11 +99,16 @@ struct LastPlayback {
     speed: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct UndoStep {
     unsubscribe: Option<String>,
     title: String,
     changes: Vec<Change>,
+    /// When Episodes that `changes` marks Played were Played before.
+    played_at: HashMap<String, i64>,
+    /// Edits made before the server's State was first merged. Until it is, they are taken
+    /// back rather than undone, and `changes` is empty: what they replaced isn't known.
+    waiting: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +233,8 @@ struct SessionActor {
     db_path: Option<PathBuf>,
     artwork: Option<ArtworkCache>,
     downloads: Option<DownloadFiles>,
+    /// Plans the volume of the open Library's downloads. Closing the Library drops it.
+    gains: Option<DownloadGains>,
     download_status: HashMap<String, String>,
     access: ServerAccess,
     server: Option<ServerAddress>,
@@ -257,9 +269,10 @@ struct SessionActor {
     playback: PlaybackEngine,
     player: Player,
     active_track_loaded: bool,
-    tracker: Option<PlaybackSessionTracker>,
+    session: Option<PlaybackSession>,
     last_playback: Option<LastPlayback>,
     last_reported_position: f64,
+    streams: stream_cache::Streams,
 
     // Active secondary panel
     active_panel: PanelState,
@@ -322,6 +335,7 @@ impl SessionActor {
             db_path: None,
             artwork: None,
             downloads: None,
+            gains: None,
             download_status: HashMap::new(),
             access,
             server: None,
@@ -354,9 +368,10 @@ impl SessionActor {
                 ..Default::default()
             },
             active_track_loaded: false,
-            tracker: None,
+            session: None,
             last_playback: None,
             last_reported_position: 0.0,
+            streams: stream_cache::Streams::default(),
             active_panel: PanelState::None,
             queue: queue_view::QueueViews::default(),
             podcasts: podcasts::PodcastViews::default(),
@@ -405,6 +420,10 @@ impl SessionActor {
                         }
                         Err(err) => {
                             self.library_error = err;
+                            // It can fail after the State was merged.
+                            if self.catch_up_with_merge() {
+                                self.state_pulled(false);
+                            }
                             if !self.sync_pending {
                                 self.busy = false;
                                 self.emit_library_keeping_rows();
@@ -458,8 +477,7 @@ impl SessionActor {
                     }
                     match result {
                         Ok(()) => {
-                            self.download_status
-                                .insert(episode_id.clone(), "stored".into());
+                            self.download_stored(episode_id.clone());
                         }
                         Err(err) => {
                             self.download_status
@@ -544,7 +562,9 @@ impl SessionActor {
                     }
                 }
             }
+            self.refresh_streams();
         }
+        self.close_streams();
         let _ = self.closed.try_send(());
     }
 
@@ -654,6 +674,7 @@ impl SessionActor {
             handle.stop();
         }
         self.playback.send(PlaybackCommand::Shutdown);
+        self.close_streams();
 
         if let (Some(addr), Some(db_path)) = (self.server.clone(), self.db_path.clone()) {
             let access = self.access.clone();
@@ -663,7 +684,7 @@ impl SessionActor {
                     && !outbox.is_empty()
                 {
                     let transport = HttpTransport::new(addr, access);
-                    let client = SyncClient::new(transport);
+                    let client = SyncClient::new(transport).merging_first();
                     let _ = client.sync_state(&mut db);
                 }
             })
@@ -694,8 +715,10 @@ impl SessionActor {
             self.playback.send(PlaybackCommand::Stop);
             self.active_track_loaded = false;
         }
-        self.tracker = None;
+        self.close_streams();
+        self.session = None;
         self.last_playback = None;
+        self.gains = None;
         self.download_status.clear();
         self.player = Player {
             speed: 1.0,
@@ -728,6 +751,7 @@ impl SessionActor {
         let db_path = base.join("library.sqlite");
         let db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
         db.configure_interactive().map_err(|e| e.to_string())?;
+        let merged = browse::state_merged(&db);
         let state = db.load_state().map_err(|e| e.to_string())?;
         let artwork = ArtworkCache::new(base.join("artwork")).map_err(|e| e.to_string())?;
         let downloads = DownloadFiles::new(base.join("downloads")).map_err(|e| e.to_string())?;
@@ -745,7 +769,14 @@ impl SessionActor {
         self.db_path = Some(db_path);
         self.artwork = Some(artwork);
         self.downloads = Some(downloads);
+        self.gains = Some(DownloadGains::open(base.join("downloads")));
+        self.open_streams(&base);
         self.state = state;
+        self.browse.state_merged = merged;
+        // Left by a session that closed before it needed them.
+        if let Some(db) = self.db.as_ref() {
+            first_merge::take_undo(db);
+        }
         self.load_queue_target();
         self.restore_last_playback();
         Ok(())
@@ -883,11 +914,7 @@ impl SessionActor {
     fn reload_state_from_db(&mut self) {
         self.queue.catalogue = self.queue.catalogue.wrapping_add(1);
         self.podcasts.catalogue_changed();
-        if let Some(db) = self.db.as_ref()
-            && let Ok(state) = db.load_state()
-        {
-            self.state = state;
-        }
+        self.read_state();
     }
 
     fn trigger_sync(&mut self) {
@@ -952,7 +979,7 @@ impl SessionActor {
                     .and_then(|mut db| {
                         db.configure_import().map_err(|e| e.to_string())?;
                         let transport = HttpTransport::new(addr, access);
-                        let mut client = SyncClient::new(transport);
+                        let mut client = SyncClient::new(transport).merging_first();
                         let mut progress = |step: ImportStep| {
                             let _ = msg_tx.try_send(InternalMsg::Task {
                                 profile_epoch: epoch,
@@ -1054,6 +1081,8 @@ impl SessionActor {
             "speed" => self.handle_speed(&cmd.id, cmd.number),
             "chapter" => self.handle_chapter(cmd.number),
             "sleep" => self.handle_sleep(&cmd.value, cmd.number),
+            "networkCost" => self.set_network_cost(&cmd.value),
+            "lookahead" => self.set_lookahead(cmd.number != 0.0),
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -1398,10 +1427,7 @@ impl SessionActor {
         };
         match order.rows(db, offset) {
             Ok(Some(summaries)) => {
-                let rows = summaries
-                    .into_iter()
-                    .map(|s| self.ui_episode_from_summary(s))
-                    .collect();
+                let rows = self.order_rows(summaries);
                 let _ = self.events.try_send(Event::Rows {
                     generation: gen_id,
                     offset,
@@ -1768,30 +1794,37 @@ impl SessionActor {
     }
 
     fn try_record_changes(&mut self, changes: Vec<Change>) -> bool {
+        let now = now_millis();
+        self.try_record_dated(changes.into_iter().map(|c| (c, now)).collect())
+    }
+
+    fn try_record_dated(&mut self, changes: Vec<(Change, i64)>) -> bool {
+        self.browse.last_edit = LastEdit::default();
         if changes.is_empty() {
             return true;
         }
+        let unmerged = self.unmerged();
+        let played_at = first_merge::played_at(&self.state, changes.iter().map(|(c, _)| c));
         self.queue.dirty = true;
         let connected = self.server.is_some();
         let device_id = self.ensure_device_id();
         let Some(db) = self.db.as_mut() else {
             return false;
         };
-        if SyncClient::<HttpTransport>::record_edits(
-            db,
-            &device_id,
-            changes,
-            now_millis(),
-            !connected,
-        )
-        .is_err()
-        {
-            self.emit_error("Could not save changes to the Library.".into());
-            return false;
-        }
-        if let Ok(state) = db.load_state() {
-            self.state = state;
-        }
+        let recorded = SyncClient::<HttpTransport>::record_dated(
+            db, &device_id, changes, !connected, unmerged,
+        );
+        self.browse.last_edit = match recorded {
+            Ok(Recorded::Known) => LastEdit::Known(played_at),
+            Ok(Recorded::Waiting(ids)) => LastEdit::Waiting(ids),
+            Ok(Recorded::Merged(undo)) => undo.map_or(LastEdit::Lost, LastEdit::Merged),
+            Err(_) => {
+                self.browse.last_edit = LastEdit::Lost;
+                self.emit_error("Could not save changes to the Library.".into());
+                return false;
+            }
+        };
+        self.read_state();
         if connected {
             self.trigger_sync();
         }
@@ -1799,24 +1832,23 @@ impl SessionActor {
     }
 
     fn apply_single_undoable(&mut self, title: &str, change: Change) {
-        let now = now_millis();
-        let inv = inverse_changes(&self.state, &change, now);
+        let inv = inverse_changes(&self.state, &change, now_millis());
         self.record_changes(vec![change]);
-        if !inv.is_empty() {
-            self.history.record(
-                UndoStep {
-                    unsubscribe: None,
-                    title: title.to_owned(),
-                    changes: inv,
-                },
-                None,
-            );
-        }
+        self.record_step(title.to_owned(), inv);
         self.emit_library();
     }
 
+    /// Undo of the edit just recorded. `undo` is what puts back the State it replaced, as
+    /// far as that was known here.
+    fn record_step(&mut self, title: String, undo: Vec<Change>) {
+        let step = self.browse.step(title, undo);
+        if !(step.changes.is_empty() && step.waiting.is_empty()) {
+            self.history.record(step, None);
+        }
+    }
+
     fn handle_undo(&mut self, redo: bool) {
-        if self.undo_unsubscribe(redo) {
+        if !self.ready_to_undo(redo) || self.undo_unsubscribe(redo) {
             return;
         }
         let step = if redo {
@@ -1829,26 +1861,25 @@ impl SessionActor {
         };
         let now = now_millis();
         let mut forward_state = self.state.clone();
+        let mut changes = Vec::with_capacity(step.changes.len());
         let mut reverse_changes = Vec::new();
-        for ch in &step.changes {
-            let inv = inverse_changes(&forward_state, ch, now);
-            reducer::apply_in_place(&mut forward_state, ch, now);
-            reverse_changes.extend(inv);
+        for ch in step.changes {
+            let (ch, at) = dated(ch, &forward_state, &step.played_at, now);
+            let inv = first_merge::undo_one(&forward_state, &ch, at);
+            reducer::apply_in_place(&mut forward_state, &ch, at);
+            reverse_changes.push(inv);
+            changes.push((ch, at));
         }
-        reverse_changes.reverse();
+        // The last edit first, but each one's own changes in order: an Entry is added
+        // before it's moved to its place.
+        let reverse_changes = reverse_changes.into_iter().rev().flatten().collect();
 
         let entries = self.entry_sets();
-        if !self.try_record_changes(step.changes) {
+        if !self.try_record_dated(changes) {
             return;
         }
-        self.history.complete_reverse(
-            UndoStep {
-                unsubscribe: None,
-                title: step.title,
-                changes: reverse_changes,
-            },
-            redo,
-        );
+        let reverse = self.browse.step(step.title, reverse_changes);
+        self.history.complete_reverse(reverse, redo);
         self.emit_library();
         // An open Library, Views or Settings page shows the step undone too.
         self.refresh_active_panel();
@@ -2055,13 +2086,7 @@ impl SessionActor {
                         starred,
                     })
                     .collect();
-                let mut inv = Vec::new();
-                let mut sim = self.state.clone();
-                for ch in &changes {
-                    inv.extend(inverse_changes(&sim, ch, now));
-                    sim = reducer::apply(&sim, ch, now);
-                }
-                inv.reverse();
+                let inv = self.batch_inverse(&changes, now);
                 (if starred { "Star" } else { "Unstar" }, changes, inv)
             }
             "played" | "unplayed" => {
@@ -2122,13 +2147,7 @@ impl SessionActor {
                         episode_id: id.clone(),
                     })
                     .collect();
-                let mut inv = Vec::new();
-                let mut sim = self.state.clone();
-                for ch in &changes {
-                    inv.extend(inverse_changes(&sim, ch, now));
-                    sim = reducer::apply(&sim, ch, now);
-                }
-                inv.reverse();
+                let inv = self.batch_inverse(&changes, now);
                 ("Remove from Playlist", changes, inv)
             }
             "up" | "down" | "move" => {
@@ -2160,13 +2179,7 @@ impl SessionActor {
                     }
                 };
                 let changes = move_selection_to_boundary(&id_set, pl, boundary);
-                let mut inv = Vec::new();
-                let mut sim = self.state.clone();
-                for ch in &changes {
-                    inv.extend(inverse_changes(&sim, ch, now));
-                    sim = reducer::apply(&sim, ch, now);
-                }
-                inv.reverse();
+                let inv = self.batch_inverse(&changes, now);
                 ("Reorder Playlist", changes, inv)
             }
             _ => return,
@@ -2176,17 +2189,20 @@ impl SessionActor {
             return;
         }
         self.record_changes(changes);
-        if !inv.is_empty() {
-            self.history.record(
-                UndoStep {
-                    unsubscribe: None,
-                    title: title.to_owned(),
-                    changes: inv,
-                },
-                None,
-            );
-        }
+        self.record_step(title.to_owned(), inv);
         self.emit_library();
+    }
+
+    fn batch_inverse(&self, changes: &[Change], now: i64) -> Vec<Change> {
+        let mut state = self.state.clone();
+        let mut groups = Vec::with_capacity(changes.len());
+        for change in changes {
+            groups.push(inverse_changes(&state, change, now));
+            reducer::apply_in_place(&mut state, change, now);
+        }
+        // Undo edits last to first. Within each edit, restore the Entry before
+        // moving it, restoring its saved position and selecting it.
+        groups.into_iter().rev().flatten().collect()
     }
 
     // ========================================================================
@@ -2331,17 +2347,20 @@ impl SessionActor {
         self.active_track_loaded = true;
         self.last_reported_position = start_position;
 
-        let mut tracker = PlaybackSessionTracker::new(
+        let mut session = PlaybackSession::new(
+            episode_id,
+            target_pl.as_str(),
             start_position,
             speed,
             detail.duration,
             detail.played_threshold,
         );
-        let reports = tracker.play(now_millis());
-        self.tracker = Some(tracker);
+        let reports = session.play(now_millis());
+        self.session = Some(session);
         self.apply_session_reports(reports);
 
-        self.playback
+        let command = self
+            .playback
             .send(PlaybackCommand::Load(Box::new(AudioTrack {
                 episode_id: episode_id.to_owned(),
                 playlist_id: target_pl,
@@ -2360,51 +2379,59 @@ impl SessionActor {
                 chapters: detail.chapters,
                 autoplay: true,
             })));
+        if let Some(session) = self.session.as_mut() {
+            session.load_sent(command);
+        }
 
         self.save_last_playback();
         self.emit_player();
         self.emit_library();
     }
 
-    fn resolve_audio_input(&self, episode_id: &str, remote_url: &str) -> AudioInput {
+    /// The audio for a load that is about to be sent, and the stream it replaces ends.
+    fn resolve_audio_input(&mut self, episode_id: &str, remote_url: &str) -> AudioInput {
         let hint = remote_url
             .split('?')
             .next()
             .and_then(|s| s.rsplit('.').next())
             .filter(|ext| ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
             .map(str::to_owned);
-        if let Some(files) = self.downloads.as_ref()
-            && files.exists(episode_id)
-        {
-            return AudioInput::LocalFile {
+        let input = match self.downloads.as_ref() {
+            Some(files) if files.exists(episode_id) => AudioInput::LocalFile {
                 path: files.path_for(episode_id),
                 hint,
-            };
-        }
-        AudioInput::RemoteUrl {
-            url: remote_url.to_owned(),
-            bearer: self.server.as_ref().and_then(|addr| {
-                let parsed = url::Url::parse(remote_url).ok()?;
-                let o = addr.url();
-                (parsed.scheme() == o.scheme()
-                    && parsed.host_str() == o.host_str()
-                    && parsed.port_or_known_default() == o.port_or_known_default())
-                .then(|| self.access.bearer_header(addr.origin()))?
-            }),
-            hint,
-        }
+            },
+            _ => AudioInput::RemoteUrl {
+                url: remote_url.to_owned(),
+                bearer: None,
+                hint,
+            },
+        };
+        self.begin_stream(episode_id, input)
+    }
+
+    /// Whether the Episode plays, or will once the engine catches up.
+    fn wants_playback(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.is_playing())
     }
 
     fn handle_toggle(&mut self) {
         self.play_request = self.play_request.wrapping_add(1);
         if self.active_track_loaded {
-            if self.player.playing {
+            if self.session.as_ref().is_some_and(|s| s.load_failed()) {
+                // The engine has nothing to play. Load again from the Entry's Position.
+                self.active_track_loaded = false;
+                self.session = None;
+                let (id, key) = (self.player.id.clone(), self.player.key.clone());
+                self.handle_play(&id, &key);
+            } else if self.wants_playback() {
                 self.flush_playback_state();
-            } else if let Some(tracker) = self.tracker.as_mut() {
-                let reports = tracker.play(now_millis());
+                self.send_playing(PlaybackCommand::Pause);
+            } else if let Some(session) = self.session.as_mut() {
+                let reports = session.play(now_millis());
                 self.apply_session_reports(reports);
+                self.send_playing(PlaybackCommand::Play);
             }
-            self.playback.send(PlaybackCommand::Toggle);
             return;
         }
 
@@ -2426,17 +2453,20 @@ impl SessionActor {
             let art = self.player.art.clone();
 
             self.active_track_loaded = true;
-            let mut tracker = PlaybackSessionTracker::new(
+            let mut session = PlaybackSession::new(
+                lp.episode_id.as_str(),
+                lp.playlist_id.as_str(),
                 lp.position,
                 lp.speed,
                 detail.duration,
                 detail.played_threshold,
             );
-            let reports = tracker.play(now_millis());
-            self.tracker = Some(tracker);
+            let reports = session.play(now_millis());
+            self.session = Some(session);
             self.apply_session_reports(reports);
 
-            self.playback
+            let command = self
+                .playback
                 .send(PlaybackCommand::Load(Box::new(AudioTrack {
                     episode_id: lp.episode_id,
                     playlist_id: lp.playlist_id,
@@ -2455,6 +2485,9 @@ impl SessionActor {
                     chapters: detail.chapters,
                     autoplay: true,
                 })));
+            if let Some(session) = self.session.as_mut() {
+                session.load_sent(command);
+            }
             return;
         }
 
@@ -2473,12 +2506,20 @@ impl SessionActor {
         }
     }
 
+    /// Send the play or pause the session was just told about.
+    fn send_playing(&mut self, command: PlaybackCommand) {
+        let command = self.playback.send(command);
+        if let Some(session) = self.session.as_mut() {
+            session.playing_sent(command);
+        }
+    }
+
     fn handle_stop(&mut self) {
         self.play_request = self.play_request.wrapping_add(1);
         self.flush_playback_state();
         self.playback.send(PlaybackCommand::Stop);
         self.active_track_loaded = false;
-        self.tracker = None;
+        self.session = None;
         self.last_playback = None;
         self.player = Player {
             speed: self.player.speed,
@@ -2506,12 +2547,15 @@ impl SessionActor {
         } else {
             target.max(0.0)
         };
-        if let Some(tracker) = self.tracker.as_mut() {
-            let reports = tracker.seek(now_millis(), clamped);
+        if let Some(session) = self.session.as_mut() {
+            let reports = session.seek(now_millis(), clamped);
             self.apply_session_reports(reports);
         }
         self.player.position = clamped;
-        self.playback.send(PlaybackCommand::Seek(clamped));
+        let command = self.playback.send(PlaybackCommand::Seek(clamped));
+        if let Some(session) = self.session.as_mut() {
+            session.seek_sent(command);
+        }
         self.persist_position_now(clamped);
         self.save_last_playback();
         self.emit_player();
@@ -2520,8 +2564,8 @@ impl SessionActor {
     fn handle_speed(&mut self, _subscription_id: &str, rate: f64) {
         let clamped = rate.clamp(0.5, 3.0);
         self.player.speed = clamped;
-        if let Some(tracker) = self.tracker.as_mut() {
-            let reports = tracker.set_speed(now_millis(), clamped);
+        if let Some(session) = self.session.as_mut() {
+            let reports = session.set_speed(now_millis(), clamped);
             self.apply_session_reports(reports);
         }
         self.playback.send(PlaybackCommand::SetSpeed(clamped));
@@ -2534,27 +2578,10 @@ impl SessionActor {
     }
 
     fn handle_chapter(&mut self, delta: f64) {
-        if self.player.chapter_list.is_empty() {
-            return;
+        let starts: Vec<f64> = self.player.chapter_list.iter().map(|c| c.start).collect();
+        if let Some(target) = chapter_target(&starts, self.player.position, delta >= 0.0) {
+            self.handle_seek(target);
         }
-        let pos = self.player.position;
-        let current = self
-            .player
-            .chapter_list
-            .iter()
-            .rposition(|c| c.start <= pos + 0.5)
-            .unwrap_or(0);
-        let next_idx = if delta < 0.0 {
-            if pos - self.player.chapter_list[current].start > 3.0 {
-                current
-            } else {
-                current.saturating_sub(1)
-            }
-        } else {
-            (current + 1).min(self.player.chapter_list.len() - 1)
-        };
-        let target = self.player.chapter_list[next_idx].start;
-        self.handle_seek(target);
     }
 
     /// `value` "chapter" sleeps at the end of the playing Chapter. Otherwise
@@ -2585,30 +2612,43 @@ impl SessionActor {
     fn handle_playback_event(&mut self, event: PlaybackEvent) {
         match event {
             PlaybackEvent::Snapshot(snap) => {
-                if !self.active_track_loaded {
+                let Some(session) = self.session.as_mut() else {
                     return;
-                }
+                };
+                let Some(reports) = session.observe_after(
+                    now_millis(),
+                    snap.command,
+                    &PlaybackObservation {
+                        episode_id: &snap.episode_id,
+                        playlist_id: &snap.playlist_id,
+                        position: snap.position,
+                        duration: Some(snap.duration),
+                        playing: snap.playing,
+                        buffering: snap.buffering,
+                        failed: !snap.error.is_empty(),
+                    },
+                ) else {
+                    return;
+                };
+                let position = session.position();
                 let was_playing = self.player.playing;
-                self.player.playing = snap.playing;
+                self.player.playing = session.is_playing() && !snap.buffering;
                 self.player.buffering = snap.buffering;
                 if snap.duration > 0.0 {
                     self.player.duration = snap.duration;
                 }
-                self.player.position = snap.position;
+                self.player.position = position;
                 self.player.speed = snap.speed;
                 self.show_sleep(snap.sleep);
                 self.player.sleep = snap.sleep_active;
                 self.player.error = snap.error;
 
-                if let Some(tracker) = self.tracker.as_mut() {
-                    let reports = tracker.position_update(now_millis(), snap.position);
-                    self.apply_session_reports(reports);
-                }
+                self.apply_session_reports(reports);
 
-                if (was_playing && !snap.playing)
-                    || (snap.position - self.last_reported_position).abs() >= 10.0
+                if (was_playing && !self.player.playing)
+                    || (position - self.last_reported_position).abs() >= 10.0
                 {
-                    self.persist_position_now(snap.position);
+                    self.persist_position_now(position);
                 }
                 self.save_last_playback();
                 self.emit_player();
@@ -2618,17 +2658,32 @@ impl SessionActor {
                 episode_id,
                 playlist_id,
                 sleep_at_end,
+                command,
             } => {
-                if let Some(tracker) = self.tracker.as_mut() {
-                    let reports = tracker.end(now_millis());
-                    self.apply_session_reports(reports);
-                }
-                self.record_changes(vec![Change::MarkPlayed {
-                    episode_id: episode_id.clone(),
-                    source: PlayedSource::Playback {
-                        playlist_id: playlist_id.clone(),
-                    },
-                }]);
+                let Some(session) = self.session.as_mut() else {
+                    return;
+                };
+                let end =
+                    session.audio_ended_after(now_millis(), command, &episode_id, &playlist_id);
+                let (reports, advance) = match end {
+                    AudioEnd::Stale => return,
+                    AudioEnd::ResumeAfterSeek => {
+                        if sleep_at_end {
+                            // The end used up the timer the listener still expects.
+                            self.playback.send(PlaybackCommand::SetSleep(Some(
+                                if self.player.sleep_mode == "chapter" {
+                                    SleepMode::ChapterEnd
+                                } else {
+                                    SleepMode::EpisodeEnd
+                                },
+                            )));
+                        }
+                        self.send_playing(PlaybackCommand::Play);
+                        return;
+                    }
+                    AudioEnd::Completed { reports, advance } => (reports, advance),
+                };
+                self.apply_session_reports(reports);
                 self.emit_library();
 
                 let next_ep = self
@@ -2639,7 +2694,7 @@ impl SessionActor {
                     .and_then(|p| p.cursor.clone())
                     .filter(|id| id != &episode_id);
 
-                match at_audio_end(sleep_at_end, next_ep.is_some()) {
+                match at_audio_end(sleep_at_end || !advance, next_ep.is_some()) {
                     AudioEndAction::Advance => {
                         if let Some(next_id) = next_ep {
                             self.handle_play(&next_id, &playlist_id);
@@ -2658,12 +2713,12 @@ impl SessionActor {
     fn handle_media_control(&mut self, action: MediaControlAction) {
         match action {
             MediaControlAction::Play => {
-                if !self.player.playing {
+                if !self.wants_playback() {
                     self.handle_toggle();
                 }
             }
             MediaControlAction::Pause => {
-                if self.player.playing {
+                if self.wants_playback() {
                     self.handle_toggle();
                 }
             }
@@ -2677,8 +2732,8 @@ impl SessionActor {
     }
 
     fn flush_playback_state(&mut self) {
-        if let Some(tracker) = self.tracker.as_mut() {
-            let reports = tracker.pause(now_millis());
+        if let Some(session) = self.session.as_mut() {
+            let reports = session.pause(now_millis());
             self.apply_session_reports(reports);
         }
         if !self.player.id.is_empty() {
@@ -2688,7 +2743,19 @@ impl SessionActor {
     }
 
     fn persist_position_now(&mut self, position: f64) {
-        if self.player.id.is_empty() || self.player.key.is_empty() {
+        // Without a session nothing has played since the last report. Repeating an
+        // old Position now would win over newer listening on another device.
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        if self.player.key.is_empty()
+            || !should_report(
+                position,
+                self.last_reported_position,
+                session.is_finished(),
+                false,
+            )
+        {
             return;
         }
         self.last_reported_position = position;
@@ -2706,20 +2773,10 @@ impl SessionActor {
             return;
         }
         let now = now_millis();
-        let position = self
-            .tracker
-            .as_ref()
-            .map(|t| t.position)
-            .unwrap_or(self.player.position);
-        let pending_secs = self
-            .tracker
-            .as_mut()
-            .map(|t| {
-                let s = t.pending_listening_seconds;
-                t.pending_listening_seconds = 0.0;
-                s
-            })
-            .unwrap_or(0.0);
+        let (position, mut listened) = match self.session.as_mut() {
+            Some(session) => (session.position(), session.take_listening()),
+            None => (self.player.position, 0.0),
+        };
         let sub_id = self.playing_subscription_id();
         let day = local_day_string(now);
 
@@ -2728,11 +2785,11 @@ impl SessionActor {
             match report {
                 SessionReport::ReportPosition => {
                     self.last_reported_position = position;
-                    let listening_vec = (pending_secs > 0.0 && !sub_id.is_empty()).then(|| {
+                    let listening_vec = (listened > 0.0 && !sub_id.is_empty()).then(|| {
                         vec![ListeningAmount {
                             day: day.clone(),
                             subscription_id: sub_id.clone(),
-                            seconds: pending_secs,
+                            seconds: std::mem::take(&mut listened),
                         }]
                     });
                     if !self.player.key.is_empty() {
@@ -2746,12 +2803,12 @@ impl SessionActor {
                     }
                 }
                 SessionReport::RecordListening => {
-                    if pending_secs > 0.0 && !sub_id.is_empty() {
+                    if listened > 0.0 && !sub_id.is_empty() {
                         changes.push(Change::RecordListening {
                             amounts: vec![ListeningAmount {
                                 day: day.clone(),
                                 subscription_id: sub_id.clone(),
-                                seconds: pending_secs,
+                                seconds: std::mem::take(&mut listened),
                             }],
                         });
                     }
@@ -2843,6 +2900,13 @@ impl SessionActor {
             });
     }
 
+    fn download_stored(&mut self, episode_id: String) {
+        if let (Some(files), Some(gains)) = (&self.downloads, &self.gains) {
+            gains.completed(files.path_for(&episode_id));
+        }
+        self.download_status.insert(episode_id, "stored".into());
+    }
+
     fn handle_remove_download(&mut self, episode_id: &str) {
         if episode_id.is_empty() {
             return;
@@ -2850,6 +2914,9 @@ impl SessionActor {
         self.download_status.remove(episode_id);
         if let Some(files) = self.downloads.as_ref() {
             let _ = files.remove(episode_id);
+            if let Some(gains) = self.gains.as_ref() {
+                gains.removed(&files.path_for(episode_id));
+            }
         }
         if let Some(db) = self.db.as_ref() {
             let _ = db.delete_download(episode_id);
@@ -3327,8 +3394,8 @@ impl SessionActor {
         ));
         if update_speed && self.player.speed != speed {
             self.player.speed = speed;
-            if let Some(tracker) = self.tracker.as_mut() {
-                let reports = tracker.set_speed(now_millis(), speed);
+            if let Some(session) = self.session.as_mut() {
+                let reports = session.set_speed(now_millis(), speed);
                 self.apply_session_reports(reports);
             }
             self.playback.send(PlaybackCommand::SetSpeed(speed));
@@ -3476,6 +3543,7 @@ impl SessionActor {
                 let summaries = db
                     .summaries_by_ids(slice, playlist_id)
                     .map_err(|e| e.to_string())?;
+                let summaries = self.with_local_facts(summaries, None);
                 let rows: Vec<Value> = summaries
                     .into_iter()
                     .map(|r| {
@@ -3495,12 +3563,12 @@ impl SessionActor {
             "play" | "pause" | "toggle" | "skip_back" | "skip_forward" => {
                 match tool {
                     "play" => {
-                        if !self.player.playing {
+                        if !self.wants_playback() {
                             self.handle_toggle();
                         }
                     }
                     "pause" => {
-                        if self.player.playing {
+                        if self.wants_playback() {
                             self.handle_toggle();
                         }
                     }
@@ -3583,16 +3651,7 @@ impl SessionActor {
                     let changes = add_many_changes(&ids, pl, placement);
                     let inv = undo_add_changes(pl, &ids);
                     self.record_changes(changes);
-                    if !inv.is_empty() {
-                        self.history.record(
-                            UndoStep {
-                                unsubscribe: None,
-                                title: "Add Episodes".into(),
-                                changes: inv,
-                            },
-                            None,
-                        );
-                    }
+                    self.record_step("Add Episodes".into(), inv);
                     self.emit_library();
                 }
 
@@ -3651,21 +3710,12 @@ impl SessionActor {
                 let mut inv = Vec::new();
                 let mut sim = self.state.clone();
                 for ch in &changes {
-                    inv.extend(inverse_changes(&sim, ch, now));
-                    sim = reducer::apply(&sim, ch, now);
+                    inv.push(inverse_changes(&sim, ch, now));
+                    reducer::apply_in_place(&mut sim, ch, now);
                 }
-                inv.reverse();
+                let inv = inv.into_iter().rev().flatten().collect();
                 self.record_changes(changes);
-                if !inv.is_empty() {
-                    self.history.record(
-                        UndoStep {
-                            unsubscribe: None,
-                            title: tool.to_owned(),
-                            changes: inv,
-                        },
-                        None,
-                    );
-                }
+                self.record_step(tool.to_owned(), inv);
                 self.emit_library();
                 Ok(json!({
                     "episode_ids": ids,
@@ -3700,9 +3750,13 @@ impl SessionActor {
                 let Some(title) = step.map(|s| s.title.clone()) else {
                     return Err(format!("Nothing to {tool}."));
                 };
-                let before = self.history.depth();
+                let (past, future) = self.history.depth();
                 self.handle_undo(redo);
-                if self.history.depth() == before {
+                let reversed = match redo {
+                    true => (past + 1, future - 1),
+                    false => (past - 1, future + 1),
+                };
+                if self.history.depth() != reversed {
                     return Err(format!("Could not {tool} {title}. Check PodList."));
                 }
                 Ok(json!({ "reversed": tool, "title": title }))
@@ -3746,6 +3800,38 @@ impl SessionActor {
 // ============================================================================
 
 /// The player's Chapters, each with its own artwork URL when it has one.
+/// An edit of an Undo step with the time to record it at. An Episode that was Played before
+/// keeps the time it was. An Entry the step has just put back takes its Position, which the
+/// time of the original edit would be too old for.
+fn dated(
+    mut change: Change,
+    state: &State,
+    played_at: &HashMap<String, i64>,
+    now: i64,
+) -> (Change, i64) {
+    let mut at = now;
+    match &mut change {
+        Change::MarkPlayed { episode_id, .. } => {
+            at = played_at.get(episode_id).copied().unwrap_or(now);
+        }
+        Change::ReportPosition {
+            playlist_id,
+            episode_id,
+            listened_at,
+            ..
+        } => {
+            let playlist = state.playlists.iter().find(|p| p.id == *playlist_id);
+            let entry =
+                playlist.and_then(|p| p.entries.iter().find(|e| e.episode_id == *episode_id));
+            if entry.is_some_and(|e| e.position_at == now) {
+                *listened_at = now;
+            }
+        }
+        _ => {}
+    }
+    (change, at)
+}
+
 fn ui_chapters(chapters: &[crate::domain::types::Chapter]) -> Vec<UiChapter> {
     chapters
         .iter()

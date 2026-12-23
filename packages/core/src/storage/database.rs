@@ -17,6 +17,9 @@ use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+pub(super) mod native;
+use native::{Claim, NativeProfile};
+
 #[derive(Debug)]
 pub enum StorageError {
     Sqlite(rusqlite::Error),
@@ -144,6 +147,7 @@ mod turns {
 pub struct LocalDatabase {
     conn: Connection,
     revision: AtomicI64,
+    claim: Claim,
 }
 
 impl LocalDatabase {
@@ -152,31 +156,34 @@ impl LocalDatabase {
             std::fs::create_dir_all(parent)?;
         }
         let mut conn = Connection::open(path)?;
-        configure_connection(&mut conn)?;
-        schema::migrate_all(&mut conn)?;
+        let claim = configure_connection(&mut conn)?;
+        schema::migrate_claimed(&mut conn, &claim)?;
         Ok(Self {
             conn,
             revision: AtomicI64::new(1),
+            claim,
         })
     }
 
     pub fn open_in_memory() -> Result<Self, StorageError> {
         let mut conn = Connection::open_in_memory()?;
-        configure_connection(&mut conn)?;
-        schema::migrate_all(&mut conn)?;
+        let claim = configure_connection(&mut conn)?;
+        schema::migrate_claimed(&mut conn, &claim)?;
         Ok(Self {
             conn,
             revision: AtomicI64::new(1),
+            claim,
         })
     }
 
     /// Construct from a pre-migrated connection (for schema upgrade tests).
     pub fn from_connection(mut conn: Connection) -> Result<Self, StorageError> {
-        configure_connection(&mut conn)?;
-        schema::migrate_all(&mut conn)?;
+        let claim = configure_connection(&mut conn)?;
+        schema::migrate_claimed(&mut conn, &claim)?;
         Ok(Self {
             conn,
             revision: AtomicI64::new(1),
+            claim,
         })
     }
 
@@ -195,6 +202,7 @@ impl LocalDatabase {
         Ok(Self {
             conn,
             revision: AtomicI64::new(1),
+            claim: Claim::default(),
         })
     }
 
@@ -205,6 +213,36 @@ impl LocalDatabase {
 
     pub fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    /// Every change to the Library goes through here or [`Self::atomically`]: a connection must
+    /// not write once the client that lent the Library has taken it back. Joins a transaction
+    /// that is already open, which then decides whether the change is kept.
+    fn write<T>(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        if self.conn.is_autocommit() {
+            return self.in_transaction(|db| work(&db.conn));
+        }
+        self.require_owner()?;
+        work(&self.conn)
+    }
+
+    /// Take the write lock before asking who owns the Library, so the answer holds until commit.
+    fn in_transaction<T, E: From<StorageError>>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(StorageError::from)?;
+        self.require_owner()?;
+        let out = work(self)?;
+        tx.commit().map_err(StorageError::from)?;
+        Ok(out)
     }
 
     pub fn revision(&self) -> i64 {
@@ -227,18 +265,26 @@ impl LocalDatabase {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO sync_meta (key, value) VALUES (?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![key, value],
-        )?;
-        Ok(())
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO sync_meta (key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![key, value],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The first import finished, so an order read here covers the whole catalogue.
+    pub fn catalogue_complete(&self) -> Result<bool, StorageError> {
+        Ok(self.get_meta("librarySyncCompleted")?.as_deref() == Some("true"))
     }
 
     pub fn delete_meta(&self, key: &str) -> Result<(), StorageError> {
-        self.conn
-            .execute("DELETE FROM sync_meta WHERE key = ?", [key])?;
-        Ok(())
+        self.write(|conn| {
+            conn.execute("DELETE FROM sync_meta WHERE key = ?", [key])?;
+            Ok(())
+        })
     }
 
     pub fn list_meta_by_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, StorageError> {
@@ -260,33 +306,29 @@ impl LocalDatabase {
         if entries.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
+        self.write(|conn| {
+            let mut stmt = conn.prepare(
                 "INSERT INTO sync_meta (key, value) VALUES (?, ?)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             )?;
             for (key, value) in entries {
                 stmt.execute(rusqlite::params![key, value])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn delete_meta_keys(&mut self, keys: &[String]) -> Result<(), StorageError> {
         if keys.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare("DELETE FROM sync_meta WHERE key = ?")?;
+        self.write(|conn| {
+            let mut stmt = conn.prepare("DELETE FROM sync_meta WHERE key = ?")?;
             for key in keys {
                 stmt.execute([key])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn load_outbox(&self) -> Result<Vec<Operation>, StorageError> {
@@ -303,11 +345,13 @@ impl LocalDatabase {
 
     pub fn append_outbox(&self, op: &Operation) -> Result<(), StorageError> {
         let json = serde_json::to_string(op)?;
-        self.conn.execute(
-            "INSERT OR IGNORE INTO outbox (id, operation) VALUES (?, ?)",
-            rusqlite::params![op.id, json],
-        )?;
-        Ok(())
+        self.write(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO outbox (id, operation) VALUES (?, ?)",
+                rusqlite::params![op.id, json],
+            )?;
+            Ok(())
+        })
     }
 
     #[cfg(feature = "sync")]
@@ -324,13 +368,7 @@ impl LocalDatabase {
         &mut self,
         work: impl FnOnce(&Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        let tx = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )
-        .map_err(StorageError::from)?;
-        let out = work(self)?;
-        tx.commit().map_err(StorageError::from)?;
+        let out = self.in_transaction(work)?;
         self.bump_revision();
         Ok(out)
     }
@@ -351,15 +389,13 @@ impl LocalDatabase {
         if ids.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare("DELETE FROM outbox WHERE id = ?")?;
+        self.write(|conn| {
+            let mut stmt = conn.prepare("DELETE FROM outbox WHERE id = ?")?;
             for id in ids {
                 stmt.execute([id])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     // ---------- State persistence ----------
@@ -514,10 +550,13 @@ impl LocalDatabase {
         standalone_before: Option<&State>,
     ) -> Result<(), StorageError> {
         let tx = &self.conn;
+        let native = self.native_profile()?;
         if let Some(last) = edits.last() {
             let mut meta = tx.prepare("INSERT INTO sync_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?;
             meta.execute(["nextSequence", &(last.sequence + 1).to_string()])?;
-            if let Some(before) = standalone_before {
+            if native == Some(NativeProfile::Standalone) {
+                self.append_native_history(edits)?;
+            } else if let Some(before) = standalone_before {
                 // This table is local to the standalone profile. Preserve the order of
                 // Playlist edits without ever adding them to the sync outbox. Keep a
                 // starting point for Libraries created before recording was available.
@@ -692,9 +731,7 @@ impl LocalDatabase {
         if subs.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        Self::write_subscriptions(&tx, subs)?;
-        tx.commit()?;
+        self.write(|conn| Self::write_subscriptions(conn, subs))?;
         self.bump_revision();
         Ok(())
     }
@@ -782,9 +819,7 @@ impl LocalDatabase {
         if episodes.is_empty() {
             return Ok(());
         }
-        let tx = self.conn.transaction()?;
-        Self::write_episodes(&tx, episodes)?;
-        tx.commit()?;
+        self.write(|conn| Self::write_episodes(conn, episodes))?;
         self.bump_revision();
         Ok(())
     }
@@ -916,7 +951,7 @@ impl LocalDatabase {
     #[cfg(feature = "desktop")]
     pub(crate) fn configure_import(&self) -> Result<(), StorageError> {
         #[cfg(feature = "title-preview")]
-        schema::enable_title_preview(&self.conn)?;
+        self.write(|conn| Ok(schema::create_title_preview(conn)?))?;
         self.conn.execute_batch(
             "PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-49152;
@@ -947,30 +982,31 @@ impl LocalDatabase {
         defer: bool,
     ) -> Result<(), StorageError> {
         turns::give_way();
-        let tx = self.conn.transaction()?;
-        if !subs.is_empty() {
-            Self::write_subscriptions(&tx, subs)?;
-        }
-        if !episodes.is_empty() {
-            if defer {
-                tx.execute(
-                    "INSERT INTO sync_meta(key,value) VALUES ('deferSearch','1')",
-                    [],
+        self.write(|conn| {
+            if !subs.is_empty() {
+                Self::write_subscriptions(conn, subs)?;
+            }
+            if !episodes.is_empty() {
+                if defer {
+                    conn.execute(
+                        "INSERT INTO sync_meta(key,value) VALUES ('deferSearch','1')",
+                        [],
+                    )?;
+                }
+                Self::write_episodes(conn, episodes)?;
+                if defer {
+                    conn.execute("DELETE FROM sync_meta WHERE key='deferSearch'", [])?;
+                }
+            }
+            if let Some(cursor) = cursor {
+                conn.execute(
+                    "INSERT INTO sync_meta(key,value) VALUES ('libraryCursor',?1)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [cursor.to_string()],
                 )?;
             }
-            Self::write_episodes(&tx, episodes)?;
-            if defer {
-                tx.execute("DELETE FROM sync_meta WHERE key='deferSearch'", [])?;
-            }
-        }
-        if let Some(cursor) = cursor {
-            tx.execute(
-                "INSERT INTO sync_meta(key,value) VALUES ('libraryCursor',?1)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [cursor.to_string()],
-            )?;
-        }
-        tx.commit()?;
+            Ok(())
+        })?;
         self.bump_revision();
         Ok(())
     }
@@ -978,20 +1014,22 @@ impl LocalDatabase {
     /// Resolve text at drain time, so updates made while waiting are included.
     pub fn index_pending_episodes(&mut self, limit: u32) -> Result<usize, StorageError> {
         turns::give_way();
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let n = tx.execute("INSERT INTO episode_search(rowid,title_folded,description_folded)
-            SELECT e.rowid,e.title_folded,e.description_folded
-            FROM (SELECT episode_rowid FROM episode_search_pending ORDER BY episode_rowid LIMIT ?1) p
-            JOIN episode e ON e.rowid=p.episode_rowid", [limit])?;
-        tx.execute(
-            "DELETE FROM episode_search_pending WHERE episode_rowid IN
-            (SELECT episode_rowid FROM episode_search_pending ORDER BY episode_rowid LIMIT ?1)",
-            [limit],
-        )?;
-        tx.commit()?;
-        Ok(n)
+        self.write(|conn| {
+            let n = conn.execute(
+                "INSERT INTO episode_search(rowid,title_folded,description_folded)
+                 SELECT e.rowid,e.title_folded,e.description_folded
+                 FROM (SELECT episode_rowid FROM episode_search_pending
+                       ORDER BY episode_rowid LIMIT ?1) p
+                 JOIN episode e ON e.rowid=p.episode_rowid",
+                [limit],
+            )?;
+            conn.execute(
+                "DELETE FROM episode_search_pending WHERE episode_rowid IN
+                 (SELECT episode_rowid FROM episode_search_pending ORDER BY episode_rowid LIMIT ?1)",
+                [limit],
+            )?;
+            Ok(n)
+        })
     }
 
     /// Episodes and unplayed Episodes per Podcast, counted as the web Library counts them.
@@ -1135,10 +1173,13 @@ impl LocalDatabase {
         chapters: &[Chapter],
         fetched_at: i64,
     ) -> Result<(), StorageError> {
-        self.conn.execute(
-            "UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?",
-            rusqlite::params![serde_json::to_string(chapters)?, fetched_at, episode_id],
-        )?;
+        let chapters = serde_json::to_string(chapters)?;
+        self.write(|conn| {
+            Ok(conn.execute(
+                "UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?",
+                rusqlite::params![chapters, fetched_at, episode_id],
+            )?)
+        })?;
         self.bump_revision();
         Ok(())
     }
@@ -1563,19 +1604,21 @@ impl LocalDatabase {
     }
 
     pub fn record_download(&self, record: &DownloadRecord) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO download (episode_id, manual, bytes, saved_at) VALUES (?, ?, ?, ?)
+        self.write(|conn| {
+            Ok(conn.execute(
+                "INSERT INTO download (episode_id, manual, bytes, saved_at) VALUES (?, ?, ?, ?)
              ON CONFLICT(episode_id) DO UPDATE SET
                 manual = excluded.manual,
                 bytes = excluded.bytes,
                 saved_at = excluded.saved_at",
-            rusqlite::params![
-                record.episode_id,
-                i64::from(record.manual),
-                record.bytes,
-                record.saved_at
-            ],
-        )?;
+                rusqlite::params![
+                    record.episode_id,
+                    i64::from(record.manual),
+                    record.bytes,
+                    record.saved_at
+                ],
+            )?)
+        })?;
         self.bump_revision();
         Ok(())
     }
@@ -1599,17 +1642,20 @@ impl LocalDatabase {
     }
 
     pub fn mark_download_manual(&self, episode_id: &str) -> Result<(), StorageError> {
-        self.conn.execute(
-            "UPDATE download SET manual = 1 WHERE episode_id = ?",
-            [episode_id],
-        )?;
+        self.write(|conn| {
+            Ok(conn.execute(
+                "UPDATE download SET manual = 1 WHERE episode_id = ?",
+                [episode_id],
+            )?)
+        })?;
         self.bump_revision();
         Ok(())
     }
 
     pub fn delete_download(&self, episode_id: &str) -> Result<(), StorageError> {
-        self.conn
-            .execute("DELETE FROM download WHERE episode_id = ?", [episode_id])?;
+        self.write(|conn| {
+            Ok(conn.execute("DELETE FROM download WHERE episode_id = ?", [episode_id])?)
+        })?;
         self.bump_revision();
         Ok(())
     }
@@ -1638,22 +1684,24 @@ impl LocalDatabase {
     }
 
     pub fn save_feed_poll(&self, record: &FeedPollRecord) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO feed_poll (subscription_id, checked_at, failures, etag, last_modified)
+        self.write(|conn| {
+            Ok(conn.execute(
+                "INSERT INTO feed_poll (subscription_id, checked_at, failures, etag, last_modified)
              VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(subscription_id) DO UPDATE SET
                 checked_at = excluded.checked_at,
                 failures = excluded.failures,
                 etag = excluded.etag,
                 last_modified = excluded.last_modified",
-            rusqlite::params![
-                record.subscription_id,
-                record.checked_at,
-                record.failures,
-                record.etag,
-                record.last_modified
-            ],
-        )?;
+                rusqlite::params![
+                    record.subscription_id,
+                    record.checked_at,
+                    record.failures,
+                    record.etag,
+                    record.last_modified
+                ],
+            )?)
+        })?;
         Ok(())
     }
 }
@@ -1675,15 +1723,22 @@ fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn configure_connection(conn: &mut Connection) -> rusqlite::Result<()> {
+fn configure_connection(conn: &mut Connection) -> rusqlite::Result<Claim> {
+    // Switching to WAL rewrites the header of a rollback-journal backup.
+    // Direct migration callers also need the guard in migrate_shared_up_to.
+    let claim = Claim::preflight(conn)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )?;
+    if claim.profile()?.is_some() {
+        conn.execute_batch("PRAGMA synchronous = FULL;")?;
+    }
     conn.busy_handler(Some(turns::wait))?;
-    register_podlist_functions(conn)
+    register_podlist_functions(conn)?;
+    Ok(claim)
 }
 
 fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {

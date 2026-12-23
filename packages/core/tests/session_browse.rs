@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,12 @@ struct Server {
     list_delay: Duration,
     /// Text whose search never comes back in time.
     stuck: String,
+    /// Lists are counted when they arrive, then wait for this to be cleared.
+    hold_lists: bool,
+    /// Signalled when a list arrives and when `hold_lists` is cleared.
+    turn: Arc<Condvar>,
+    /// Text found in this Episode's notes and nowhere else.
+    noted: Option<(String, usize)>,
     state: State,
     operations: Vec<Operation>,
     requests: HashMap<String, usize>,
@@ -133,7 +139,10 @@ impl Server {
         let text = body["filter"]["text"].as_str().unwrap_or("").to_lowercase();
         let unplayed = body["filter"]["played"].as_str().is_some();
         let all: Vec<usize> = (0..self.episodes)
-            .filter(|&i| title(i).to_lowercase().contains(&text))
+            .filter(|&i| match &self.noted {
+                Some((noted, found)) if *noted == text => i == *found,
+                _ => title(i).to_lowercase().contains(&text),
+            })
             .filter(|&i| {
                 !unplayed
                     || self
@@ -277,6 +286,10 @@ fn respond(stream: TcpStream, server: &Shared) -> std::io::Result<()> {
             }
         };
         if route == "/api/reads/filter" {
+            let s = server.lock().unwrap();
+            let turn = s.turn.clone();
+            turn.notify_all();
+            drop(turn.wait_while(s, |s| s.hold_lists).unwrap());
             thread::sleep(delay);
         }
         if route == "/api/library/changes" {
@@ -309,6 +322,9 @@ fn serve(episodes: usize) -> (String, Shared) {
         lists_fail: false,
         list_delay: Duration::ZERO,
         stuck: String::new(),
+        hold_lists: false,
+        turn: Arc::default(),
+        noted: None,
         state: state(&[]),
         operations: Vec::new(),
         requests: HashMap::new(),
@@ -337,6 +353,8 @@ struct Session {
     rows: HashMap<usize, Row>,
     player: Player,
     errors: Vec<String>,
+    /// Episodes asked about only to hear from the server.
+    asides: usize,
 }
 
 impl Session {
@@ -356,6 +374,7 @@ impl Session {
             rows: HashMap::new(),
             player: Player::default(),
             errors: Vec::new(),
+            asides: 0,
         }
     }
 
@@ -400,23 +419,33 @@ impl Session {
         }
     }
 
-    fn until(&mut self, what: &str, mut done: impl FnMut(&Self, &Event) -> bool) -> Event {
-        let deadline = Instant::now() + Duration::from_secs(20);
+    fn until(&mut self, what: &str, done: impl FnMut(&Self, &Event) -> bool) -> Event {
+        match self.within(Duration::from_secs(20), done) {
+            Some(event) => event,
+            None => panic!(
+                "timed out waiting for {what}: total {} busy {} errors {:?}",
+                self.library.total, self.library.busy, self.errors
+            ),
+        }
+    }
+
+    fn within(
+        &mut self,
+        limit: Duration,
+        mut done: impl FnMut(&Self, &Event) -> bool,
+    ) -> Option<Event> {
+        let deadline = Instant::now() + limit;
         loop {
             if let Ok(event) = self.opened.events.try_recv() {
                 self.absorb(&event);
                 if done(self, &event) {
-                    return event;
+                    return Some(event);
                 }
                 continue;
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}: total {} busy {} errors {:?}",
-                self.library.total,
-                self.library.busy,
-                self.errors
-            );
+            if Instant::now() >= deadline {
+                return None;
+            }
             thread::sleep(Duration::from_millis(2));
         }
     }
@@ -459,6 +488,42 @@ impl Session {
         self.rows[&index].clone()
     }
 
+    /// Synced, with an open connection for lists to use. Opening one, even to this
+    /// machine, can take longer than a sync allows when the machine is busy. The server
+    /// isn't asked to help with a search after a failed sync.
+    fn online(&mut self) {
+        for _ in 0..6 {
+            if !self.library.busy && self.library.error.is_empty() {
+                return self.server_answers_applied();
+            }
+            if !self.library.busy {
+                self.send("sync", "", "", 0.0);
+            }
+            self.within(Duration::from_secs(20), |s, e| {
+                matches!(e, Event::Library(_)) && !s.library.busy
+            });
+        }
+        panic!("never synced: {}", self.library.error);
+    }
+
+    /// Whatever the server answered before this has been applied. Notes of an Episode
+    /// that isn't here are read by the same thread as lists, after them.
+    fn server_answers_applied(&mut self) {
+        self.asides += 1;
+        let elsewhere = id(900_000 + self.asides);
+        for _ in 0..6 {
+            self.send("select", &elsewhere, "", 0.0);
+            let notes = self.within(
+                Duration::from_secs(20),
+                |_, e| matches!(e, Event::Notes { id, notes } if *id == elsewhere && !notes.is_empty()),
+            );
+            if notes.is_some() {
+                return;
+            }
+        }
+        panic!("the server never answered");
+    }
+
     fn quit(self) {
         self.send("quit", "", "", 0.0);
         let _ = self.opened.closed.recv_blocking();
@@ -478,6 +543,35 @@ fn count(server: &Shared, route: &str) -> usize {
 
 fn release(server: &Shared) {
     server.lock().unwrap().open_pages = usize::MAX;
+}
+
+/// The search still being asked about reaches the server on another thread, and can
+/// get there after the local answer is on screen.
+fn lists_asked(server: &Shared, expected: usize) {
+    let s = server.lock().unwrap();
+    let turn = s.turn.clone();
+    let lists = |s: &Server| s.requests.get("/api/reads/filter").copied().unwrap_or(0);
+    let (s, _) = turn
+        .wait_timeout_while(s, Duration::from_secs(20), |s| lists(s) < expected)
+        .unwrap();
+    assert_eq!(lists(&s), expected, "lists the server was asked for");
+}
+
+fn answer_lists(server: &Shared) {
+    let mut s = server.lock().unwrap();
+    s.hold_lists = false;
+    s.turn.notify_all();
+}
+
+/// Search is indexed on a background thread, as fast as the machine allows. Fail its
+/// first batch, so every Episode is still waiting however long the test takes.
+fn pause_indexing(db: &LocalDatabase) {
+    db.connection()
+        .execute_batch(
+            "CREATE TRIGGER pause_indexing BEFORE DELETE ON episode_search_pending
+             BEGIN SELECT RAISE(ABORT, 'paused by the test'); END;",
+        )
+        .unwrap();
 }
 
 #[test]
@@ -771,7 +865,7 @@ fn seeded_replica(
 
 #[test]
 fn a_large_search_shows_matches_before_the_complete_count() {
-    let (mut s, server) = populated_replica(120_000, true);
+    let (mut s, server) = seeded_replica(120_000, true, |_| {}, |db| pause_indexing(db));
     server.lock().unwrap().stuck = "episode".into();
     s.send("search", "", "episode", 0.0);
     s.list("initial matches", |l| {
@@ -810,23 +904,85 @@ fn a_large_search_shows_matches_before_the_complete_count() {
             .count()
     );
     assert_eq!(count(&server, "/api/reads/filter"), 0);
+    // Older than any prefix, so the server is asked too. Here the replica answers first.
+    s.online();
+    server.lock().unwrap().hold_lists = true;
     s.send("search", "", "119999", 0.0);
     s.list("old hit outside recent results", |l| {
         l.query == "119999" && l.total > 0
     });
     assert_eq!(s.library.rows[0].id, id(119_999));
-    if s.library.search_preview {
-        s.list("oldest count", |l| l.query == "119999" && !l.search_preview);
-    }
+    assert!(!s.library.search_preview, "the server hasn't answered");
     assert_eq!(s.library.total, 1);
-    assert_eq!(count(&server, "/api/reads/filter"), 1);
+    lists_asked(&server, 1);
+    // The server's answer is too late to turn the complete result into a preview.
+    let complete = s.library.generation;
+    answer_lists(&server);
+    s.server_answers_applied();
+    assert!(!s.library.search_preview);
+    assert_eq!(s.library.generation, complete);
+    assert_eq!(s.library.total, 1);
     // A failed assist must leave the local query running.
     server.lock().unwrap().lists_fail = true;
     s.send("search", "", "119998", 0.0);
     s.list("local fallback", |l| l.query == "119998" && l.total > 0);
     assert_eq!(s.library.rows[0].id, id(119_998));
     assert!(!s.library.search_preview);
+    lists_asked(&server, 2);
+    s.server_answers_applied();
+    assert_eq!(s.library.rows[0].id, id(119_998));
+    assert_eq!(s.library.total, 1);
+    assert!(!s.library.search_preview);
     assert!(s.errors.is_empty());
+    s.quit();
+}
+
+#[test]
+fn an_older_match_from_the_server_shows_while_the_replica_is_still_looking() {
+    // Comparing this with notes that nearly match takes the replica minutes in all, far
+    // past the 20 seconds `until` allows. So the server always answers first.
+    let nearly = "1".repeat(4_000);
+    let (text, missing) = (format!("{nearly}2"), format!("{nearly}3"));
+    let (mut s, server) = seeded_replica(
+        30_000,
+        true,
+        |_| {},
+        |db| {
+            let update = "UPDATE episode SET description_folded = ?1 WHERE id BETWEEN ?2 AND ?3";
+            let long = "1".repeat(20_000);
+            // Past the newest Episodes, which are looked through before asking.
+            db.connection()
+                .execute(update, [&long, &id(10_000), &id(10_999)])
+                .unwrap();
+            db.connection()
+                .execute(update, [&text, &id(29_000), &id(29_000)])
+                .unwrap();
+            pause_indexing(db);
+        },
+    );
+    s.online();
+    server.lock().unwrap().noted = Some((text.clone(), 29_000));
+    s.send("search", "", &text, 0.0);
+    s.list("the server's match", |l| l.query == text && l.total > 0);
+    assert_eq!(s.library.rows[0].id, id(29_000));
+    assert_eq!(s.library.total, 1);
+    assert!(s.library.search_preview, "the replica can't have finished");
+    lists_asked(&server, 1);
+
+    // A failure isn't an answer: the list keeps waiting for the replica.
+    server.lock().unwrap().lists_fail = true;
+    s.send("search", "", &missing, 0.0);
+    s.list("still looking", |l| l.query == missing && l.busy);
+    lists_asked(&server, 2);
+    s.server_answers_applied();
+    assert!(s.library.query == missing && s.library.busy);
+    assert_eq!(s.library.total, 0);
+    assert!(s.errors.is_empty());
+
+    // Leaving stops looking, and the next search is answered as usual.
+    s.send("search", "", "episode", 0.0);
+    s.list("next search", |l| l.query == "episode" && l.total == 29_700);
+    lists_asked(&server, 2);
     s.quit();
 }
 
@@ -914,6 +1070,41 @@ fn a_state_filtered_view_drops_an_episode_once_the_server_knows_it_was_played() 
 }
 
 #[test]
+fn a_view_edited_while_its_list_is_on_the_way_never_shows_the_old_filter() {
+    let (origin, server) = serve(1_000);
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 1_000);
+    let save = |text: &str| {
+        json!({ "id": "words", "name": "Words", "filter": { "text": text },
+            "sort": "publishedDesc" })
+        .to_string()
+    };
+    s.send("saveView", "", &save("rare"), 0.0);
+    s.until("view", |s, _| {
+        s.library.items.iter().any(|i| i.scope == "view")
+    });
+    let item = s.library.items.iter().find(|i| i.scope == "view");
+    let view = item.unwrap().key.clone();
+    server.lock().unwrap().list_delay = Duration::from_millis(600);
+    let asked = count(&server, "/api/reads/filter");
+    s.send("browse", "view", &view, 0.0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count(&server, "/api/reads/filter") == asked {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let edited = save("episode").replace("words", &view);
+    s.send("saveView", &view, &edited, 0.0);
+    s.list("edited view", |l| {
+        assert_ne!(l.total, 10, "the old filter's answer was shown");
+        l.key == view && l.total == 990
+    });
+    assert!(s.library.busy);
+    assert_eq!(s.row(7).id, id(8));
+    s.quit();
+}
+
+#[test]
 fn a_slow_search_never_holds_up_the_next_list() {
     let (origin, server) = serve(3_000);
     server.lock().unwrap().stuck = "xy".into();
@@ -963,6 +1154,7 @@ fn offline_title_matches_follow_ids_when_notes_insert_newer_hits() {
             );
 
             assert!(db.title_search_ids("20000", 5).unwrap().is_empty());
+            pause_indexing(db);
         },
     );
     server.lock().unwrap().lists_fail = true;

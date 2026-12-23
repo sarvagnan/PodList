@@ -1,6 +1,7 @@
 //! Protocol 12 SyncClient and WebSocket live-update listener (`SyncClient.swift`).
 
 use super::address::{ServerAccess, ServerAddress};
+use super::first_merge::{self, Recorded};
 use super::transport::SyncTransport;
 use crate::domain::protocol::{
     LEGACY_VERSION, PROTOCOL_VERSION, Replica, ReplicaEvent, minimum_version, required_version,
@@ -153,6 +154,7 @@ pub struct SyncClient<T: SyncTransport> {
     transport: T,
     device_kind: DeviceKind,
     blocked: Option<SyncCompatibilityFailure>,
+    merges_first: bool,
 }
 
 impl<T: SyncTransport> SyncClient<T> {
@@ -161,7 +163,15 @@ impl<T: SyncTransport> SyncClient<T> {
             transport,
             device_kind: DeviceKind::Desktop,
             blocked: None,
+            merges_first: false,
         }
+    }
+
+    /// Send no edit before the server's State has been merged once, so that what the edits
+    /// replace is known and they can be undone exactly. They wait in the outbox until then.
+    pub fn merging_first(mut self) -> Self {
+        self.merges_first = true;
+        self
     }
 
     pub fn with_device_kind(mut self, device_kind: DeviceKind) -> Self {
@@ -270,15 +280,55 @@ impl<T: SyncTransport> SyncClient<T> {
         at: i64,
         standalone: bool,
     ) -> Result<Vec<Operation>, SyncError> {
+        let changes: Vec<_> = changes.into_iter().map(|change| (change, at)).collect();
         if changes.is_empty() {
             return Ok(Vec::new());
         }
+        Self::check_supported(db, &changes, standalone)?;
+        db.atomically(|db| Self::record_in(db, device_id, changes, standalone))
+    }
+
+    /// As [`Self::record_edits`], each at its own time. `unmerged` is whether the caller
+    /// last saw this Library without the server's State. The answer says how it was when the
+    /// edits were recorded.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub(crate) fn record_dated(
+        db: &mut LocalDatabase,
+        device_id: &str,
+        changes: Vec<(Change, i64)>,
+        standalone: bool,
+        unmerged: bool,
+    ) -> Result<Recorded, SyncError> {
+        Self::check_supported(db, &changes, standalone)?;
+        db.atomically(|db| {
+            let before = match unmerged && first_merge::merged(db)? {
+                true => Some(db.load_state()?),
+                false => None,
+            };
+            let ops = Self::record_in(db, device_id, changes, standalone)?;
+            let ids = || ops.iter().map(|op| op.id.clone()).collect::<Vec<_>>();
+            Ok(match before {
+                Some(before) => {
+                    let each = first_merge::undo_each(&before, &ops);
+                    Recorded::Merged(first_merge::undo_all(&ids(), &each))
+                }
+                None if unmerged => Recorded::Waiting(ids()),
+                None => Recorded::Known,
+            })
+        })
+    }
+
+    fn check_supported(
+        db: &LocalDatabase,
+        changes: &[(Change, i64)],
+        standalone: bool,
+    ) -> Result<(), SyncError> {
         let server_version = if standalone {
             PROTOCOL_VERSION
         } else {
             Self::server_protocol_version(db)?
         };
-        let req = required_version(&changes.iter().map(Change::tag).collect::<Vec<_>>());
+        let req = required_version(&changes.iter().map(|(c, _)| c.tag()).collect::<Vec<_>>());
         if req > server_version {
             return Err(SyncError::Compatibility(SyncCompatibilityFailure {
                 tag: "UnsupportedOperation".into(),
@@ -287,35 +337,55 @@ impl<T: SyncTransport> SyncClient<T> {
             }));
         }
 
-        db.atomically(|db| {
-            let seq = db
+        Ok(())
+    }
+
+    /// Call this in the transaction that records the edits.
+    fn record_in(
+        db: &LocalDatabase,
+        device_id: &str,
+        changes: Vec<(Change, i64)>,
+        standalone: bool,
+    ) -> Result<Vec<Operation>, SyncError> {
+        let earliest = changes.iter().map(|(_, at)| *at).min().unwrap_or(0);
+        let native = db.next_native_sequence(device_id, earliest, standalone)?;
+        let seq = match native {
+            Some(next) => next,
+            None => db
                 .get_meta("nextSequence")?
                 .and_then(|s| s.parse::<i64>().ok())
-                .unwrap_or(0);
-            let ops: Vec<_> = changes
-                .into_iter()
-                .enumerate()
-                .map(|(index, change)| Operation {
-                    id: Uuid::new_v4().to_string(),
-                    device_id: device_id.to_string(),
-                    sequence: seq + index as i64,
-                    recorded_at: at,
-                    change,
-                })
-                .collect();
-            let before = db.load_state()?;
-            let next = crate::domain::reducer::apply_operations(&before, &ops, None);
-            db.write_state(&next.state, &ops, standalone.then_some(&before))?;
-            Ok(ops)
-        })
+                .unwrap_or(0),
+        };
+        let ops: Vec<_> = changes
+            .into_iter()
+            .enumerate()
+            .map(|(index, (change, at))| Operation {
+                id: Uuid::new_v4().to_string(),
+                device_id: device_id.to_string(),
+                sequence: seq + index as i64,
+                recorded_at: at,
+                change,
+            })
+            .collect();
+        let before = db.load_state()?;
+        let history = match native {
+            Some(_) if standalone => Some(db.native_history(&before, &ops)?),
+            _ => None,
+        };
+        let log = history.as_ref().unwrap_or(&ops);
+        let next = crate::domain::reducer::apply_operations(&before, log, None);
+        db.write_state(&next.state, log, standalone.then_some(&before))?;
+        Ok(ops)
     }
 
     /// Merge a pull with whatever the outbox holds now. Edits recorded while the
-    /// request was in flight are replayed on top, in the same transaction.
+    /// request was in flight are replayed on top, in the same transaction. `first` is for
+    /// the first merge of a client that sent none of them.
     fn commit_pull(
         db: &mut LocalDatabase,
         page: &PullPage,
         sent: &[Operation],
+        first: bool,
     ) -> Result<(), SyncError> {
         db.atomically(|db| {
             let next = Self::load_replica(db)?.commit(ReplicaEvent::Pull {
@@ -328,6 +398,9 @@ impl<T: SyncTransport> SyncClient<T> {
             db.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
             db.set_meta("userCursor", &next.user.to_string())?;
             db.write_state(&next.local, &[], None)?;
+            if first {
+                first_merge::keep_undo(db, &next.confirmed, &next.outbox)?;
+            }
             Ok(())
         })
     }
@@ -346,6 +419,7 @@ impl<T: SyncTransport> SyncClient<T> {
         if let Some(compat) = &self.blocked {
             return Err(SyncError::Compatibility(compat.clone()));
         }
+        db.refuse_native_standalone_sync()?;
 
         if db.get_meta("registered")?.as_deref() != Some("true") {
             let device = self.ensure_device(db, device_name)?;
@@ -362,7 +436,20 @@ impl<T: SyncTransport> SyncClient<T> {
             db.set_meta("registered", "true")?;
         }
 
-        let state_res = self.sync_state(db);
+        let state_res = match self.merge_once(db) {
+            Ok(true) => {
+                // Shown before the edits made here go out, which can take as long again.
+                if let Some(hooks) = hooks.as_mut() {
+                    (hooks.progress)(ImportStep::State);
+                }
+                match db.has_outbox()? {
+                    true => self.sync_state(db),
+                    false => Ok(()),
+                }
+            }
+            Ok(false) => self.sync_state(db),
+            Err(error) => Err(error),
+        };
         if let Err(SyncError::Compatibility(ref c)) = state_res {
             self.blocked = Some(c.clone());
         }
@@ -383,6 +470,11 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     pub fn sync_state(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
+        // Its outbox isn't ours to send once the client has taken the Library back.
+        db.require_owner()?;
+        if self.merge_once(db)? && !db.has_outbox()? {
+            return Ok(());
+        }
         let sent = db.load_outbox()?;
         let min_needed = sent
             .iter()
@@ -406,7 +498,25 @@ impl<T: SyncTransport> SyncClient<T> {
                 .request("POST", "/api/sync/push", Some(&body))?;
             let _: PushResult = serde_json::from_str(&text)?;
         }
+        self.pull_state(db, &sent, false)
+    }
 
+    /// Merge the server's State for the first time, if this client does that before it
+    /// sends anything. True if it did now.
+    fn merge_once(&self, db: &mut LocalDatabase) -> Result<bool, SyncError> {
+        if !self.merges_first || first_merge::merged(db)? {
+            return Ok(false);
+        }
+        self.pull_state(db, &[], true)?;
+        Ok(true)
+    }
+
+    fn pull_state(
+        &self,
+        db: &mut LocalDatabase,
+        sent: &[Operation],
+        first: bool,
+    ) -> Result<(), SyncError> {
         let since = db
             .get_meta("userCursor")?
             .and_then(|s| s.parse::<i64>().ok())
@@ -436,7 +546,7 @@ impl<T: SyncTransport> SyncClient<T> {
             ));
         }
 
-        Self::commit_pull(db, &page, &sent)
+        Self::commit_pull(db, &page, sent, first)
     }
 
     pub fn sync_library(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
@@ -448,6 +558,7 @@ impl<T: SyncTransport> SyncClient<T> {
         db: &mut LocalDatabase,
         mut hooks: Option<ImportHooks<'_>>,
     ) -> Result<(), SyncError> {
+        db.require_owner()?;
         let mut known_subs = db.subscription_ids()?;
         let mut received = 0usize;
         let mut next_preview = 1usize;
@@ -546,6 +657,7 @@ impl<T: SyncTransport> SyncClient<T> {
             let guard = db
                 .lock()
                 .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard.refuse_native_standalone_sync()?;
             guard.get_meta("registered")?.as_deref() != Some("true")
         };
         if needs_reg {
@@ -591,6 +703,7 @@ impl<T: SyncTransport> SyncClient<T> {
             let guard = db
                 .lock()
                 .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard.require_owner()?;
             let sent = guard.load_outbox()?;
             let since = guard
                 .get_meta("userCursor")?
@@ -664,7 +777,7 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut guard = db
             .lock()
             .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-        Self::commit_pull(&mut guard, &page, &sent)
+        Self::commit_pull(&mut guard, &page, &sent, false)
     }
 
     pub fn sync_library_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
@@ -672,6 +785,7 @@ impl<T: SyncTransport> SyncClient<T> {
             let guard = db
                 .lock()
                 .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            guard.require_owner()?;
             guard
                 .get_meta("libraryCursor")?
                 .and_then(|s| s.parse::<i64>().ok())

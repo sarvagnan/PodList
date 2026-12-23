@@ -3,6 +3,7 @@ import { ContextReplay } from "./ContextReplay.ts"
 import { resumeContext } from "../lib/remembered.ts"
 import { PlaybackSession } from "@podlist/domain"
 import { getCoreWasm } from "./CoreWasm.ts"
+import type { FailureReason } from "./PlaybackContract.ts"
 import { type Effects, effectsNode, hasEffects, supportsEffects } from "./Effects.ts"
 import { Context, Data, Effect, Layer, Queue, Stream } from "effect"
 
@@ -26,34 +27,55 @@ export interface Track extends TrackInfo {
   readonly startAt: number
 }
 
-// oxlint-disable-next-line typescript/no-generated-empty-object-type -- Effect Data.TaggedEnum needs a zero-key field record (Record<string, never> collides with _tag).
-type NoFields = Record<never, never>
+/** `command` is the newest one taken when it happened (see `PlaybackContract.ts`). */
 export type PlayerEvent = Data.TaggedEnum<{
-  Discontinuity: NoFields
-  Playing: NoFields
-  Paused: NoFields
-  Position: {
+  /** Where the audio is. `playing` stays true while it waits for more of it. */
+  State: {
+    readonly command: number
     readonly seconds: number
     readonly duration: number | null
+    readonly playing: boolean
     readonly trimmed?: number
   }
-  Ended: NoFields
-  Failed: { readonly message: string }
+  Buffering: { readonly command: number }
+  Ended: { readonly command: number }
+  /** Final: only another `load` plays again. */
+  Failed: Failure
   Notice: { readonly message: string | null }
 }>
 export const PlayerEvent = Data.taggedEnum<PlayerEvent>()
 
-/** Commands from outside the app: lock screen, headset buttons, media keys. */
-export type RemoteCommand = "play" | "pause" | "back" | "forward" | "previous" | "next" | "stop"
+export interface Failure {
+  readonly command: number
+  readonly message: string
+  readonly reason: FailureReason
+  /** Where the audio was, if it had opened. */
+  readonly seconds: number | null
+}
 
-export class PlayError extends Data.TaggedError("PlayError")<{ readonly message: string }> {}
+/** Commands from outside the app: lock screen, headset buttons, media keys. */
+export type RemoteCommand =
+  | "play"
+  | "pause"
+  | "back"
+  | "forward"
+  | "previous"
+  | "next"
+  | "stop"
+  | { readonly seekTo: number }
+
+/** As the `Failed` event, for a failure that `play` was still waiting on. */
+export class PlayError extends Data.TaggedError("PlayError")<Failure> {}
 
 export class Player extends Context.Service<
   Player,
   {
+    /** Gives the number of the command that the next call carries out. */
+    readonly take: (command: number) => Effect.Effect<void>
     readonly load: (track: Track) => Effect.Effect<void>
     /** Updates the lock screen details without reloading the audio. */
     readonly describe: (info: TrackInfo) => Effect.Effect<void>
+    /** Completes once it plays, or once something else was asked for. */
     readonly play: Effect.Effect<void, PlayError>
     readonly pause: Effect.Effect<void>
     /** Releases the audio source. Play resumes from the supplied Position. */
@@ -86,6 +108,11 @@ export class Player extends Context.Service<
         let candidates: Array<{ url: string; boost: boolean }> = []
         let source = 0
         let wanted = false
+        let taken = 0
+        /** The end was told before the element's own event for it. */
+        let endTold = false
+        /** This element has said something about its audio. */
+        let opened = false
         let rate = 1
         const replay = new ContextReplay()
         let intro = 0
@@ -154,6 +181,8 @@ export class Player extends Context.Service<
           restoreRate()
           replay.clear()
           pendingStart = null
+          opened = false
+          endTold = false
           syncGain = undefined
           cleanup()
           audio.pause()
@@ -164,23 +193,45 @@ export class Player extends Context.Service<
           void context?.close()
           context = null
         }
-        const failed = (message: string) => {
-          clearTimer()
+        const position = () => pendingStart ?? audio.currentTime
+        const tell = () =>
+          offer(
+            PlayerEvent.State({
+              command: taken,
+              seconds: position(),
+              duration: Number.isFinite(audio.duration) ? audio.duration : null,
+              playing: wanted,
+              trimmed: measureTrim()
+            })
+          )
+        /** Lets go of the audio, so that nothing plays after a failure was reported. */
+        const giveUp = (message: string, reason: FailureReason): Failure => {
+          const failure = { command: taken, message, reason, seconds: opened ? position() : null }
           wanted = false
-          offer(PlayerEvent.Failed({ message }))
+          stoppedAt = position()
+          dispose()
+          return failure
         }
+        const failed = (message: string, reason: FailureReason) => {
+          offer(PlayerEvent.Failed(giveUp(message, reason)))
+        }
+        const restart = () =>
+          start().catch((error: unknown) => {
+            if (error instanceof PlayError) offer(PlayerEvent.Failed(error))
+            else failed(String(error), "media")
+          })
         const fallback = () => {
           if (source + 1 >= candidates.length) return false
-          const position = pendingStart ?? audio.currentTime
+          const from = position()
           source++
-          select(position)
-          if (wanted) void start().catch((error: Error) => failed(error.message))
+          select(from)
+          if (wanted) void restart()
           return true
         }
         const armTimer = () => {
           clearTimer()
           timeout = setTimeout(() => {
-            if (wanted && !fallback()) failed("The Episode’s audio didn’t load.")
+            if (wanted && !fallback()) failed("The Episode’s audio didn’t load.", "network")
           }, 10_000)
         }
         // Each source gets a fresh element: Web Audio cannot be detached, and even at
@@ -269,10 +320,12 @@ export class Player extends Context.Service<
             [
               "loadedmetadata",
               () => {
-                if (pendingStart === null) return
                 const target = pendingStart
                 pendingStart = null
-                if (Math.abs(element.currentTime - target) >= 0.5) element.currentTime = target
+                if (target !== null && Math.abs(element.currentTime - target) >= 0.5)
+                  element.currentTime = target
+                opened = true
+                tell()
               }
             ],
             [
@@ -281,7 +334,8 @@ export class Player extends Context.Service<
                 syncGain?.()
                 clearTimer()
                 resetTiming()
-                offer(PlayerEvent.Playing())
+                opened = true
+                tell()
               }
             ],
             [
@@ -289,57 +343,62 @@ export class Player extends Context.Service<
               () => {
                 syncGain?.()
                 resetTiming()
-                offer(PlayerEvent.Paused())
+                // It already plays again, or it is the end, which says so itself.
+                if (!element.paused || element.ended) return
+                // The browser can pause it too.
+                wanted = false
+                clearTimer()
+                tell()
               }
             ],
-            // Native seeks and buffering break the measurement boundary too.
+            // Seeks and buffering break the trim measurement.
             [
               "seeking",
               () => {
                 resetTiming(true)
                 syncGain?.()
-                offer(PlayerEvent.Discontinuity())
               }
             ],
             [
               "waiting",
               () => {
                 resetTiming()
-                offer(PlayerEvent.Discontinuity())
+                offer(PlayerEvent.Buffering({ command: taken }))
               }
             ],
-            ["seeked", () => syncGain?.()],
             [
-              "ratechange",
+              "seeked",
               () => {
                 syncGain?.()
-                offer(PlayerEvent.Discontinuity())
+                tell()
               }
             ],
+            ["ratechange", () => syncGain?.()],
             [
               "ended",
               () => {
+                const late = endTold && !element.ended
+                endTold = false
+                if (late) return
                 wanted = false
-                offer(PlayerEvent.Ended())
+                offer(PlayerEvent.Ended({ command: taken }))
               }
             ],
             [
               "timeupdate",
               () => {
                 syncGain?.()
-                offer(
-                  PlayerEvent.Position({
-                    seconds: element.currentTime,
-                    trimmed: measureTrim(),
-                    duration: Number.isFinite(element.duration) ? element.duration : null
-                  })
-                )
+                tell()
               }
             ],
             [
               "error",
               () => {
-                if (!fallback()) failed(element.error?.message ?? "Playback failed")
+                if (!fallback())
+                  failed(
+                    element.error?.message ?? "Playback failed",
+                    element.error?.code === MediaError.MEDIA_ERR_NETWORK ? "network" : "media"
+                  )
               }
             ]
           ]
@@ -378,7 +437,6 @@ export class Player extends Context.Service<
               pendingStart = null
               resetTiming()
               audio.currentTime = target
-              offer(PlayerEvent.Discontinuity())
             }
           } else if (!resumeContext.get()) replay.clear()
           worklet?.port.postMessage({ detect: resumeContext.get() }, [])
@@ -390,14 +448,10 @@ export class Player extends Context.Service<
           } catch (error) {
             // An error event may already have switched the source, or a new Entry loaded.
             if (element !== audio || !wanted) return
-            if (error instanceof DOMException && error.name === "NotAllowedError") {
-              clearTimer()
-              throw error
-            }
-            if (!fallback()) {
-              clearTimer()
-              throw error
-            }
+            const refused = error instanceof DOMException && error.name === "NotAllowedError"
+            if (!refused && fallback()) return
+            const message = error instanceof Error ? error.message : String(error)
+            throw new PlayError(giveUp(message, refused ? "output" : "media"))
           }
         }
         yield* Effect.addFinalizer(() => Effect.sync(dispose))
@@ -418,11 +472,8 @@ export class Player extends Context.Service<
               session?.setActionHandler(action, () => Queue.offerUnsafe(remote, command))
             }
             session?.setActionHandler("seekto", (details) => {
-              if (details.seekTime === undefined) return
-              replay.clear()
-              pendingStart = null
-              if (stoppedAt === null) audio.currentTime = details.seekTime
-              else stoppedAt = details.seekTime
+              if (details.seekTime !== undefined)
+                Queue.offerUnsafe(remote, { seekTo: details.seekTime })
             })
           }),
           () =>
@@ -473,9 +524,8 @@ export class Player extends Context.Service<
               return
             }
             const resume = wanted
-            yield* load({ ...track, startAt: audio.currentTime, volumeBoost: on })
-            if (resume)
-              yield* Effect.promise(() => start().catch((error: Error) => failed(error.message)))
+            yield* load({ ...track, startAt: position(), volumeBoost: on })
+            if (resume) yield* Effect.promise(restart)
           })
 
         const setEffects = (effects: Effects) =>
@@ -505,19 +555,28 @@ export class Player extends Context.Service<
               !!track.volumeBoost !== effects.volumeBoost
             ) {
               const resume = wanted
-              yield* load({ ...next, startAt: pendingStart ?? audio.currentTime })
-              if (resume)
-                yield* Effect.promise(() => start().catch((error: Error) => failed(error.message)))
+              yield* load({ ...next, startAt: position() })
+              if (resume) yield* Effect.promise(restart)
             } else track = next
           })
         return Player.of({
           setEffects,
           setVolumeBoost,
+          take: (command) =>
+            Effect.sync(() => {
+              // The end came before this command, but the element hasn't said so yet.
+              if (wanted && audio.ended) {
+                wanted = false
+                endTold = true
+                offer(PlayerEvent.Ended({ command: taken }))
+              }
+              taken = command
+            }),
           load,
           describe: showInfo,
           play: Effect.tryPromise({
             try: start,
-            catch: (e) => new PlayError({ message: e instanceof Error ? e.message : String(e) })
+            catch: (e) => (e instanceof PlayError ? e : new PlayError(giveUp(String(e), "media")))
           }),
           setContextLimits: (skip, starts) =>
             Effect.sync(() => {
@@ -544,12 +603,14 @@ export class Player extends Context.Service<
             Effect.sync(() => {
               replay.clear()
               resetTiming()
-              pendingStart = null
+              // Applied again once the audio opens, in case the browser forgot it.
+              if (pendingStart !== null) pendingStart = seconds
               if (stoppedAt === null) audio.currentTime = seconds
               else stoppedAt = seconds
             }),
           setRate: (next) =>
             Effect.sync(() => {
+              if (next === rate) return
               restoreRate()
               rate = next
               resetTiming()

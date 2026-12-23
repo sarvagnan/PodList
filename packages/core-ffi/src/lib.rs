@@ -32,7 +32,9 @@ use podlist_core::domain::types::{
 };
 use podlist_core::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use podlist_core::platform::{SecretError, SecretsStore};
-use podlist_core::storage::{DownloadRecord, LocalDatabase, SqlBridgeValue, SqliteBridge};
+use podlist_core::storage::{
+    DownloadRecord, LocalDatabase, SqlBridgeValue, SqliteBridge, StorageError,
+};
 use podlist_core::sync::{
     HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
     export_opml, refresh_due_feeds, search_directory, subscribe_feed,
@@ -41,7 +43,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+mod browse;
+mod cancel;
+mod index;
+mod playback;
+mod server_reads;
+
+pub use browse::*;
+pub use cancel::CoreCancelToken;
+pub use index::{CoreSearchIndexListener, CoreSearchIndexProgress};
+pub use playback::*;
 
 uniffi::setup_scaffolding!();
 
@@ -694,6 +709,62 @@ pub struct CoreLibrary {
     db: Mutex<LocalDatabase>,
     sync_lock: Mutex<()>,
     access: ServerAccess,
+    /// `None` in memory, where no other connection can read.
+    path: Option<PathBuf>,
+    /// A read-only connection for browsing, opened when first needed.
+    view: Mutex<Option<LocalDatabase>>,
+    /// Counts what may have changed a list, after it is saved.
+    changes: AtomicU64,
+    browser: Mutex<Weak<CoreLibraryBrowser>>,
+}
+
+impl CoreLibrary {
+    fn with(db: LocalDatabase, secrets: Box<dyn CoreSecretsStore>) -> Arc<Self> {
+        let path = db
+            .connection()
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        Arc::new(Self {
+            db: Mutex::new(db),
+            sync_lock: Mutex::new(()),
+            access: ServerAccess::new(Arc::new(SecretsBridge { inner: secrets })),
+            path,
+            view: Mutex::default(),
+            changes: AtomicU64::new(0),
+            browser: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    /// Call after the change is saved, also if only part of it was.
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// A short read of one snapshot. Never waits for a writer, or for the network that
+    /// some of them use while they hold `db`.
+    pub(crate) fn view<T>(
+        &self,
+        read: impl FnOnce(&LocalDatabase) -> Result<T, StorageError>,
+    ) -> Result<T, CoreFfiError> {
+        let snapshot = |db: &LocalDatabase| {
+            let _snapshot = db.connection().unchecked_transaction()?;
+            read(db)
+        };
+        let Some(path) = &self.path else {
+            return snapshot(&*self.db.lock().map_err(err_msg)?).map_err(err_msg);
+        };
+        let mut view = self.view.lock().map_err(err_msg)?;
+        let db = match view.take() {
+            Some(db) => db,
+            None => LocalDatabase::open_read_only(path).map_err(err_msg)?,
+        };
+        snapshot(view.insert(db)).map_err(err_msg)
+    }
 }
 
 fn parse_device_kind(kind: &str) -> DeviceKind {
@@ -713,23 +784,13 @@ impl CoreLibrary {
         secrets: Box<dyn CoreSecretsStore>,
     ) -> Result<Arc<Self>, CoreFfiError> {
         let db = LocalDatabase::open(&db_path).map_err(err_msg)?;
-        let access = ServerAccess::new(Arc::new(SecretsBridge { inner: secrets }));
-        Ok(Arc::new(Self {
-            db: Mutex::new(db),
-            sync_lock: Mutex::new(()),
-            access,
-        }))
+        Ok(Self::with(db, secrets))
     }
 
     #[uniffi::constructor]
     pub fn open_in_memory(secrets: Box<dyn CoreSecretsStore>) -> Result<Arc<Self>, CoreFfiError> {
         let db = LocalDatabase::open_in_memory().map_err(err_msg)?;
-        let access = ServerAccess::new(Arc::new(SecretsBridge { inner: secrets }));
-        Ok(Arc::new(Self {
-            db: Mutex::new(db),
-            sync_lock: Mutex::new(()),
-            access,
-        }))
+        Ok(Self::with(db, secrets))
     }
 
     pub fn get_meta(&self, key: String) -> Result<Option<String>, CoreFfiError> {
@@ -762,7 +823,9 @@ impl CoreLibrary {
     pub fn save_state_json(&self, state_json: String) -> Result<(), CoreFfiError> {
         let state: State = serde_json::from_str(&state_json).map_err(err_msg)?;
         let mut db = self.db.lock().map_err(err_msg)?;
-        db.save_state(&state).map_err(err_msg)
+        let saved = db.save_state(&state).map_err(err_msg);
+        self.changed();
+        saved
     }
 
     pub fn record_edit_json(
@@ -777,6 +840,7 @@ impl CoreLibrary {
         let _ =
             SyncClient::<HttpTransport>::record_edit(&mut db, &device_id, change, at, standalone)
                 .map_err(err_msg)?;
+        self.changed();
         let state = db.load_state().map_err(err_msg)?;
         serde_json::to_string(&state).map_err(err_msg)
     }
@@ -980,9 +1044,9 @@ impl CoreLibrary {
         let transport = HttpTransport::new(addr, self.access.clone()).with_user_agent(user_agent);
         let mut client =
             SyncClient::new(transport).with_device_kind(parse_device_kind(&device_kind));
-        client
-            .sync_with_db_mutex(&self.db, &device_name)
-            .map_err(err_msg)?;
+        let synced = client.sync_with_db_mutex(&self.db, &device_name);
+        self.changed();
+        synced.map_err(err_msg)?;
         let db = self.db.lock().map_err(err_msg)?;
         let state = db.load_state().map_err(err_msg)?;
         serde_json::to_string(&state).map_err(err_msg)
@@ -990,14 +1054,17 @@ impl CoreLibrary {
 
     pub fn subscribe_standalone_feed_json(&self, feed_url: String) -> Result<String, CoreFfiError> {
         let mut db = self.db.lock().map_err(err_msg)?;
-        let sub = subscribe_feed(&mut db, &feed_url).map_err(err_msg)?;
+        let subscribed = subscribe_feed(&mut db, &feed_url);
+        self.changed();
+        let sub = subscribed.map_err(err_msg)?;
         serde_json::to_string(&sub).map_err(err_msg)
     }
 
     pub fn refresh_due_standalone_feeds(&self) -> Result<u64, CoreFfiError> {
         let mut db = self.db.lock().map_err(err_msg)?;
-        let refreshed = refresh_due_feeds(&mut db).map_err(err_msg)?;
-        Ok(refreshed as u64)
+        let refreshed = refresh_due_feeds(&mut db);
+        self.changed();
+        Ok(refreshed.map_err(err_msg)? as u64)
     }
 
     pub fn search_directory_json(&self, query: String) -> Result<String, CoreFfiError> {

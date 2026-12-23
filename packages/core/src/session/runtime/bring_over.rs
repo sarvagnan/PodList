@@ -353,6 +353,7 @@ impl Job {
     fn sync(&self, db: &mut LocalDatabase, transport: &HttpTransport) -> Result<(), String> {
         self.stopped()?;
         SyncClient::new(transport.clone())
+            .merging_first()
             .sync(db, &self.device_name)
             .map_err(fail)
     }
@@ -821,7 +822,7 @@ impl SessionActor {
             view.download_total = job.downloads.len();
         }
         if let Some(target) = copied {
-            self.download_status.insert(target, "stored".into());
+            self.download_stored(target);
         }
     }
 

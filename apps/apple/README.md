@@ -6,10 +6,11 @@ builds this package. The Mac window follows variant B in `docs/design/mac.md`.
 
 ## Build and test
 
-Install stable Rust using rustup. From this directory, build the [shared audio engine](../../packages/audio) before invoking SwiftPM directly. Repeat after changing the Rust source or cleaning the build directory. The Mac bundle script and CI run this step automatically.
+Install stable Rust using rustup. From this directory, build the [shared audio engine](../../packages/audio) and [Rust core bindings](../../packages/core-ffi) before invoking SwiftPM directly. Repeat after changing the Rust source or cleaning the build directory. The Mac bundle script and CI run these steps automatically.
 
 ```sh
 sh ../../scripts/audio/build-apple.sh
+sh ../../scripts/core/build-apple.sh
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/module-cache"
 swift build --scratch-path .build
@@ -204,8 +205,10 @@ Cursor. Sleep offers 5/10/15/30/45/60/90/120 minutes, end of Episode, and end of
 Chapters exist; Sleep wins over advancing. Publisher Chapters resolve through the existing
 server endpoint and are cached locally; downloaded ID3 Chapters can be read offline.
 
-ListeningSession produces durable Operations every 15 seconds and at pause, seek, Speed,
-finish, background and quit boundaries. Explicit seeks never count as listening. After Played,
+The shared `CorePlaybackContract` decides Position reports, Played, advancing, Sleep and what
+still counts after a seek or a new load. `PlaybackController` carries that out with AVPlayer, and
+stores Played before it advances. Reports are durable Operations, every 15 seconds and at pause,
+seek, Speed, finish, background and quit boundaries. Explicit seeks never count as listening. After Played,
 the tail emits only RecordListening. Failed local writes retain the report and stable ids for
 retry. Sync uses the existing durable outbox and operation-id deduplication.
 
@@ -257,7 +260,7 @@ manual validation on the Mac. See the development and Developer ID release comma
   Operations and every Change; State replay with explicit deduplication; Playlists,
   Entries, Cursor, History, Trash, Clear on Played, Positions, Listening Timeline,
   Rewind, Views, Download Rules and Playback Settings. `Listening` measures local-day
-  listening amounts; `ListeningSession` produces Changes at playback boundaries.
+  listening amounts; `ListeningSession` runs the protocol's reporting vectors.
 - **PodListData** imports the SDK's system `SQLite3` module. `LocalDatabase` is an actor
   owning its SQLite connection, scoped migrations, Library upserts, State documents and
   indexes, stable Device identity, sequence, outbox and separate confirmed State/cursors.

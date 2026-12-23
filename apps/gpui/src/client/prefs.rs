@@ -1,6 +1,6 @@
 //! Window presentation preferences kept on this computer, outside Library
 //! State and sync, like Electron's app config: appearance, text size and the
-//! two side panes.
+//! two side panes. Also whether this computer may load audio ahead.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -26,6 +26,8 @@ pub struct Prefs {
     pub reduce_motion: bool,
     /// Getting Started was dismissed and stays hidden on the opening screen.
     pub guide_dismissed: bool,
+    /// The start of the next Episode may be fetched before its turn.
+    pub lookahead: bool,
 }
 
 impl Default for Prefs {
@@ -39,6 +41,7 @@ impl Default for Prefs {
             high_contrast: false,
             reduce_motion: false,
             guide_dismissed: false,
+            lookahead: true,
         }
     }
 }
@@ -98,6 +101,17 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookahead_stays_off_once_turned_off() {
+        assert!(Prefs::parse(r#"{"zoom":1.1}"#).lookahead, "An older file");
+        let off = Prefs {
+            lookahead: false,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&off).unwrap_or_default();
+        assert_eq!(Prefs::parse(&text), off);
+    }
 
     #[test]
     fn unknown_or_out_of_range_values_fall_back() {

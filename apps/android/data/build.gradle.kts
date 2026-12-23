@@ -24,6 +24,9 @@ tasks.test {
     systemProperty("podlist.repo", rootProject.file("../..").absolutePath)
     System.getProperty("podlist.bench.full")?.let { systemProperty("podlist.bench.full", it) }
     inputs.dir(rootProject.file("../../packages/domain/protocol"))
+    // JNA and the contract tests read these outside the JVM classpath.
+    inputs.dir(rootProject.file("build/core-host"))
+    inputs.file(rootProject.file("../../packages/core/tests/fixtures/playback-contract.json"))
     inputs.files(rootProject.file("../../packages/domain/src/Sql.ts"), rootProject.file("../../packages/web/src/platform/LocalDb.ts"))
     inputs.files(rootProject.file("app/src/main/res/values/strings.xml"), rootProject.file("app/src/main/kotlin/app/podlist/MainActivity.kt"), rootProject.file("../../packages/web/ui-flows/demo.mjs"))
     testLogging { events("passed", "skipped", "failed") }

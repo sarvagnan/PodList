@@ -125,6 +125,10 @@ val hostAudio = tasks.register<Exec>("hostAudio") {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(hostAudio)
+    // These libraries and the optional recording comparisons live outside the test classpath.
+    inputs.dir(hostAudioDir)
+    inputs.dir(rootProject.file("build/core-host"))
+    providers.environmentVariable("PODLIST_AUDIO_FIXTURES").orNull?.let { inputs.dir(it) }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     systemProperty("jna.library.path", rootProject.file("build/core-host").absolutePath)
     systemProperty("java.library.path", hostAudioDir.get().asFile.absolutePath + File.pathSeparator + System.getProperty("java.library.path"))

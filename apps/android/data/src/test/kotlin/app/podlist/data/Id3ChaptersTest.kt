@@ -140,6 +140,19 @@ class Id3ChaptersTest {
         assertTrue(library.chapters("e").isEmpty())
         assertEquals(2, requests())
     }
+    @Test fun `connected chapter answers cannot overwrite replacement audio`() {
+        for (replacement in listOf(connectedEpisode.copy(audioUpdatedAt = 100), connectedEpisode.copy(audioUrl = "https://test/new"))) {
+            var replace: (() -> Unit)? = null
+            connected({ replace?.invoke(); serverChapter }) { db, library, requests ->
+                replace = { db.upsertLibrary(emptyList(), listOf(replacement)) }
+                assertTrue(library.chapters("e").isEmpty())
+                assertNull(fetchedAt(db))
+                replace = null
+                assertEquals("Server chapter", library.chapters("e").single().title)
+                assertEquals(2, requests())
+            }
+        }
+    }
     @Test fun `a later download can supply chapters after an empty server answer`() = connected({ "[]" }) { _, library, requests ->
         assertTrue(library.chapters("e").isEmpty())
         withStored(id3(3) + ByteArray(64)) { assertEquals("Chapter café", library.chapters("e", it).single().title) }

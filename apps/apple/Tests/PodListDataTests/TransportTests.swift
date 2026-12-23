@@ -91,7 +91,8 @@ private func gunzip(_ data: Data) -> Data? {
     #expect(!HttpTransport.advertisesGzip(nil))
 }
 
-private final class LoopbackAPI: Sendable {
+/// Bound to 127.0.0.1 only. Also stands in for a server in RustUpgradeTests.
+final class LoopbackAPI: Sendable {
     struct Received: Sendable {
         let head: String
         let body: Data

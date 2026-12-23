@@ -29,9 +29,14 @@ public enum Listening {
         let progress = (after.position - before.position) / speed
         guard elapsed > 0, elapsed <= 30, progress > 0, progress <= elapsed + 1 else { return [] }
         let seconds = min(elapsed, progress)
-        guard seconds.isFinite else { return [] }
+        return split(seconds: seconds, endingAt: after.at, offsetMinutes: offsetMinutes)
+    }
+
+    /// Divides listening that ends at `end` between the local days it falls on.
+    public static func split(seconds: Double, endingAt end: Double, offsetMinutes: Int) -> [Measured] {
+        guard seconds.isFinite, seconds > 0 else { return [] }
         let offset = Double(offsetMinutes) * 60_000
-        let start = after.at - seconds * 1000
+        let start = end - seconds * 1000
         let midnight = (floor((start - offset) / 86_400_000) + 1) * 86_400_000 + offset
         func day(_ at: Double) -> String {
             let date = Date(timeIntervalSince1970: floor(at - offset) / 1000)
@@ -40,9 +45,9 @@ public enum Listening {
             let c = utc.dateComponents([.year, .month, .day], from: date)
             return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
         }
-        if midnight >= after.at { return [Measured(day: day(start), seconds: seconds)] }
+        if midnight >= end { return [Measured(day: day(start), seconds: seconds)] }
         return [Measured(day: day(start), seconds: (midnight - start) / 1000),
-                Measured(day: day(after.at), seconds: (after.at - midnight) / 1000)]
+                Measured(day: day(end), seconds: (end - midnight) / 1000)]
     }
 
     public static func add(_ log: ListeningLog, amounts: [ListeningAmount]) -> ListeningLog {

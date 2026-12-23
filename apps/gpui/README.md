@@ -36,7 +36,28 @@ On macOS, the bundle identifier is `app.podlist.gpui`, using an ad hoc signature
 - Space plays or pauses. ⌘← and ⌘→ skip back 15 seconds or forward 30 seconds. In the list, type a title prefix to jump to an Episode or use ← and → to move between its actions. Click the progress track to seek. Click the rate to choose a speed. The sleep timer can stop after a preset interval, at a chapter boundary or at Episode end. The queue control opens Now Playing with Up Next.
 - Shift-click or use Shift with ↑/↓ for ranges. ⌘-click toggles individual rows. ⌘A selects all matching rows, including rows outside the viewport. Right-click or press Shift-F10 for Episode actions. Drag onto a Playlist to add, or onto a row to insert before it in an unfiltered Playlist. Swipe right to toggle a star or left to play or pause.
 - Click the player's artwork to open Now Playing and jump to a chapter. Use View to toggle either side pane. Drag the inspector divider to resize it, double-click to reset, or focus it and use the arrow keys. Tab and Shift-Tab move between controls. ⌘+ and ⌘− change text size in the main window and ⌘0 resets it. Drop an OPML file to review subscriptions before importing.
+- Settings → Playback → **Load Next Episode Early** controls [loading ahead](#loading-ahead-and-metered-connections) on this computer.
 - Close the main window to keep listening. Reopen from the Dock. ⌘Q saves playback and quits. Connecting this build to a real server can change that server's data. Use the isolated verification below for a disposable run.
+
+## Loading ahead and metered connections
+
+Near the end of an Episode, PodList loads the start of the next Entry. It does this only while the system reports an unmetered connection and **Load Next Episode Early** is on. When either changes, a running fetch stops at the next bytes it receives. The Episode that plays, one you choose to play and Downloads always continue. The choice is kept in `gpui-window.json` on this computer and isn't synced.
+
+An unknown cost counts as metered, so nothing is loaded ahead until the system has answered. [`network`](network/src/lib.rs) follows system notifications on a background thread. It only reads.
+
+| System | Counts as metered | Unknown |
+| --- | --- | --- |
+| macOS | A path that Network.framework calls expensive (cellular or Personal Hotspot) or constrained (Low Data Mode) | No usable path |
+| Windows | A fixed or variable plan, roaming, at or near the data limit, or restricted background data | No internet profile, or Windows reports an unknown cost |
+| Linux | NetworkManager's `Metered` is yes or guess-yes | NetworkManager isn't running, can't be reached or doesn't know |
+
+Known gaps:
+
+- Linux systems that use systemd-networkd, ConnMan or wpa_supplicant without NetworkManager never load ahead. The desktop portal isn't used instead because its answer doesn't distinguish unmetered from unknown.
+- An ordinary Wi-Fi network with a capped plan looks unmetered unless you mark it as metered (Windows, NetworkManager) or turn on Low Data Mode (macOS). NetworkManager's guesses can also be wrong.
+- The system describes its default connection. A VPN or a route that sends audio elsewhere may have a different cost.
+
+On 23 December 2026 the macOS code was run on a Mac with an unmetered connection. The Windows and Linux code was only type-checked. No real change between connections was tested on any system. The core tests supply the changes themselves.
 
 ## Automation
 

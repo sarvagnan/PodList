@@ -42,6 +42,13 @@ internal object AndroidPerfMigrations {
         ))
     )
 
+    /** The names Rust's `CoreLibrary` migrations use for the same triggers. */
+    val portableTriggerNames = mapOf(
+        "episode_search_ai" to "episode_search_insert",
+        "episode_search_ad" to "episode_search_delete",
+        "episode_search_au" to "episode_search_update",
+    )
+
     // During an upgrade only the prefix through last_rowid has been indexed.
     // Newer rows are read from the live catalogue by a later batch. A deletion
     // for an unindexed row would corrupt an external-content FTS index.

@@ -3,11 +3,13 @@
 #![deny(unsafe_op_in_unsafe_fn, unused_must_use)]
 mod dsp;
 mod timing;
+mod trim;
 #[cfg(feature = "buffered-prototype")]
 pub use dsp::buffered;
 pub use dsp::Effects;
 use dsp::{Processor, SLICE};
 use std::slice;
+pub use trim::{PauseTrimmer, Run};
 #[cfg(test)]
 mod boundary_check;
 #[cfg(kani)]
@@ -350,7 +352,7 @@ extern "C" fn resume_input() -> *mut f64 {
 
 // The background decoder owns this handle and writes <=4096 interleaved
 // Float32 samples per call. Both returned pointers expire on destruction.
-use dsp::map::Scan;
+pub use dsp::map::Scan;
 #[no_mangle]
 extern "C" fn pl_scan_create(rate: i32, channels: i32) -> *mut Scan {
     if !(8000..=192000).contains(&rate) || !(1..=2).contains(&channels) {

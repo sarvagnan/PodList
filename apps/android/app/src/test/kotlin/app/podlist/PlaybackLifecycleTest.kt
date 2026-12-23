@@ -8,7 +8,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.podlist.data.PlaybackMetadata
 import app.podlist.domain.DefaultPlaylistId
-import app.podlist.domain.ListeningSession
 import app.podlist.domain.OneShotEvent
 import app.podlist.domain.PlaybackSettingsOverride
 import org.junit.Assert.*
@@ -49,12 +48,10 @@ class PlaybackLifecycleTest {
 
         val request = OneShotEvent(Unit)
         model.downloadNotificationRequest.value = request
-        val accounting = ListeningSession(DefaultPlaylistId, "ep", "sub", 0.0, 1.0, 600.0)
-        accounting.accept(ListeningSession.Event.Play, 0, 0)
         for (tick in 1..60) {
             val position = tick * 0.5
-            val changes = accounting.accept(ListeningSession.Event.Position(position, 600.0), tick * 500L, 0)
-            if (changes.isNotEmpty()) model.revision.value++
+            // The player reports every 15 seconds.
+            if (tick % 30 == 0) model.revision.value++
             model.updatePlaybackTick("ep", position, 600.0, playing.chapterIndex, null, true, 1f, false, false, null)
             compose.mainClock.advanceTimeBy(500)
         }

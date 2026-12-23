@@ -14,8 +14,6 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 mkdir -p "$out_lib" "$c_dir/include" "$swift_dir"
 
-cp -f "$lib_dir/libpodlist_core_ffi.a" "$out_lib/libpodlist_core_ffi.a"
-
 root="$PWD"
 (cd packages/core-ffi && cargo +stable run --release --features bindgen-cli --bin uniffi-bindgen -- \
     generate --library "$root/$lib_dir/libpodlist_core_ffi.dylib" \
@@ -26,6 +24,12 @@ cp -f "$tmp_dir/podlist_core_ffiFFI.modulemap" "$c_dir/include/module.modulemap"
 # SPM requires at least one C source file in a C target directory.
 if [ ! -f "$c_dir/shim.c" ]; then
     printf '/* Anchor translation unit for SwiftPM C target PodListCoreFFI. */\n' > "$c_dir/shim.c"
+fi
+if ! cmp -s "$lib_dir/libpodlist_core_ffi.a" "$out_lib/libpodlist_core_ffi.a"; then
+    cp -f "$lib_dir/libpodlist_core_ffi.a" "$out_lib/libpodlist_core_ffi.a"
+    # SwiftPM can't track changes to the archive behind -lpodlist_core_ffi.
+    # Recompile the C target so existing apps and test binaries relink.
+    touch "$c_dir/shim.c"
 fi
 cp -f "$tmp_dir/podlist_core_ffi.swift" "$swift_dir/PodListCoreFFI.generated.swift"
 echo "Generated Apple UniFFI bindings and static library in $out_lib"

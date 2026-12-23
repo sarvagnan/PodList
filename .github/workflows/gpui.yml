@@ -108,6 +108,9 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+      - name: Test desktop network cost detection
+        working-directory: apps/gpui
+        run: cargo test --locked -p podlist-network-cost
       - name: Format & strict Clippy (apps/gpui)
         working-directory: apps/gpui
         run: |

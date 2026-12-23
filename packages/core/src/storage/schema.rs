@@ -1,7 +1,10 @@
 //! Shared PodList SQLite schema and migrations (mirrors `Sql.ts` & `SharedSchema.swift`).
 
+use super::database::native::Claim;
 use crate::domain::mentions;
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use std::fmt;
 
 pub struct Migration {
     pub id: i64,
@@ -298,7 +301,13 @@ pub const PORTABLE_MIGRATIONS: &[Migration] = &[
 #[cfg(feature = "title-preview")]
 pub fn enable_title_preview(conn: &Connection) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    if !table_exists(&tx, "episode_title_search")?
+    create_title_preview(&tx)?;
+    tx.commit()
+}
+
+#[cfg(feature = "title-preview")]
+pub(super) fn create_title_preview(tx: &Connection) -> rusqlite::Result<()> {
+    if !table_exists(tx, "episode_title_search")?
         && !tx.query_row("SELECT EXISTS(SELECT 1 FROM episode)", [], |r| {
             r.get::<_, bool>(0)
         })?
@@ -339,18 +348,105 @@ pub fn enable_title_preview(conn: &Connection) -> rusqlite::Result<()> {
             END;"
         )?;
     }
-    tx.commit()
+    Ok(())
 }
 
-fn ensure_journal(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
+/// The Swift client owns this Library. It is the source of the `rusqlite::Error`
+/// that every opening function returns, and nothing in the Library has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnconvertedAppleLibrary;
+
+impl fmt::Display for UnconvertedAppleLibrary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "This library belongs to the PodList app for Mac, iPhone or iPad and can't be opened here. \
+             Nothing in it was changed. Keep using it in that app, or open a different library here. \
+             If that app can't open it either, restore a backup of it.",
+        )
+    }
+}
+
+impl std::error::Error for UnconvertedAppleLibrary {}
+
+/// Refuse a Library that the Swift client owns, before anything is written.
+///
+/// Swift keeps notes, search, cursors and sequences in other places under the same
+/// table names. Its migrations and ours also add the same columns, and neither reads
+/// the other's journal, so once ours have run Swift can't open the file again.
+///
+/// Every Swift build creates `apple_migration` before any other table and records
+/// each migration there, so its rows identify the owner. Two cases need more:
+///
+/// - An explicit conversion keeps those rows and adds ('conversion', 1, 'apple_library')
+///   to `_podlist_migrations`, in the transaction that converts the data. The other
+///   journal rows prove nothing: older Rust builds added them to unconverted Libraries.
+/// - Swift leaves `apple_migration` empty when it fails to open a Library of ours. That
+///   Library stays ours. An empty table without our journal is a new Swift Library.
+pub(super) fn refuse_unconverted_apple_library(conn: &Connection) -> rusqlite::Result<()> {
+    if !table_exists(conn, "apple_migration")? {
+        return Ok(());
+    }
+    let ours = table_exists(conn, "_podlist_migrations")?
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _podlist_migrations
+                    WHERE scope = 'conversion' AND id = 1 AND name = 'apple_library')
+                OR (NOT EXISTS(SELECT 1 FROM apple_migration)
+                    AND EXISTS(SELECT 1 FROM _podlist_migrations WHERE scope = 'shared' AND id = 1))",
+            [],
+            |r| r.get(0),
+        )?;
+    if ours {
+        return Ok(());
+    }
+    // Closing the last connection would otherwise move the log into the file we refused.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    Err(rusqlite::Error::UserFunctionError(Box::new(
+        UnconvertedAppleLibrary,
+    )))
+}
+
+/// Whether the Kotlin client made this Library. Like Swift, it leaves an empty journal behind
+/// when it fails to open a Library of ours.
+pub(super) fn is_android_library(conn: &Connection) -> rusqlite::Result<bool> {
+    if !table_exists(conn, "android_migration")? {
+        return Ok(false);
+    }
+    let started = conn.query_row("SELECT EXISTS(SELECT 1 FROM android_migration)", [], |r| {
+        r.get(0)
+    })?;
+    Ok(started || !table_exists(conn, "_podlist_migrations")? || !is_applied(conn, "shared", 1)?)
+}
+
+fn is_applied(conn: &Connection, scope: &str, id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM _podlist_migrations WHERE scope = ? AND id = ?)",
+        rusqlite::params![scope, id],
+        |r| r.get(0),
+    )
+}
+
+/// The client may take its Library back between two migrations, so each one checks again once
+/// it has the write lock.
+fn begin<'a>(conn: &'a mut Connection, claim: &Claim) -> rusqlite::Result<Transaction<'a>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    claim.check_migration(&tx)?;
+    Ok(tx)
+}
+
+fn ensure_journal(conn: &mut Connection, claim: &Claim) -> rusqlite::Result<()> {
+    if table_exists(conn, "_podlist_migrations")? {
+        return Ok(());
+    }
+    let tx = begin(conn, claim)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS _podlist_migrations (
             scope TEXT NOT NULL,
             id INTEGER NOT NULL,
             name TEXT NOT NULL,
             PRIMARY KEY (scope, id)
         )",
-    )
+    )?;
+    tx.commit()
 }
 
 fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
@@ -365,8 +461,8 @@ fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Resu
     Ok(false)
 }
 
-fn table_exists(tx: &Transaction<'_>, table: &str) -> rusqlite::Result<bool> {
-    let found: Option<i64> = tx
+pub(super) fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let found: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
             [table],
@@ -411,19 +507,21 @@ fn backfill_mentions(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// Run shared migrations up to `max_shared_id` (useful for testing upgrade migrations
 /// like `migrations.json` from schema v3 → v4).
 pub fn migrate_shared_up_to(conn: &mut Connection, max_shared_id: i64) -> rusqlite::Result<()> {
-    ensure_journal(conn)?;
+    let claim = Claim::preflight(conn)?;
+    migrate_shared(conn, max_shared_id, &claim)
+}
+
+fn migrate_shared(
+    conn: &mut Connection,
+    max_shared_id: i64,
+    claim: &Claim,
+) -> rusqlite::Result<()> {
+    ensure_journal(conn, claim)?;
     for m in SHARED_MIGRATIONS.iter().filter(|m| m.id <= max_shared_id) {
-        let applied: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM _podlist_migrations WHERE scope = 'shared' AND id = ?",
-                [m.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if applied.is_some() {
+        if is_applied(conn, "shared", m.id)? {
             continue;
         }
-        let tx = conn.transaction()?;
+        let tx = begin(conn, claim)?;
         // Handle pre-existing DBs created by Swift/TS migrations cleanly.
         let skip_ddl = match m.id {
             1 => table_exists(&tx, "subscription")?,
@@ -449,28 +547,32 @@ pub fn migrate_shared_up_to(conn: &mut Connection, max_shared_id: i64) -> rusqli
     Ok(())
 }
 
-/// Run all shared, client, and portable migrations idempotently.
+/// Run all shared, client, and portable migrations idempotently. Fails with
+/// [`UnconvertedAppleLibrary`], changing nothing, if the Swift client owns the file. Also
+/// refuses one that Kotlin owns and hasn't lent.
 pub fn migrate_all(conn: &mut Connection) -> rusqlite::Result<()> {
-    migrate_shared_up_to(conn, i64::MAX)?;
-    run_scope(conn, "client", CLIENT_MIGRATIONS)?;
-    run_scope(conn, "portable", PORTABLE_MIGRATIONS)?;
+    let claim = Claim::preflight(conn)?;
+    migrate_claimed(conn, &claim)
+}
+
+pub(super) fn migrate_claimed(conn: &mut Connection, claim: &Claim) -> rusqlite::Result<()> {
+    migrate_shared(conn, i64::MAX, claim)?;
+    run_scope(conn, "client", CLIENT_MIGRATIONS, claim)?;
+    run_scope(conn, "portable", PORTABLE_MIGRATIONS, claim)?;
     Ok(())
 }
 
-fn run_scope(conn: &mut Connection, scope: &str, migrations: &[Migration]) -> rusqlite::Result<()> {
-    ensure_journal(conn)?;
+fn run_scope(
+    conn: &mut Connection,
+    scope: &str,
+    migrations: &[Migration],
+    claim: &Claim,
+) -> rusqlite::Result<()> {
     for m in migrations {
-        let applied: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM _podlist_migrations WHERE scope = ? AND id = ?",
-                rusqlite::params![scope, m.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if applied.is_some() {
+        if is_applied(conn, scope, m.id)? {
             continue;
         }
-        let tx = conn.transaction()?;
+        let tx = begin(conn, claim)?;
         let skip_ddl = match (scope, m.id) {
             ("client", 1) => table_exists(&tx, "outbox")?,
             ("client", 2) => table_exists(&tx, "download")?,

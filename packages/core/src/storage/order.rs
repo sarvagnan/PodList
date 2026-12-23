@@ -2,11 +2,26 @@
 //! matching `EpisodeOrder.swift` and `Batch.swift`.
 
 use super::database::{EpisodeSummary, LocalDatabase, StorageError};
-use crate::domain::types::{PodcastFilter, PodcastFilterMode, View, ViewFilter, ViewSort};
+use crate::domain::types::{
+    PodcastFilter, PodcastFilterMode, PublishedFilter, View, ViewFilter, ViewSort,
+};
 use crate::domain::view_query::ViewQueryInput;
 use serde::{Deserialize, Serialize};
 
 pub const BLOCK_SIZE: usize = 64;
+/// Rows per list request. A multiple of the UI's block, within the server's 200.
+pub const PAGE_SIZE: usize = BLOCK_SIZE * 3;
+
+/// The same Episodes in the same order, given the same Library.
+pub(crate) fn same_list(a: &ViewQueryInput, b: &ViewQueryInput) -> bool {
+    a.filter == b.filter && a.sort == b.sort && a.limit == b.limit
+}
+
+/// Edits can move Episodes in or out of the list.
+pub(crate) fn follows_state(input: &ViewQueryInput) -> bool {
+    let f = &input.filter;
+    f.played.is_some() || f.starred.is_some() || f.not_in_any_playlist == Some(true)
+}
 
 #[derive(Debug, Clone)]
 pub enum EpisodeListQuery {
@@ -229,5 +244,132 @@ impl EpisodeOrder {
             resolved.extend(self.ids[a..b].iter().cloned());
         }
         Some(resolved)
+    }
+}
+
+/// What decides a list's order. The same stamp means the same IDs, so an order read on
+/// another connection is current if the stamps from before and after the read are the same.
+#[derive(Debug, Clone)]
+pub struct OrderStamp {
+    input: Box<ViewQueryInput>,
+    library: Option<String>,
+    revision: i64,
+    catalogue: u64,
+}
+
+impl OrderStamp {
+    /// `connected` is whether this replica follows a server. `catalogue` counts the
+    /// changes the caller knows other connections made: [`LocalDatabase::revision`] only
+    /// sees those made through `db`. `None` for lists that aren't a View filter.
+    pub fn read(
+        db: &LocalDatabase,
+        query: &EpisodeListQuery,
+        connected: bool,
+        catalogue: u64,
+    ) -> Option<Self> {
+        let input = Box::new(query.view_input()?.0);
+        // Edits and merged State only reorder lists that filter on them. Episodes of an
+        // unsubscribed Podcast stay listed because of their state.
+        let fixed = connected
+            && !follows_state(&input)
+            && !matches!(
+                input.filter.published,
+                Some(PublishedFilter::LastDays { .. })
+            )
+            && db.all_subscribed().unwrap_or(false);
+        Some(Self {
+            input,
+            library: db.get_meta("libraryCursor").ok()?,
+            revision: if fixed { 0 } else { db.revision() },
+            catalogue: if fixed { 0 } else { catalogue },
+        })
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        same_list(&self.input, &other.input)
+            && (&self.library, self.revision, self.catalogue)
+                == (&other.library, other.revision, other.catalogue)
+    }
+}
+
+/// The part of a large list that can be shown before its complete order is read.
+#[derive(Debug, Clone)]
+pub struct FirstPage {
+    pub offset: usize,
+    /// For a search, only the matches in `rows`.
+    pub total: usize,
+    pub rows: Vec<EpisodeSummary>,
+    /// Matches in names only. Later ones in notes can sort between them.
+    pub title_preview: bool,
+}
+
+impl FirstPage {
+    /// `global` is whether the search covers the whole Library. `None` when nothing can
+    /// be shown sooner than the complete order. Title matches need `title-preview`.
+    pub fn read(
+        db: &mut LocalDatabase,
+        input: &ViewQueryInput,
+        now: i64,
+        offset: usize,
+        global: bool,
+    ) -> Option<Self> {
+        let (total, ids, title_preview) = Self::ids(db, input, now, offset, global)?;
+        Some(Self {
+            offset,
+            total,
+            rows: db.summaries_by_ids(&ids, None).ok()?,
+            title_preview,
+        })
+    }
+
+    fn ids(
+        db: &mut LocalDatabase,
+        input: &ViewQueryInput,
+        now: i64,
+        offset: usize,
+        global: bool,
+    ) -> Option<(usize, Vec<String>, bool)> {
+        if input.filter.text.is_some() {
+            if offset != 0 {
+                return None;
+            }
+            let ids = db.recent_search_ids(input, now, PAGE_SIZE).ok()?;
+            // An empty prefix proves nothing about older episodes.
+            if !ids.is_empty() {
+                return Some((ids.len(), ids, false));
+            }
+            if cfg!(feature = "title-preview") && global && db.search_pending().ok()? {
+                let text = input.filter.text.as_deref()?;
+                let titles = db.title_search_ids(text, PAGE_SIZE).ok()?;
+                return (!titles.is_empty()).then_some((titles.len(), titles, true));
+            }
+            return None;
+        }
+        let total = db.query_view_count(input, now, true).ok()?;
+        let ids = db.page_view_ids(input, now, BLOCK_SIZE, offset).ok()?;
+        Some((total.max(0) as usize, ids, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::types::PlayedFilter;
+
+    #[test]
+    fn only_state_dependent_views_follow_state_changes() {
+        let input = |filter| ViewQueryInput {
+            filter,
+            sort: ViewSort::PublishedDesc,
+            limit: None,
+        };
+        assert!(!follows_state(&input(ViewFilter {
+            text: Some("x".into()),
+            ..Default::default()
+        })));
+        assert!(follows_state(&input(ViewFilter {
+            played: Some(PlayedFilter::Unplayed),
+            ..Default::default()
+        })));
     }
 }

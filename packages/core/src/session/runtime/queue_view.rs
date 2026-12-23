@@ -307,7 +307,14 @@ impl SessionActor {
         playlist: &Playlist,
         ids: &[String],
     ) -> Vec<QueueEntry> {
-        let summaries = summaries(db, ids);
+        let mut summaries = summaries(db, ids);
+        let known = ids.iter().filter_map(|id| {
+            let local = summaries.remove(id);
+            local.or_else(|| self.known_row(id).cloned())
+        });
+        let known = self.with_local_facts(known.collect(), None);
+        let known: HashMap<&str, &EpisodeSummary> =
+            known.iter().map(|s| (s.id.as_str(), s)).collect();
         ids.iter()
             .map(|id| {
                 let position = playlist
@@ -315,12 +322,7 @@ impl SessionActor {
                     .iter()
                     .find(|e| &e.episode_id == id)
                     .map_or(0.0, |e| e.position);
-                let played = self
-                    .state
-                    .episode_states
-                    .get(id)
-                    .is_some_and(|s| s.played.is_some());
-                match summaries.get(id).or_else(|| self.known_row(id)) {
+                match known.get(id.as_str()) {
                     Some(s) => QueueEntry {
                         id: id.clone(),
                         title: s.title.clone(),
@@ -328,7 +330,7 @@ impl SessionActor {
                         art: s.artwork_url.clone().unwrap_or_default(),
                         duration: s.duration.unwrap_or(0.0),
                         position,
-                        played,
+                        played: s.played,
                         available: true,
                     },
                     None => QueueEntry {
@@ -340,7 +342,11 @@ impl SessionActor {
                         }
                         .into(),
                         position,
-                        played,
+                        played: self
+                            .state
+                            .episode_states
+                            .get(id)
+                            .is_some_and(|s| s.played.is_some()),
                         ..Default::default()
                     },
                 }
@@ -579,16 +585,7 @@ impl SessionActor {
         // Stamped after the Rewind is recorded: a Position report older than the Entries'
         // new `position_at` would be ignored and Undo would leave them rewound.
         let undo = undo_rewind(&before, &self.state, playlist_id, now_millis());
-        if !undo.is_empty() {
-            self.history.record(
-                super::UndoStep {
-                    unsubscribe: None,
-                    title: format!("Rewind {name} to {}", clock(to)),
-                    changes: undo,
-                },
-                None,
-            );
-        }
+        self.record_step(format!("Rewind {name} to {}", clock(to)), undo);
         self.emit_library();
         self.offer_restored(&entries);
     }

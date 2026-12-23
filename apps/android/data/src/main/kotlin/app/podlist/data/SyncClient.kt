@@ -41,6 +41,7 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
 
     fun sync(refreshHealth: Boolean = false, initialPage: (Int) -> Unit = {}): Unit = synchronized(db.syncLock) {
         blocked?.let { throw it }
+        db.requireKotlinOwner()
         var checkedVersion: Int? = null
         if (refreshHealth) {
             checkedVersion = runCatching { health().protocolVersion }.getOrNull()

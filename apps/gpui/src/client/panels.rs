@@ -508,7 +508,21 @@ impl Client {
                         .id("volume-boost")
                         .role(Role::Switch)
                         .aria_toggled(if playback_base.volume_boost { Toggled::True } else { Toggled::False })
-                    }),
+                    })
+                    .child({
+                        let on = self.prefs.lookahead;
+                        p.button(if on { "Load Next Episode Early: On" } else { "Load Next Episode Early: Off" })
+                            .id("lookahead")
+                            .role(Role::Switch)
+                            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prefs.lookahead = !on;
+                                this.save_prefs();
+                                super::session::set_lookahead(!on);
+                                cx.notify();
+                            }))
+                    })
+                    .child(p.sub("On this computer, loads the start of the next Episode shortly before this one ends. Paused on metered connections and when the system can't tell.")),
             )
             // Audio Processing section (`podlist-audio` DSP)
             .child(

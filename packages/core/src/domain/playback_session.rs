@@ -4,6 +4,10 @@ use super::listening;
 use super::playlist;
 use serde::{Deserialize, Serialize};
 
+mod transitions;
+
+pub use transitions::{AudioEnd, PlaybackObservation, PlaybackSession, chapter_target};
+
 pub const REPORT_EVERY_MILLIS: i64 = 15_000;
 
 pub fn should_report(position: f64, last: f64, finished: bool, pending: bool) -> bool {
@@ -90,6 +94,8 @@ pub struct PlaybackSessionTracker {
     pub finished: bool,
     pub sample_anchor: Option<listening::Sample>,
     pub pending_listening_seconds: f64,
+    /// Listening the emitted reports cover, until whoever records them takes it.
+    pub reported_listening_seconds: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +118,7 @@ impl PlaybackSessionTracker {
             finished: false,
             sample_anchor: None,
             pending_listening_seconds: 0.0,
+            reported_listening_seconds: 0.0,
         }
     }
 
@@ -142,18 +149,22 @@ impl PlaybackSessionTracker {
         }
     }
 
+    fn take_pending_listening(&mut self) {
+        self.reported_listening_seconds += std::mem::take(&mut self.pending_listening_seconds);
+    }
+
     fn flush(&mut self, at: i64, reports: &mut Vec<SessionReport>) {
         let has_pending = self.pending_listening_seconds > 0.0;
         if self.finished {
             if has_pending {
                 reports.push(SessionReport::RecordListening);
-                self.pending_listening_seconds = 0.0;
+                self.take_pending_listening();
             }
             self.last_report_at = Some(at);
         } else if should_report(self.position, self.last_reported, false, has_pending) {
             reports.push(SessionReport::ReportPosition);
             self.last_reported = self.position;
-            self.pending_listening_seconds = 0.0;
+            self.take_pending_listening();
             self.last_report_at = Some(at);
         }
     }

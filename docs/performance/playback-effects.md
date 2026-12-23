@@ -1,18 +1,20 @@
 # Playback Settings and audio verification
 
-18 December 2026, development builds. All new effects start off. Connected Libraries need a [protocol 12](../protocol/README.md#version-negotiation) server to save them. An older reader that encounters a new audio edit must update to continue sync. Upgrade the server and participating clients before enabling effects in a shared Library.
+23 December 2026, development builds. All new effects start off. Connected Libraries need a [protocol 12](../protocol/README.md#version-negotiation) server to save them. An older reader that encounters a new audio edit must update to continue sync. Upgrade the server and participating clients before enabling effects in a shared Library.
 
-| Setting | Android | Mac | Web and Electron |
-| --- | --- | --- | --- |
-| Normalize Volume | PCM16 | Float32 audio tap | Web Audio worklet |
-| Enhance Speech | Off, Light, Strong | Same | Same |
-| Mono Audio | Yes | Yes | Yes |
-| Trim Silence | Off, Gentle, Balanced, Aggressive | Same strengths | Same strengths |
-| Resume with context | Device preference | Device preference | Device preference |
+| Setting | Android | Mac | Web and Electron | GPUI |
+| --- | --- | --- | --- | --- |
+| Normalize Volume | PCM16 | Float32 audio tap | Web Audio worklet | Rust Float32 processor |
+| Enhance Speech | Off, Light, Strong | Same | Same | Same |
+| Mono Audio | Yes | Yes | Yes | Yes |
+| Trim Silence | Off, Gentle, Balanced, Aggressive | Same strengths | Same strengths | Same strengths |
+| Resume with context | Device preference | Device preference | Device preference | Pending |
 
 Set Library defaults in Playback Settings. In a podcast’s Subscription settings, choose Default to follow later changes or explicitly turn an effect off. A client preserves saved fields it does not play. The Mono Audio setting mixes both channels at equal weights. Normalize Volume takes precedence over the saved Volume Boost choice. Speed and skip intervals are independent.
 
 ## Timing
+
+GPUI removes quiet frames from decoded audio before resampling, effects and speed adjustment. It uses the same detector as Android. In the [two-second pause test](../../packages/core/tests/trim_silence.rs), Gentle removes 0.48 seconds, Balanced removes 0.82 and Aggressive removes 1.18. All three preserve at least 60 ms before speech. Seeking clears the held frames. The player tracks the source position of the frames reaching the output, so skipping a pause keeps chapter boundaries and saved positions on the original timeline. These tests use a muted output clock. The [speed comparison](playback-speed.md) covers speed changes separately.
 
 Android analyzes the decoded stream in 10 ms blocks before changing its speed. The detector adapts to quiet background noise, checks both channels, and holds about 60 ms of trailing audio to protect the next onset. After 550, 360 or 240 ms of quiet it removes respectively one third, half or two thirds of subsequent quiet blocks. The final partial block drains at end of stream. Media3 adds skipped frames to the reported source Position. The Episode speed sheet reports trimmed source seconds for the loaded Entry, independently of playback speed. The counter measures decoder work and can include audio buffered ahead of playback. It is local and resets on a new Entry.
 
@@ -86,17 +88,20 @@ For a blind comparison, open `listen.m3u8` or play the numbered A/B files in ord
 
 ## Background analysis for downloads
 
-Completed downloads are analyzed locally on Android, Mac and web, including the shared Electron player. The clients also check existing downloads when opening a library. The scan runs independently of the Normalize Volume setting so that a later change of Library or podcast preferences can use the same data. Only playback with Normalize Volume enabled uses the result. The audio file, synchronized settings, playback position and listening history stay unchanged.
+Completed downloads are analyzed locally on Android, Mac, GPUI and web, including the shared Electron player. The clients also check existing downloads when opening a library. The scan runs independently of the Normalize Volume setting so that a later change of Library or podcast preferences can use the same data. Only playback with Normalize Volume enabled uses the result. The audio file, synchronized settings, playback position and listening history stay unchanged.
 
-The [shared Rust scanner](../../packages/audio/src/map.rs) reads at most 4,096 Float32 samples per call and computes K-weighted energy and peak over 100 ms source intervals. Version 2 follows speech over roughly two seconds using overlapping 400 ms loudness windows. During a drop in level it considers the loudest 400 ms in the next 1.2 seconds, so a quieter speaker can recover sooner. Ordinary adjustments are limited to 0.5 dB per 100 ms, with up to 1 dB of recovery after a large drop. For an upcoming peak the planner ramps down as late as possible at 2.5 dB per 100 ms, reserving 20% sample headroom at both ends of the interval. The playback limiter remains active. All smoothing happens during analysis. Starting mid-episode reads the precomputed curve at that instant. The versioned local `.audio.gain` file contains ten Float32 gain values per second, roughly 144 kB per hour plus a small header and SHA-256 checksum. The scanner handles mono and stereo at 8–192 kHz up to 24 hours. The app keeps one decoder active at a time per process or browser page. It retains the small analysis records while decoding and discards them after constructing the gain table.
+The [shared Rust scanner](../../packages/audio/src/map.rs) reads at most 4,096 Float32 samples per call and computes K-weighted energy and peak over 100 ms source intervals. Version 2 follows speech over roughly two seconds using overlapping 400 ms loudness windows. During a drop in level it considers the loudest 400 ms in the next 1.2 seconds, so a quieter speaker can recover sooner. Ordinary adjustments are limited to 0.5 dB per 100 ms, with up to 1 dB of recovery after a large drop. For an upcoming peak the planner ramps down as late as possible at 2.5 dB per 100 ms, reserving 20% sample headroom at both ends of the interval. The playback limiter remains active. All smoothing happens during analysis. Starting mid-episode reads the precomputed curve at that instant. The versioned local `.audio.gain` file contains ten Float32 gain values per second, roughly 144 kB per hour plus a small header and a client-specific checksum. The scanner handles mono and stereo at 8–192 kHz up to 24 hours. Each GPUI Library runs one background scan at a time. Other clients run one scan per process or browser page. It retains the small analysis records while decoding and discards them after constructing the gain table.
 
 - [Android](../../apps/android/app/src/main/kotlin/app/podlist/DownloadAnalysis.kt) uses MediaExtractor and MediaCodec with PCM16 output on an IO dispatcher. Media3's source offset and the counts of rendered and skipped frames determine the lookup position.
 - [Mac](../../apps/apple/Sources/PodListUI/DownloadAnalysis.swift) reads AVAudioFile on a utility queue. The audio tap reads an immutable table published to its item and indexes it by source timestamps.
 - [Web and Electron](../../packages/web/src/platform/analysis.worker.ts) use a worker with Mediabunny and the available browser decoders on the completed OPFS file. Media-element clock samples anchor the worklet on seek, rate change, play, pause and time updates. This estimate can differ from exact source timestamps.
+- [GPUI](../../packages/core/src/playback/gain_scan.rs) uses Symphonia on a background thread. It prioritizes the playing download and pauses between roughly 20 ms work intervals. The [local cache](../../packages/core/src/playback/gain_map.rs) uses a file identity, size, modification time and a 64-bit checksum to reject stale or damaged tables. The playback worker reads a stored table when opening a normalized file or first enabling normalization. Lookup follows source time through seeks and trimmed pauses.
 
 Clients discard version 1 gain maps and rebuild them from local audio on the next analysis request. The native caches check file identity, length and modification time. The browser checks length and modification time and invalidates on replacement through DownloadStore. Deleting or replacing an episode discards the cache. Interrupted work can restart on the next library load. There is no persistent system service for analysis after the app quits. A corrupt, missing or unsupported map leaves ordinary processing available. Playback never waits for analysis. A table arriving during playback fades in over 50 ms. A seek with a ready table can use the gain at the new position immediately. Speech enhancement, mono, silence trimming and context replay retain their existing paths.
 
 ### Download verification
+
+For GPUI, run `cargo test --manifest-path packages/core/Cargo.toml --test download_gains -- --test-threads=1`. The [tests](../../packages/core/tests/download_gains.rs) cover playback during analysis, source-time gain after seeking and trimming, replacement, relaunch, interrupted scans and changing settings. In a separate development check with 40 seeks each on MP3 and AAC, levels matched uninterrupted playback within 0.003 dB from 80 ms after the seek. The first 26–52 ms were silent or quieter even with normalization off. These measurements do not include the output device.
 
 Run the native scanner and renderer on the same 24-second clips as the listening test. The [comparison](../../scripts/audio/downloaded.py) makes 12 seeks per clip and repeats them after introducing artificial level changes. It compares RMS level in the same 400 ms source window after a seek and during uninterrupted playback. This checks volume consistency. It does not time a seek or measure listener preference.
 

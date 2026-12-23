@@ -14,7 +14,9 @@ pub use cache::{ArtworkCache, DownloadFiles, default_data_dir, plain_show_notes}
 pub use database::{
     DownloadRecord, EpisodeDetail, EpisodeSummary, FeedPollRecord, LocalDatabase, StorageError,
 };
-pub use order::{BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder};
+pub use order::{
+    BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder, FirstPage, OrderStamp, PAGE_SIZE,
+};
 pub use sqlite_bridge::{
     SqlBridgeResult, SqlBridgeValue, SqlTableChange, SqliteBridge, WalCheckpointResult,
 };

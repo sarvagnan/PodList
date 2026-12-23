@@ -8,6 +8,8 @@ public protocol PlayerAudio: AnyObject {
     var position: Double { get }
     var duration: Double? { get }
     var isPlaying: Bool { get }
+    /// Called when something happens. The receiver reads the Position at once, and takes the
+    /// event to follow every command given so far except a seek that hasn't returned.
     var event: (@MainActor (PlayerAudioEvent) -> Void)? { get set }
     func load(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool)
     func play(speed: Double)
@@ -94,7 +96,8 @@ public final class AVPlayerAudio: PlayerAudio {
     private var activeSeeks = 0
     public var event: (@MainActor (PlayerAudioEvent) -> Void)?
     public var position: Double {
-        if activeSeeks > 0 { return max(0, requestedPosition) }
+        // Without an item the player's own time is zero, not where this load will start.
+        if activeSeeks > 0 || player.currentItem == nil { return max(0, requestedPosition) }
         let value = player.currentTime().seconds
         return value.isFinite ? max(0, value) : 0
     }
@@ -111,13 +114,14 @@ public final class AVPlayerAudio: PlayerAudio {
         player.automaticallyWaitsToMinimizeStalling = true
         timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.activeSeeks == 0 else { return }
+                guard let self, self.activeSeeks == 0, self.player.currentItem != nil else { return }
                 self.event?(.tick)
             }
         }
         controlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
-                guard let self else { return }
+                // Unloading also pauses the player. That says nothing about the next item.
+                guard let self, self.player.currentItem != nil else { return }
                 switch self.player.timeControlStatus {
                 case .playing: self.event?(.playing)
                 case .waitingToPlayAtSpecifiedRate: self.event?(.waiting)
@@ -127,7 +131,10 @@ public final class AVPlayerAudio: PlayerAudio {
             }
         }
         rateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.event?(.discontinuity) }
+            Task { @MainActor in
+                guard let self, self.player.currentItem != nil else { return }
+                self.event?(.discontinuity)
+            }
         }
     }
     isolated deinit {
@@ -189,15 +196,16 @@ public final class AVPlayerAudio: PlayerAudio {
                     self.event?(.failure)
                 }
             }
+            // Delivered on the main queue. Another hop could let a seek or pause overtake the end.
             self.notifications = [
                 NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                    Task { @MainActor in guard self?.generation == token else { return }; self?.event?(.ended) }
+                    MainActor.assumeIsolated { guard self?.generation == token else { return }; self?.event?(.ended) }
                 },
                 NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                    Task { @MainActor in guard self?.generation == token else { return }; self?.event?(.failure) }
+                    MainActor.assumeIsolated { guard self?.generation == token else { return }; self?.event?(.failure) }
                 },
                 NotificationCenter.default.addObserver(forName: .AVPlayerItemTimeJumped, object: item, queue: .main) { [weak self] _ in
-                    Task { @MainActor in guard self?.generation == token else { return }; self?.event?(.discontinuity) }
+                    MainActor.assumeIsolated { guard self?.generation == token else { return }; self?.event?(.discontinuity) }
                 }
             ]
             self.player.replaceCurrentItem(with: item)
@@ -294,6 +302,7 @@ public final class AVPlayerAudio: PlayerAudio {
         generation = UUID(); activeSeeks = 0; requestedPlayback = false; preparing?.cancel(); preparing = nil
         statusObservation = nil
         notifications.forEach(NotificationCenter.default.removeObserver); notifications = []
+        player.currentItem?.cancelPendingSeeks()
         player.pause(); player.replaceCurrentItem(with: nil)
     }
 }

@@ -85,47 +85,4 @@ class PlaybackEndTest {
         assertNull(after.end("hoop", null))
         assertEquals(1, after.playlists.single().history.size)
     }
-
-    @Test fun `undoing Played mid-Episode still finishes once at the end`() {
-        val session = ListeningSession(playlist, "robot", "sub", 0.0, 1.0, 300.0)
-        session.accept(ListeningSession.Event.Play, 0, 0)
-        session.accept(ListeningSession.Event.Position(100.0, 300.0), 1_000, 0)
-        session.accept(ListeningSession.Event.ExternalPlayed, 1_000, 0)
-        assertTrue(session.finished)
-        session.accept(ListeningSession.Event.ExternalUnplayed, 2_000, 0)
-        assertFalse(session.finished)
-        // The feed's length was short. Position passes it and the audio keeps going.
-        val changes = listOf(271.0, 300.0, 330.0).flatMapIndexed { index, at ->
-            session.accept(ListeningSession.Event.Position(at, 300.0), 3_000L + index, 0)
-        } + session.accept(ListeningSession.Event.Ended, 4_000, 0)
-        assertEquals(1, changes.count { it is Change.MarkPlayed })
-    }
-
-    @Test fun `Unplayed chosen in the last seconds is not immediately reversed`() {
-        val session = ListeningSession(playlist, "robot", "sub", 0.0, 1.0, 300.0)
-        session.accept(ListeningSession.Event.Play, 0, 0)
-        assertTrue(session.accept(ListeningSession.Event.Position(271.0, 300.0), 1_000, 0).any { it is Change.MarkPlayed })
-        session.accept(ListeningSession.Event.ExternalUnplayed, 2_000, 0)
-        assertTrue(session.accept(ListeningSession.Event.Position(272.0, 300.0), 3_000, 0).none { it is Change.MarkPlayed })
-        assertTrue(session.accept(ListeningSession.Event.Ended, 4_000, 0).none { it is Change.MarkPlayed })
-    }
-
-    @Test fun `prefetch waits until this Entry is safely buffered and near its end`() {
-        fun ready(position: Double, buffered: Double, duration: Double? = 3600.0, speed: Double = 1.0, outro: Double = 0.0, sleep: SleepTimer? = null) =
-            PlaybackPolicy.shouldPrefetch(position, duration, buffered, speed, outro, sleep, 0)
-        assertTrue(ready(3500.0, 3600.0))
-        assertTrue(ready(3500.0, 3530.0))
-        assertFalse(ready(3500.0, 3510.0), "This Entry comes first")
-        assertFalse(ready(3000.0, 3600.0), "Too early")
-        assertTrue(ready(3300.0, 3400.0, speed = 2.0), "Three listening minutes at this speed")
-        assertTrue(ready(3300.0, 3400.0, outro = 200.0), "The outro is skipped")
-        assertFalse(ready(10.0, 20.0, duration = null))
-    }
-
-    @Test fun `prefetch stops for a Sleep timer that ends before the next Entry`() {
-        fun ready(sleep: SleepTimer) = PlaybackPolicy.shouldPrefetch(3500.0, 3600.0, 3600.0, 1.0, 0.0, sleep, 0)
-        assertFalse(ready(SleepTimer.EpisodeEnd))
-        assertFalse(ready(SleepTimer.Until(60_000)))
-        assertTrue(ready(SleepTimer.Until(300_000)))
-    }
 }

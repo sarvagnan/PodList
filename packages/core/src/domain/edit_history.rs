@@ -69,6 +69,13 @@ impl<Step> EditHistory<Step> {
         self.end_typing();
     }
 
+    /// Change every step, and drop those for which this is false.
+    pub fn retain_mut(&mut self, mut keep: impl FnMut(&mut Step) -> bool) {
+        self.past.retain_mut(&mut keep);
+        self.future.retain_mut(&mut keep);
+        self.end_typing();
+    }
+
     pub fn complete_reverse(&mut self, inverse: Step, redo: bool) {
         if redo {
             if self.future.pop().is_some() {

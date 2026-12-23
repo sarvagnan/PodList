@@ -1,15 +1,20 @@
 //! Portable audio playback engine: Symphonia + `podlist-audio` DSP + WSOLA + `cpal`
 //! output + sleep timer + chapter tracking + OS media controls.
 
-use super::decoder::AudioDecoder;
-use super::stream::AudioInput;
+mod worker;
+
+use super::decoder::DecoderError;
+use super::stream::{AudioInput, Loaded, StreamControl, StreamReader, StreamRequest};
+use super::timeline::{SourceSpan, Timeline};
 use crate::domain::types::{Chapter, ResolvedAudioSettings};
 use crate::platform::{MediaControls, NoopMediaControls, NowPlayingMetadata};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use worker::{Opening, Outcome, Worker};
 
 /// What the sleep timer waits for. In [`PlaybackSnapshot::sleep`],
 /// `AfterSeconds` carries the seconds left rather than the seconds asked for.
@@ -140,6 +145,9 @@ pub struct PlaybackSnapshot {
     pub sleep: Option<SleepMode>,
     pub chapters: Vec<Chapter>,
     pub error: String,
+    /// The last command taken before this, as numbered by [`PlaybackEngine::send`].
+    /// It tells apart loads of the same Episode and seeks to the same Position.
+    pub command: u64,
 }
 
 impl Default for PlaybackSnapshot {
@@ -159,6 +167,7 @@ impl Default for PlaybackSnapshot {
             sleep: None,
             chapters: Vec::new(),
             error: String::new(),
+            command: 0,
         }
     }
 }
@@ -170,19 +179,201 @@ pub enum PlaybackEvent {
         episode_id: String,
         playlist_id: String,
         sleep_at_end: bool,
+        /// As [`PlaybackSnapshot::command`].
+        command: u64,
     },
+}
+
+/// Least audio queued ahead of the output. The worker wakes every 15 to 23 ms,
+/// and took up to 34 ms on a Mac with 17 times more work than cores.
+const LEAST_AHEAD: Duration = Duration::from_millis(80);
+/// Most audio queued ahead, for input that can keep the worker waiting.
+const MOST_AHEAD: Duration = Duration::from_millis(500);
+/// How long one slow refill keeps the queue longer.
+const STALL_MEMORY: Duration = Duration::from_secs(30);
+/// A stream with less than this loaded can soon keep the decoder waiting. It
+/// is 3 seconds at 320 kbps, and loading ahead normally keeps over 1 MiB.
+const STREAM_MARGIN: u64 = 128 * 1024;
+/// How often to ask a stream how much it has loaded.
+const STREAM_CHECK: Duration = Duration::from_millis(250);
+
+/// Where the decoder's bytes come from, for how long a read can take.
+enum Supply {
+    Local,
+    Stream(StreamControl),
+    /// Fetched only when the decoder gets there.
+    Unbuffered,
+}
+
+impl Supply {
+    fn of(input: &AudioInput) -> Self {
+        match input {
+            AudioInput::LocalFile { .. } | AudioInput::Memory { .. } => Self::Local,
+            AudioInput::Stream { request, .. } => Self::Stream(request.control()),
+            AudioInput::RemoteUrl { .. } => Self::Unbuffered,
+        }
+    }
+}
+
+/// How far ahead of the output to queue. Queued audio has its speed already, so
+/// a new speed is heard only after it. The queue is therefore as short as the
+/// worker's own pace and the input allow. A shorter target never drops audio.
+struct Lead {
+    supply: Supply,
+    /// Whether the input can keep the decoder waiting, and when that was asked.
+    exposed: bool,
+    checked: Option<Instant>,
+    /// The worker's last chance to refill, unless it had no reason to since.
+    refilled: Option<Instant>,
+    /// The longest recent time between two chances, and when it was.
+    slowest: Duration,
+    slowest_at: Option<Instant>,
+}
+
+impl Lead {
+    fn new(supply: Supply) -> Self {
+        Self {
+            supply,
+            exposed: true,
+            checked: None,
+            refilled: None,
+            slowest: Duration::ZERO,
+            slowest_at: None,
+        }
+    }
+
+    /// Playback was paused or moved, so the time until the next refill says
+    /// nothing about the worker's pace.
+    fn interrupt(&mut self) {
+        self.refilled = None;
+    }
+
+    /// Audio came, or could have been asked for.
+    fn refilled(&mut self, now: Instant) {
+        if let Some(last) = self.refilled.replace(now) {
+            let gap = now.saturating_duration_since(last);
+            let forgotten = self
+                .slowest_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= STALL_MEMORY);
+            if gap >= self.slowest || forgotten {
+                self.slowest = gap;
+                self.slowest_at = Some(now);
+            }
+        }
+    }
+
+    /// Frames to have queued now, when the output asks for up to `request` at
+    /// a time.
+    fn frames(&mut self, now: Instant, rate: u32, request: usize) -> usize {
+        self.refilled(now);
+        if self
+            .checked
+            .is_none_or(|at| now.saturating_duration_since(at) >= STREAM_CHECK)
+        {
+            self.checked = Some(now);
+            self.exposed = match &self.supply {
+                Supply::Local => false,
+                Supply::Stream(control) => can_run_dry(control.loaded()),
+                Supply::Unbuffered => true,
+            };
+        }
+        let ahead = if self.exposed {
+            MOST_AHEAD
+        } else {
+            (self.slowest * 2).clamp(LEAST_AHEAD, MOST_AHEAD)
+        };
+        (ahead.as_secs_f64() * rate as f64).ceil() as usize + request
+    }
+}
+
+/// Whether a stream may soon keep the decoder waiting for its host.
+fn can_run_dry(loaded: Option<Loaded>) -> bool {
+    loaded.is_none_or(|l| l.waiting || l.ahead < STREAM_MARGIN)
 }
 
 struct SharedAudioBuffer {
     samples: VecDeque<f32>,
+    /// Source time of `samples`, so the Position is the audio being heard.
+    timeline: Timeline,
+    /// Play nothing from this source time on: the end of the Chapter to sleep
+    /// at. The worker pauses once playback gets there.
+    stop_at: Option<f64>,
+    /// The most frames the output device asked for at once.
+    request: usize,
     playing: bool,
     muted: bool,
+}
+
+impl SharedAudioBuffer {
+    /// Drop queued audio and continue from `position`.
+    fn restart(&mut self, position: f64) {
+        self.samples.clear();
+        self.timeline.reset(position);
+    }
+
+    fn append(&mut self, samples: &[f32], spans: &[SourceSpan]) {
+        self.samples.extend(samples);
+        for &span in spans {
+            self.timeline.push(span);
+        }
+    }
+
+    /// How many of `wanted` frames may play now. The Position moves past them.
+    fn advance(&mut self, wanted: usize) -> usize {
+        let mut frames = wanted.min(self.samples.len() / 2);
+        if let Some(at) = self.stop_at {
+            frames = self.timeline.frames_before(at, frames);
+        }
+        self.timeline.take(frames as f64, |_| {});
+        frames
+    }
+
+    /// Fill one request of the output device.
+    fn render(&mut self, data: &mut [f32], channels: usize) {
+        let wanted = data.len() / channels;
+        // Asked for while paused too, so the size is known before playback.
+        self.request = self.request.max(wanted);
+        if !self.playing {
+            data.fill(0.0);
+            return;
+        }
+        let ready = self.advance(wanted);
+        for (i, frame) in data.chunks_mut(channels).enumerate() {
+            if i >= ready {
+                frame.fill(0.0);
+                continue;
+            }
+            let l = self.samples.pop_front().unwrap_or(0.0);
+            let r = self.samples.pop_front().unwrap_or(l);
+            let gain = if self.muted { 0.0 } else { 1.0 };
+            frame[0] = l * gain;
+            if channels > 1 {
+                frame[1] = r * gain;
+            }
+            for extra in frame.iter_mut().skip(2) {
+                *extra = 0.0;
+            }
+        }
+    }
 }
 
 /// Handle to the dedicated playback worker thread.
 #[derive(Clone)]
 pub struct PlaybackEngine {
-    commands: async_channel::Sender<PlaybackCommand>,
+    line: Arc<Line>,
+}
+
+/// To the worker, shared by every handle to it.
+struct Line {
+    messages: Sender<Message>,
+    /// The last number given out.
+    sent: Mutex<u64>,
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        let _ = self.messages.send(Message::Closed);
+    }
 }
 
 impl PlaybackEngine {
@@ -190,24 +381,42 @@ impl PlaybackEngine {
         muted: bool,
         media_controls: Arc<dyn MediaControls>,
     ) -> (Self, async_channel::Receiver<PlaybackEvent>) {
-        let (cmd_tx, cmd_rx) = async_channel::unbounded();
+        let (messages, inbox) = channel();
         let (evt_tx, evt_rx) = async_channel::unbounded();
 
         let _ = thread::Builder::new()
             .name("podlist-playback".into())
-            .spawn(move || {
-                run_playback_worker(cmd_rx, evt_tx, muted, media_controls);
+            .spawn({
+                let sender = messages.clone();
+                move || Player::new(inbox, sender, evt_tx, muted, media_controls).run()
             });
 
-        (Self { commands: cmd_tx }, evt_rx)
+        let engine = Self {
+            line: Arc::new(Line {
+                messages,
+                sent: Mutex::default(),
+            }),
+        };
+        (engine, evt_rx)
     }
 
     pub fn spawn_headless(muted: bool) -> (Self, async_channel::Receiver<PlaybackEvent>) {
         Self::spawn(muted, Arc::new(NoopMediaControls))
     }
 
-    pub fn send(&self, cmd: PlaybackCommand) {
-        let _ = self.commands.try_send(cmd);
+    /// Queue a command and return its number. Numbers start at 1 and rise in the
+    /// order the worker takes the commands. An event carries the number of the
+    /// last one taken, so a lower number means it was said before this command.
+    pub fn send(&self, cmd: PlaybackCommand) -> u64 {
+        // Held while queueing: two handles must not swap number and place.
+        let mut sent = self
+            .line
+            .sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *sent += 1;
+        let _ = self.line.messages.send(Message::Command(*sent, cmd));
+        *sent
     }
 }
 
@@ -220,6 +429,9 @@ struct OutputHandle {
 fn open_output(muted: bool) -> OutputHandle {
     let shared = Arc::new(Mutex::new(SharedAudioBuffer {
         samples: VecDeque::with_capacity(48_000 * 4),
+        timeline: Timeline::default(),
+        stop_at: None,
+        request: 0,
         playing: false,
         muted,
     }));
@@ -260,22 +472,7 @@ fn open_output(muted: bool) -> OutputHandle {
                     data.fill(0.0);
                     return;
                 };
-                if !state.playing {
-                    data.fill(0.0);
-                    return;
-                }
-                for frame in data.chunks_mut(channels) {
-                    let l = state.samples.pop_front().unwrap_or(0.0);
-                    let r = state.samples.pop_front().unwrap_or(l);
-                    let gain = if state.muted { 0.0 } else { 1.0 };
-                    frame[0] = l * gain;
-                    if channels > 1 {
-                        frame[1] = r * gain;
-                    }
-                    for extra in frame.iter_mut().skip(2) {
-                        *extra = 0.0;
-                    }
-                }
+                state.render(data, channels);
             },
             |_err| {},
             None,
@@ -293,29 +490,266 @@ fn open_output(muted: bool) -> OutputHandle {
     }
 }
 
-fn run_playback_worker(
-    commands: async_channel::Receiver<PlaybackCommand>,
-    events: async_channel::Sender<PlaybackEvent>,
-    muted: bool,
-    media_controls: Arc<dyn MediaControls>,
-) {
-    let output = open_output(muted);
-    let mut decoder: Option<AudioDecoder> = None;
-    let mut snapshot = PlaybackSnapshot::default();
-    let mut sleep = SleepTimer::default();
-    let mut skip_outro = 0.0;
-    let mut last_emit = Instant::now();
-    let mut last_virtual_tick = Instant::now();
-    let mut decode_scratch: Vec<f32> = Vec::with_capacity(8192);
+enum Message {
+    Command(u64, PlaybackCommand),
+    /// From the numbered worker, which may not be the current one any more.
+    Worker(u64, Outcome),
+    /// Every handle to the engine is gone.
+    Closed,
+}
 
-    let emit = |snap: &PlaybackSnapshot,
-                events: &async_channel::Sender<PlaybackEvent>,
-                controls: &Arc<dyn MediaControls>| {
-        let _ = events.try_send(PlaybackEvent::Snapshot(snap.clone()));
-        if snap.episode_id.is_empty() {
-            controls.clear();
+/// Silence or a seek this long is shown as buffering. Shorter waits are normal.
+const BUFFERING_AFTER: Duration = Duration::from_millis(100);
+/// A worker that got no further for this long may be waiting for its host. A seek
+/// then opens the stream again instead of waiting too.
+const STUCK_AFTER: Duration = Duration::from_millis(150);
+/// How often that doubles while no audio comes. Seeks in a row must not keep a slow host
+/// from ever answering, nor ask a silent one again each time.
+const MOST_DOUBLINGS: u32 = 3;
+/// Most threads that earlier workers left behind before a seek opens another. They end
+/// at once, except while they look up a host or connect to it.
+const MOST_LEFT_BEHIND: usize = 3;
+/// How long commands wait for a load or seek in audio on this device, which no host can
+/// hold up. Every one of them is then answered by an event of its own, in order.
+const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
+/// How far a duration may be off and still count as the end.
+const END_SLACK: f64 = 1.0;
+const GONE: &str = "Audio changed on its host and no longer reaches this position. \
+                    Seek to an earlier position to continue";
+
+/// What is loaded, for opening it again.
+struct Source {
+    input: AudioInput,
+    /// Every opening of `input`, when that comes from a host.
+    stream: Option<StreamRequest>,
+    settings: ResolvedAudioSettings,
+}
+
+impl Source {
+    fn control(&self) -> Option<StreamControl> {
+        self.stream.as_ref().map(StreamRequest::control)
+    }
+
+    /// Whether a worker that got no further may be waiting for a host.
+    fn may_wait(&self) -> bool {
+        self.control()
+            .is_some_and(|control| control.loaded().is_none_or(|l| l.waiting))
+    }
+
+    fn same_stream(&self, other: &AudioInput) -> bool {
+        matches!((&self.input, other),
+            (AudioInput::Stream { request: a, .. }, AudioInput::Stream { request: b, .. })
+                if a.same_audio(b))
+    }
+}
+
+struct PendingSeek {
+    target: f64,
+    /// Where to continue if there is no such position.
+    before: Option<f64>,
+    asked: Instant,
+    /// The worker is on it. Until then it is still on something older.
+    sent: bool,
+    /// The listener saw where this goes.
+    shown: bool,
+    /// It goes back from another seek, which failed with this.
+    failure: Option<String>,
+}
+
+/// Takes commands and feeds the output. It never waits for a host or a decoder.
+struct Player {
+    inbox: Receiver<Message>,
+    /// Commands that came while a local load or seek was still under way.
+    held: VecDeque<(u64, PlaybackCommand)>,
+    /// For the workers.
+    sender: Sender<Message>,
+    events: async_channel::Sender<PlaybackEvent>,
+    media_controls: Arc<dyn MediaControls>,
+    output: OutputHandle,
+    source: Option<Source>,
+    worker: Option<Worker>,
+    last_worker: u64,
+    /// Workers in a row that a seek gave up on.
+    given_up: u32,
+    /// Held by every worker's threads that still run.
+    alive: Arc<()>,
+    lead: Lead,
+    snapshot: PlaybackSnapshot,
+    sleep: SleepTimer,
+    skip_outro: f64,
+    /// What the listener wants. The snapshot says it once the audio is open.
+    playing: bool,
+    /// The load has not opened yet.
+    loading: bool,
+    seek: Option<PendingSeek>,
+    /// The duration of audio that opened but did not get to its position yet.
+    opened: Option<f64>,
+    /// Everything is decoded.
+    ended: bool,
+    /// The output ran dry before the end, and when.
+    dry: Option<Instant>,
+    /// It was dry for long enough to say so.
+    stalled: bool,
+    /// Opened again where playback was, and nothing was decoded since. An end now
+    /// means that the audio got shorter, not that it was heard.
+    resumed: bool,
+    /// A changed file was opened again since the listener last asked for it.
+    recovered: bool,
+    /// So was one that kept changing, as one response.
+    fell_back: bool,
+    /// The engine's handles are gone.
+    closed: bool,
+    last_emit: Instant,
+    last_virtual_tick: Instant,
+}
+
+impl Player {
+    fn new(
+        inbox: Receiver<Message>,
+        sender: Sender<Message>,
+        events: async_channel::Sender<PlaybackEvent>,
+        muted: bool,
+        media_controls: Arc<dyn MediaControls>,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            inbox,
+            held: VecDeque::new(),
+            sender,
+            events,
+            media_controls,
+            output: open_output(muted),
+            source: None,
+            worker: None,
+            last_worker: 0,
+            given_up: 0,
+            alive: Arc::new(()),
+            lead: Lead::new(Supply::Local),
+            snapshot: PlaybackSnapshot::default(),
+            sleep: SleepTimer::default(),
+            skip_outro: 0.0,
+            playing: false,
+            loading: false,
+            seek: None,
+            opened: None,
+            ended: false,
+            dry: None,
+            stalled: false,
+            resumed: false,
+            recovered: false,
+            fell_back: false,
+            closed: false,
+            last_emit: now,
+            last_virtual_tick: now,
+        }
+    }
+
+    fn run(mut self) {
+        loop {
+            if !self.playing {
+                if self.closed {
+                    break;
+                }
+                self.lead.interrupt();
+            }
+            let message = self.next_message();
+            if self.source.is_some() {
+                let position = self.output().timeline.position();
+                self.snapshot.position = position;
+            }
+            match message {
+                Some(Message::Command(number, command)) => {
+                    self.snapshot.command = number;
+                    if !self.obey(command) {
+                        self.media_controls.clear();
+                        break;
+                    }
+                }
+                Some(Message::Worker(id, outcome)) => {
+                    if self.worker.as_ref().is_some_and(|w| w.id == id) {
+                        self.hear(outcome);
+                    }
+                }
+                Some(Message::Closed) => self.closed = true,
+                None => {}
+            }
+            self.pass();
+        }
+        self.leave_worker(true);
+    }
+
+    fn next_message(&mut self) -> Option<Message> {
+        let settling = self.is_settling();
+        if !settling && let Some((number, command)) = self.held.pop_front() {
+            return Some(Message::Command(number, command));
+        }
+        let message = match self.patience() {
+            Some(limit) => self.inbox.recv_timeout(limit).ok(),
+            None => self.inbox.recv().ok(),
+        };
+        match message {
+            Some(Message::Command(number, command)) if settling => {
+                self.held.push_back((number, command));
+                None
+            }
+            message => message,
+        }
+    }
+
+    /// Whether a load or seek is about to be done, so the next command can wait for it.
+    fn is_settling(&self) -> bool {
+        (self.loading || self.seek.is_some())
+            && self.source.as_ref().is_some_and(|s| s.input.is_local())
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|w| !w.stuck_for(LOCAL_PATIENCE))
+    }
+
+    /// How long nothing needs attention unless a message comes.
+    fn patience(&self) -> Option<Duration> {
+        if self.is_settling() || (self.playing && !self.loading) {
+            Some(Duration::from_millis(if self.ended { 5 } else { 15 }))
         } else {
-            controls.update(&NowPlayingMetadata {
+            self.seek
+                .as_ref()
+                .is_some_and(|seek| !seek.sent || !seek.shown)
+                .then_some(Duration::from_millis(15))
+        }
+    }
+
+    fn output(&self) -> MutexGuard<'_, SharedAudioBuffer> {
+        self.output
+            .shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drop queued audio and be at `position`.
+    fn restart(&mut self, position: f64) {
+        self.output().restart(position);
+        self.snapshot.position = position;
+        self.ended = false;
+        self.resumed = false;
+    }
+
+    /// [`Self::restart`] somewhere else, perhaps in another Chapter.
+    fn move_to(&mut self, position: f64) {
+        self.restart(position);
+        self.sleep
+            .retarget(&self.snapshot.chapters, position, false);
+        self.sleep.show(&mut self.snapshot);
+    }
+
+    fn emit(&mut self) {
+        self.snapshot.playing = self.playing && !self.loading;
+        self.snapshot.buffering = self.loading || (self.playing && self.stalled);
+        let snap = &self.snapshot;
+        let _ = self.events.try_send(PlaybackEvent::Snapshot(snap.clone()));
+        if snap.episode_id.is_empty() {
+            self.media_controls.clear();
+        } else {
+            self.media_controls.update(&NowPlayingMetadata {
                 title: snap.title.clone(),
                 podcast: snap.podcast.clone(),
                 artwork_url: (!snap.artwork_url.is_empty()).then(|| snap.artwork_url.clone()),
@@ -325,324 +759,561 @@ fn run_playback_worker(
                 rate: snap.speed,
             });
         }
-    };
+    }
 
-    loop {
-        let cmd = if snapshot.playing {
-            commands.try_recv().ok()
-        } else {
-            match commands.recv_blocking() {
-                Ok(c) => Some(c),
-                Err(_) => break,
+    /// Start or stop the output, as the listener or the end of something wants.
+    fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
+        self.output().playing = playing && !self.loading;
+        (self.dry, self.stalled) = (None, false);
+        self.last_virtual_tick = Instant::now();
+    }
+
+    /// Carry out a command. False for the last one.
+    fn obey(&mut self, command: PlaybackCommand) -> bool {
+        match command {
+            PlaybackCommand::Shutdown => {
+                self.set_playing(false);
+                self.output().samples.clear();
+                return false;
             }
+            PlaybackCommand::Stop => {
+                self.leave_worker(true);
+                self.source = None;
+                self.seek = None;
+                self.loading = false;
+                self.sleep = SleepTimer::default();
+                self.set_playing(false);
+                self.restart(0.0);
+                self.snapshot = PlaybackSnapshot {
+                    speed: self.snapshot.speed,
+                    command: self.snapshot.command,
+                    ..Default::default()
+                };
+                self.emit();
+            }
+            PlaybackCommand::Load(track) => self.load(*track),
+            PlaybackCommand::Play => self.play(),
+            PlaybackCommand::Pause => {
+                self.set_playing(false);
+                self.emit();
+            }
+            PlaybackCommand::Toggle if self.playing => {
+                self.set_playing(false);
+                self.emit();
+            }
+            PlaybackCommand::Toggle => self.play(),
+            PlaybackCommand::Seek(target) => self.seek(target),
+            PlaybackCommand::Skip(delta) => self.seek(self.snapshot.position + delta),
+            PlaybackCommand::JumpChapter(index) => {
+                if let Some(chapter) = self.snapshot.chapters.get(index) {
+                    self.seek(chapter.start);
+                }
+            }
+            PlaybackCommand::SetSkipOutro(seconds) => self.skip_outro = seconds.max(0.),
+            PlaybackCommand::SetSpeed(rate) => {
+                let clamped = rate.clamp(0.5, 3.0);
+                self.snapshot.speed = clamped;
+                if let Some(worker) = &self.worker {
+                    worker.set_speed(clamped);
+                }
+                self.emit();
+            }
+            PlaybackCommand::SetAudioSettings(settings) => {
+                if let Some(worker) = &self.worker {
+                    worker.set_audio_settings(settings.clone());
+                }
+                if let Some(source) = self.source.as_mut() {
+                    source.settings = settings;
+                }
+            }
+            PlaybackCommand::SetSleep(mode) => {
+                let position = self.snapshot.position;
+                self.sleep.set(mode, &self.snapshot.chapters, position);
+                self.sleep.show(&mut self.snapshot);
+                self.emit();
+            }
+        }
+        true
+    }
+
+    fn load(&mut self, track: AudioTrack) {
+        // The old stream ends now, not when its host answers. One request can be
+        // loaded twice, and cancelling would end it for good.
+        let again = self
+            .source
+            .as_ref()
+            .is_some_and(|source| source.same_stream(&track.input));
+        self.leave_worker(!again);
+        self.given_up = 0;
+        self.seek = None;
+        (self.recovered, self.fell_back) = (false, false);
+        self.skip_outro = track.skip_outro.max(0.);
+        self.loading = true;
+        self.set_playing(track.autoplay);
+        self.snapshot = PlaybackSnapshot {
+            episode_id: track.episode_id,
+            playlist_id: track.playlist_id,
+            title: track.title,
+            podcast: track.podcast,
+            artwork_url: track.artwork_url,
+            duration: track.duration_hint.unwrap_or(0.0),
+            speed: track.speed.clamp(0.5, 3.0),
+            chapters: track.chapters,
+            command: self.snapshot.command,
+            ..Default::default()
         };
+        let start = track.start_position.max(0.0);
+        self.move_to(start);
+        self.emit();
 
-        if let Some(cmd) = cmd {
-            match cmd {
-                PlaybackCommand::Shutdown => {
-                    if let Ok(mut b) = output.shared.lock() {
-                        b.playing = false;
-                        b.samples.clear();
-                    }
-                    media_controls.clear();
-                    break;
-                }
-                PlaybackCommand::Stop => {
-                    decoder = None;
-                    sleep = SleepTimer::default();
-                    if let Ok(mut b) = output.shared.lock() {
-                        b.playing = false;
-                        b.samples.clear();
-                    }
-                    snapshot = PlaybackSnapshot {
-                        speed: snapshot.speed,
-                        ..Default::default()
-                    };
-                    emit(&snapshot, &events, &media_controls);
-                }
-                PlaybackCommand::Load(track) => {
-                    skip_outro = track.skip_outro.max(0.);
-                    if let Ok(mut b) = output.shared.lock() {
-                        b.playing = false;
-                        b.samples.clear();
-                    }
-                    snapshot = PlaybackSnapshot {
-                        episode_id: track.episode_id.clone(),
-                        playlist_id: track.playlist_id.clone(),
-                        title: track.title.clone(),
-                        podcast: track.podcast.clone(),
-                        artwork_url: track.artwork_url.clone(),
-                        playing: false,
-                        buffering: true,
-                        position: track.start_position.max(0.0),
-                        duration: track.duration_hint.unwrap_or(0.0),
-                        speed: track.speed.clamp(0.5, 3.0),
-                        sleep_active: false,
-                        sleep: None,
-                        chapters: track.chapters.clone(),
-                        error: String::new(),
-                    };
-                    sleep.retarget(&snapshot.chapters, snapshot.position, false);
-                    sleep.show(&mut snapshot);
-                    emit(&snapshot, &events, &media_controls);
+        self.lead = Lead::new(Supply::of(&track.input));
+        self.source = Some(Source {
+            stream: track.input.stream(),
+            input: track.input,
+            settings: track.audio_settings,
+        });
+        self.open(if start > 0.5 { start } else { 0.0 });
+    }
 
-                    match AudioDecoder::open(
-                        track.input,
-                        output.sample_rate,
-                        snapshot.speed,
-                        &track.audio_settings,
-                    ) {
-                        Ok(mut dec) => {
-                            if let Some(dur) = dec.duration_seconds()
-                                && dur > 0.0
-                            {
-                                snapshot.duration = dur;
-                            }
-                            if track.start_position > 0.5 {
-                                let _ = dec.seek(track.start_position);
-                                snapshot.position = dec.position_seconds();
-                                sleep.retarget(&snapshot.chapters, snapshot.position, false);
-                                sleep.show(&mut snapshot);
-                            }
-                            snapshot.buffering = false;
-                            snapshot.playing = track.autoplay;
-                            decoder = Some(dec);
-                            if let Ok(mut b) = output.shared.lock() {
-                                b.playing = track.autoplay;
-                            }
-                            last_virtual_tick = Instant::now();
-                            emit(&snapshot, &events, &media_controls);
-                        }
-                        Err(err) => {
-                            decoder = None;
-                            snapshot.buffering = false;
-                            snapshot.playing = false;
-                            snapshot.error = err.to_string();
-                            emit(&snapshot, &events, &media_controls);
-                        }
-                    }
-                }
-                PlaybackCommand::Play => {
-                    if decoder.is_some() {
-                        snapshot.playing = true;
-                        snapshot.error.clear();
-                        if let Ok(mut b) = output.shared.lock() {
-                            b.playing = true;
-                        }
-                        last_virtual_tick = Instant::now();
-                        emit(&snapshot, &events, &media_controls);
-                    }
-                }
-                PlaybackCommand::Pause => {
-                    snapshot.playing = false;
-                    if let Ok(mut b) = output.shared.lock() {
-                        b.playing = false;
-                    }
-                    emit(&snapshot, &events, &media_controls);
-                }
-                PlaybackCommand::Toggle => {
-                    if decoder.is_some() {
-                        snapshot.playing = !snapshot.playing;
-                        if let Ok(mut b) = output.shared.lock() {
-                            b.playing = snapshot.playing;
-                        }
-                        last_virtual_tick = Instant::now();
-                        emit(&snapshot, &events, &media_controls);
-                    }
-                }
-                PlaybackCommand::Seek(target) => {
-                    if let Some(dec) = decoder.as_mut() {
-                        let clamped = if snapshot.duration > 0.0 {
-                            target.clamp(0.0, snapshot.duration)
-                        } else {
-                            target.max(0.0)
-                        };
-                        if let Ok(mut b) = output.shared.lock() {
-                            b.samples.clear();
-                        }
-                        match dec.seek(clamped) {
-                            Ok(pos) => {
-                                snapshot.position = pos;
-                                snapshot.error.clear();
-                            }
-                            Err(err) => snapshot.error = err.to_string(),
-                        }
-                        sleep.retarget(&snapshot.chapters, snapshot.position, false);
-                        sleep.show(&mut snapshot);
-                        emit(&snapshot, &events, &media_controls);
-                    }
-                }
-                PlaybackCommand::Skip(delta) => {
-                    if let Some(dec) = decoder.as_mut() {
-                        let target = (snapshot.position + delta).max(0.0);
-                        let clamped = if snapshot.duration > 0.0 {
-                            target.min(snapshot.duration)
-                        } else {
-                            target
-                        };
-                        if let Ok(mut b) = output.shared.lock() {
-                            b.samples.clear();
-                        }
-                        if let Ok(pos) = dec.seek(clamped) {
-                            snapshot.position = pos;
-                        }
-                        sleep.retarget(&snapshot.chapters, snapshot.position, false);
-                        sleep.show(&mut snapshot);
-                        emit(&snapshot, &events, &media_controls);
-                    }
-                }
-                PlaybackCommand::SetSkipOutro(seconds) => skip_outro = seconds.max(0.),
-                PlaybackCommand::SetSpeed(rate) => {
-                    let clamped = rate.clamp(0.5, 3.0);
-                    snapshot.speed = clamped;
-                    if let Some(dec) = decoder.as_mut() {
-                        dec.set_speed(clamped);
-                    }
-                    emit(&snapshot, &events, &media_controls);
-                }
-                PlaybackCommand::SetAudioSettings(settings) => {
-                    if let Some(dec) = decoder.as_mut() {
-                        dec.set_audio_settings(&settings);
-                    }
-                }
-                PlaybackCommand::SetSleep(mode) => {
-                    sleep.set(mode, &snapshot.chapters, snapshot.position);
-                    sleep.show(&mut snapshot);
-                    emit(&snapshot, &events, &media_controls);
-                }
-                PlaybackCommand::JumpChapter(index) => {
-                    if let Some(ch) = snapshot.chapters.get(index)
-                        && let Some(dec) = decoder.as_mut()
-                    {
-                        if let Ok(mut b) = output.shared.lock() {
-                            b.samples.clear();
-                        }
-                        if let Ok(pos) = dec.seek(ch.start) {
-                            snapshot.position = pos;
-                        }
-                        sleep.retarget(&snapshot.chapters, snapshot.position, false);
-                        sleep.show(&mut snapshot);
-                        emit(&snapshot, &events, &media_controls);
-                    }
-                }
-            }
+    fn play(&mut self) {
+        if self.source.is_none() {
+            return;
         }
-
-        if !snapshot.playing {
-            continue;
+        self.snapshot.error.clear();
+        self.set_playing(true);
+        if self.worker.is_none() && self.seek.is_none() {
+            // It failed, or its host did while playback was paused.
+            (self.recovered, self.fell_back) = (false, false);
+            self.resume(self.snapshot.position);
         }
+        self.emit();
+    }
 
-        // Check timed sleep expiration.
-        if let Some(deadline) = sleep.deadline
-            && Instant::now() >= deadline
-        {
-            sleep = SleepTimer::default();
-            sleep.show(&mut snapshot);
-            snapshot.playing = false;
-            if let Ok(mut b) = output.shared.lock() {
-                b.playing = false;
-            }
-            emit(&snapshot, &events, &media_controls);
-            continue;
+    fn seek(&mut self, target: f64) {
+        if self.source.is_none() {
+            return;
         }
-
-        // Keep output buffer topped up (~0.5 s stereo ahead).
-        let target_samples = output.sample_rate as usize;
-        let current_buffered = output.shared.lock().map(|b| b.samples.len()).unwrap_or(0);
-
-        if output._stream.is_none() {
-            // Headless / muted virtual clock: drain decoded frames at real-time pace.
-            let elapsed = last_virtual_tick.elapsed();
-            if elapsed >= Duration::from_millis(20) {
-                last_virtual_tick = Instant::now();
-                let consume = ((elapsed.as_secs_f64() * output.sample_rate as f64) as usize) * 2;
-                if let Ok(mut b) = output.shared.lock() {
-                    let n = consume.min(b.samples.len());
-                    b.samples.drain(..n);
-                }
-            }
-        }
-
-        // End of Chapter: decode nothing past the boundary, let what is
-        // already buffered play out, then pause there.
-        if let Some(at) = sleep.chapter_end
-            && snapshot.position >= at
-        {
-            if current_buffered == 0 {
-                sleep = SleepTimer::default();
-                sleep.show(&mut snapshot);
-                snapshot.playing = false;
-                if let Ok(mut b) = output.shared.lock() {
-                    b.playing = false;
-                }
-                emit(&snapshot, &events, &media_controls);
-            } else {
-                thread::sleep(Duration::from_millis(5));
-            }
-            continue;
-        }
-
-        if current_buffered < target_samples
-            && let Some(dec) = decoder.as_mut()
-        {
-            decode_scratch.clear();
-            // Use the usual drain/end event so queue advance and Sleep still agree.
-            let reached_outro = skip_outro > 0.
-                && snapshot.duration > 0.
-                && snapshot.position >= snapshot.duration - skip_outro;
-            let decoded = if reached_outro {
-                Ok(false)
-            } else {
-                dec.decode_next_into(&mut decode_scratch)
-            };
-            match decoded {
-                Ok(true) => {
-                    snapshot.position = dec.position_seconds();
-                    if let Ok(mut b) = output.shared.lock() {
-                        b.samples.extend(decode_scratch.iter().copied());
-                    }
-                }
-                Ok(false) => {
-                    // Wait until buffered audio drains before signaling end-of-track.
-                    if current_buffered == 0 {
-                        snapshot.playing = false;
-                        if let Ok(mut b) = output.shared.lock() {
-                            b.playing = false;
-                        }
-                        // Ending inside the Chapter that was to end counts too.
-                        let ended_sleep = sleep.episode_end || sleep.chapter_end.is_some();
-                        if ended_sleep {
-                            sleep = SleepTimer::default();
-                            sleep.show(&mut snapshot);
-                        }
-                        emit(&snapshot, &events, &media_controls);
-                        let _ = events.try_send(PlaybackEvent::TrackEnded {
-                            episode_id: snapshot.episode_id.clone(),
-                            playlist_id: snapshot.playlist_id.clone(),
-                            sleep_at_end: ended_sleep,
-                        });
-                        continue;
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(err) => {
-                    snapshot.playing = false;
-                    snapshot.error = err.to_string();
-                    if let Ok(mut b) = output.shared.lock() {
-                        b.playing = false;
-                    }
-                    emit(&snapshot, &events, &media_controls);
-                    continue;
-                }
-            }
+        let target = if self.snapshot.duration > 0.0 {
+            target.clamp(0.0, self.snapshot.duration)
         } else {
-            thread::sleep(Duration::from_millis(15));
+            target.max(0.0)
+        };
+        let before = match &self.seek {
+            Some(seek) => seek.before,
+            None => Some(self.snapshot.position),
+        };
+        if self.worker.is_none() {
+            (self.recovered, self.fell_back) = (false, false);
+        }
+        self.lead.interrupt();
+        self.snapshot.error.clear();
+        self.move_to(target);
+        self.want(target, before);
+        if self.stalled || self.loading {
+            self.show_seek();
+        }
+    }
+
+    fn want(&mut self, target: f64, before: Option<f64>) {
+        let now = Instant::now();
+        if self.playing {
+            // It is quiet from now on, if it wasn't already.
+            self.dry.get_or_insert(now);
+        }
+        self.seek = Some(PendingSeek {
+            target,
+            before,
+            asked: now,
+            sent: false,
+            shown: false,
+            failure: None,
+        });
+    }
+
+    fn show_seek(&mut self) {
+        if let Some(seek) = self.seek.as_mut() {
+            seek.shown = true;
+        }
+        self.emit();
+    }
+
+    /// Give the pending seek to the worker, or to a new one if this one is stuck.
+    fn pursue_seek(&mut self) {
+        let Some(seek) = self.seek.as_ref() else {
+            return;
+        };
+        if !seek.shown && seek.asked.elapsed() >= BUFFERING_AFTER {
+            self.stalled |= self.playing;
+            self.show_seek();
+        }
+        let Some(seek) = self.seek.as_mut().filter(|seek| !seek.sent) else {
+            return;
+        };
+        let target = seek.target;
+        match self.worker.as_mut() {
+            Some(worker) if worker.is_idle() => {
+                seek.sent = true;
+                worker.seek(target);
+            }
+            Some(worker) => {
+                worker.interrupt();
+                // Without the player, and this worker with its request.
+                let left_behind = Arc::strong_count(&self.alive).saturating_sub(3);
+                let patience = STUCK_AFTER * (1 << self.given_up.min(MOST_DOUBLINGS));
+                if worker.stuck_for(patience)
+                    && left_behind < MOST_LEFT_BEHIND
+                    && self.source.as_ref().is_some_and(Source::may_wait)
+                {
+                    seek.sent = true;
+                    self.given_up += 1;
+                    self.open(target);
+                }
+            }
+            None => {
+                seek.sent = true;
+                self.open(target);
+            }
+        }
+    }
+
+    /// Open the source with a new worker, which leaves the old one behind.
+    fn open(&mut self, position: f64) {
+        let arriving = self.worker.as_ref().and_then(Worker::hand_over);
+        // They share a control, and cancelling would end the new one too.
+        self.leave_worker(false);
+        let Some(source) = &self.source else {
+            return;
+        };
+        self.last_worker += 1;
+        let reader = source
+            .stream
+            .as_ref()
+            .map(|_| StreamReader::new(&self.alive, arriving));
+        let input = match source.stream.as_ref().zip(reader.as_ref()) {
+            Some((stream, reader)) => AudioInput::Stream {
+                request: stream.read_by(reader),
+                hint: source.input.hint().map(str::to_owned),
+            },
+            None => source.input.clone(),
+        };
+        let opening = Opening {
+            input,
+            output_rate: self.output.sample_rate,
+            speed: self.snapshot.speed,
+            settings: source.settings.clone(),
+            at: (position > 0.0).then_some(position),
+        };
+        let sender = self.sender.clone();
+        let alive = self.alive.clone();
+        match Worker::open(self.last_worker, opening, reader, sender, alive) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => self.failed(DecoderError::Io(error)),
+        }
+    }
+
+    /// Open the source again where playback was, and drop what came from before.
+    fn resume(&mut self, position: f64) {
+        self.seek = None;
+        self.restart(position);
+        self.resumed = true;
+        self.open(position);
+    }
+
+    /// `cancel` also ends the stream for good, for everyone who watches it.
+    fn leave_worker(&mut self, cancel: bool) {
+        self.opened = None;
+        if let Some(worker) = self.worker.take()
+            && cancel
+            && !worker.is_idle()
+            && let Some(control) = self.source.as_ref().and_then(Source::control)
+        {
+            control.cancel();
+        }
+    }
+
+    /// Something the current worker did.
+    fn hear(&mut self, outcome: Outcome) {
+        let Some(worker) = self.worker.as_mut() else {
+            return;
+        };
+        match outcome {
+            Outcome::Opened(duration) => {
+                worker.progressed();
+                self.opened = duration.filter(|&d| d > 0.0);
+                let Some(duration) = self.opened else {
+                    return;
+                };
+                if let Some(target) = self.seek.as_ref().map(|s| s.target)
+                    && target > duration
+                {
+                    // Another version than the one the listener seeked in.
+                    let before = self.seek.as_ref().and_then(|s| s.before);
+                    self.move_to(duration);
+                    self.want(duration, before.map(|b| b.min(duration)));
+                } else if self.resumed && self.snapshot.position > duration + END_SLACK {
+                    self.fail(GONE.into());
+                }
+            }
+            Outcome::Landed(result) => {
+                worker.finished();
+                match (&self.seek, result) {
+                    // The listener has moved on already.
+                    (Some(seek), _) if !seek.sent => {}
+                    (_, Ok(position)) => self.landed(position),
+                    (_, Err(error)) => self.refused(error),
+                }
+            }
+            Outcome::Audio { samples, spans } => {
+                worker.progressed();
+                self.given_up = 0;
+                // What was asked for before a seek is of no use.
+                if self.seek.is_none() {
+                    self.lead.refilled(Instant::now());
+                    self.resumed &= samples.is_empty();
+                    self.output().append(&samples, &spans);
+                }
+            }
+            Outcome::Decoded { ended } => {
+                worker.finished();
+                if self.seek.is_none() {
+                    self.ended = ended;
+                }
+            }
+            Outcome::Failed(error) => {
+                self.worker = None;
+                self.failed(error);
+            }
+        }
+    }
+
+    /// The worker is at `position` and decodes from there.
+    fn landed(&mut self, position: f64) {
+        let failure = self.seek.take().and_then(|seek| seek.failure);
+        if std::mem::take(&mut self.loading) {
+            (self.dry, self.stalled) = (None, false);
+        }
+        if let Some(duration) = self.opened.take() {
+            self.snapshot.duration = duration;
+        }
+        if self.resumed {
+            // The listener didn't go anywhere, so the Chapter to sleep at stays.
+            self.restart(position);
+            self.resumed = true;
+        } else {
+            self.move_to(position);
+        }
+        self.lead.interrupt();
+        self.output().playing = self.playing;
+        self.last_virtual_tick = Instant::now();
+        match failure {
+            Some(error) => self.complain(error),
+            None => self.emit(),
+        }
+    }
+
+    /// Say `error` about audio that is open. A session takes buffering for an opening,
+    /// so right after that an error would mean that the load failed.
+    fn complain(&mut self, error: String) {
+        (self.dry, self.stalled) = (None, false);
+        self.emit();
+        self.snapshot.error = error;
+        self.emit();
+    }
+
+    /// The source is open but could not get to the position asked for.
+    fn refused(&mut self, error: DecoderError) {
+        let position = self.snapshot.position;
+        let duration = self.opened.unwrap_or(self.snapshot.duration);
+        let at_end = duration > 0.0 && (position - duration).abs() <= END_SLACK;
+        if error.audio_changed() {
+            self.failed(error);
+        } else if at_end && error.seek_refused() && !self.loading {
+            self.landed(position);
+            self.ended = true;
+            self.resumed = false;
+        } else if let Some(seek) = &self.seek {
+            let Some(before) = seek.before else {
+                return self.fail(error.to_string());
+            };
+            self.move_to(before);
+            self.want(before, None);
+            if let Some(seek) = self.seek.as_mut() {
+                seek.failure = Some(error.to_string());
+            }
+        } else if self.resumed && error.seek_refused() {
+            self.fail(GONE.into());
+        } else if self.loading && error.seek_refused() {
+            // A Position from when the audio was longer. Start it over.
+            self.move_to(0.0);
+            self.want(0.0, None);
+        } else {
+            self.fail(error.to_string());
+        }
+    }
+
+    /// Whether to open changed audio again without being asked: once, and once more when
+    /// that takes one response for all of it, which nothing can change halfway.
+    fn may_reopen(&mut self) -> bool {
+        let source = self.source.as_ref().and_then(|s| s.stream.as_ref());
+        let first = !std::mem::replace(&mut self.recovered, true);
+        let whole = source.is_some_and(StreamRequest::needs_whole)
+            && !std::mem::replace(&mut self.fell_back, true);
+        first || whole
+    }
+
+    /// The source can't be used any further.
+    fn failed(&mut self, error: DecoderError) {
+        if error.audio_changed() && self.seek.as_ref().is_none_or(|seek| seek.sent) {
+            let wanted = self.playing || self.loading || self.seek.is_some();
+            if wanted && self.may_reopen() {
+                // Nothing of the old version may be joined to the new one.
+                return self.resume(self.snapshot.position);
+            }
+        }
+        match self.seek.take() {
+            // It was still on something older. The seek opens it again.
+            Some(seek) if !seek.sent => self.seek = Some(seek),
+            Some(seek) => {
+                if let Some(before) = seek.before {
+                    self.move_to(before);
+                }
+                self.fail(error.to_string());
+            }
+            // Playing again opens it again, so there is nothing to say yet.
+            None if !self.playing && !self.loading => self.leave_worker(false),
+            None => self.fail(error.to_string()),
+        }
+    }
+
+    /// Stop where playback is and say why.
+    fn fail(&mut self, error: String) {
+        self.leave_worker(false);
+        self.seek = None;
+        if std::mem::take(&mut self.loading) {
+            self.source = None;
+            self.set_playing(false);
+            self.snapshot.error = error;
+            self.emit();
+        } else {
+            self.set_playing(false);
+            self.complain(error);
+        }
+    }
+
+    /// The audio was heard to its end, or to where its outro starts.
+    fn finish(&mut self) {
+        self.set_playing(false);
+        // Ending inside the Chapter that was to end counts too.
+        let sleep_at_end = self.sleep.episode_end || self.sleep.chapter_end.is_some();
+        if sleep_at_end {
+            self.sleep = SleepTimer::default();
+            self.sleep.show(&mut self.snapshot);
+        }
+        self.emit();
+        let _ = self.events.try_send(PlaybackEvent::TrackEnded {
+            episode_id: self.snapshot.episode_id.clone(),
+            playlist_id: self.snapshot.playlist_id.clone(),
+            sleep_at_end,
+            command: self.snapshot.command,
+        });
+    }
+
+    /// The sleep timer ran out.
+    fn fall_asleep(&mut self) {
+        self.sleep = SleepTimer::default();
+        self.sleep.show(&mut self.snapshot);
+        self.set_playing(false);
+        self.emit();
+    }
+
+    /// Everything that time brings: the clock, sleep, the end and the next audio.
+    fn pass(&mut self) {
+        self.pursue_seek();
+        self.output().stop_at = self.sleep.chapter_end;
+        if !self.playing || self.loading {
+            return;
+        }
+        if self.sleep.deadline.is_some_and(|at| Instant::now() >= at) {
+            return self.fall_asleep();
         }
 
-        if last_emit.elapsed() >= Duration::from_millis(200) {
-            last_emit = Instant::now();
-            sleep.show(&mut snapshot);
-            emit(&snapshot, &events, &media_controls);
+        if self.output._stream.is_none() {
+            // Headless / muted virtual clock: drain decoded frames at real-time pace.
+            let elapsed = self.last_virtual_tick.elapsed();
+            if elapsed >= Duration::from_millis(20) {
+                self.last_virtual_tick = Instant::now();
+                let consume = (elapsed.as_secs_f64() * self.output.sample_rate as f64) as usize;
+                let mut b = self.output();
+                let frames = b.advance(consume);
+                b.samples.drain(..frames * 2);
+            }
+        }
+
+        // What is heard, and how far the audio queued behind it reaches.
+        let (position, decoded_to, queued, request) = {
+            let b = self.output();
+            let (position, end) = (b.timeline.position(), b.timeline.end());
+            (position, end, b.samples.len() / 2, b.request)
+        };
+        self.snapshot.position = position;
+
+        // End of Chapter: the output stops at the boundary. What is queued
+        // past it stays there for when playback continues.
+        if let Some(at) = self.sleep.chapter_end
+            && position >= at - 0.001
+        {
+            self.snapshot.position = position.max(at);
+            return self.fall_asleep();
+        }
+
+        // Use the usual drain/end event so queue advance and Sleep still agree.
+        let duration = self.snapshot.duration;
+        let reached_outro = self.skip_outro > 0.
+            && duration > 0.
+            && self.seek.is_none()
+            && decoded_to >= duration - self.skip_outro;
+        let ended = self.ended || reached_outro;
+        // Wait until buffered audio drains before signaling end-of-track.
+        if ended && queued == 0 {
+            let heard = duration > 0.0 && (position - duration).abs() <= END_SLACK;
+            if self.ended && self.resumed && !heard {
+                return self.fail(GONE.into());
+            }
+            return self.finish();
+        }
+
+        let now = Instant::now();
+        self.dry = (queued == 0).then(|| self.dry.unwrap_or(now));
+        let stalled = self
+            .dry
+            .is_some_and(|since| now.duration_since(since) >= BUFFERING_AFTER);
+        if stalled != self.stalled {
+            if stalled {
+                // Buffering says nothing about the Position, so say that first. An
+                // error that playback went on after is old by now.
+                self.emit();
+                self.snapshot.error.clear();
+            }
+            self.stalled = stalled;
+            self.emit();
+            self.last_emit = now;
+        }
+
+        if !ended
+            && self.seek.is_none()
+            && let Some(worker) = self.worker.as_mut().filter(|w| w.is_idle())
+        {
+            let wanted = self.lead.frames(now, self.output.sample_rate, request);
+            if queued < wanted {
+                worker.decode(wanted - queued);
+            }
+        }
+
+        if self.last_emit.elapsed() >= Duration::from_millis(200) {
+            self.last_emit = Instant::now();
+            self.sleep.show(&mut self.snapshot);
+            self.emit();
         }
     }
 }
@@ -651,6 +1322,7 @@ fn run_playback_worker(
 #[allow(clippy::panic)]
 mod tests {
     use super::*;
+    use crate::playback::AudioDecoder;
 
     fn chapters(starts: &[f64]) -> Vec<Chapter> {
         starts
@@ -708,6 +1380,302 @@ mod tests {
         sleep.set(None, &list, 10.0);
         assert!(!sleep.active());
         assert_eq!(sleep.mode(Instant::now()), None);
+    }
+
+    /// Seconds between two passes of the worker when it only sleeps, at worst.
+    const WAKE: f64 = 0.034;
+
+    /// Noise with a tone, which never repeats, at `rate` in 16-bit stereo.
+    fn speech(rate: u32, seconds: f64) -> AudioInput {
+        let frames = (rate as f64 * seconds) as u32;
+        let mut out = b"RIFF".to_vec();
+        out.extend((36 + frames * 4).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend([1u16, 2].map(u16::to_le_bytes).concat());
+        out.extend([rate, rate * 4].map(u32::to_le_bytes).concat());
+        out.extend([4u16, 16].map(u16::to_le_bytes).concat());
+        out.extend(b"data");
+        out.extend((frames * 4).to_le_bytes());
+        let mut seed = 1u32;
+        for i in 0..frames {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let tone = (std::f64::consts::TAU * 220.0 * i as f64 / rate as f64).sin();
+            let s = (tone * 8_000.0) as i16 + (seed >> 21) as i16;
+            out.extend([s, -s].map(i16::to_le_bytes).concat());
+        }
+        AudioInput::Memory {
+            bytes: out,
+            hint: Some("wav".into()),
+        }
+    }
+
+    /// The worker's refills against an output device, on a simulated clock.
+    struct Rig {
+        decoder: AudioDecoder,
+        shared: Mutex<SharedAudioBuffer>,
+        lead: Lead,
+        rate: u32,
+        request: usize,
+        start: Instant,
+        clock: f64,
+        requests: usize,
+        queued: Vec<f32>,
+        heard: Vec<f32>,
+        /// The queue was full once, so silence from now on is a dropout.
+        filled: bool,
+        /// All of the file is queued, so silence is the end.
+        drained: bool,
+        dropouts: usize,
+    }
+
+    impl Rig {
+        fn new(supply: Supply, rate: u32, request: usize, speed: f64, seconds: f64) -> Self {
+            let settings = ResolvedAudioSettings::default();
+            Self {
+                decoder: AudioDecoder::open(speech(44_100, seconds), rate, speed, &settings)
+                    .unwrap_or_else(|e| panic!("{e}")),
+                shared: Mutex::new(SharedAudioBuffer {
+                    samples: VecDeque::new(),
+                    timeline: Timeline::default(),
+                    stop_at: None,
+                    request: 0,
+                    playing: true,
+                    muted: false,
+                }),
+                lead: Lead::new(supply),
+                rate,
+                request,
+                start: Instant::now(),
+                clock: 0.0,
+                requests: 0,
+                queued: Vec::new(),
+                heard: Vec::new(),
+                filled: false,
+                drained: false,
+                dropouts: 0,
+            }
+        }
+
+        fn shared(&self) -> std::sync::MutexGuard<'_, SharedAudioBuffer> {
+            self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Let `seconds` pass, in which the device takes what it asks for.
+        fn wait(&mut self, seconds: f64) {
+            self.clock += seconds;
+            let mut data = vec![0.0; self.request * 2];
+            while (self.requests * self.request) as f64 <= self.clock * self.rate as f64 {
+                self.requests += 1;
+                let before = self.shared().samples.len();
+                self.shared().render(&mut data, 2);
+                let played = before - self.shared().samples.len();
+                assert!(data[played..].iter().all(|&s| s == 0.0));
+                self.heard.extend(&data[..played]);
+                if played < data.len() && self.filled && !self.drained {
+                    self.dropouts += 1;
+                }
+            }
+        }
+
+        /// One pass of the worker, whose decoding takes `decoding` seconds.
+        /// False once everything was heard.
+        fn pass(&mut self, decoding: f64) -> bool {
+            let (queued, request) = {
+                let b = self.shared();
+                (b.samples.len() / 2, b.request)
+            };
+            let now = self.start + Duration::from_secs_f64(self.clock);
+            if queued >= self.lead.frames(now, self.rate, request) {
+                self.filled = true;
+                self.wait(WAKE);
+                return true;
+            }
+            self.wait(decoding);
+            let mut samples = Vec::new();
+            match self.decoder.decode_next_into(&mut samples) {
+                Ok(true) => {
+                    self.shared().append(&samples, self.decoder.source_spans());
+                    self.queued.extend(&samples);
+                }
+                Ok(false) if queued == 0 => return false,
+                Ok(false) => {
+                    self.drained = true;
+                    self.wait(0.005);
+                }
+                Err(err) => panic!("{err}"),
+            }
+            true
+        }
+
+        fn play(&mut self, seconds: f64) {
+            let until = self.clock + seconds;
+            while self.clock < until {
+                assert!(self.pass(0.002), "ended early");
+            }
+        }
+
+        /// Seconds of audio that plays before anything decoded from now on.
+        fn ahead(&self) -> f64 {
+            (self.queued.len() - self.heard.len()) as f64 / 2.0 / self.rate as f64
+        }
+
+        /// Play to the end of the file. Everything queued was heard once, in
+        /// order, and the Position reached the end.
+        fn finish(mut self, seconds: f64, what: &str) {
+            while self.pass(0.002) {}
+            assert_eq!(self.dropouts, 0, "{what}");
+            assert!(self.heard == self.queued, "{what}: skipped or repeated");
+            let position = self.shared().timeline.position();
+            assert!((position - seconds).abs() < 1e-3, "{what}: {position}");
+        }
+    }
+
+    #[test]
+    fn a_new_speed_is_heard_soon_without_a_dropout_or_lost_audio() {
+        for (rate, request) in [
+            (16_000, 512),
+            (44_100, 128),
+            (48_000, 512),
+            (48_000, 4_096),
+            (96_000, 1_024),
+        ] {
+            for speeds in [[1.0, 1.5], [2.0, 1.0], [2.5, 3.0], [0.5, 2.0]] {
+                let what = format!("{rate} Hz by {request}, {speeds:?}");
+                let mut rig = Rig::new(Supply::Local, rate, request, speeds[0], 1.8);
+                // The longest a WAV packet plays, at the old speed.
+                let packet = 1_152.0 / 44_100.0 / speeds[0] + 0.02;
+                let most = 0.08 + request as f64 / rate as f64 + packet;
+                for speed in [speeds[1], speeds[0], speeds[1]] {
+                    rig.play(0.15);
+                    let ahead = rig.ahead();
+                    assert!(ahead < most, "{what}: {ahead}");
+                    rig.decoder.set_speed(speed);
+                }
+                rig.finish(1.8, &what);
+            }
+        }
+    }
+
+    #[test]
+    fn a_slow_worker_queues_more_until_it_is_quick_again() {
+        let mut rig = Rig::new(Supply::Local, 48_000, 512, 1.0, 50.0);
+        rig.play(1.0);
+        rig.pass(0.07);
+        assert_eq!(rig.dropouts, 0, "one short stall");
+        // Too long for the short queue. It may happen once, not every time.
+        while rig.dropouts == 0 {
+            rig.pass(0.2);
+        }
+        rig.play(1.0);
+        rig.dropouts = 0;
+        for _ in 0..5 {
+            rig.play(1.0);
+            assert!(rig.ahead() > 0.3 && rig.ahead() < 0.55, "{}", rig.ahead());
+            rig.pass(0.2);
+        }
+        assert_eq!(rig.dropouts, 0);
+        rig.play(32.0);
+        assert!(rig.ahead() < 0.12, "{}", rig.ahead());
+        rig.finish(50.0, "after stalls");
+    }
+
+    #[test]
+    fn input_that_can_block_keeps_the_long_queue_and_shortens_without_a_cut() {
+        let mut rig = Rig::new(Supply::Unbuffered, 48_000, 512, 1.5, 12.0);
+        rig.play(1.0);
+        for _ in 0..4 {
+            // A host that takes 440 ms to answer.
+            rig.pass(0.44);
+            rig.play(1.0);
+        }
+        assert_eq!(rig.dropouts, 0);
+        assert!(rig.ahead() > 0.4, "{}", rig.ahead());
+        rig.lead = Lead::new(Supply::Local);
+        rig.play(1.0);
+        assert!(rig.ahead() < 0.12, "{}", rig.ahead());
+        rig.finish(12.0, "now loaded");
+    }
+
+    #[test]
+    fn a_pause_or_seek_is_not_a_slow_worker() {
+        let mut lead = Lead::new(Supply::Local);
+        let start = Instant::now();
+        let short = lead.frames(start, 48_000, 512);
+        assert_eq!(short, 3_840 + 512);
+        lead.interrupt();
+        let later = start + Duration::from_secs(5);
+        assert_eq!(lead.frames(later, 48_000, 512), short);
+        let stalled = later + Duration::from_secs(5);
+        assert_eq!(lead.frames(stalled, 48_000, 512), 24_000 + 512);
+    }
+
+    #[test]
+    fn a_stream_is_trusted_only_with_enough_loaded() {
+        let loaded = |ahead, waiting| {
+            Some(Loaded {
+                ahead,
+                total: 50_000_000,
+                waiting,
+            })
+        };
+        assert!(can_run_dry(None));
+        assert!(can_run_dry(loaded(STREAM_MARGIN - 1, false)));
+        assert!(can_run_dry(loaded(2_000_000, true)));
+        assert!(!can_run_dry(loaded(STREAM_MARGIN, false)));
+    }
+
+    /// Connecting can't be interrupted, so the threads that do must stay few.
+    #[test]
+    fn a_seek_opens_no_worker_while_too_many_threads_are_left() {
+        // Accepts connections and never answers.
+        let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
+        let address = host.local_addr().unwrap_or_else(|e| panic!("{e}"));
+        let (sender, inbox) = channel();
+        let (events, _heard) = async_channel::unbounded();
+        let mut player = Player::new(inbox, sender, events, true, Arc::new(NoopMediaControls));
+        player.load(AudioTrack {
+            episode_id: "a".into(),
+            playlist_id: String::new(),
+            title: String::new(),
+            podcast: String::new(),
+            artwork_url: String::new(),
+            input: AudioInput::RemoteUrl {
+                url: format!("http://{address}/a.wav"),
+                bearer: None,
+                hint: None,
+            },
+            start_position: 0.0,
+            duration_hint: None,
+            speed: 1.0,
+            skip_outro: 0.0,
+            audio_settings: ResolvedAudioSettings::default(),
+            chapters: Vec::new(),
+            autoplay: true,
+        });
+        let threads = vec![player.alive.clone(); MOST_LEFT_BEHIND + 1];
+        for target in [10.0, 20.0] {
+            player.seek(target);
+            thread::sleep(STUCK_AFTER * 2);
+            player.pass();
+            assert_eq!(player.last_worker, 1);
+        }
+        drop(threads);
+        player.pass();
+        assert_eq!(player.last_worker, 2);
+        assert_eq!(player.snapshot.position, 20.0);
+        // The first one is gone, though its host never said anything. Only connecting may
+        // take a while. Waiting for the host would take 30 seconds.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(&player.alive) > 3 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        player.leave_worker(true);
+        while Arc::strong_count(&player.alive) > 1 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

@@ -225,7 +225,8 @@ impl SessionActor {
         let Some(sub) = self.find_subscription(id) else {
             return;
         };
-        if !self.catalogue_complete() {
+        // Without the server's State, this would mark Episodes that are Played already.
+        if !self.catalogue_complete() || self.unmerged() {
             self.emit_error(
                 "This Podcast is still syncing. Mark all Played when it finishes.".into(),
             );
@@ -258,14 +259,7 @@ impl SessionActor {
             })
             .collect();
         if self.try_record_changes(edits) {
-            self.history.record(
-                UndoStep {
-                    title: format!("Mark all Played in “{}”", sub.title),
-                    unsubscribe: None,
-                    changes,
-                },
-                None,
-            );
+            self.record_step(format!("Mark all Played in “{}”", sub.title), changes);
             self.emit_library();
             self.refresh_active_panel();
         }
@@ -284,7 +278,7 @@ impl SessionActor {
             UndoStep {
                 title: format!("Unsubscribe from “{}”", sub.title),
                 unsubscribe: Some(sub.id),
-                changes: Vec::new(),
+                ..Default::default()
             },
             None,
         );
@@ -390,19 +384,13 @@ impl SessionActor {
         }
         undo.reverse();
         self.record_changes(changes);
-        if ids.len() > 1 && !undo.is_empty() {
-            self.history.record(
-                UndoStep {
-                    unsubscribe: None,
-                    title: format!(
-                        "Set Downloads to “{}” for {} Podcasts",
-                        mode_label(mode),
-                        ids.len()
-                    ),
-                    changes: undo,
-                },
-                None,
+        if ids.len() > 1 {
+            let title = format!(
+                "Set Downloads to “{}” for {} Podcasts",
+                mode_label(mode),
+                ids.len()
             );
+            self.record_step(title, undo);
         }
         self.emit_library();
         self.refresh_active_panel();

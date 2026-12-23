@@ -111,6 +111,7 @@ pub fn subscribe_feed(
     feed_url: &str,
 ) -> Result<Subscription, StandaloneError> {
     let url = validate_feed_url(feed_url)?;
+    db.require_owner()?;
     let canonical = url.as_str().to_string();
     let now = now_millis();
 
@@ -250,6 +251,7 @@ pub fn refresh_subscription(
     force: bool,
     interval_millis: i64,
 ) -> Result<bool, StandaloneError> {
+    db.require_owner()?;
     let now = now_millis();
     let poll = db
         .get_feed_poll(&subscription.id)?
@@ -354,10 +356,13 @@ pub fn refresh_due_feeds(db: &mut LocalDatabase) -> Result<usize, StandaloneErro
     let subs = db.list_subscriptions(false)?;
     let mut refreshed = 0usize;
     for sub in &subs {
+        // One feed's failure doesn't stop the others, but losing the Library does.
+        db.require_owner()?;
         if matches!(refresh_subscription(db, sub, false, interval_ms), Ok(true)) {
             refreshed += 1;
         }
     }
+    db.require_owner()?;
     Ok(refreshed)
 }
 

@@ -137,44 +137,4 @@ class ProtocolTest {
                 PlayedRules.isFinished(threshold.field("position").jsonPrimitive.double, nullable("duration"), nullable("threshold")))
         }
     }
-
-    @TestFactory
-    fun `listening sessions`() = document(protocol.resolve("listening.json")).field("sessions").jsonArray.map { vector ->
-        DynamicTest.dynamicTest("session: ${vector.field("name").jsonPrimitive.content}") {
-            val initial = vector.field("initial")
-            val episodeId = initial.field("episodeId").jsonPrimitive.content
-            val subscriptionId = initial.field("subscriptionId").jsonPrimitive.content
-            val position = initial.field("position").jsonPrimitive.double
-            val speed = initial.field("speed").jsonPrimitive.double
-            val duration = initial.field("duration").jsonPrimitive.doubleOrNull
-            val noon = 43_200_000L
-            var state = State.initial()
-            state = state.copy(playlists = listOf(state.playlists.single().copy(
-                entries = listOf(Entry(episodeId, position, noon)), cursor = episodeId,
-                clearOnPlayed = initial.field("clearOnPlayed").jsonPrimitive.boolean
-            )), playbackSettings = state.playbackSettings.copy(speed = speed))
-            val session = ListeningSession(DefaultPlaylistId, episodeId, subscriptionId, position, speed, duration,
-                reportEveryMillis = 0, initialAt = noon)
-            for ((index, step) in vector.field("steps").jsonArray.withIndex()) {
-                val at = noon + step.field("at").jsonPrimitive.long
-                val event = when (val action = step.field("action").jsonPrimitive.content) {
-                    "play" -> ListeningSession.Event.Play
-                    "pause" -> ListeningSession.Event.Pause
-                    "position" -> ListeningSession.Event.Position(step.field("position").jsonPrimitive.double, step.field("duration").jsonPrimitive.doubleOrNull)
-                    "seek" -> ListeningSession.Event.Seek(step.field("position").jsonPrimitive.double)
-                    "speed" -> ListeningSession.Event.Speed(step.field("speed").jsonPrimitive.double)
-                    "discontinuity" -> ListeningSession.Event.Discontinuity
-                    "ended" -> ListeningSession.Event.Ended
-                    "failure" -> ListeningSession.Event.Failure
-                    else -> error("Unimplemented session action: $action")
-                }
-                for (change in session.accept(event, at, 0)) state = StateRules.apply(state, change, at)
-                val seconds = state.listeningLog.orEmpty().values.sumOf { it.values.sum() }
-                assertEquals(step.field("expectedSeconds").jsonPrimitive.double, seconds, "step $index")
-            }
-            assertEquals(vector.field("expectedPlayed").jsonPrimitive.boolean, state.episodeStates[episodeId]?.played != null)
-            val actualPosition = state.playlists.single().entries.find { it.episodeId == episodeId }?.position
-            assertEquals(vector.field("expectedEntryPosition").jsonPrimitive.doubleOrNull, actualPosition)
-        }
-    }
 }

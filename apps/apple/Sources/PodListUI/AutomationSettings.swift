@@ -88,6 +88,7 @@ public final class AutomationSettings {
         catch { cliError = LibraryMessages.failure(error, operation: .cliStop) }
     }
 
+    #if os(macOS)
     /// Link `~/.local/bin/podlist` to this app's command. Never replaces another file.
     public func linkCommand(in directory: URL? = nil) {
         let directory = directory ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
@@ -109,6 +110,7 @@ public final class AutomationSettings {
         let path = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":").map(String.init) ?? []
         return path.contains(directory.path) ? "Linked \(link.path)." : "Linked \(link.path). Add \(directory.path) to PATH."
     }
+    #endif
 
     private static let executableDirectory: URL? = Bundle.main.executableURL?.deletingLastPathComponent()
     private static let installedBridgePath: String = {

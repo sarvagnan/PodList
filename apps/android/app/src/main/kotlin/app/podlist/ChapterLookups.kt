@@ -5,13 +5,14 @@ package app.podlist
  * at the next play. Used from the playback thread only. */
 internal class ChapterLookups {
     private var loaded: String? = null
-    private var claimed = false
-    fun load(episode: String) { loaded = episode; claimed = false }
-    /** At a play start: whether to look the loaded Episode's Chapters up now. */
-    fun claim(episode: String): Boolean {
-        if (episode != loaded || claimed) return false
-        claimed = true
-        return true
+    private var claimed: Request? = null
+    fun load(episode: String) { loaded = episode; claimed = null }
+    /** A replacement can have the same Episode ID. Only the current request can allow a retry. */
+    internal inner class Request {
+        fun failed() { if (claimed === this) claimed = null }
     }
-    fun failed(episode: String) { if (episode == loaded) claimed = false }
+    fun claim(episode: String): Request? {
+        if (episode != loaded || claimed != null) return null
+        return Request().also { claimed = it }
+    }
 }

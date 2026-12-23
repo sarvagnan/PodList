@@ -5,6 +5,7 @@ import { resumeContext } from "../lib/remembered.ts"
 import { audioModule, effectsNode } from "./Effects.ts"
 import { Effect, Stream } from "effect"
 import { Player, type PlayerEvent, type Track } from "./Player.ts"
+import { silentWav } from "./testAudio.ts"
 
 const track: Track = {
   url: "https://host.test/audio.mp3",
@@ -182,31 +183,6 @@ describe("Player source fallback", () => {
   })
 })
 
-/** A short silent WAV, so playback works without network or real media. */
-const silentWav = (seconds: number) => {
-  const rate = 8000
-  const samples = Math.floor(rate * seconds)
-  const buffer = new ArrayBuffer(44 + samples)
-  const view = new DataView(buffer)
-  const text = (at: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i))
-  }
-  text(0, "RIFF")
-  view.setUint32(4, 36 + samples, true)
-  text(8, "WAVEfmt ")
-  view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true)
-  view.setUint16(22, 1, true)
-  view.setUint32(24, rate, true)
-  view.setUint32(28, rate, true)
-  view.setUint16(32, 1, true)
-  view.setUint16(34, 8, true)
-  text(36, "data")
-  view.setUint32(40, samples, true)
-  new Uint8Array(buffer, 44).fill(128)
-  return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }))
-}
-
 describe("Player (<audio> + Media Session)", () => {
   it.effect("plays a track from its start Position through to the end", () =>
     Effect.gen(function* () {
@@ -225,10 +201,11 @@ describe("Player (<audio> + Media Session)", () => {
         Effect.timeout("5 seconds")
       )
       const tags = seen.map((e) => e._tag)
-      expect(tags).toContain("Playing")
       expect(tags.at(-1)).toBe("Ended")
-      const first = seen.find((e) => e._tag === "Position")
-      expect(first?._tag === "Position" && first.seconds >= 1).toBe(true)
+      const states = seen.filter((e) => e._tag === "State")
+      expect(states.length).toBeGreaterThan(0)
+      // Also while it opens: never a Position from before the start was applied.
+      expect(states.every((e) => e.playing && e.seconds >= 1)).toBe(true)
       expect(navigator.mediaSession.metadata?.title).toBe("t")
     }).pipe(Effect.provide(Player.layerWeb))
   )
@@ -348,4 +325,154 @@ it.live("applies local context once and respects a subsequent explicit seek", ()
       })
     )
   )
+})
+
+const collect = (player: Player["Service"]) =>
+  Effect.gen(function* () {
+    const events: PlayerEvent[] = []
+    yield* player.events.pipe(
+      Stream.runForEach((event) => Effect.sync(() => void events.push(event))),
+      Effect.forkScoped
+    )
+    return events
+  })
+const settle = Effect.sleep("10 millis")
+
+describe("Player commands and what it says about them", () => {
+  it.live("names the newest command with each Position of real audio", () => {
+    const url = silentWav(20)
+    return Effect.gen(function* () {
+      const player = yield* Player
+      const events = yield* collect(player)
+      yield* player.take(1)
+      yield* player.load({ ...track, url, startAt: 1 })
+      yield* player.take(2)
+      yield* player.play
+      yield* Effect.sleep("400 millis")
+      yield* player.take(3)
+      yield* player.seek(12)
+      yield* Effect.sleep("400 millis")
+      yield* player.take(4)
+      yield* player.pause
+      yield* Effect.sleep("50 millis")
+      const states = events.filter((e) => e._tag === "State")
+      const of = (command: number) => states.filter((e) => e.command === command)
+      for (const command of [2, 3, 4]) expect(of(command).length).toBeGreaterThan(0)
+      expect(of(2).every((e) => e.seconds >= 1 && e.seconds < 3 && e.playing)).toBe(true)
+      expect(of(3).every((e) => e.seconds >= 12 && e.playing)).toBe(true)
+      expect(of(4).every((e) => e.seconds >= 12 && !e.playing)).toBe(true)
+      expect(states.at(-1)?.duration).toBeCloseTo(20, 1)
+    }).pipe(
+      Effect.provide(Player.layerWeb),
+      Effect.ensuring(Effect.sync(() => URL.revokeObjectURL(url)))
+    )
+  })
+
+  it.live("tells an end before the command that crossed it, and only once", () => {
+    const fake = fixture(() => false)
+    return Effect.gen(function* () {
+      const player = yield* Player
+      const events = yield* collect(player)
+      yield* player.take(1)
+      yield* player.load(track)
+      yield* player.play
+      const element = fake.elements.at(-1)!
+      let ended = true
+      Object.defineProperty(element, "ended", { get: () => ended })
+      yield* player.take(2)
+      yield* player.seek(5)
+      ended = false
+      // The element's own events for that end come late.
+      element.dispatchEvent(new Event("ended"))
+      yield* settle
+      const ends = () => events.filter((e) => e._tag === "Ended")
+      expect(ends()).toEqual([{ _tag: "Ended", command: 1 }])
+      yield* player.play
+      ended = true
+      element.dispatchEvent(new Event("ended"))
+      yield* settle
+      expect(ends()).toEqual([
+        { _tag: "Ended", command: 1 },
+        { _tag: "Ended", command: 2 }
+      ])
+    }).pipe(Effect.provide(fake.layer))
+  })
+
+  it.live("tries the proxy when audio doesn't arrive, then fails and lets go of it", () => {
+    const elements: HTMLAudioElement[] = []
+    const layer = Player.layerBrowser(() => {
+      const audio = document.createElement("audio")
+      Object.defineProperty(audio, "src", { value: "", writable: true })
+      audio.play = () => new Promise(() => {})
+      elements.push(audio)
+      return audio
+    })
+    return Effect.gen(function* () {
+      const player = yield* Player
+      const events = yield* collect(player)
+      yield* player.take(1)
+      yield* player.load(track)
+      const failures = () => events.filter((e) => e._tag === "Failed")
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      yield* Effect.forkScoped(player.play, { startImmediately: true })
+      vi.advanceTimersByTime(10_000)
+      const tried = elements.map((e) => e.src).filter(Boolean)
+      vi.advanceTimersByTime(10_000)
+      vi.useRealTimers()
+      yield* settle
+      expect(tried).toEqual([track.url, "/proxy"])
+      expect(failures()).toEqual([
+        {
+          _tag: "Failed",
+          command: 1,
+          message: "The Episode’s audio didn’t load.",
+          reason: "network",
+          seconds: null
+        }
+      ])
+      // Audio that comes after all must stay silent.
+      elements.at(-1)?.dispatchEvent(new Event("playing"))
+      yield* settle
+      expect(events.some((e) => e._tag === "State")).toBe(false)
+    }).pipe(Effect.provide(layer), Effect.ensuring(Effect.sync(() => vi.useRealTimers())))
+  })
+
+  it.live("reports a pause by the browser as its own, and a late one not at all", () => {
+    const fake = fixture(() => false)
+    return Effect.gen(function* () {
+      const player = yield* Player
+      const events = yield* collect(player)
+      yield* player.take(1)
+      yield* player.load(track)
+      yield* player.play
+      const element = fake.elements.at(-1)!
+      let paused = false
+      Object.defineProperty(element, "paused", { get: () => paused })
+      element.dispatchEvent(new Event("pause"))
+      yield* settle
+      const last = () => events.filter((e) => e._tag === "State").at(-1)
+      expect(last()?.playing).toBe(true)
+      paused = true
+      element.dispatchEvent(new Event("pause"))
+      yield* settle
+      expect(last()).toMatchObject({ command: 1, playing: false })
+    }).pipe(Effect.provide(fake.layer))
+  })
+
+  it.live("passes a seek from the lock screen on as a command", () => {
+    const handlers = new Map<string, MediaSessionActionHandler | null>()
+    const spy = vi
+      .spyOn(navigator.mediaSession, "setActionHandler")
+      .mockImplementation((action, handler) => void handlers.set(action, handler))
+    const fake = fixture(() => false)
+    return Effect.gen(function* () {
+      const player = yield* Player
+      yield* player.load(track)
+      yield* player.play
+      handlers.get("seekto")?.({ action: "seekto", seekTime: 42 })
+      const [command] = yield* player.remote.pipe(Stream.take(1), Stream.runCollect)
+      expect(command).toEqual({ seekTo: 42 })
+      expect(fake.elements.at(-1)?.currentTime).toBe(track.startAt)
+    }).pipe(Effect.provide(fake.layer), Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+  })
 })

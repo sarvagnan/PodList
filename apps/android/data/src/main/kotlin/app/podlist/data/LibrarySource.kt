@@ -98,7 +98,7 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     override fun exportOpml(): String = http.request("GET", "/api/subscriptions/export", null)
     override fun chapters(episodeId: String, stored: File?): List<Chapter> {
         // Saved Chapters (the server's, with art and links, or an earlier lookup's) already answer.
-        val row = db.query("SELECT chapters, chapters_fetched_at FROM episode WHERE id = ?", listOf(episodeId)).firstOrNull()
+        val row = db.query("SELECT chapters, chapters_fetched_at, audio_url, audio_updated_at FROM episode WHERE id = ?", listOf(episodeId)).firstOrNull()
         val saved = row?.get("chapters") as? String
         saved?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
         // A stored file answers first; the server is asked only when the file holds none. Catalogue
@@ -112,7 +112,17 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
             ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null))
                 .ifEmpty { fromFile?.getOrThrow().orEmpty() }
         }
-        db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), System.currentTimeMillis(), episodeId))
+        // Catalogue sync may replace the recording while the server or file is being read.
+        if (row == null) return chapters
+        val storedAnswer = db.transaction {
+            execute(
+                """UPDATE episode SET chapters = ?, chapters_fetched_at = ?
+                   WHERE id = ? AND audio_url = ? AND audio_updated_at IS ?""",
+                listOf(ProtocolJson.encodeToString(chapters), System.currentTimeMillis(), episodeId, row["audio_url"], row["audio_updated_at"]),
+            )
+            query("SELECT changes() AS saved").single()["saved"] == 1L
+        }
+        if (!storedAnswer) return emptyList()
         db.notifyChanged()
         return chapters
     }
@@ -344,6 +354,7 @@ class DeviceLibrary(
                         val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
                         if (!active) return@transaction FeedOutcome.Missing
                         if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
+                        db.requireKotlinOwner()
                         db.execute(
                             """INSERT INTO feed_state (subscription_id, checked_at, failures, last_error) VALUES (?, ?, 1, ?)
                             ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = feed_state.failures + 1, last_error = excluded.last_error""",
@@ -544,6 +555,7 @@ class DeviceLibrary(
         }
     }
     private fun remember(id: String, etag: String?, lastModified: String?) {
+        db.requireKotlinOwner()
         val current = now()
         db.setMeta("feedRefreshed:$id", current.toString())
         db.execute("""INSERT INTO feed_state (subscription_id, etag, last_modified, checked_at, failures) VALUES (?, ?, ?, ?, 0)
