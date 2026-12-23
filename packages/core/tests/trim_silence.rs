@@ -436,7 +436,7 @@ fn engine_seek_and_outro_use_source_time_while_trimming() {
             }
         }
     }
-    // Stops at the outro in source seconds, within one decoded chunk.
-    assert!((DURATION - 0.4..DURATION - 0.25).contains(&last), "{last}");
+    // Stops at the outro in source seconds.
+    assert!((last - (DURATION - 0.4)).abs() < 0.001, "{last}");
     engine.send(PlaybackCommand::Shutdown);
 }
