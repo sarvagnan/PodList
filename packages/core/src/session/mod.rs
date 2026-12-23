@@ -92,6 +92,11 @@ pub struct Episode {
     pub position: f64,
     pub played: bool,
     pub starred: bool,
+    /// Not known here yet: the server's State hasn't arrived, no edit made here says, and
+    /// `played` is only a default.
+    pub played_unknown: bool,
+    /// As `played_unknown`, for `starred`.
+    pub starred_unknown: bool,
     pub cursor: bool,
     pub art: String,
     pub download: String,
@@ -120,12 +125,19 @@ pub struct Library {
     pub error: String,
     pub busy: bool,
     pub offset: usize,
+    /// The list depends on what is Played or Starred, and was made here before all of that
+    /// was known. Episodes can be missing, or listed that don't belong.
+    pub unverified: bool,
     /// Only the latest matching Episodes are visible while older ones are checked.
     pub search_preview: bool,
     /// Title hits can have earlier matches in notes. When that happens, the
     /// completed Library maps each preview row to its new position by ID.
     pub title_preview: bool,
     pub title_positions: Vec<usize>,
+    /// Rows of the previous generation that turned out not to belong here, in order. All
+    /// others are still listed in the same order, so a selection by position and the place
+    /// scrolled to can follow. Empty if the lists don't compare like that.
+    pub taken_out: Vec<usize>,
     pub total: usize,
     /// Edits are accepted: a Library is open. Edits are recorded locally and synced
     /// later, so, like the web's `useCanEdit` for local clients (Electron), this stays
@@ -321,6 +333,8 @@ pub struct QueueEntry {
     /// snapshots are not resent for every playback tick.
     pub position: f64,
     pub played: bool,
+    /// As [`Episode::played_unknown`].
+    pub played_unknown: bool,
     /// False while the Episode is missing from this Library's catalogue.
     pub available: bool,
 }
@@ -399,6 +413,9 @@ pub struct RewindPreview {
     pub to: i64,
     /// Local time of day of `to`.
     pub label: String,
+    /// The server's Listening Timeline isn't here yet. What other Devices played from this
+    /// Playlist since `to` is taken back as well once it is, and by the same Undo restored.
+    pub unverified: bool,
     /// False when the Rewind would change nothing.
     pub changes: bool,
     pub cursor_title: String,

@@ -4,18 +4,20 @@
 //! playback do not copy Entries or Episodes; upcoming Entries go out in `BLOCK_SIZE`
 //! pages fetched with `queueRange`, like Library rows.
 
-use super::{SessionActor, now_millis};
+use super::browse::Unknown;
+use super::{REWIND_FINAL, SessionActor, now_millis};
 use crate::domain::types::{Change, Playlist};
 use crate::session::queue::{
     EntrySets, TimelineKind, entry_sets, first_live, place_after, preview_rewind,
     queue_fingerprint, restored_since, rewind_change, split_upcoming, step_after, timeline_events,
-    timeline_fingerprint, undo_rewind,
+    timeline_fingerprint,
 };
 use crate::session::{
     Episode as UiEpisode, Event, QueueEntry, QueuePlaylist, QueueSnapshot, RestoredEntries,
     RewindPreview, TimelineRow, TimelineSnapshot,
 };
 use crate::storage::{BLOCK_SIZE, EpisodeSummary, LocalDatabase};
+use crate::sync::first_merge;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -169,13 +171,14 @@ impl SessionActor {
             .ok()
             .and_then(|mut rows| rows.pop())
             .or_else(|| self.known_row(&open.id).cloned())
+            .and_then(|row| self.with_local_facts(vec![row], None).pop())
             .map_or_else(
                 || UiEpisode {
                     id: open.id.clone(),
                     title: "Episode unavailable".into(),
                     ..Default::default()
                 },
-                |s| self.ui_episode_from_summary(s),
+                |(s, unknown)| self.ui_episode_from_summary(s, unknown),
             );
         if open.last.as_ref() == Some(&episode) {
             return;
@@ -313,8 +316,8 @@ impl SessionActor {
             local.or_else(|| self.known_row(id).cloned())
         });
         let known = self.with_local_facts(known.collect(), None);
-        let known: HashMap<&str, &EpisodeSummary> =
-            known.iter().map(|s| (s.id.as_str(), s)).collect();
+        let known: HashMap<&str, &(EpisodeSummary, Unknown)> =
+            known.iter().map(|row| (row.0.id.as_str(), row)).collect();
         ids.iter()
             .map(|id| {
                 let position = playlist
@@ -323,7 +326,7 @@ impl SessionActor {
                     .find(|e| &e.episode_id == id)
                     .map_or(0.0, |e| e.position);
                 match known.get(id.as_str()) {
-                    Some(s) => QueueEntry {
+                    Some((s, unknown)) => QueueEntry {
                         id: id.clone(),
                         title: s.title.clone(),
                         podcast: s.podcast.clone(),
@@ -331,6 +334,7 @@ impl SessionActor {
                         duration: s.duration.unwrap_or(0.0),
                         position,
                         played: s.played,
+                        played_unknown: unknown.played,
                         available: true,
                     },
                     None => QueueEntry {
@@ -556,6 +560,7 @@ impl SessionActor {
                     to,
                     label: clock(to),
                     changes: true,
+                    unverified: self.unmerged(),
                     cursor_title: o.cursor.as_ref().map(title).unwrap_or_default(),
                     position: o.position,
                     unplayed: o.unplayed.iter().map(title).collect(),
@@ -579,13 +584,19 @@ impl SessionActor {
             .find(|p| p.id == playlist_id)
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        let before = self.state.clone();
-        let entries = entry_sets(&before.playlists);
-        self.record_changes(vec![rewind_change(playlist_id, to)]);
-        // Stamped after the Rewind is recorded: a Position report older than the Entries'
-        // new `position_at` would be ignored and Undo would leave them rewound.
-        let undo = undo_rewind(&before, &self.state, playlist_id, now_millis());
-        self.record_step(format!("Rewind {name} to {}", clock(to)), undo);
+        let entries = entry_sets(&self.state.playlists);
+        let rewind = rewind_change(playlist_id, to);
+        let undo = first_merge::undo_one(&self.state, &rewind, now_millis());
+        // Before the first merge this State doesn't say what a Rewind replaces.
+        if undo.changes.is_empty() && !self.unmerged() {
+            self.emit_error(REWIND_FINAL.into());
+            return;
+        }
+        if !self.try_record_changes(vec![rewind.clone()]) {
+            return;
+        }
+        let title = format!("Rewind {name} to {}", clock(to));
+        self.record_rewind(title, undo, rewind);
         self.emit_library();
         self.offer_restored(&entries);
     }

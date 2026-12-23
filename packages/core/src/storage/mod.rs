@@ -7,6 +7,8 @@
 pub mod cache;
 pub mod database;
 pub mod order;
+mod provisional;
+mod read_ahead;
 pub mod schema;
 pub mod sqlite_bridge;
 
@@ -17,6 +19,8 @@ pub use database::{
 pub use order::{
     BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder, FirstPage, OrderStamp, PAGE_SIZE,
 };
+#[cfg(feature = "desktop")]
+pub(crate) use provisional::Facts;
 pub use sqlite_bridge::{
     SqlBridgeResult, SqlBridgeValue, SqlTableChange, SqliteBridge, WalCheckpointResult,
 };

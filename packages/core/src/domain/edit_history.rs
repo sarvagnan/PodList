@@ -3,7 +3,8 @@
 use super::playlist;
 use super::reducer;
 use super::types::{
-    Change, DEFAULT_TRASH_DAYS, DownloadMode, DownloadRule, Placement, Playlist, State,
+    Change, DEFAULT_TRASH_DAYS, DownloadMode, DownloadRule, HistoryItem, Placement, PlayedSource,
+    Playlist, PlaylistEditKind, State,
 };
 use std::collections::HashSet;
 
@@ -12,6 +13,7 @@ pub struct EditHistory<Step> {
     past: Vec<Step>,
     future: Vec<Step>,
     group: Option<String>,
+    recorded: u64,
 }
 
 impl<Step> Default for EditHistory<Step> {
@@ -20,6 +22,7 @@ impl<Step> Default for EditHistory<Step> {
             past: Vec::new(),
             future: Vec::new(),
             group: None,
+            recorded: 0,
         }
     }
 }
@@ -38,7 +41,14 @@ impl<Step> EditHistory<Step> {
         (self.past.len(), self.future.len())
     }
 
+    /// How many edits were recorded, so work that finishes later can tell whether there has
+    /// been another since it started.
+    pub fn recorded(&self) -> u64 {
+        self.recorded
+    }
+
     pub fn record(&mut self, step: Step, typing_group: Option<&str>) {
+        self.recorded += 1;
         let same_group = typing_group.is_some()
             && self.group.as_deref() == typing_group
             && !self.past.is_empty();
@@ -73,6 +83,24 @@ impl<Step> EditHistory<Step> {
     pub fn retain_mut(&mut self, mut keep: impl FnMut(&mut Step) -> bool) {
         self.past.retain_mut(&mut keep);
         self.future.retain_mut(&mut keep);
+        self.end_typing();
+    }
+
+    /// Forget the step that is next to undo, or to redo.
+    pub fn drop_step(&mut self, redo: bool) {
+        if redo {
+            self.future.pop();
+        } else {
+            self.past.pop();
+        }
+        self.end_typing();
+    }
+
+    /// Forget the latest matching step that can be undone, wherever it is.
+    pub fn remove_last(&mut self, predicate: impl Fn(&Step) -> bool) {
+        if let Some(index) = self.past.iter().rposition(predicate) {
+            self.past.remove(index);
+        }
         self.end_typing();
     }
 
@@ -323,6 +351,296 @@ pub fn undo_played_changes(before: &State, ids: &[String], at: i64) -> Vec<Chang
         }
     }
     changes
+}
+
+/// An edit that puts something back, and when to record it if that isn't now.
+pub type Restoring = (Change, Option<i64>);
+
+/// What takes a Rewind back, and the History items that puts back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewindUndo {
+    pub changes: Vec<Restoring>,
+    pub finishes: Vec<HistoryItem>,
+}
+
+/// What takes a Rewind back, given the State before and after it. `None` if edits can't put
+/// all of it back.
+///
+/// Only an Episode finishing makes a History item, with whatever Entry is next at that
+/// moment. So each item the Rewind took is finished again, at its own time and with the
+/// Entry that was next then. What is known about the Episode since, such as a mark by hand,
+/// follows with its own time too. Then the Entries, Positions and Cursors go back.
+pub fn undo_rewind(
+    before: &State,
+    after: &State,
+    playlist_id: &str,
+    at: i64,
+) -> Option<RewindUndo> {
+    let was = before.playlists.iter().find(|p| p.id == playlist_id)?;
+    let kept = &after
+        .playlists
+        .iter()
+        .find(|p| p.id == playlist_id)?
+        .history;
+    // Both have the same order, so this pairs them even if an item is there twice.
+    let mut kept = kept.iter().peekable();
+    let mut finishes: Vec<HistoryItem> = was
+        .history
+        .iter()
+        .filter(|&item| kept.next_if_eq(&item).is_none())
+        .cloned()
+        .collect();
+    // Each finish goes in front of the ones before it.
+    finishes.reverse();
+
+    let mut undo = Restore {
+        state: after.clone(),
+        changes: Vec::new(),
+        displaced: HashSet::new(),
+        at,
+    };
+    for item in &finishes {
+        undo.finish(playlist_id, item);
+    }
+    let mut seen = HashSet::new();
+    for item in finishes.iter().filter(|h| seen.insert(&h.episode_id)) {
+        undo.played(before, &item.episode_id);
+    }
+    for playlist in &before.playlists {
+        undo.entries(playlist, playlist.id == playlist_id);
+    }
+    let Restore { state, changes, .. } = undo;
+    (same_listening(&state, before)).then_some(RewindUndo { changes, finishes })
+}
+
+/// Whether a Playlist's History has each of these items, with the same Episode next.
+pub fn has_finishes(state: &State, playlist_id: &str, finishes: &[HistoryItem]) -> bool {
+    let playlist = state.playlists.iter().find(|p| p.id == playlist_id);
+    let history = playlist.map_or(&[][..], |p| &p.history);
+    let count = |items: &[HistoryItem], item: &HistoryItem| {
+        let same = items.iter().filter(|h| finish(h) == finish(item));
+        same.count()
+    };
+    finishes
+        .iter()
+        .all(|item| count(history, item) >= count(finishes, item))
+}
+
+/// A next Episode that wasn't recorded is read as none everywhere.
+fn finish(item: &HistoryItem) -> (i64, &str, Option<&str>) {
+    let next = item.followed_by.as_ref().and_then(|id| id.as_deref());
+    (item.finished_at, &item.episode_id, next)
+}
+
+/// Everything a Rewind can replace is the same. History can differ in order only: an item
+/// that reached this Library late was listed as new.
+fn same_listening(left: &State, right: &State) -> bool {
+    let entries = |p: &Playlist| -> Vec<(String, f64)> {
+        let entries = p.entries.iter();
+        entries
+            .map(|e| (e.episode_id.clone(), e.position))
+            .collect()
+    };
+    left.episode_states == right.episode_states
+        && left.playlists.len() == right.playlists.len()
+        && left.playlists.iter().zip(&right.playlists).all(|(l, r)| {
+            l.id == r.id
+                && l.cursor == r.cursor
+                && l.history.len() == r.history.len()
+                && has_finishes(left, &l.id, &r.history)
+                && entries(l) == entries(r)
+        })
+}
+
+/// Collects edits, and the State they lead to so that each is only made if it's needed.
+struct Restore {
+    state: State,
+    changes: Vec<Restoring>,
+    /// Entries, by Playlist, that these edits may have moved relative to the others.
+    displaced: HashSet<(String, String)>,
+    at: i64,
+}
+
+impl Restore {
+    fn edit(&mut self, change: Change, at: Option<i64>) {
+        reducer::apply_in_place(&mut self.state, &change, at.unwrap_or(self.at));
+        self.changes.push((change, at));
+    }
+
+    fn playlist(&self, id: &str) -> Option<&Playlist> {
+        self.state.playlists.iter().find(|p| p.id == id)
+    }
+
+    fn place(&self, playlist_id: &str, episode_id: &str) -> Option<usize> {
+        let entries = &self.playlist(playlist_id)?.entries;
+        entries.iter().position(|e| e.episode_id == episode_id)
+    }
+
+    fn next(&self, playlist_id: &str, episode_id: &str) -> Option<&str> {
+        let place = self.place(playlist_id, episode_id)?;
+        let next = self.playlist(playlist_id)?.entries.get(place + 1)?;
+        Some(&next.episode_id)
+    }
+
+    fn add_last(&mut self, playlist_id: &str, episode_id: &str) {
+        let key = (playlist_id.to_owned(), episode_id.to_owned());
+        self.displaced.insert(key);
+        let add = Change::AddEntry {
+            playlist_id: playlist_id.into(),
+            episode_id: episode_id.into(),
+            placement: Placement::Last,
+        };
+        self.edit(add, None);
+    }
+
+    fn move_after(&mut self, playlist_id: &str, episode_id: &str, after: Option<&str>) {
+        let key = (playlist_id.to_owned(), episode_id.to_owned());
+        self.displaced.insert(key);
+        let step = Change::MoveEntry {
+            playlist_id: playlist_id.into(),
+            episode_id: episode_id.into(),
+            after: after.map(str::to_owned),
+        };
+        self.edit(step, None);
+    }
+
+    fn remove(&mut self, playlist_id: &str, episode_id: &str) {
+        let remove = Change::RemoveEntry {
+            playlist_id: playlist_id.into(),
+            episode_id: episode_id.into(),
+        };
+        self.edit(remove, None);
+    }
+
+    /// Finish an Episode as it did before, with the same one next.
+    fn finish(&mut self, playlist_id: &str, item: &HistoryItem) {
+        let id = item.episode_id.as_str();
+        let (_, _, next) = finish(item);
+        if self.place(playlist_id, id).is_none() {
+            self.add_last(playlist_id, id);
+        }
+        if let Some(next) = next
+            && self.place(playlist_id, next).is_none()
+        {
+            self.add_last(playlist_id, next);
+        }
+        if self.next(playlist_id, id) != next {
+            match next {
+                Some(next) => self.move_after(playlist_id, next, Some(id)),
+                None => {
+                    let entries = self.playlist(playlist_id).map(|p| &p.entries);
+                    let last = entries.and_then(|e| e.last()).map(|e| e.episode_id.clone());
+                    self.move_after(playlist_id, id, last.as_deref());
+                }
+            }
+        }
+        let source = PlayedSource::Playback {
+            playlist_id: playlist_id.into(),
+        };
+        let finished = Change::MarkPlayed {
+            episode_id: id.into(),
+            source,
+        };
+        self.edit(finished, Some(item.finished_at));
+    }
+
+    /// Played as it was known before: when, and by what.
+    fn played(&mut self, before: &State, id: &str) {
+        let known = |state: &State| state.episode_states.get(id).and_then(|s| s.played.clone());
+        let was = known(before);
+        if known(&self.state) == was {
+            return;
+        }
+        let Some(played) = was else {
+            let episode_id = id.into();
+            self.edit(Change::MarkUnplayed { episode_id }, None);
+            return;
+        };
+        // A Playlist that has the Episode as an Entry records the mark. Unless it already
+        // did, the Entry steps out first.
+        let records = |p: &&Playlist| {
+            let edits = p.edits.iter().flatten();
+            let marked = edits.filter(|e| e.kind == PlaylistEditKind::MarkedPlayed);
+            p.entries.iter().any(|e| e.episode_id == id)
+                && match &played.source {
+                    PlayedSource::Playback { playlist_id } => *playlist_id == p.id,
+                    PlayedSource::User {} => !marked
+                        .into_iter()
+                        .any(|e| e.episode_id == id && e.at == played.at),
+                }
+        };
+        let recording = self.state.playlists.iter().filter(records);
+        let recording: Vec<String> = recording.map(|p| p.id.clone()).collect();
+        for playlist_id in recording {
+            self.remove(&playlist_id, id);
+        }
+        let mark = Change::MarkPlayed {
+            episode_id: id.into(),
+            source: played.source,
+        };
+        self.edit(mark, Some(played.at));
+    }
+
+    /// The same Entries, in the same order, at the same Positions, with the same Cursor.
+    fn entries(&mut self, was: &Playlist, rewound: bool) {
+        let had: HashSet<&str> = was.entries.iter().map(|e| e.episode_id.as_str()).collect();
+        let Some(now) = self.playlist(&was.id) else {
+            return;
+        };
+        let now = now.entries.iter().map(|e| e.episode_id.clone());
+        let (mut has, extra): (HashSet<_>, Vec<_>) = {
+            let (has, extra): (Vec<_>, Vec<_>) = now.partition(|id| had.contains(id.as_str()));
+            (has.into_iter().collect(), extra)
+        };
+        for id in extra {
+            self.remove(&was.id, &id);
+        }
+        for entry in &was.entries {
+            if has.insert(entry.episode_id.clone()) {
+                self.add_last(&was.id, &entry.episode_id);
+            }
+        }
+        // The others kept their order. In this order each goes after one that's in place.
+        let mut previous: Option<&str> = None;
+        for entry in &was.entries {
+            let id = entry.episode_id.as_str();
+            if self.displaced.contains(&(was.id.clone(), id.to_owned())) {
+                let in_place = match previous {
+                    Some(previous) => self.next(&was.id, previous) == Some(id),
+                    None => self.place(&was.id, id) == Some(0),
+                };
+                if !in_place {
+                    self.move_after(&was.id, id, previous);
+                }
+            }
+            previous = Some(id);
+        }
+        let now = self.playlist(&was.id).map(|p| p.entries.clone());
+        for (entry, now) in was.entries.iter().zip(now.into_iter().flatten()) {
+            if now.position != entry.position {
+                let report = Change::ReportPosition {
+                    playlist_id: was.id.clone(),
+                    episode_id: entry.episode_id.clone(),
+                    position: entry.position,
+                    listened_at: self.at.max(now.position_at),
+                    listening: None,
+                };
+                self.edit(report, None);
+            }
+        }
+        // Listening after the Rewind moves its Cursor, so that is always put back.
+        if rewound
+            || self
+                .playlist(&was.id)
+                .is_some_and(|p| p.cursor != was.cursor)
+        {
+            let cursor = Change::SetCursor {
+                playlist_id: was.id.clone(),
+                episode_id: was.cursor.clone(),
+            };
+            self.edit(cursor, None);
+        }
+    }
 }
 
 pub fn can_move_selection(ids: &HashSet<String>, playlist: &Playlist, down: bool) -> bool {

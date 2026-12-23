@@ -342,64 +342,11 @@ pub fn preview_rewind(state: &State, playlist_id: &str, to: i64, at: i64) -> Opt
     })
 }
 
-/// The Changes that take a Rewind back: Positions, the Cursor, Played again and the
-/// restored Entries out.
-pub fn undo_rewind(before: &State, after: &State, playlist_id: &str, at: i64) -> Vec<Change> {
-    let (Some(was), Some(now)) = (
-        before.playlists.iter().find(|p| p.id == playlist_id),
-        after.playlists.iter().find(|p| p.id == playlist_id),
-    ) else {
-        return Vec::new();
-    };
-    let had: HashSet<&str> = was.entries.iter().map(|e| e.episode_id.as_str()).collect();
-    let mut ops = Vec::new();
-    for e in &was.entries {
-        if let Some(moved) = now.entries.iter().find(|n| n.episode_id == e.episode_id)
-            && moved.position != e.position
-        {
-            ops.push(Change::ReportPosition {
-                playlist_id: playlist_id.to_owned(),
-                episode_id: e.episode_id.clone(),
-                position: e.position,
-                listened_at: at,
-                listening: None,
-            });
-        }
-    }
-    if was.cursor.is_some() {
-        ops.push(Change::SetCursor {
-            playlist_id: playlist_id.to_owned(),
-            episode_id: was.cursor.clone(),
-        });
-    }
-    for (id, s) in &before.episode_states {
-        if let Some(played) = &s.played
-            && after
-                .episode_states
-                .get(id)
-                .is_none_or(|a| a.played.is_none())
-        {
-            ops.push(Change::MarkPlayed {
-                episode_id: id.clone(),
-                source: played.source.clone(),
-            });
-        }
-    }
-    for e in &now.entries {
-        if !had.contains(e.episode_id.as_str()) {
-            ops.push(Change::RemoveEntry {
-                playlist_id: playlist_id.to_owned(),
-                episode_id: e.episode_id.clone(),
-            });
-        }
-    }
-    ops
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::domain::edit_history::undo_rewind;
     use crate::domain::types::{
         HistoryItem, PlaybackSettings, PlayedSource, PlaylistEdit, TimelinePoint,
     };
@@ -595,11 +542,13 @@ mod tests {
         assert_eq!(outcome.unplayed, vec!["a".to_string()]);
         assert_eq!(outcome.restored, vec!["a".to_string()]);
 
-        let undo = undo_rewind(&state, &outcome.after, "p", at + 1);
+        let undo = undo_rewind(&state, &outcome.after, "p", at + 1).expect("exact");
+        assert_eq!(undo.finishes, state.playlists[1].history);
         let mut back = outcome.after.clone();
-        for change in &undo {
-            back = reducer::apply(&back, change, at + 1);
+        for (change, when) in &undo.changes {
+            back = reducer::apply(&back, change, when.unwrap_or(at + 1));
         }
+        assert_eq!(back.episode_states, state.episode_states);
         let restored = back.playlists.iter().find(|p| p.id == "p").unwrap();
         assert_eq!(restored.cursor.as_deref(), Some("b"));
         assert!(!restored.entries.iter().any(|e| e.episode_id == "a"));

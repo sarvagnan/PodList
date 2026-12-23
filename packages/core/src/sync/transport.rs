@@ -13,6 +13,22 @@ use url::Url;
 
 /// Long enough for a cold search of a very large Library.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// For each request of a sync.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `connectTimeout`, and `readTimeout` for a sync, in Android's `HttpTransport.kt`.
+const ANDROID_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const ANDROID_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What a timeout limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    /// The whole request.
+    Request,
+    /// Each wait for the server, as `HttpURLConnection` counts it. An answer may take any time
+    /// as long as it keeps coming.
+    Wait,
+}
 
 pub trait SyncTransport: Send + Sync {
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, SyncError>;
@@ -23,6 +39,7 @@ pub struct HttpTransport {
     address: ServerAddress,
     access: ServerAccess,
     user_agent: String,
+    limit: Limit,
     sync_agent: Agent,
     /// Interactive list and Episode reads, on their own reused connection.
     read_agent: Agent,
@@ -34,9 +51,23 @@ impl HttpTransport {
             address,
             access,
             user_agent: "PodList Desktop".into(),
-            sync_agent: Self::agent(Duration::from_secs(15)),
-            read_agent: Self::agent(READ_TIMEOUT),
+            limit: Limit::Request,
+            sync_agent: Self::agent(Limit::Request, SYNC_TIMEOUT),
+            read_agent: Self::agent(Limit::Request, READ_TIMEOUT),
         }
+    }
+
+    /// Wait for the server as long as Android's own transport does, so that a slow page Kotlin
+    /// would accept isn't refused here.
+    pub fn with_android_timeouts(self) -> Self {
+        self.waiting(ANDROID_SYNC_TIMEOUT)
+    }
+
+    fn waiting(mut self, sync_timeout: Duration) -> Self {
+        self.limit = Limit::Wait;
+        self.sync_agent = Self::agent(self.limit, sync_timeout);
+        self.read_agent = Self::agent(self.limit, READ_TIMEOUT);
+        self
     }
 
     pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
@@ -67,7 +98,7 @@ impl HttpTransport {
             | "/api/sync/pull"
             | "/api/sync/push"
             | "/api/library/changes"
-            | "/api/devices" => Duration::from_secs(15),
+            | "/api/devices" => SYNC_TIMEOUT,
             _ if method.eq_ignore_ascii_case("POST")
                 && route.starts_with("/api/subscriptions/")
                 && route.ends_with("/refresh") =>
@@ -79,14 +110,21 @@ impl HttpTransport {
         }
     }
 
-    fn agent(timeout: Duration) -> Agent {
-        Agent::config_builder()
+    fn agent(limit: Limit, timeout: Duration) -> Agent {
+        let config = Agent::config_builder()
             .tls_config(crate::http::tls_config())
             .max_redirects(0)
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .build()
-            .into()
+            .http_status_as_error(false);
+        match limit {
+            Limit::Request => config.timeout_global(Some(timeout)),
+            // ureq counts the TLS handshake as connecting. Java counts it as reading.
+            Limit::Wait => config
+                .timeout_connect(Some(ANDROID_CONNECT_TIMEOUT + timeout))
+                .timeout_per_read(Some(timeout))
+                .timeout_per_write(Some(timeout)),
+        }
+        .build()
+        .into()
     }
 }
 
@@ -99,12 +137,12 @@ impl SyncTransport for HttpTransport {
         // Keep the same connection across catalogue pages. Authorization is
         // still looked up per request and redirects stay disabled.
         let timeout = Self::timeout_for(method, path);
-        let agent = if timeout == Duration::from_secs(15) {
+        let agent = if timeout == SYNC_TIMEOUT {
             self.sync_agent.clone()
         } else if timeout == READ_TIMEOUT {
             self.read_agent.clone()
         } else {
-            Self::agent(timeout)
+            Self::agent(self.limit, timeout)
         };
         let auth = self.access.bearer_header(self.address.origin());
         let version_str = PROTOCOL_VERSION.to_string();
@@ -313,4 +351,73 @@ pub fn fetch_episode_audio(
         .limit(512 * 1024 * 1024)
         .read_to_vec()
         .map_err(|e| SyncError::Network(e.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::platform::MemorySecretsStore;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread::{self, JoinHandle};
+
+    const PULL: &str = "/api/sync/pull?since=0";
+
+    /// Answers one request on 127.0.0.1, a byte at a time with `gap` before each.
+    fn server(gap: Duration) -> (HttpTransport, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n";
+            stream.write_all(head.as_bytes()).unwrap();
+            for byte in b"0123456789" {
+                thread::sleep(gap);
+                // The client may have given up.
+                let _ = stream.write_all(&[*byte]);
+            }
+        });
+        let address = ServerAddress::parse(&origin, true).unwrap();
+        let access = ServerAccess::new(Arc::<MemorySecretsStore>::default());
+        (HttpTransport::new(address, access), server)
+    }
+
+    #[test]
+    fn android_accepts_a_slow_answer_that_keeps_coming() {
+        let (transport, server) = server(Duration::from_millis(100));
+        let transport = transport.waiting(Duration::from_millis(600));
+        // A second in all, so longer than the limit for one wait.
+        assert_eq!(transport.request("GET", PULL, None).unwrap(), "0123456789");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn android_gives_up_on_an_answer_that_stalls() {
+        let (transport, server) = server(Duration::from_millis(400));
+        let transport = transport.waiting(Duration::from_millis(100));
+        let failure = transport.request("GET", PULL, None).unwrap_err();
+        assert!(matches!(failure, SyncError::Network(_)), "{failure:?}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn only_android_waits_longer() {
+        let address = ServerAddress::parse("https://podlist.example.test", false).unwrap();
+        let access = ServerAccess::new(Arc::<MemorySecretsStore>::default());
+        let desktop = HttpTransport::new(address, access);
+        let config = desktop.sync_agent.config();
+        assert_eq!(config.timeouts().global, Some(Duration::from_secs(15)));
+        assert_eq!(config.timeout_per_read(), None);
+
+        let android = desktop.with_android_timeouts();
+        let config = android.sync_agent.config();
+        assert_eq!(config.timeouts().global, None);
+        assert_eq!(config.timeout_per_read(), Some(Duration::from_secs(30)));
+        assert_eq!(config.max_redirects(), 0);
+        assert!(!config.tls_config().disable_verification());
+    }
 }

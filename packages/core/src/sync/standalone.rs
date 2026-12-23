@@ -1,19 +1,26 @@
 //! Standalone feed subscription, conditional polling, podcast directory search,
 //! and OPML import/export.
+//!
+//! A publisher can take 20 seconds to answer, and the Library can change meanwhile. A feed job
+//! notes what it starts from, asks the publisher without holding the Library, then checks again
+//! in the transaction that saves the answer. So a late answer keeps newer edits, never brings
+//! back a Podcast removed since, and changes nothing once the Library has another owner.
 
 use crate::domain::episode_identity::{
     EpisodeCandidateIndex, EpisodeIdentity, HasEpisodeIdentity, match_episode,
 };
 use crate::domain::feeds::{
-    AppleDirectoryResult, DirectoryPolicy, FeedValidators, conditional_feed_headers,
-    feed_poll_decision, normalize_apple_directory_results, parse_feed,
+    AppleDirectoryResult, DirectoryPolicy, FeedValidators, ParsedEpisode, ParsedFeed,
+    conditional_feed_headers, feed_poll_decision, normalize_apple_directory_results, parse_feed,
 };
 use crate::domain::opml::{self, OpmlPodcast};
-use crate::domain::types::{Artwork, Episode, Subscription};
+use crate::domain::types::{Artwork, Chapter, Episode, Subscription};
 use crate::storage::{FeedPollRecord, LocalDatabase, StorageError};
+use rusqlite::{OptionalExtension, Row};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ureq::Agent;
 use url::Url;
@@ -24,6 +31,11 @@ pub enum StandaloneError {
     InvalidUrl(String),
     Network(String),
     Parse(String),
+    /// Unsubscribed while its feed was being read.
+    Removed,
+    NotFound,
+    /// The feed was read, and has no Episode with the GUID asked for.
+    NotInFeed,
     Storage(StorageError),
 }
 
@@ -33,6 +45,9 @@ impl fmt::Display for StandaloneError {
             Self::InvalidUrl(m) => write!(f, "Invalid feed URL: {m}"),
             Self::Network(m) => write!(f, "Network error: {m}"),
             Self::Parse(m) => f.write_str(m),
+            Self::Removed => f.write_str("You unsubscribed while this podcast was being added."),
+            Self::NotFound => f.write_str("This podcast isn’t in the Library."),
+            Self::NotInFeed => f.write_str("This episode is no longer in the feed."),
             Self::Storage(e) => write!(f, "{e}"),
         }
     }
@@ -52,12 +67,49 @@ impl From<rusqlite::Error> for StandaloneError {
     }
 }
 
+/// What came of asking for one feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedRefresh {
+    /// The publisher sent the feed, with `added` Episodes that are new here.
+    Updated { added: usize },
+    /// The publisher says nothing changed.
+    NotModified,
+    /// It isn't due, or another job read it meanwhile.
+    NotDue { checked_at: i64 },
+    /// Not subscribed, perhaps only since the publisher was asked. Nothing was saved.
+    Gone,
+}
+
+/// An Episode as a feed job finds it.
 struct StoredEp {
     id: String,
     guid: String,
     audio_url: String,
     title: String,
     published: i64,
+    duration: Option<f64>,
+    audio_updated_at: Option<i64>,
+    chapters: String,
+    chapters_url: Option<String>,
+}
+
+impl StoredEp {
+    const SELECT: &str = "SELECT id, guid, audio_url, title, published, duration,
+        audio_updated_at, chapters, chapters_url FROM episode WHERE subscription_id = ?";
+
+    fn read(r: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            guid: r.get(1)?,
+            audio_url: r.get(2)?,
+            title: r.get(3)?,
+            published: r.get(4)?,
+            duration: r.get(5)?,
+            audio_updated_at: r.get(6)?,
+            chapters: r.get(7)?,
+            chapters_url: r.get(8)?,
+        })
+    }
 }
 
 impl HasEpisodeIdentity for StoredEp {
@@ -105,264 +157,545 @@ fn validate_feed_url(raw: &str) -> Result<Url, StandaloneError> {
     Ok(parsed)
 }
 
+/// The Library as a feed job reaches it: for one short step at a time.
+trait Library {
+    fn step<T>(
+        &mut self,
+        work: impl FnOnce(&mut LocalDatabase) -> Result<T, StandaloneError>,
+    ) -> Result<T, StandaloneError>;
+}
+
+/// A connection of the job's own.
+impl Library for &mut LocalDatabase {
+    fn step<T>(
+        &mut self,
+        work: impl FnOnce(&mut LocalDatabase) -> Result<T, StandaloneError>,
+    ) -> Result<T, StandaloneError> {
+        work(self)
+    }
+}
+
+/// The connection that edits use too.
+impl Library for &Mutex<LocalDatabase> {
+    fn step<T>(
+        &mut self,
+        work: impl FnOnce(&mut LocalDatabase) -> Result<T, StandaloneError>,
+    ) -> Result<T, StandaloneError> {
+        let mut db = self
+            .lock()
+            .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?;
+        work(&mut db)
+    }
+}
+
+struct Answer {
+    /// `None` if the publisher says nothing changed.
+    feed: Option<ParsedFeed>,
+    validators: FeedValidators,
+}
+
+/// Without `known`, the publisher has to send the whole feed.
+fn read_feed(url: &str, known: Option<FeedValidators>) -> Result<Answer, StandaloneError> {
+    let network = |e: ureq::Error| StandaloneError::Network(e.to_string());
+    let mut request = feed_agent()
+        .get(url)
+        .header("User-Agent", "PodList Desktop");
+    for (name, value) in conditional_feed_headers(known.as_ref()) {
+        request = request.header(&name, &value);
+    }
+    let response = request.call().map_err(network)?;
+    let status = response.status().as_u16();
+    if let Some(validators) = known.filter(|_| status == 304) {
+        return Ok(Answer {
+            feed: None,
+            validators,
+        });
+    }
+    if !(200..300).contains(&status) {
+        return Err(StandaloneError::Network(format!(
+            "Feed returned HTTP {status}"
+        )));
+    }
+    let header = |name: &str| {
+        let value = response.headers().get(name)?.to_str().ok()?;
+        Some(value.to_string())
+    };
+    let validators = FeedValidators {
+        etag: header("etag"),
+        last_modified: header("last-modified"),
+    };
+    let xml = response
+        .into_body()
+        .with_config()
+        .limit(32 * 1024 * 1024)
+        .read_to_string()
+        .map_err(network)?;
+    let feed = parse_feed(&xml).map_err(|e| StandaloneError::Parse(e.0))?;
+    Ok(Answer {
+        feed: Some(feed),
+        validators,
+    })
+}
+
+fn last_check(db: &LocalDatabase, id: &str) -> Result<FeedPollRecord, StorageError> {
+    Ok(db.get_feed_poll(id)?.unwrap_or(FeedPollRecord {
+        subscription_id: id.to_string(),
+        ..Default::default()
+    }))
+}
+
+/// Another job read this feed since `before`, so an answer asked for earlier may be older.
+fn read_since(before: Option<&FeedPollRecord>, now: &FeedPollRecord) -> bool {
+    now.checked_at.is_some() && now.failures == 0 && before != Some(now)
+}
+
+/// `sub` as its feed describes it now. Its settings stay, and whether it is subscribed.
+fn described(sub: Subscription, feed: &ParsedFeed) -> Subscription {
+    Subscription {
+        website_url: Some(feed.link.clone()),
+        title: feed.title.clone(),
+        author: feed.author.clone(),
+        description: feed.description.clone(),
+        artwork: feed.artwork_url.clone().map(|url| Artwork { url }),
+        ..sub
+    }
+}
+
+fn new_podcast(feed_url: String, now: i64) -> Subscription {
+    Subscription {
+        id: Uuid::new_v4().to_string(),
+        feed_url,
+        website_url: None,
+        title: String::new(),
+        author: None,
+        description: None,
+        artwork: None,
+        subscribed_at: now,
+        unsubscribed_at: None,
+        played_threshold: None,
+        playback_settings: Default::default(),
+    }
+}
+
+/// Call this in the transaction that checked `current`. Its settings stay.
+fn save_answer(
+    db: &LocalDatabase,
+    current: Subscription,
+    answer: Answer,
+    checked_at: i64,
+) -> Result<Subscription, StandaloneError> {
+    let sub = match answer.feed {
+        None => current,
+        Some(feed) => {
+            let sub = described(current, &feed);
+            let stored = stored_episodes(db, &sub.id)?;
+            let items = reconcile_feed_episodes(&stored, &feed.episodes);
+            save_items(db, &sub, &items, checked_at)?;
+            sub
+        }
+    };
+    db.save_feed_poll(&FeedPollRecord {
+        subscription_id: sub.id.clone(),
+        checked_at: Some(checked_at),
+        failures: 0,
+        etag: answer.validators.etag,
+        last_modified: answer.validators.last_modified,
+    })?;
+    Ok(sub)
+}
+
 /// Subscribe to a podcast RSS feed directly in standalone mode (or re-subscribe).
 pub fn subscribe_feed(
     db: &mut LocalDatabase,
     feed_url: &str,
 ) -> Result<Subscription, StandaloneError> {
-    let url = validate_feed_url(feed_url)?;
-    db.require_owner()?;
-    let canonical = url.as_str().to_string();
-    let now = now_millis();
-
-    let existing = db
-        .list_subscriptions(true)?
-        .into_iter()
-        .find(|s| s.feed_url == canonical);
-    let sub_id = existing
-        .as_ref()
-        .map(|s| s.id.clone())
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-    let response = feed_agent()
-        .get(&canonical)
-        .header("User-Agent", "PodList Desktop")
-        .call()
-        .map_err(|e| StandaloneError::Network(e.to_string()))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(StandaloneError::Network(format!(
-            "Feed returned HTTP {status}"
-        )));
-    }
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let last_modified = response
-        .headers()
-        .get("last-modified")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let xml = response
-        .into_body()
-        .with_config()
-        .limit(32 * 1024 * 1024)
-        .read_to_string()
-        .map_err(|e| StandaloneError::Network(e.to_string()))?;
-
-    let parsed = parse_feed(&xml).map_err(|e| StandaloneError::Parse(e.0))?;
-    let sub = Subscription {
-        id: sub_id.clone(),
-        feed_url: canonical,
-        website_url: Some(parsed.link),
-        title: parsed.title,
-        author: parsed.author,
-        description: parsed.description,
-        artwork: parsed.artwork_url.map(|u| Artwork { url: u }),
-        subscribed_at: existing.as_ref().map(|s| s.subscribed_at).unwrap_or(now),
-        unsubscribed_at: None,
-        played_threshold: existing.as_ref().and_then(|s| s.played_threshold),
-        playback_settings: existing.map(|s| s.playback_settings).unwrap_or_default(),
-    };
-    db.upsert_subscriptions(std::slice::from_ref(&sub))?;
-    reconcile_feed_episodes(db, &sub_id, &parsed.episodes)?;
-    db.save_feed_poll(&FeedPollRecord {
-        subscription_id: sub_id,
-        checked_at: Some(now),
-        failures: 0,
-        etag,
-        last_modified,
-    })?;
-    Ok(sub)
+    subscribe(db, feed_url)
 }
 
-fn reconcile_feed_episodes(
-    db: &mut LocalDatabase,
-    subscription_id: &str,
-    parsed_episodes: &[crate::domain::feeds::ParsedEpisode],
-) -> Result<(), StandaloneError> {
-    let stored: Vec<StoredEp> = {
-        let mut stmt = db.connection().prepare(
-            "SELECT id, guid, audio_url, title, published FROM episode WHERE subscription_id = ?",
-        )?;
-        let rows = stmt.query_map([subscription_id], |r| {
-            Ok(StoredEp {
-                id: r.get(0)?,
-                guid: r.get(1)?,
-                audio_url: r.get(2)?,
-                title: r.get(3)?,
-                published: r.get(4)?,
-            })
-        })?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
+/// [`subscribe_feed`] without holding `db` while the publisher answers.
+pub fn subscribe_feed_with_db_mutex(
+    db: &Mutex<LocalDatabase>,
+    feed_url: &str,
+) -> Result<Subscription, StandaloneError> {
+    subscribe(db, feed_url)
+}
 
-    let incoming_guids: HashSet<String> = parsed_episodes.iter().map(|e| e.guid.clone()).collect();
-    let index = EpisodeCandidateIndex::new(&stored);
-    let mut claimed: HashSet<String> = HashSet::new();
-    let mut to_upsert = Vec::with_capacity(parsed_episodes.len());
-
-    for pe in parsed_episodes {
-        let probe = EpisodeIdentity {
-            guid: pe.guid.clone(),
-            audio_url: pe.audio_url.clone(),
-            title: pe.title.clone(),
-            published: pe.published,
+fn subscribe(mut library: impl Library, feed_url: &str) -> Result<Subscription, StandaloneError> {
+    let feed_url = validate_feed_url(feed_url)?.to_string();
+    let now = now_millis();
+    let (before, checked) = library.step(|db| {
+        db.require_owner()?;
+        let before = db.subscription_to(&feed_url)?;
+        let checked = match &before {
+            Some(sub) => Some(last_check(db, &sub.id)?),
+            None => None,
         };
-        let candidates: Vec<&StoredEp> = index
-            .candidates(&probe)
-            .into_iter()
-            .filter(|c| !claimed.contains(&c.id))
-            .collect();
-        let matched_id =
-            match_episode(&probe, candidates, Some(&incoming_guids)).map(|m| m.id.clone());
-        let id = match matched_id {
-            Some(existing_id) => {
-                claimed.insert(existing_id.clone());
-                existing_id
+        Ok((before, checked))
+    })?;
+    let answer = read_feed(&feed_url, None)?;
+    library.step(|db| {
+        db.atomically(|db| {
+            let current = db.subscription_to(&feed_url)?;
+            let left = |sub: &Option<Subscription>| sub.as_ref().and_then(|s| s.unsubscribed_at);
+            if (before.is_some() && current.is_none())
+                || (left(&current).is_some() && left(&current) != left(&before))
+            {
+                return Err(StandaloneError::Removed);
             }
-            None => Uuid::new_v4().to_string(),
-        };
-        to_upsert.push(Episode {
-            id,
-            subscription_id: subscription_id.to_string(),
-            guid: pe.guid.clone(),
-            title: pe.title.clone(),
-            description: pe.description.clone(),
-            published: pe.published,
-            duration: pe.duration,
-            audio_url: pe.audio_url.clone(),
-            website_url: Some(pe.link.clone()),
-            artwork: pe.artwork_url.clone().map(|u| Artwork { url: u }),
-            chapters: Vec::new(),
-            audio_updated_at: None,
-        });
+            let sub = Subscription {
+                unsubscribed_at: None,
+                ..current.unwrap_or_else(|| new_podcast(feed_url, now))
+            };
+            if read_since(checked.as_ref(), &last_check(db, &sub.id)?) {
+                db.write_feed(&sub, &[])?;
+                return Ok(sub);
+            }
+            save_answer(db, sub, answer, now)
+        })
+    })
+}
+
+/// Store the one Episode of a feed that has this GUID, without subscribing, and return its id.
+/// `db` isn't held while the publisher answers.
+///
+/// A Podcast that is new here is stored as unsubscribed. A known one stays subscribed or not, as
+/// it is when the feed arrives, and keeps its settings. Its other Episodes and the record of when
+/// its feed was checked stay as they are, so the next check still finds what else is new.
+pub fn bring_episode_with_db_mutex(
+    db: &Mutex<LocalDatabase>,
+    feed_url: &str,
+    guid: &str,
+) -> Result<String, StandaloneError> {
+    let mut library = db;
+    let address = validate_feed_url(feed_url)?.to_string();
+    // A native client may have stored the address as it was typed.
+    let podcast = |db: &LocalDatabase| -> Result<Option<Subscription>, StorageError> {
+        match db.subscription_to(feed_url)? {
+            None => db.subscription_to(&address),
+            known => Ok(known),
+        }
+    };
+    let now = now_millis();
+    let checked = library.step(|db| {
+        db.require_owner()?;
+        Ok(match podcast(db)? {
+            Some(sub) => Some(last_check(db, &sub.id)?),
+            None => None,
+        })
+    })?;
+    let feed = read_feed(&address, None)?.feed;
+    // The last one wins where a feed repeats a GUID, as in Swift.
+    let (feed, episode) = feed
+        .as_ref()
+        .and_then(|feed| Some((feed, feed.episodes.iter().rfind(|e| e.guid == guid)?)))
+        .ok_or(StandaloneError::NotInFeed)?;
+    library.step(|db| {
+        db.atomically(|db| {
+            let current = podcast(db)?;
+            let newer = match &current {
+                Some(sub) => read_since(checked.as_ref(), &last_check(db, &sub.id)?),
+                None => false,
+            };
+            let sub = current.unwrap_or_else(|| Subscription {
+                unsubscribed_at: Some(now),
+                ..new_podcast(address.clone(), now)
+            });
+            let stored = stored_episode(db, &sub.id, guid)?;
+            if newer && let Some(stored) = stored {
+                return Ok(stored.id);
+            }
+            let sub = if newer { sub } else { described(sub, feed) };
+            let item = FeedItem::new(episode, stored.as_ref());
+            save_items(db, &sub, std::slice::from_ref(&item), now)?;
+            Ok(item.id)
+        })
+    })
+}
+
+/// Only the GUID counts. The whole feed would be needed to recognise an Episode whose GUID changed.
+fn stored_episode(
+    db: &LocalDatabase,
+    subscription_id: &str,
+    guid: &str,
+) -> Result<Option<StoredEp>, StandaloneError> {
+    Ok(db
+        .connection()
+        .query_row(
+            &format!("{} AND guid = ?", StoredEp::SELECT),
+            [subscription_id, guid],
+            StoredEp::read,
+        )
+        .optional()?)
+}
+
+fn stored_episodes(
+    db: &LocalDatabase,
+    subscription_id: &str,
+) -> Result<Vec<StoredEp>, StandaloneError> {
+    let mut stmt = db.connection().prepare(StoredEp::SELECT)?;
+    let rows = stmt.query_map([subscription_id], StoredEp::read)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What a feed says of one Episode, and what is stored of it.
+struct FeedItem<'a> {
+    id: String,
+    parsed: &'a ParsedEpisode,
+    stored: Option<&'a StoredEp>,
+}
+
+impl<'a> FeedItem<'a> {
+    /// Under the id it is stored with, or a new one.
+    fn new(parsed: &'a ParsedEpisode, stored: Option<&'a StoredEp>) -> Self {
+        let id = stored.map_or_else(|| Uuid::new_v4().to_string(), |e| e.id.clone());
+        Self { id, parsed, stored }
     }
-    db.upsert_episodes(&to_upsert)?;
+
+    /// Whether the audio is another recording, which only its length tells.
+    fn replaced(&self) -> bool {
+        self.stored
+            .and_then(|e| e.duration)
+            .zip(self.parsed.duration)
+            .is_some_and(|(was, is)| (was - is).abs() > 30.0)
+    }
+
+    /// Whether the chapters that were fetched no longer count.
+    fn drops_chapters(&self) -> bool {
+        let was = self.stored.and_then(|e| e.chapters_url.as_ref());
+        self.replaced() || was != self.parsed.chapters_url.as_ref()
+    }
+
+    fn episode(&self, subscription_id: &str, now: i64) -> Episode {
+        let parsed = self.parsed;
+        let chapters: Vec<Chapter> = match self.stored {
+            Some(e) if !self.drops_chapters() => {
+                serde_json::from_str(&e.chapters).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        let audio_updated_at = match self.replaced() {
+            true => Some(now),
+            false => self.stored.and_then(|e| e.audio_updated_at),
+        };
+        Episode {
+            id: self.id.clone(),
+            subscription_id: subscription_id.to_string(),
+            guid: parsed.guid.clone(),
+            title: parsed.title.clone(),
+            description: parsed.description.clone(),
+            published: parsed.published,
+            duration: parsed.duration,
+            audio_url: parsed.audio_url.clone(),
+            website_url: Some(parsed.link.clone()),
+            artwork: parsed.artwork_url.clone().map(|url| Artwork { url }),
+            chapters,
+            audio_updated_at,
+        }
+    }
+}
+
+/// Call this in the transaction that read what is stored.
+fn save_items(
+    db: &LocalDatabase,
+    sub: &Subscription,
+    items: &[FeedItem],
+    now: i64,
+) -> Result<(), StandaloneError> {
+    let episodes: Vec<Episode> = items.iter().map(|i| i.episode(&sub.id, now)).collect();
+    db.write_feed(sub, &episodes)?;
+    // An Episode has no field for the address of its chapters.
+    let mut stmt = db.connection().prepare(
+        "UPDATE episode SET chapters = '[]', chapters_url = ?, chapters_fetched_at = NULL
+         WHERE id = ?",
+    )?;
+    for item in items.iter().filter(|i| i.drops_chapters()) {
+        stmt.execute(rusqlite::params![item.parsed.chapters_url, item.id])?;
+    }
     Ok(())
 }
 
-/// Refresh a single standalone subscription, respecting conditional GET validators.
+/// Unsubscribe in standalone mode. The Podcast's settings, states and Entries stay.
+///
+/// Unsubscribing again moves the time, which is how [`subscribe_feed`] sees that this decision
+/// is later than its own.
+pub fn unsubscribe_feed(db: &mut LocalDatabase, id: &str) -> Result<(), StandaloneError> {
+    db.atomically(|db| {
+        let sub = db.subscription(id)?.ok_or(StandaloneError::NotFound)?;
+        let now = now_millis();
+        let at = sub.unsubscribed_at.map_or(now, |last| now.max(last + 1));
+        db.connection().execute(
+            "UPDATE subscription SET unsubscribed_at = ? WHERE id = ?",
+            rusqlite::params![at, id],
+        )?;
+        Ok(())
+    })
+}
+
+fn episode_count(db: &LocalDatabase, subscription_id: &str) -> Result<usize, StandaloneError> {
+    let count: i64 = db.connection().query_row(
+        "SELECT COUNT(*) FROM episode WHERE subscription_id = ?",
+        [subscription_id],
+        |r| r.get(0),
+    )?;
+    Ok(count as usize)
+}
+
+/// The feed's Episodes, each with the stored one it is. The last item wins where a feed repeats
+/// a GUID.
+fn reconcile_feed_episodes<'a>(
+    stored: &'a [StoredEp],
+    parsed_episodes: &'a [ParsedEpisode],
+) -> Vec<FeedItem<'a>> {
+    let incoming_guids: HashSet<String> = parsed_episodes.iter().map(|e| e.guid.clone()).collect();
+    let mut last: HashMap<&str, &ParsedEpisode> = parsed_episodes
+        .iter()
+        .map(|e| (e.guid.as_str(), e))
+        .collect();
+    let index = EpisodeCandidateIndex::new(stored);
+    let mut claimed: HashSet<&str> = HashSet::new();
+    let mut items = Vec::with_capacity(last.len());
+
+    for guid in parsed_episodes.iter().map(|e| e.guid.as_str()) {
+        let Some(parsed) = last.remove(guid) else {
+            continue;
+        };
+        let probe = EpisodeIdentity {
+            guid: parsed.guid.clone(),
+            audio_url: parsed.audio_url.clone(),
+            title: parsed.title.clone(),
+            published: parsed.published,
+        };
+        let candidates = index
+            .candidates(&probe)
+            .into_iter()
+            .filter(|c| !claimed.contains(c.id.as_str()));
+        let matched = match_episode(&probe, candidates, Some(&incoming_guids));
+        claimed.extend(matched.map(|e| e.id.as_str()));
+        items.push(FeedItem::new(parsed, matched));
+    }
+    items
+}
+
+/// Refresh a single standalone subscription, respecting conditional GET validators. `force`
+/// asks even if it isn't due.
 pub fn refresh_subscription(
     db: &mut LocalDatabase,
     subscription: &Subscription,
     force: bool,
     interval_millis: i64,
-) -> Result<bool, StandaloneError> {
-    db.require_owner()?;
+) -> Result<FeedRefresh, StandaloneError> {
+    refresh(&mut { db }, &subscription.id, force, interval_millis)
+}
+
+/// [`refresh_subscription`] at the Library's own interval, without holding `db` while the
+/// publisher answers.
+pub fn refresh_feed_with_db_mutex(
+    db: &Mutex<LocalDatabase>,
+    id: &str,
+    force: bool,
+) -> Result<FeedRefresh, StandaloneError> {
+    let mut library = db;
+    let interval = library.step(|db| feed_interval(db))?;
+    refresh(&mut library, id, force, interval)
+}
+
+fn feed_interval(db: &LocalDatabase) -> Result<i64, StandaloneError> {
+    Ok(db.load_state()?.feed_refresh_minutes_or_default() * 60_000)
+}
+
+fn refresh(
+    library: &mut impl Library,
+    id: &str,
+    force: bool,
+    interval_millis: i64,
+) -> Result<FeedRefresh, StandaloneError> {
     let now = now_millis();
-    let poll = db
-        .get_feed_poll(&subscription.id)?
-        .unwrap_or(FeedPollRecord {
-            subscription_id: subscription.id.clone(),
-            ..Default::default()
-        });
-    let decision = feed_poll_decision(poll.checked_at, poll.failures, now, interval_millis);
-    if !force && !decision.due {
-        return Ok(false);
-    }
-
-    let validators = FeedValidators {
-        etag: poll.etag.clone(),
-        last_modified: poll.last_modified.clone(),
+    let not_due = |last: &FeedPollRecord| FeedRefresh::NotDue {
+        checked_at: last.checked_at.unwrap_or(now),
     };
-    let mut req = feed_agent()
-        .get(&subscription.feed_url)
-        .header("User-Agent", "PodList Desktop");
-    for (k, v) in conditional_feed_headers(Some(&validators)) {
-        req = req.header(&k, &v);
-    }
-
-    let response = match req.call() {
-        Ok(r) => r,
-        Err(err) => {
-            db.save_feed_poll(&FeedPollRecord {
-                subscription_id: subscription.id.clone(),
-                checked_at: Some(now),
-                failures: poll.failures + 1,
-                etag: poll.etag,
-                last_modified: poll.last_modified,
-            })?;
-            return Err(StandaloneError::Network(err.to_string()));
-        }
+    let subscribed = |db: &LocalDatabase| -> Result<Option<Subscription>, StorageError> {
+        Ok(db.subscription(id)?.filter(|s| s.unsubscribed_at.is_none()))
     };
-
-    let status = response.status().as_u16();
-    if status == 304 {
-        db.save_feed_poll(&FeedPollRecord {
-            subscription_id: subscription.id.clone(),
-            checked_at: Some(now),
-            failures: 0,
-            etag: poll.etag,
-            last_modified: poll.last_modified,
-        })?;
-        return Ok(true);
-    }
-    if !(200..300).contains(&status) {
-        db.save_feed_poll(&FeedPollRecord {
-            subscription_id: subscription.id.clone(),
-            checked_at: Some(now),
-            failures: poll.failures + 1,
-            etag: poll.etag,
-            last_modified: poll.last_modified,
-        })?;
-        return Err(StandaloneError::Network(format!(
-            "Feed returned HTTP {status}"
-        )));
-    }
-
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let last_modified = response
-        .headers()
-        .get("last-modified")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let xml = response
-        .into_body()
-        .with_config()
-        .limit(32 * 1024 * 1024)
-        .read_to_string()
-        .map_err(|e| StandaloneError::Network(e.to_string()))?;
-
-    let parsed = parse_feed(&xml).map_err(|e| StandaloneError::Parse(e.0))?;
-    let mut updated = subscription.clone();
-    updated.title = parsed.title;
-    updated.author = parsed.author;
-    updated.description = parsed.description;
-    updated.artwork = parsed.artwork_url.map(|u| Artwork { url: u });
-    updated.website_url = Some(parsed.link);
-    db.upsert_subscriptions(&[updated])?;
-    reconcile_feed_episodes(db, &subscription.id, &parsed.episodes)?;
-    db.save_feed_poll(&FeedPollRecord {
-        subscription_id: subscription.id.clone(),
-        checked_at: Some(now),
-        failures: 0,
-        etag,
-        last_modified,
+    let start = library.step(|db| {
+        db.require_owner()?;
+        Ok((subscribed(db)?, last_check(db, id)?))
     })?;
-    Ok(true)
+    let (Some(before), checked) = start else {
+        return Ok(FeedRefresh::Gone);
+    };
+    let decision = feed_poll_decision(checked.checked_at, checked.failures, now, interval_millis);
+    if !force && !decision.due {
+        return Ok(not_due(&checked));
+    }
+    let known = FeedValidators {
+        etag: checked.etag.clone(),
+        last_modified: checked.last_modified.clone(),
+    };
+    let answer = read_feed(&before.feed_url, Some(known));
+    library.step(|db| {
+        db.atomically(|db| {
+            let Some(current) = subscribed(db)? else {
+                return Ok(Ok(FeedRefresh::Gone));
+            };
+            let last = last_check(db, id)?;
+            // An answer from an address the feed has left says nothing about it.
+            if current.feed_url != before.feed_url || read_since(Some(&checked), &last) {
+                return Ok(Ok(not_due(&last)));
+            }
+            Ok(match answer {
+                Ok(answer) => {
+                    let sent = answer.feed.is_some();
+                    let had = episode_count(db, id)?;
+                    save_answer(db, current, answer, now)?;
+                    Ok(if sent {
+                        FeedRefresh::Updated {
+                            added: episode_count(db, id)?.saturating_sub(had),
+                        }
+                    } else {
+                        FeedRefresh::NotModified
+                    })
+                }
+                Err(error) => {
+                    db.save_feed_poll(&FeedPollRecord {
+                        checked_at: Some(now),
+                        failures: last.failures + 1,
+                        ..last
+                    })?;
+                    // Returned after the commit, which has to keep the failure.
+                    Err(error)
+                }
+            })
+        })
+    })?
 }
 
 /// Refresh every active standalone subscription that is due according to the synced interval.
 pub fn refresh_due_feeds(db: &mut LocalDatabase) -> Result<usize, StandaloneError> {
-    let state = db.load_state()?;
-    let interval_ms = state.feed_refresh_minutes_or_default() * 60_000;
-    let subs = db.list_subscriptions(false)?;
+    refresh_due(db)
+}
+
+/// [`refresh_due_feeds`] without holding `db` while publishers answer.
+pub fn refresh_due_feeds_with_db_mutex(
+    db: &Mutex<LocalDatabase>,
+) -> Result<usize, StandaloneError> {
+    refresh_due(db)
+}
+
+fn refresh_due(mut library: impl Library) -> Result<usize, StandaloneError> {
+    let (interval_ms, subs) = library.step(|db| {
+        db.require_owner()?;
+        Ok((feed_interval(db)?, db.list_subscriptions(false)?))
+    })?;
     let mut refreshed = 0usize;
     for sub in &subs {
-        // One feed's failure doesn't stop the others, but losing the Library does.
-        db.require_owner()?;
-        if matches!(refresh_subscription(db, sub, false, interval_ms), Ok(true)) {
+        if let Ok(FeedRefresh::Updated { .. } | FeedRefresh::NotModified) =
+            refresh(&mut library, &sub.id, false, interval_ms)
+        {
             refreshed += 1;
         }
+        // One feed's failure doesn't stop the others, but losing the Library does.
+        library.step(|db| Ok(db.require_owner()?))?;
     }
-    db.require_owner()?;
     Ok(refreshed)
 }
 

@@ -459,6 +459,31 @@ fn turning_lookahead_off_ends_the_fetch_even_while_paused() {
 }
 
 #[test]
+fn an_opt_out_holds_after_a_relaunch() {
+    let fixture = Fixture::new(&[track("a", 60), track("slow", 600)]);
+    let host = &fixture.host;
+    for relaunched in [false, true] {
+        // In the order in which the shell sends them.
+        let s = fixture.open_unreported();
+        send(&s, "lookahead", "", "", 0.0);
+        send(&s, "networkCost", "", "unmetered", 0.0);
+        if relaunched {
+            send(&s, "toggle", "", "", 0.0);
+        } else {
+            send(&s, "play", "a", "q", 0.0);
+        }
+        player(&s, "a to play", |p| p.id == "a" && p.playing);
+        for cost in ["metered", "unmetered"] {
+            send(&s, "networkCost", "", cost, 0.0);
+            ticks();
+        }
+        assert_eq!(host.count("/slow.wav"), 0, "relaunched: {relaunched}");
+        player(&s, "playback", |p| p.id == "a" && p.playing);
+        quit(s);
+    }
+}
+
+#[test]
 fn an_unknown_cost_counts_as_metered() {
     let fixture = Fixture::new(&[track("a", 60), track("slow", 600)]);
     let host = &fixture.host;

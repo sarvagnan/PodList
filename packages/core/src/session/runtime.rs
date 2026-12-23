@@ -9,8 +9,9 @@ use super::{
 };
 use crate::automation::{AutomationCall, CLI_TOOLS, Endpoint, McpListenerHandle, start_listener};
 use crate::domain::edit_history::{
-    EditHistory, add_many_changes, can_move_selection, inverse_changes, move_selection_to_boundary,
-    next_free_playlist_name, restore_playlist_changes, undo_add_changes, undo_played_changes,
+    EditHistory, Restoring, add_many_changes, can_move_selection, has_finishes, inverse_changes,
+    move_selection_to_boundary, next_free_playlist_name, restore_playlist_changes,
+    undo_add_changes, undo_played_changes,
 };
 use crate::domain::id3_chapters;
 use crate::domain::links::{self, PodListLink};
@@ -21,8 +22,8 @@ use crate::domain::playback_session::{
 };
 use crate::domain::reducer::{self, available_trash, resolve_audio_settings};
 use crate::domain::types::{
-    AudioChoices, Change, DownloadMode, DownloadRule, ListeningAmount, Placement, PlaybackSettings,
-    PlayedSource, State, View,
+    AudioChoices, Change, DownloadMode, DownloadRule, HistoryItem, ListeningAmount, Placement,
+    PlaybackSettings, PlayedSource, State, View,
 };
 use crate::domain::view_query::ViewQueryInput;
 use crate::platform::{MemorySecretsStore, OsKeyringStore, SecretsStore};
@@ -35,7 +36,7 @@ use crate::storage::{
     EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
 };
 use crate::sync::client::{ImportHooks, ImportStep};
-use crate::sync::first_merge::{self, Recorded};
+use crate::sync::first_merge::{self, Recorded, Undo};
 use crate::sync::{
     HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
     export_opml, fetch_artwork_base64, fetch_episode_audio, refresh_due_feeds, subscribe_feed,
@@ -65,7 +66,7 @@ mod resume_context;
 mod server_reads;
 mod stream;
 mod stream_cache;
-use browse::{Browse, LastEdit, ListSource};
+use browse::{Browse, LastEdit, ListSource, Unknown};
 use stream::PlaybackDetail;
 
 // ============================================================================
@@ -100,16 +101,29 @@ struct LastPlayback {
     speed: f64,
 }
 
+const REWIND_STAYS: &str = "This Rewind can't be undone. Its Playlist has changed since, so its History can't be put back.";
+const REWIND_FINAL: &str =
+    "PodList can't Rewind here, because it couldn't put the Playlist back as it is now.";
+
 #[derive(Debug, Clone, Default)]
 struct UndoStep {
     unsubscribe: Option<String>,
     title: String,
-    changes: Vec<Change>,
-    /// When Episodes that `changes` marks Played were Played before.
-    played_at: HashMap<String, i64>,
+    changes: Vec<Restoring>,
+    /// The History items that `changes` puts back after a Rewind.
+    finishes: Vec<HistoryItem>,
     /// Edits made before the server's State was first merged. Until it is, they are taken
     /// back rather than undone, and `changes` is empty: what they replaced isn't known.
     waiting: Vec<String>,
+    /// A Rewind, which is redone as itself. Taking back its Undo edit by edit would leave
+    /// the History items that Undo put back.
+    rewind: Option<Change>,
+}
+
+impl UndoStep {
+    fn undo_with(&mut self, undo: Undo) {
+        (self.changes, self.finishes) = (undo.changes, undo.finishes);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,6 +411,7 @@ impl SessionActor {
                 InternalMsg::Playback(evt) => self.handle_playback_event(evt),
                 InternalMsg::MediaControl(action) => self.handle_media_control(action),
                 InternalMsg::Automation(call) => {
+                    let waiting = self.podcasts.resubscribing();
                     let result = if CLI_TOOLS.contains(&call.tool.as_str())
                         && call.endpoint != Endpoint::Cli
                     {
@@ -404,7 +419,12 @@ impl SessionActor {
                     } else {
                         self.handle_automation(&call.tool, &call.arguments)
                     };
-                    let _ = call.reply.try_send(result);
+                    if !waiting && self.podcasts.resubscribing() {
+                        // Whether this Undo worked is known when the server answers.
+                        self.podcasts.answer_later(call.reply);
+                    } else {
+                        let _ = call.reply.try_send(result);
+                    }
                 }
                 InternalMsg::SyncDone {
                     profile_epoch,
@@ -538,15 +558,22 @@ impl SessionActor {
                     if profile_epoch != self.profile_epoch {
                         continue;
                     }
-                    self.busy = false;
                     match result {
+                        Ok(title) if self.server.is_some() => {
+                            // Only the server has it so far. Its live notice may already have
+                            // started a sync, and two at once could save an older page last.
+                            self.trigger_sync();
+                            self.emit_notice(format!("Subscribed to “{title}”"));
+                        }
                         Ok(title) => {
+                            self.busy = false;
                             self.reload_state_from_db();
                             self.emit_library();
                             self.emit_notice(format!("Subscribed to “{title}”"));
                             self.refresh_active_panel();
                         }
                         Err(err) => {
+                            self.busy = false;
                             self.emit_error(err);
                             self.emit_library();
                         }
@@ -669,6 +696,7 @@ impl SessionActor {
 
     fn handle_quit(&mut self) {
         self.flush_playback_state();
+        self.browse.save_facts();
         self.stop_live_updates();
         for handle in [self.mcp_listener.take(), self.cli_listener.take()]
             .into_iter()
@@ -741,6 +769,7 @@ impl SessionActor {
         self.sync_in_flight = false;
         self.sync_pending = false;
         self.order = None;
+        self.browse.save_facts();
         self.browse = Browse::default();
         self.queue = queue_view::QueueViews::default();
         self.podcasts = podcasts::PodcastViews::default();
@@ -777,6 +806,7 @@ impl SessionActor {
         self.open_streams(&base);
         self.state = state;
         self.browse.state_merged = merged;
+        self.restore_facts();
         // Left by a session that closed before it needed them.
         if let Some(db) = self.db.as_ref() {
             first_merge::take_undo(db);
@@ -1432,6 +1462,7 @@ impl SessionActor {
         };
         match order.rows(db, offset) {
             Ok(Some(summaries)) => {
+                self.scrolled_to(offset);
                 let rows = self.order_rows(summaries);
                 let _ = self.events.try_send(Event::Rows {
                     generation: gen_id,
@@ -1633,7 +1664,7 @@ impl SessionActor {
         String::new()
     }
 
-    fn ui_episode_from_summary(&self, s: EpisodeSummary) -> UiEpisode {
+    fn ui_episode_from_summary(&self, s: EpisodeSummary, unknown: Unknown) -> UiEpisode {
         let download = self.download_state_for(&s.id);
         UiEpisode {
             id: s.id,
@@ -1644,6 +1675,8 @@ impl SessionActor {
             position: s.entry_position.unwrap_or(0.0),
             played: s.played,
             starred: s.starred,
+            played_unknown: unknown.played,
+            starred_unknown: unknown.starred,
             cursor: s.is_cursor,
             art: s.artwork_url.unwrap_or_default(),
             download,
@@ -1759,8 +1792,10 @@ impl SessionActor {
             search_preview: self.browse.search_preview(),
             title_preview: self.browse.title_preview(),
             title_positions: self.browse.title_positions(self.generation).to_vec(),
+            taken_out: self.browse.taken_out(self.generation).to_vec(),
             offset,
             total,
+            unverified: self.unverified(),
             editable: true,
         }));
     }
@@ -1846,8 +1881,18 @@ impl SessionActor {
     /// Undo of the edit just recorded. `undo` is what puts back the State it replaced, as
     /// far as that was known here.
     fn record_step(&mut self, title: String, undo: Vec<Change>) {
-        let step = self.browse.step(title, undo);
+        let step = self
+            .browse
+            .step(title, |played_at| Undo::dated(undo, played_at));
         if !(step.changes.is_empty() && step.waiting.is_empty()) {
+            self.history.record(step, None);
+        }
+    }
+
+    fn record_rewind(&mut self, title: String, undo: Undo, rewind: Change) {
+        let mut step = self.browse.step(title, |_| undo);
+        if !(step.changes.is_empty() && step.waiting.is_empty()) {
+            step.rewind = Some(rewind);
             self.history.record(step, None);
         }
     }
@@ -1867,23 +1912,50 @@ impl SessionActor {
         let now = now_millis();
         let mut forward_state = self.state.clone();
         let mut changes = Vec::with_capacity(step.changes.len());
-        let mut reverse_changes = Vec::new();
-        for ch in step.changes {
-            let (ch, at) = dated(ch, &forward_state, &step.played_at, now);
+        let mut reverses = Vec::new();
+        for (ch, at) in step.changes {
+            let rewound = step.rewind.is_some();
+            let (ch, at) = dated(ch, at, &forward_state, rewound, now);
             let inv = first_merge::undo_one(&forward_state, &ch, at);
             reducer::apply_in_place(&mut forward_state, &ch, at);
-            reverse_changes.push(inv);
+            reverses.push(inv);
             changes.push((ch, at));
         }
         // The last edit first, but each one's own changes in order: an Entry is added
         // before it's moved to its place.
-        let reverse_changes = reverse_changes.into_iter().rev().flatten().collect();
+        let mut reverse_undo = Undo::default();
+        for undo in reverses.into_iter().rev() {
+            reverse_undo.then(undo);
+        }
+        let rewind = match changes.as_slice() {
+            [(rewind @ Change::Rewind { .. }, _)] => Some(rewind.clone()),
+            _ => None,
+        };
+        // An Episode that has finished again since, or an Entry moved on another Device, can
+        // keep a Rewind from being taken back as a whole. Then don't do part of it.
+        let whole = match (&step.rewind, &rewind) {
+            (Some(Change::Rewind { playlist_id, .. }), None) => {
+                has_finishes(&forward_state, playlist_id, &step.finishes)
+            }
+            (_, Some(_)) => self.unmerged() || !reverse_undo.changes.is_empty(),
+            _ => true,
+        };
+        if !whole {
+            self.history.drop_step(redo);
+            self.emit_error(if redo { REWIND_FINAL } else { REWIND_STAYS }.into());
+            self.emit_library();
+            return;
+        }
 
         let entries = self.entry_sets();
         if !self.try_record_dated(changes) {
             return;
         }
-        let reverse = self.browse.step(step.title, reverse_changes);
+        let mut reverse = self.browse.step(step.title, |_| reverse_undo);
+        if let Some(again) = step.rewind.filter(|_| !redo) {
+            reverse.changes = vec![(again, None)];
+        }
+        reverse.rewind = rewind;
         self.history.complete_reverse(reverse, redo);
         self.emit_library();
         // An open Library, Views or Settings page shows the step undone too.
@@ -3294,13 +3366,7 @@ impl SessionActor {
             .name("podlist-subscribe".into())
             .spawn(move || {
                 let result = if let Some(addr) = server {
-                    let transport = HttpTransport::new(addr, access);
-                    feed_jobs::subscribe_connected(&transport, &trimmed).and_then(|title| {
-                        let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
-                        let client = SyncClient::new(transport);
-                        client.sync_library(&mut db).map_err(|e| e.to_string())?;
-                        Ok(title)
-                    })
+                    feed_jobs::subscribe_connected(&HttpTransport::new(addr, access), &trimmed)
                 } else {
                     LocalDatabase::open(&db_path)
                         .map_err(|e| e.to_string())
@@ -3572,15 +3638,23 @@ impl SessionActor {
                 let summaries = self.with_local_facts(summaries, None);
                 let rows: Vec<Value> = summaries
                     .into_iter()
-                    .map(|r| {
-                        json!({
+                    .map(|(r, unknown)| {
+                        let mut row = json!({
                             "id": r.id,
                             "title": r.title,
                             "podcast": r.podcast,
                             "position": r.entry_position.map(|p| json!(p)).unwrap_or(Value::Null),
                             "starred": r.starred,
                             "played": r.played
-                        })
+                        });
+                        // Said only when it applies: until the first sync finishes.
+                        if unknown.played {
+                            row["played_unknown"] = json!(true);
+                        }
+                        if unknown.starred {
+                            row["starred_unknown"] = json!(true);
+                        }
+                        row
                     })
                     .collect();
                 Ok(mcp_page(rows, total, offset, limit, "episodes"))
@@ -3827,36 +3901,30 @@ impl SessionActor {
 // ============================================================================
 
 /// The player's Chapters, each with its own artwork URL when it has one.
-/// An edit of an Undo step with the time to record it at. An Episode that was Played before
-/// keeps the time it was. An Entry the step has just put back takes its Position, which the
-/// time of the original edit would be too old for.
+/// An edit of an Undo step with the time to record it at. An Entry the step has just put
+/// back takes its Position, which the time of the original edit would be too old for. So
+/// does one that was `rewound` and listened to since.
 fn dated(
     mut change: Change,
+    at: Option<i64>,
     state: &State,
-    played_at: &HashMap<String, i64>,
+    rewound: bool,
     now: i64,
 ) -> (Change, i64) {
-    let mut at = now;
-    match &mut change {
-        Change::MarkPlayed { episode_id, .. } => {
-            at = played_at.get(episode_id).copied().unwrap_or(now);
+    if let Change::ReportPosition {
+        playlist_id,
+        episode_id,
+        listened_at,
+        ..
+    } = &mut change
+    {
+        let playlist = state.playlists.iter().find(|p| p.id == *playlist_id);
+        let entry = playlist.and_then(|p| p.entries.iter().find(|e| e.episode_id == *episode_id));
+        if rewound || entry.is_some_and(|e| e.position_at == now) {
+            *listened_at = now.max(*listened_at);
         }
-        Change::ReportPosition {
-            playlist_id,
-            episode_id,
-            listened_at,
-            ..
-        } => {
-            let playlist = state.playlists.iter().find(|p| p.id == *playlist_id);
-            let entry =
-                playlist.and_then(|p| p.entries.iter().find(|e| e.episode_id == *episode_id));
-            if entry.is_some_and(|e| e.position_at == now) {
-                *listened_at = now;
-            }
-        }
-        _ => {}
     }
-    (change, at)
+    (change, at.unwrap_or(now))
 }
 
 fn ui_chapters(chapters: &[crate::domain::types::Chapter]) -> Vec<UiChapter> {

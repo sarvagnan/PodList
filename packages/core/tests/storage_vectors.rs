@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use podlist_core::domain::types::{Episode, PlaybackSettings, State, Subscription, View};
+use podlist_core::domain::types::{
+    Entry, Episode, EpisodeState, PlaybackSettings, State, Subscription, View,
+};
 use podlist_core::domain::view_query::ViewQueryInput;
 use podlist_core::storage::{
     ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EpisodeListQuery,
@@ -629,4 +631,74 @@ fn interrupted_index_keeps_pending_changes_searchable() {
             "INSERT INTO episode_search(episode_search,rank) VALUES ('integrity-check',1)",
         )
         .unwrap();
+}
+
+#[test]
+fn unsubscribe_hides_episodes_from_lists_but_not_from_the_retained_podcast() {
+    #[derive(Deserialize)]
+    struct Catalogue {
+        subscriptions: Vec<Subscription>,
+        episodes: Vec<Episode>,
+    }
+    let mut data: Catalogue = read_json("views.json");
+    let template = data.episodes.remove(0);
+    let episodes: Vec<Episode> = [("b", 5), ("a", 5), ("star", 9), ("entry", 1), ("other", 7)]
+        .map(|(id, published)| {
+            let mut e = template.clone();
+            (e.id, e.guid, e.published) = (id.into(), id.into(), published);
+            e.subscription_id = if id == "other" { "tech" } else { "sci" }.into();
+            e
+        })
+        .into();
+    let mut state = State::initial(PlaybackSettings::default());
+    state.episode_states.insert(
+        "star".into(),
+        EpisodeState {
+            episode_id: "star".into(),
+            played: None,
+            starred: true,
+        },
+    );
+    state.playlists[0].entries.push(Entry {
+        episode_id: "entry".into(),
+        position: 0.0,
+        position_at: 0,
+    });
+    let mut db = LocalDatabase::open_in_memory().unwrap();
+    db.upsert_subscriptions(&data.subscriptions).unwrap();
+    db.upsert_episodes(&episodes).unwrap();
+    db.save_state(&state).unwrap();
+
+    let podcast = |search: &str| EpisodeListQuery::Podcast {
+        subscription_id: "sci".into(),
+        search: search.into(),
+    };
+    let retained = |id: &str| EpisodeListQuery::RetainedPodcast {
+        subscription_id: id.into(),
+    };
+    let all = EpisodeListQuery::Search {
+        query: String::new(),
+    };
+    let everything = ["star", "a", "b", "entry"];
+    assert_eq!(db.list_episode_ids(&retained("sci")).unwrap(), everything);
+    assert_eq!(db.list_episode_ids(&podcast("")).unwrap(), everything);
+
+    let sub = data.subscriptions.iter_mut().find(|s| s.id == "sci");
+    sub.unwrap().unsubscribed_at = Some(1);
+    db.upsert_subscriptions(&data.subscriptions).unwrap();
+    assert_eq!(db.list_episode_ids(&retained("sci")).unwrap(), everything);
+    assert_eq!(
+        db.list_episode_ids(&podcast("")).unwrap(),
+        ["star", "entry"]
+    );
+    assert_eq!(
+        db.list_episode_ids(&all).unwrap(),
+        ["star", "other", "entry"]
+    );
+    let order = EpisodeOrder::build(&db, retained("sci"), 1).unwrap();
+    let rows = order.rows(&db, 0).unwrap().unwrap();
+    assert!(rows.iter().map(|r| &r.id).eq(everything) && rows[0].starred);
+    assert!(db.list_episode_ids(&retained("none")).unwrap().is_empty());
+    // It isn't a View, so nothing can send it to the server.
+    assert!(retained("sci").view_input().is_none());
 }

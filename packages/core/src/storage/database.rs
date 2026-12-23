@@ -1,6 +1,7 @@
 //! Local SQLite database implementation using the shared PodList schema.
 
 use super::order::EpisodeListQuery;
+use super::provisional::with_facts;
 use super::schema;
 use crate::domain::mentions;
 use crate::domain::types::{
@@ -971,18 +972,32 @@ impl LocalDatabase {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Where the next catalogue page starts.
+    #[cfg(feature = "sync")]
+    pub(crate) fn library_cursor(&self) -> Result<i64, StorageError> {
+        let saved = self.get_meta("libraryCursor")?;
+        Ok(saved.and_then(|s| s.parse().ok()).unwrap_or(0))
+    }
+
     /// Publish a whole page and its resume point together. The deferral marker
     /// is transaction-local, including on crash or rollback.
+    ///
+    /// False, with nothing saved, when the resume point is no longer `since`: another sync
+    /// has saved a page meanwhile, and this one may be older.
     #[cfg(feature = "sync")]
     pub(crate) fn commit_catalogue_page(
         &mut self,
         subs: &[Subscription],
         episodes: &[Episode],
+        since: i64,
         cursor: Option<i64>,
         defer: bool,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         turns::give_way();
-        self.write(|conn| {
+        let saved = self.write(|conn| {
+            if self.library_cursor()? != since {
+                return Ok(false);
+            }
             if !subs.is_empty() {
                 Self::write_subscriptions(conn, subs)?;
             }
@@ -1005,10 +1020,25 @@ impl LocalDatabase {
                     [cursor.to_string()],
                 )?;
             }
-            Ok(())
+            Ok(true)
         })?;
-        self.bump_revision();
-        Ok(())
+        if saved {
+            self.bump_revision();
+        }
+        Ok(saved)
+    }
+
+    /// Call this in the transaction that checked what the feed's answer may still change.
+    #[cfg(feature = "sync")]
+    pub(crate) fn write_feed(
+        &self,
+        sub: &Subscription,
+        episodes: &[Episode],
+    ) -> Result<(), StorageError> {
+        self.write(|conn| {
+            Self::write_subscriptions(conn, std::slice::from_ref(sub))?;
+            Self::write_episodes(conn, episodes)
+        })
     }
 
     /// Resolve text at drain time, so updates made while waiting are included.
@@ -1036,7 +1066,9 @@ impl LocalDatabase {
     pub fn count_podcasts(&self) -> Result<HashMap<String, PodcastCount>, rusqlite::Error> {
         // Start the played count with the sparse state table. Otherwise SQLite can
         // walk every Episode a second time just to probe for a played timestamp.
-        let mut stmt = self.conn.prepare_cached(
+        let _snapshot = self.snapshot()?;
+        let sql = with_facts(
+            &self.conn,
             "SELECT ec.subscription_id, ec.episodes, COALESCE(pc.played, 0)
          FROM episode_totals ec
          LEFT JOIN (
@@ -1046,6 +1078,7 @@ impl LocalDatabase {
             GROUP BY e.subscription_id
          ) pc ON pc.subscription_id = ec.subscription_id",
         )?;
+        let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([], |row| {
             let episodes: i64 = row.get(1)?;
             let played: i64 = row.get(2)?;
@@ -1064,17 +1097,40 @@ impl LocalDatabase {
         &self,
         include_unsubscribed: bool,
     ) -> Result<Vec<Subscription>, StorageError> {
-        let sql = if include_unsubscribed {
-            "SELECT id, feed_url, website_url, title, author, description, artwork_url,
-                    subscribed_at, unsubscribed_at, played_threshold, playback_settings
-             FROM subscription ORDER BY lower(title) ASC, id ASC"
+        let which = if include_unsubscribed {
+            ""
         } else {
+            "WHERE unsubscribed_at IS NULL"
+        };
+        self.read_subscriptions(&format!("{which} ORDER BY lower(title) ASC, id ASC"), [])
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn subscription(&self, id: &str) -> Result<Option<Subscription>, StorageError> {
+        Ok(self.read_subscriptions("WHERE id = ?", [id])?.pop())
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn subscription_to(
+        &self,
+        feed_url: &str,
+    ) -> Result<Option<Subscription>, StorageError> {
+        Ok(self
+            .read_subscriptions("WHERE feed_url = ?", [feed_url])?
+            .pop())
+    }
+
+    fn read_subscriptions(
+        &self,
+        which: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<Subscription>, StorageError> {
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, feed_url, website_url, title, author, description, artwork_url,
                     subscribed_at, unsubscribed_at, played_threshold, playback_settings
-             FROM subscription WHERE unsubscribed_at IS NULL ORDER BY lower(title) ASC, id ASC"
-        };
-        let mut stmt = self.conn.prepare(sql)?;
-        let mut rows = stmt.query([])?;
+             FROM subscription {which}"
+        ))?;
+        let mut rows = stmt.query(params)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             let art: Option<String> = row.get(6)?;
@@ -1184,6 +1240,37 @@ impl LocalDatabase {
         Ok(())
     }
 
+    /// Save chapters looked up at these addresses. False, and nothing changed, if the Episode is
+    /// gone or either address is another one by now. Without `fetched_at` they are saved, and
+    /// the next lookup still asks again.
+    pub fn save_fetched_chapters(
+        &mut self,
+        episode_id: &str,
+        chapters: &[Chapter],
+        fetched_at: Option<i64>,
+        if_chapters_url: Option<&str>,
+        if_audio_url: &str,
+    ) -> Result<bool, StorageError> {
+        let chapters = serde_json::to_string(chapters)?;
+        let saved = self.write(|conn| {
+            Ok(conn.execute(
+                "UPDATE episode SET chapters = ?, chapters_fetched_at = ?
+                 WHERE id = ? AND chapters_url IS ? AND audio_url = ?",
+                rusqlite::params![
+                    chapters,
+                    fetched_at,
+                    episode_id,
+                    if_chapters_url,
+                    if_audio_url
+                ],
+            )?)
+        })? > 0;
+        if saved {
+            self.bump_revision();
+        }
+        Ok(saved)
+    }
+
     // ---------- View / Search / Playlist queries ----------
 
     pub fn all_subscribed(&self) -> Result<bool, StorageError> {
@@ -1210,7 +1297,10 @@ impl LocalDatabase {
                 all_subscribed: self.all_subscribed()?,
             },
         );
-        self.read_view_ids(compiled)
+        if !use_fts5 {
+            return self.read_view_ids(compiled);
+        }
+        self.reading_ahead(&input.filter, || self.read_view_ids(compiled))
     }
 
     /// A bounded prefix for a first screen, never a claim that the search is complete.
@@ -1223,11 +1313,7 @@ impl LocalDatabase {
         let mut prefix = input.clone();
         prefix.limit = Some(prefix.limit.unwrap_or(i64::MAX).min(limit as i64));
         // Keep a single snapshot so inserts cannot move a boundary between windows.
-        let _snapshot = self
-            .conn
-            .is_autocommit()
-            .then(|| self.conn.unchecked_transaction())
-            .transpose()?;
+        let _snapshot = self.snapshot()?;
         let subscribed = self.all_subscribed()?;
         // A finished index is fast for sparse hits. While it is catching up, look
         // a little further before falling back to the full sequential scan. Do
@@ -1322,12 +1408,22 @@ impl LocalDatabase {
         )?)
     }
 
+    /// What is read while this lives is one version of the Library. Joins a transaction
+    /// that is already open.
+    fn snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
+        self.conn
+            .is_autocommit()
+            .then(|| self.conn.unchecked_transaction())
+            .transpose()
+    }
+
     fn read_view_ids(
         &self,
         compiled: view_query::CompiledQuery,
     ) -> Result<Vec<String>, StorageError> {
         let sql_params = to_rusqlite_params(&compiled.params);
-        let mut stmt = self.conn.prepare(&compiled.sql)?;
+        let _snapshot = self.snapshot()?;
+        let mut stmt = self.conn.prepare(&with_facts(&self.conn, &compiled.sql)?)?;
         let rows = stmt.query_map(params_from_iter(sql_params), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1347,9 +1443,11 @@ impl LocalDatabase {
             },
         );
         let sql_params = to_rusqlite_params(&compiled.params);
+        let _snapshot = self.snapshot()?;
+        let sql = with_facts(&self.conn, &compiled.sql)?;
         Ok(self
             .conn
-            .query_row(&compiled.sql, params_from_iter(sql_params), |r| r.get(0))?)
+            .query_row(&sql, params_from_iter(sql_params), |r| r.get(0))?)
     }
 
     /// One bounded block of a View-like list, read without ordering the rest of it.
@@ -1373,10 +1471,9 @@ impl LocalDatabase {
             SqlValue::Integer(limit as i64),
             SqlValue::Integer(offset as i64),
         ]);
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT * FROM ({}) LIMIT ? OFFSET ?",
-            compiled.sql
-        ))?;
+        let sql = format!("SELECT * FROM ({}) LIMIT ? OFFSET ?", compiled.sql);
+        let _snapshot = self.snapshot()?;
+        let mut stmt = self.conn.prepare(&with_facts(&self.conn, &sql)?)?;
         let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1493,6 +1590,16 @@ impl LocalDatabase {
                 Ok(playlist.history.into_iter().map(|h| h.episode_id).collect())
             }
             EpisodeListQuery::Downloads { episode_ids } => Ok(episode_ids.clone()),
+            EpisodeListQuery::RetainedPodcast { subscription_id } => {
+                let mut stmt = self.conn.prepare(
+                    "SELECT e.id FROM episode e
+                     JOIN subscription s ON s.id = e.subscription_id
+                     WHERE s.id = ?
+                     ORDER BY e.published DESC, e.id",
+                )?;
+                let rows = stmt.query_map([subscription_id], |r| r.get::<_, String>(0))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            }
         }
     }
 

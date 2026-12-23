@@ -1,19 +1,31 @@
 //! Podcast settings and the Library page through the session protocol: unplayed counts,
 //! per-Podcast overrides, Unsubscribe with Undo and Redo, and bulk Download Rules as one
-//! undoable step, against a seeded temporary standalone Library.
+//! undoable step, against a seeded temporary standalone Library. Unsubscribe and settings
+//! also run connected to an in-process server.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use podlist_core::automation::{Endpoint, PROTOCOL_VERSION, bridge_endpoint};
 use podlist_core::domain::types::{
-    Episode, EpisodeState, PlaybackSettings, Played, PlayedSource, State, Subscription,
+    Artwork, Episode, EpisodeState, PlaybackSettings, Played, PlayedSource, State, Subscription,
 };
 use podlist_core::session::{
-    Command, Event, Library, PanelState, RustSession, SessionBackend, SessionConfig, ToolsSnapshot,
+    Command, Event, Library, OpenedRustSession, PanelState, RustSession, SessionBackend,
+    SessionConfig, ToolsSnapshot,
 };
-use podlist_core::storage::LocalDatabase;
+use podlist_core::storage::{FeedPollRecord, LocalDatabase};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Only a failure takes this long. On a busy machine a local request can take a second.
+const PATIENCE: Duration = Duration::from_secs(40);
+
 fn wait_for(rx: &async_channel::Receiver<Event>, mut pred: impl FnMut(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         if let Ok(evt) = rx.try_recv()
             && pred(&evt)
@@ -251,4 +263,647 @@ fn podcast_settings_unsubscribe_undo_and_bulk_rules() {
     send("quit", "", "", 0.0);
     let _ = opened.closed.recv_blocking();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FAIL_UNSUBSCRIBE: &str = "CREATE TRIGGER fail_unsubscribe BEFORE UPDATE OF unsubscribed_at
+     ON subscription BEGIN SELECT RAISE(ABORT, 'disk trouble'); END;";
+
+fn open_session(dir: &Path) -> OpenedRustSession {
+    RustSession::open_with_config(SessionConfig {
+        data_dir: Some(dir.to_owned()),
+        muted: true,
+        mcp_enabled: Some(false),
+        cli_enabled: None,
+        use_memory_secrets: true,
+    })
+}
+
+const FAIL_SETTINGS: &str = "CREATE TRIGGER fail_settings BEFORE UPDATE OF playback_settings
+     ON subscription BEGIN SELECT RAISE(ABORT, 'disk trouble'); END;";
+
+fn stored(db: &LocalDatabase, id: &str) -> Subscription {
+    let all = db.list_subscriptions(true).unwrap();
+    all.into_iter().find(|s| s.id == id).unwrap()
+}
+
+/// What a feed job saves for a Podcast whose publisher changed its details.
+fn renamed(sub: Subscription, title: &str) -> Subscription {
+    Subscription {
+        title: title.into(),
+        website_url: Some(Some(format!("https://example.test/{title}"))),
+        description: Some(format!("About {title}")),
+        artwork: Some(Artwork {
+            url: format!("https://example.test/{title}.png"),
+        }),
+        ..sub
+    }
+}
+
+/// Podcast details without whether it's subscribed.
+fn details(sub: Subscription) -> Subscription {
+    Subscription {
+        unsubscribed_at: None,
+        ..sub
+    }
+}
+
+#[test]
+fn unsubscribe_undo_and_redo_keep_details_a_feed_job_saves_meanwhile() {
+    let dir = std::env::temp_dir().join(format!("podlist-podcasts-test-{}", uuid::Uuid::new_v4()));
+    seed(&dir);
+    let mut job = LocalDatabase::open(dir.join("standalone/library.sqlite")).unwrap();
+    // Checked already, so nothing asks a publisher.
+    for id in ["pod-a", "pod-b"] {
+        job.save_feed_poll(&FeedPollRecord {
+            subscription_id: id.into(),
+            checked_at: Some(i64::MAX / 2),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let opened = open_session(&dir);
+    let rx = &opened.events;
+    let send = |a: &str, i: &str| opened.backend.send(Command::new(a, i, "", 0.0));
+    send("start", "");
+    send("standalone", "");
+    library(rx, |l| !l.busy && podcast_count(l, "pod-b").is_some());
+
+    for (action, title, subscribed) in [
+        ("unsubscribe", "First", false),
+        ("undo", "Second", true),
+        ("redo", "Third", false),
+    ] {
+        // The job has written but not committed. The session still reads the old details,
+        // then waits for its turn to write.
+        job.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
+        let newer = renamed(stored(&job, "pod-b"), title);
+        job.upsert_subscriptions(std::slice::from_ref(&newer))
+            .unwrap();
+        send(action, "pod-b");
+        std::thread::sleep(Duration::from_millis(300));
+        job.connection().execute_batch("COMMIT").unwrap();
+
+        library(rx, |l| podcast_count(l, "pod-b").is_some() == subscribed);
+        let kept = stored(&job, "pod-b");
+        assert_eq!(kept.unsubscribed_at.is_none(), subscribed, "{action}");
+        assert_eq!(details(kept), details(newer), "{action}");
+    }
+
+    send("quit", "");
+    let _ = opened.closed.recv_blocking();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_local_unsubscribe_undo_or_redo_says_so_and_can_be_tried_again() {
+    let dir = std::env::temp_dir().join(format!("podlist-podcasts-test-{}", uuid::Uuid::new_v4()));
+    seed(&dir);
+    let db = LocalDatabase::open(dir.join("standalone/library.sqlite")).unwrap();
+    let opened = open_session(&dir);
+    let rx = &opened.events;
+    let send = |a: &str, i: &str| opened.backend.send(Command::new(a, i, "", 0.0));
+    send("start", "");
+    send("standalone", "");
+    library(rx, |l| !l.busy && podcast_count(l, "pod-b").is_some());
+
+    for (action, subscribed) in [("unsubscribe", false), ("undo", true), ("redo", false)] {
+        db.connection().execute_batch(FAIL_UNSUBSCRIBE).unwrap();
+        send(action, "pod-b");
+        // Nothing before the error may claim that it worked.
+        let Event::Error { message } = wait_for(rx, |e| match e {
+            Event::Error { .. } => true,
+            Event::Notice { message } => panic!("{action} claimed: {message}"),
+            Event::Library(l) => {
+                assert_eq!(podcast_count(l, "pod-b").is_some(), !subscribed, "{action}");
+                false
+            }
+            _ => false,
+        }) else {
+            unreachable!()
+        };
+        assert!(message.contains("disk trouble"), "{action}: {message}");
+        assert_eq!(
+            stored(&db, "pod-b").unsubscribed_at.is_none(),
+            !subscribed,
+            "{action}"
+        );
+
+        db.connection()
+            .execute_batch("DROP TRIGGER fail_unsubscribe")
+            .unwrap();
+        send(action, "pod-b");
+        let done = library(rx, |l| podcast_count(l, "pod-b").is_some() == subscribed);
+        let titled = |t: &Option<String>| t.as_deref().is_some_and(|t| t.contains("Beta"));
+        assert_eq!(titled(&done.undo_title), !subscribed, "{action}");
+        assert_eq!(titled(&done.redo_title), subscribed, "{action}");
+    }
+
+    send("quit", "");
+    let _ = opened.closed.recv_blocking();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+type Meanwhile = Box<dyn FnOnce(&mut Subscription) + Send>;
+
+/// A server with one Podcast. Its catalogue can be held back until it's subscribed to again,
+/// so that what a session wrote itself isn't repaired by the next sync.
+struct Server {
+    podcast: Subscription,
+    cursor: i64,
+    catalogue: bool,
+    refuses: bool,
+    /// Run before Unsubscribe is answered.
+    meanwhile: Option<Meanwhile>,
+    /// The next Subscribe isn't handled until this gets something.
+    hold: Option<Receiver<()>>,
+    subscribes: usize,
+}
+
+impl Server {
+    fn answer(&mut self, method: &str, route: &str, body: Value) -> (u16, Value) {
+        match (method, route) {
+            ("POST", "/api/devices") => (200, body),
+            ("POST", "/api/sync/push") => (200, json!({ "cursor": 1, "accepted": 0 })),
+            ("GET", "/api/sync/pull") => (
+                200,
+                json!({ "cursor": 1, "operations": [],
+                    "snapshot": State::initial(PlaybackSettings::default()) }),
+            ),
+            ("GET", "/api/library/changes") if self.catalogue => (
+                200,
+                json!({ "cursor": self.cursor, "more": false,
+                    "subscriptions": [self.podcast], "episodes": [] }),
+            ),
+            ("DELETE", "/api/subscriptions/pod-b") if !self.refuses => {
+                if let Some(meanwhile) = self.meanwhile.take() {
+                    meanwhile(&mut self.podcast);
+                }
+                self.podcast.unsubscribed_at = Some(5);
+                self.cursor += 1;
+                (200, json!({}))
+            }
+            ("POST", "/api/subscriptions") if !self.refuses => {
+                assert_eq!(body["feedUrl"], json!(self.podcast.feed_url));
+                self.subscribes += 1;
+                self.catalogue = true;
+                self.podcast.unsubscribed_at = None;
+                self.cursor += 1;
+                (200, json!(self.podcast))
+            }
+            _ => (503, json!({})),
+        }
+    }
+
+    fn respond(server: &Mutex<Self>, mut stream: TcpStream) -> std::io::Result<()> {
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let mut parts = line.split_whitespace();
+        let method = parts.next().unwrap_or_default().to_owned();
+        let path = parts.next().unwrap_or_default().to_owned();
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header)? == 0 || header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        let body = serde_json::from_slice(&body).unwrap_or_default();
+        let route = path.split('?').next().unwrap_or_default();
+        if (method.as_str(), route) == ("POST", "/api/subscriptions") {
+            let hold = server.lock().unwrap().hold.take();
+            if let Some(hold) = hold {
+                let _ = hold.recv();
+            }
+        }
+        let (status, value) = server.lock().unwrap().answer(&method, route, body);
+        let text = value.to_string();
+        write!(
+            stream,
+            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-PodList-Pairing: paired\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    }
+
+    fn serve(podcast: Subscription) -> (Arc<Mutex<Self>>, String) {
+        let server = Arc::new(Mutex::new(Self {
+            podcast,
+            cursor: 1,
+            catalogue: true,
+            refuses: false,
+            meanwhile: None,
+            hold: None,
+            subscribes: 0,
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let serving = server.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let server = serving.clone();
+                std::thread::spawn(move || {
+                    let _ = Self::respond(&server, stream);
+                });
+            }
+        });
+        (server, origin)
+    }
+}
+
+fn connected_library(dir: &Path) -> PathBuf {
+    let mut folders = std::fs::read_dir(dir).unwrap().flatten();
+    let folder = folders.find(|f| f.file_name().to_string_lossy().starts_with("server-"));
+    folder.unwrap().path().join("library.sqlite")
+}
+
+#[test]
+fn connected_unsubscribe_keeps_newer_details_and_reports_a_local_failure() {
+    let dir = std::env::temp_dir().join(format!("podlist-podcasts-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (server, origin) = Server::serve(subscription("pod-b", "Beta"));
+    let opened = open_session(&dir);
+    let rx = &opened.events;
+    let send = |a: &str, v: &str| opened.backend.send(Command::new(a, "pod-b", v, 0.0));
+    send("start", "");
+    send("connect", &origin);
+    library(rx, |l| !l.busy && podcast_count(l, "pod-b").is_some());
+    let path = connected_library(&dir);
+    let db = LocalDatabase::open(&path).unwrap();
+
+    // The server refuses, so nothing changes here.
+    server.lock().unwrap().refuses = true;
+    send("unsubscribe", "");
+    wait_for(
+        rx,
+        |e| matches!(e, Event::Error { message } if message.contains("Could not unsubscribe")),
+    );
+    assert_eq!(stored(&db, "pod-b").unsubscribed_at, None);
+
+    // Newer details are saved here while the server unsubscribes.
+    {
+        let mut server = server.lock().unwrap();
+        (server.refuses, server.catalogue) = (false, false);
+        server.meanwhile = Some(Box::new(move |podcast| {
+            *podcast = renamed(podcast.clone(), "Newer");
+            let mut job = LocalDatabase::open(path).unwrap();
+            job.upsert_subscriptions(std::slice::from_ref(podcast))
+                .unwrap();
+        }));
+    }
+    send("unsubscribe", "");
+    library(rx, |l| {
+        !l.busy
+            && podcast_count(l, "pod-b").is_none()
+            && l.undo_title.as_deref().is_some_and(|t| t.contains("Beta"))
+    });
+    let kept = stored(&db, "pod-b");
+    assert!(kept.unsubscribed_at.is_some());
+    let newer = server.lock().unwrap().podcast.clone();
+    assert_eq!(details(kept), details(newer));
+
+    send("undo", "");
+    wait_for(
+        rx,
+        |e| matches!(e, Event::Notice { message } if message.contains("Newer")),
+    );
+    assert_eq!(stored(&db, "pod-b").unsubscribed_at, None);
+
+    // Only this Library fails. The server has unsubscribed, so Undo must still be there.
+    server.lock().unwrap().catalogue = false;
+    db.connection().execute_batch(FAIL_UNSUBSCRIBE).unwrap();
+    send("redo", "");
+    wait_for(
+        rx,
+        |e| matches!(e, Event::Error { message } if message.contains("Unsubscribed on the server") && message.contains("disk trouble")),
+    );
+    library(rx, |l| {
+        !l.busy && l.undo_title.as_deref().is_some_and(|t| t.contains("Beta"))
+    });
+    assert!(server.lock().unwrap().podcast.unsubscribed_at.is_some());
+    db.connection()
+        .execute_batch("DROP TRIGGER fail_unsubscribe")
+        .unwrap();
+    send("undo", "");
+    wait_for(
+        rx,
+        |e| matches!(e, Event::Notice { message } if message.contains("Subscribed to")),
+    );
+    assert_eq!(server.lock().unwrap().subscribes, 2);
+    assert_eq!(stored(&db, "pod-b").unsubscribed_at, None);
+
+    send("quit", "");
+    let _ = opened.closed.recv_blocking();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FASTER: &str = r#"{"playbackSettings":{"speed":1.5},"playedThreshold":60}"#;
+
+#[test]
+fn podcast_settings_keep_details_a_feed_job_saves_meanwhile_and_can_be_retried() {
+    let dir = std::env::temp_dir().join(format!("podlist-podcasts-test-{}", uuid::Uuid::new_v4()));
+    seed(&dir);
+    let mut job = LocalDatabase::open(dir.join("standalone/library.sqlite")).unwrap();
+    let opened = open_session(&dir);
+    let rx = &opened.events;
+    let send = |a: &str, i: &str, v: &str| opened.backend.send(Command::new(a, i, v, 0.0));
+    send("start", "", "");
+    send("standalone", "", "");
+    library(rx, |l| !l.busy && podcast_count(l, "pod-b").is_some());
+    send("tools", "podcasts", "");
+    tools(rx, |t| t.podcasts.len() == 2);
+
+    // Nothing is saved, so the same choice can be made again.
+    let before = stored(&job, "pod-b");
+    job.connection().execute_batch(FAIL_SETTINGS).unwrap();
+    send("setSubscriptionOverrides", "pod-b", FASTER);
+    wait_for(
+        rx,
+        |e| matches!(e, Event::Error { message } if message.contains("Could not save changes")),
+    );
+    assert_eq!(stored(&job, "pod-b"), before);
+    job.connection()
+        .execute_batch("DROP TRIGGER fail_settings")
+        .unwrap();
+
+    // The job has written but not committed, so the session reads the old details.
+    job.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut newer = renamed(stored(&job, "pod-b"), "Newer");
+    job.upsert_subscriptions(std::slice::from_ref(&newer))
+        .unwrap();
+    send("setSubscriptionOverrides", "pod-b", FASTER);
+    std::thread::sleep(Duration::from_millis(300));
+    job.connection().execute_batch("COMMIT").unwrap();
+    tools(rx, |t| {
+        t.podcasts
+            .iter()
+            .any(|p| p.id == "pod-b" && p.played_threshold == Some(60.0))
+    });
+    newer.playback_settings.speed = Some(1.5);
+    newer.played_threshold = Some(60.0);
+    assert_eq!(stored(&job, "pod-b"), newer);
+
+    send("quit", "", "");
+    let _ = opened.closed.recv_blocking();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A session connected to a server with the Podcast "Beta", which it has unsubscribed from.
+struct Unsubscribed {
+    dir: PathBuf,
+    server: Arc<Mutex<Server>>,
+    origin: String,
+    opened: OpenedRustSession,
+    db: LocalDatabase,
+}
+
+impl Unsubscribed {
+    fn open() -> Self {
+        // Short, because the `podlist` command's socket is in it.
+        let name = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let dir = std::env::temp_dir().join(format!("podlist-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (server, origin) = Server::serve(subscription("pod-b", "Beta"));
+        let opened = RustSession::open_with_config(SessionConfig {
+            data_dir: Some(dir.clone()),
+            muted: true,
+            mcp_enabled: Some(false),
+            cli_enabled: Some(true),
+            use_memory_secrets: true,
+        });
+        let send = |a: &str, v: &str| opened.backend.send(Command::new(a, "pod-b", v, 0.0));
+        send("start", "");
+        send("connect", &origin);
+        library(&opened.events, |l| {
+            !l.busy && podcast_count(l, "pod-b").is_some()
+        });
+        send("unsubscribe", "");
+        library(&opened.events, |l| !l.busy && undoes(l, "Beta"));
+        let db = LocalDatabase::open(connected_library(&dir)).unwrap();
+        Self {
+            dir,
+            server,
+            origin,
+            opened,
+            db,
+        }
+    }
+
+    fn send(&self, action: &str, value: &str) {
+        let command = Command::new(action, "pod-b", value, 0.0);
+        self.opened.backend.send(command);
+    }
+
+    fn library(&self, pred: impl FnMut(&Library) -> bool) -> Library {
+        library(&self.opened.events, pred)
+    }
+
+    fn notice(&self, text: &str) {
+        wait_for(
+            &self.opened.events,
+            |e| matches!(e, Event::Notice { message } if message.contains(text)),
+        );
+    }
+
+    fn error(&self, text: &str) {
+        wait_for(
+            &self.opened.events,
+            |e| matches!(e, Event::Error { message } if message.contains(text)),
+        );
+    }
+
+    /// The server's answer to the next Subscribe waits for the sender.
+    fn hold(&self) -> Sender<()> {
+        let (release, hold) = channel();
+        self.server.lock().unwrap().hold = Some(hold);
+        release
+    }
+
+    /// Waits until the server has the Subscribe it holds.
+    fn asked(&self) {
+        wait_until(|| self.server.lock().unwrap().hold.is_none());
+    }
+
+    fn star(&self) {
+        let command = Command::new("star", "episode", "", 1.0);
+        self.opened.backend.send(command);
+    }
+
+    fn close(self) {
+        self.send("quit", "");
+        let _ = self.opened.closed.recv_blocking();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn wait_until(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn titled(title: &Option<String>, text: &str) -> bool {
+    title.as_deref().is_some_and(|t| t.contains(text))
+}
+
+fn undoes(lib: &Library, text: &str) -> bool {
+    titled(&lib.undo_title, text)
+}
+
+/// Runs a `podlist` command.
+fn cli(dir: &Path, tool: &str) -> Value {
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": tool, "arguments": {},
+        "_meta": {
+            "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {}
+        }
+    }});
+    let mut output = Vec::new();
+    let input = std::io::Cursor::new(format!("{line}\n"));
+    bridge_endpoint(dir, Endpoint::Cli, input, &mut output).unwrap();
+    serde_json::from_slice::<Value>(&output).unwrap()["result"].clone()
+}
+
+#[test]
+fn connected_undo_of_unsubscribe_waits_for_the_server_and_can_be_retried() {
+    let s = Unsubscribed::open();
+    s.server.lock().unwrap().refuses = true;
+    s.send("undo", "");
+    s.error("Could not subscribe to “Beta” again. You can retry Undo.");
+    let refused = cli(&s.dir, "undo");
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("retry Undo"), "{refused}");
+    s.send("sync", "");
+    let lib = s.library(|l| !l.busy);
+    assert!(undoes(&lib, "Beta") && lib.redo_title.is_none());
+    assert!(stored(&s.db, "pod-b").unsubscribed_at.is_some());
+
+    // Until the server answers, neither the history nor the Library changes, and asking
+    // again doesn't send it again.
+    s.server.lock().unwrap().refuses = false;
+    let release = s.hold();
+    let dir = s.dir.clone();
+    let command = std::thread::spawn(move || cli(&dir, "undo"));
+    s.asked();
+    for action in ["undo", "redo"] {
+        s.send(action, "");
+        s.notice("Still waiting for the server");
+    }
+    assert!(stored(&s.db, "pod-b").unsubscribed_at.is_some());
+    assert!(!command.is_finished());
+    s.send("sync", "");
+    let lib = s.library(|l| !l.busy);
+    assert!(undoes(&lib, "Beta") && lib.redo_title.is_none());
+    release.send(()).unwrap();
+
+    s.library(|l| titled(&l.redo_title, "Beta") && l.undo_title.is_none());
+    s.notice("Subscribed to “Beta”");
+    let done = command.join().unwrap();
+    assert_eq!(done["structuredContent"]["reversed"], "undo", "{done}");
+    assert_eq!(stored(&s.db, "pod-b").unsubscribed_at, None);
+    assert_eq!(s.server.lock().unwrap().subscribes, 1);
+    s.close();
+}
+
+#[test]
+fn connected_undo_of_unsubscribe_stands_when_only_this_library_fails() {
+    let s = Unsubscribed::open();
+    s.db.connection().execute_batch(FAIL_UNSUBSCRIBE).unwrap();
+    s.send("undo", "");
+    s.library(|l| titled(&l.redo_title, "Beta") && l.undo_title.is_none());
+    s.error("Subscribed on the server, but could not update this Library");
+    s.library(|l| !l.busy && !l.error.is_empty());
+    assert!(stored(&s.db, "pod-b").unsubscribed_at.is_some());
+
+    s.db.connection()
+        .execute_batch("DROP TRIGGER fail_unsubscribe")
+        .unwrap();
+    s.send("sync", "");
+    s.library(|l| !l.busy && podcast_count(l, "pod-b").is_some());
+    assert_eq!(s.server.lock().unwrap().subscribes, 1);
+    s.close();
+}
+
+#[test]
+fn connected_undo_of_unsubscribe_leaves_newer_history_alone() {
+    // Refused with a newer edit: both steps stay, in order.
+    let s = Unsubscribed::open();
+    let release = s.hold();
+    s.server.lock().unwrap().refuses = true;
+    s.send("undo", "");
+    s.send("create", "Commute");
+    s.library(|l| undoes(l, "Create Playlist"));
+    release.send(()).unwrap();
+    s.error("You can retry Undo");
+    s.send("undo", "");
+    s.library(|l| undoes(l, "Beta") && titled(&l.redo_title, "Create Playlist"));
+
+    // Accepted with a newer edit that was undone: its Redo stays.
+    s.server.lock().unwrap().refuses = false;
+    let release = s.hold();
+    s.send("undo", "");
+    s.star();
+    s.library(|l| undoes(l, "Star"));
+    s.send("undo", "");
+    s.library(|l| undoes(l, "Beta") && titled(&l.redo_title, "Star"));
+    release.send(()).unwrap();
+    s.notice("Subscribed to “Beta”");
+    s.send("redo", "");
+    let lib = s.library(|l| undoes(l, "Star"));
+    assert_eq!(lib.redo_title, None);
+
+    // Accepted under a newer edit: only the Unsubscribe goes from below it.
+    s.send("unsubscribe", "");
+    s.library(|l| undoes(l, "Beta"));
+    let release = s.hold();
+    s.send("undo", "");
+    s.send("create", "Weekend");
+    s.library(|l| undoes(l, "Create Playlist"));
+    release.send(()).unwrap();
+    s.notice("Subscribed to “Beta”");
+    s.send("undo", "");
+    let lib = s.library(|l| titled(&l.redo_title, "Create Playlist"));
+    assert!(undoes(&lib, "Star"), "{:?}", lib.undo_title);
+    s.close();
+}
+
+#[test]
+fn connected_undo_of_unsubscribe_does_not_reach_a_later_profile() {
+    let s = Unsubscribed::open();
+    let release = s.hold();
+    s.send("undo", "");
+    s.asked();
+
+    // The other Library has a Podcast with the same id, also unsubscribed here.
+    seed(&s.dir);
+    s.send("standalone", "");
+    s.library(|l| !l.busy && podcast_count(l, "pod-b").is_some());
+    s.send("unsubscribe", "");
+    s.library(|l| undoes(l, "Beta"));
+    release.send(()).unwrap();
+    wait_until(|| s.server.lock().unwrap().subscribes == 1);
+    std::thread::sleep(Duration::from_millis(200));
+    s.send("create", "Commute");
+    let lib = s.library(|l| {
+        assert!(l.redo_title.is_none());
+        undoes(l, "Create Playlist")
+    });
+    assert_eq!(podcast_count(&lib, "pod-b"), None);
+    let other = LocalDatabase::open(s.dir.join("standalone/library.sqlite")).unwrap();
+    assert!(stored(&other, "pod-b").unsubscribed_at.is_some());
+
+    // Back on the server, its answer shows.
+    s.send("connect", &s.origin.clone());
+    let lib = s.library(|l| !l.busy && podcast_count(l, "pod-b").is_some());
+    assert_eq!((lib.undo_title, lib.redo_title), (None, None));
+    s.close();
 }

@@ -19,8 +19,8 @@ use crate::session::feeds::{
 use crate::session::{Command, DirectoryEntry, Event, PanelState};
 use crate::storage::LocalDatabase;
 use crate::sync::{
-    HttpTransport, ServerAccess, ServerAddress, SyncError, SyncTransport, refresh_subscription,
-    search_directory, subscribe_feed,
+    FeedRefresh, HttpTransport, ServerAccess, ServerAddress, SyncError, SyncTransport,
+    refresh_subscription, search_directory, subscribe_feed,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -563,36 +563,17 @@ fn read_opml(path: &str) -> Result<Vec<crate::domain::opml::OpmlPodcast>, String
     crate::sync::import_opml_bytes(&bytes).map_err(|e| e.to_string())
 }
 
-fn episode_count(db: &LocalDatabase, subscription_id: &str) -> usize {
-    db.connection()
-        .query_row(
-            "SELECT COUNT(*) FROM episode WHERE subscription_id = ?",
-            [subscription_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|n| n.max(0) as usize)
-        .unwrap_or(0)
-}
-
 fn check_standalone(
     db: &mut LocalDatabase,
     sub: &Subscription,
     force: bool,
     interval: i64,
 ) -> Result<FeedCheck, CheckError> {
-    let before = episode_count(db, &sub.id);
     match refresh_subscription(db, sub, force, interval) {
-        Ok(true) => Ok(FeedCheck::Checked {
-            added: episode_count(db, &sub.id).saturating_sub(before),
-        }),
-        Ok(false) => Ok(FeedCheck::NotDue {
-            checked_at: db
-                .get_feed_poll(&sub.id)
-                .ok()
-                .flatten()
-                .and_then(|p| p.checked_at)
-                .unwrap_or_else(now_millis),
-        }),
+        Ok(FeedRefresh::Updated { added }) => Ok(FeedCheck::Checked { added }),
+        Ok(FeedRefresh::NotModified) => Ok(FeedCheck::Checked { added: 0 }),
+        Ok(FeedRefresh::NotDue { checked_at }) => Ok(FeedCheck::NotDue { checked_at }),
+        Ok(FeedRefresh::Gone) => Err(CheckError::Gone),
         Err(err) => Err(CheckError::Failed(err.to_string())),
     }
 }

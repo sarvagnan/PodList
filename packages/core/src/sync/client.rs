@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
@@ -62,11 +62,16 @@ impl SyncCompatibilityFailure {
         matches!(self.tag.as_str(), "UpdateRequired" | "UnsupportedOperation")
     }
 
+    /// Which side has to be updated: the server, or this app.
+    pub fn server_too_old(&self) -> bool {
+        self.tag != "UpdateRequired"
+    }
+
     pub fn message(&self) -> &'static str {
-        if self.tag == "UpdateRequired" {
-            "Update PodList to keep syncing"
-        } else {
+        if self.server_too_old() {
             "Update the PodList server to keep syncing"
+        } else {
+            "Update PodList to keep syncing"
         }
     }
 }
@@ -112,6 +117,11 @@ impl From<serde_json::Error> for SyncError {
     }
 }
 
+fn with_ids(changes: Vec<(Change, i64)>) -> Vec<(String, Change, i64)> {
+    let named = |(change, at)| (Uuid::new_v4().to_string(), change, at);
+    changes.into_iter().map(named).collect()
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -142,11 +152,19 @@ pub(crate) struct ImportHooks<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportStep {
+pub enum ImportStep {
     /// Playlists, Views and Episode states were merged.
     State,
-    /// Enough of the catalogue arrived to refresh what depends on it.
+    /// More of the catalogue is saved.
     Catalogue,
+}
+
+/// What each step saved, and the Episodes received so far. Called with no lock held.
+type Progress<'a> = &'a mut dyn FnMut(ImportStep, usize);
+
+fn lock(db: &Mutex<LocalDatabase>) -> Result<MutexGuard<'_, LocalDatabase>, SyncError> {
+    db.lock()
+        .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))
 }
 
 /// Protocol 12 sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
@@ -284,13 +302,16 @@ impl<T: SyncTransport> SyncClient<T> {
         if changes.is_empty() {
             return Ok(Vec::new());
         }
-        Self::check_supported(db, &changes, standalone)?;
-        db.atomically(|db| Self::record_in(db, device_id, changes, standalone))
+        Self::check_supported(db, changes.iter().map(|(change, _)| change), standalone)?;
+        db.atomically(|db| Self::record_in(db, device_id, with_ids(changes), standalone))
     }
 
     /// As [`Self::record_edits`], each at its own time. `unmerged` is whether the caller
     /// last saw this Library without the server's State. The answer says how it was when the
     /// edits were recorded.
+    ///
+    /// The reducer leaves Podcasts alone, so their settings are saved here, and nothing else
+    /// about them: a feed job or a sync may have newer details than the caller has seen.
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub(crate) fn record_dated(
         db: &mut LocalDatabase,
@@ -299,13 +320,30 @@ impl<T: SyncTransport> SyncClient<T> {
         standalone: bool,
         unmerged: bool,
     ) -> Result<Recorded, SyncError> {
-        Self::check_supported(db, &changes, standalone)?;
+        Self::check_supported(db, changes.iter().map(|(change, _)| change), standalone)?;
         db.atomically(|db| {
             let before = match unmerged && first_merge::merged(db)? {
                 true => Some(db.load_state()?),
                 false => None,
             };
-            let ops = Self::record_in(db, device_id, changes, standalone)?;
+            let ops = Self::record_in(db, device_id, with_ids(changes), standalone)?;
+            for op in &ops {
+                if let Change::SetSubscriptionOverrides {
+                    subscription_id,
+                    playback_settings,
+                    played_threshold,
+                } = &op.change
+                {
+                    let settings = serde_json::to_string(playback_settings)?;
+                    db.connection()
+                        .execute(
+                            "UPDATE subscription SET playback_settings = ?, played_threshold = ?
+                             WHERE id = ?",
+                            rusqlite::params![settings, played_threshold, subscription_id],
+                        )
+                        .map_err(StorageError::from)?;
+                }
+            }
             let ids = || ops.iter().map(|op| op.id.clone()).collect::<Vec<_>>();
             Ok(match before {
                 Some(before) => {
@@ -318,9 +356,9 @@ impl<T: SyncTransport> SyncClient<T> {
         })
     }
 
-    fn check_supported(
+    pub(super) fn check_supported<'a>(
         db: &LocalDatabase,
-        changes: &[(Change, i64)],
+        changes: impl Iterator<Item = &'a Change>,
         standalone: bool,
     ) -> Result<(), SyncError> {
         let server_version = if standalone {
@@ -328,7 +366,7 @@ impl<T: SyncTransport> SyncClient<T> {
         } else {
             Self::server_protocol_version(db)?
         };
-        let req = required_version(&changes.iter().map(|(c, _)| c.tag()).collect::<Vec<_>>());
+        let req = required_version(&changes.map(Change::tag).collect::<Vec<_>>());
         if req > server_version {
             return Err(SyncError::Compatibility(SyncCompatibilityFailure {
                 tag: "UnsupportedOperation".into(),
@@ -340,14 +378,14 @@ impl<T: SyncTransport> SyncClient<T> {
         Ok(())
     }
 
-    /// Call this in the transaction that records the edits.
-    fn record_in(
+    /// Call this in the transaction that records the edits. Each has the id of its Operation.
+    pub(super) fn record_in(
         db: &LocalDatabase,
         device_id: &str,
-        changes: Vec<(Change, i64)>,
+        changes: Vec<(String, Change, i64)>,
         standalone: bool,
     ) -> Result<Vec<Operation>, SyncError> {
-        let earliest = changes.iter().map(|(_, at)| *at).min().unwrap_or(0);
+        let earliest = changes.iter().map(|(_, _, at)| *at).min().unwrap_or(0);
         let native = db.next_native_sequence(device_id, earliest, standalone)?;
         let seq = match native {
             Some(next) => next,
@@ -359,8 +397,8 @@ impl<T: SyncTransport> SyncClient<T> {
         let ops: Vec<_> = changes
             .into_iter()
             .enumerate()
-            .map(|(index, (change, at))| Operation {
-                id: Uuid::new_v4().to_string(),
+            .map(|(index, (id, change, at))| Operation {
+                id,
                 device_id: device_id.to_string(),
                 sequence: seq + index as i64,
                 recorded_at: at,
@@ -400,6 +438,7 @@ impl<T: SyncTransport> SyncClient<T> {
             db.write_state(&next.local, &[], None)?;
             if first {
                 first_merge::keep_undo(db, &next.confirmed, &next.outbox)?;
+                db.drop_provisional()?;
             }
             Ok(())
         })
@@ -562,10 +601,9 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut known_subs = db.subscription_ids()?;
         let mut received = 0usize;
         let mut next_preview = 1usize;
-        let mut cursor = db
-            .get_meta("libraryCursor")?
-            .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(0);
+        let mut cursor = db.library_cursor()?;
+        // Behind `cursor` while Episodes wait for their Subscription.
+        let mut saved = cursor;
         let mut waiting: Vec<Episode> = Vec::new();
         let defer = hooks.as_ref().is_some_and(|h| h.defer);
         let mut push = self.blocked.is_none();
@@ -612,12 +650,15 @@ impl<T: SyncTransport> SyncClient<T> {
                     waiting.push(ep);
                 }
             }
-            db.commit_catalogue_page(
-                &subs,
-                &ready,
-                waiting.is_empty().then_some(page.cursor),
-                defer,
-            )?;
+            let next = waiting.is_empty().then_some(page.cursor);
+            if !db.commit_catalogue_page(&subs, &ready, saved, next, defer)? {
+                // Go on from what the other sync saved.
+                (cursor, known_subs) = (db.library_cursor()?, db.subscription_ids()?);
+                saved = cursor;
+                waiting.clear();
+                continue;
+            }
+            saved = next.unwrap_or(saved);
             received += ready.len();
             if let Some(hooks) = hooks.as_mut()
                 && page.more
@@ -648,6 +689,30 @@ impl<T: SyncTransport> SyncClient<T> {
         &mut self,
         db: &Mutex<LocalDatabase>,
         device_name: &str,
+    ) -> Result<(), SyncError> {
+        self.sync_shared(db, device_name, None)
+    }
+
+    /// [`Self::sync_with_db_mutex`] for an import that may take minutes. It leaves search
+    /// indexing to [`LocalDatabase::index_pending_episodes`], sends edits between pages, and
+    /// reports every page it saved.
+    ///
+    /// Each page is saved together with the place to go on from. To stop, let the transport
+    /// fail: no request follows, and the next sync continues after the last page saved.
+    pub fn import_with_db_mutex(
+        &mut self,
+        db: &Mutex<LocalDatabase>,
+        device_name: &str,
+        progress: Progress<'_>,
+    ) -> Result<(), SyncError> {
+        self.sync_shared(db, device_name, Some(progress))
+    }
+
+    fn sync_shared(
+        &mut self,
+        db: &Mutex<LocalDatabase>,
+        device_name: &str,
+        mut progress: Option<Progress<'_>>,
     ) -> Result<(), SyncError> {
         if let Some(compat) = &self.blocked {
             return Err(SyncError::Compatibility(compat.clone()));
@@ -687,7 +752,12 @@ impl<T: SyncTransport> SyncClient<T> {
         if let Err(SyncError::Compatibility(ref c)) = state_res {
             self.blocked = Some(c.clone());
         }
-        let lib_res = self.sync_library_with_db_mutex(db);
+        if state_res.is_ok()
+            && let Some(progress) = progress.as_mut()
+        {
+            progress(ImportStep::State, 0);
+        }
+        let lib_res = self.import_pages_shared(db, progress);
 
         match (state_res, lib_res) {
             (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
@@ -781,21 +851,24 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     pub fn sync_library_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
-        let mut cursor = {
-            let guard = db
-                .lock()
-                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+        self.import_pages_shared(db, None)
+    }
+
+    fn import_pages_shared(
+        &self,
+        db: &Mutex<LocalDatabase>,
+        mut progress: Option<Progress<'_>>,
+    ) -> Result<(), SyncError> {
+        let (mut cursor, mut known_subs) = {
+            let guard = lock(db)?;
             guard.require_owner()?;
-            guard
-                .get_meta("libraryCursor")?
-                .and_then(|s| s.parse::<i64>().ok())
-                .unwrap_or(0)
+            (guard.library_cursor()?, guard.subscription_ids()?)
         };
-        let mut known_subs = db
-            .lock()
-            .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?
-            .subscription_ids()?;
+        // As in `import_pages`.
+        let mut saved = cursor;
         let mut waiting: Vec<Episode> = Vec::new();
+        let mut received = 0usize;
+        let mut push = self.blocked.is_none();
 
         loop {
             let text = self.transport.request(
@@ -814,10 +887,6 @@ impl<T: SyncTransport> SyncClient<T> {
             if let Some(referenced) = page.referenced_subscriptions {
                 subs.extend(referenced);
             }
-
-            let mut guard = db
-                .lock()
-                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
             known_subs.extend(subs.iter().map(|s| s.id.clone()));
             let mut combined = std::mem::take(&mut waiting);
             combined.extend(page.episodes);
@@ -829,16 +898,34 @@ impl<T: SyncTransport> SyncClient<T> {
                     waiting.push(ep);
                 }
             }
-            guard.commit_catalogue_page(
-                &subs,
-                &ready,
-                waiting.is_empty().then_some(page.cursor),
-                false,
-            )?;
-            drop(guard);
+            let next = waiting.is_empty().then_some(page.cursor);
+            {
+                let mut db = lock(db)?;
+                if !db.commit_catalogue_page(&subs, &ready, saved, next, progress.is_some())? {
+                    (cursor, known_subs) = (db.library_cursor()?, db.subscription_ids()?);
+                    saved = cursor;
+                    waiting.clear();
+                    continue;
+                }
+            }
+            saved = next.unwrap_or(saved);
+            received += ready.len();
             cursor = page.cursor;
+            if let Some(progress) = progress.as_mut() {
+                progress(ImportStep::Catalogue, received);
+            }
             if !page.more {
                 break;
+            }
+            // As in `import_pages`: a failure leaves the outbox to the next sync.
+            if let Some(progress) = progress.as_mut()
+                && push
+                && lock(db)?.has_outbox()?
+            {
+                push = self.sync_state_with_db_mutex(db).is_ok();
+                if push {
+                    progress(ImportStep::State, received);
+                }
             }
         }
 
@@ -847,10 +934,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 "Episodes still waiting for their Subscription".into(),
             ));
         }
-        let guard = db
-            .lock()
-            .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-        guard.set_meta("librarySyncCompleted", "true")?;
+        lock(db)?.set_meta("librarySyncCompleted", "true")?;
         Ok(())
     }
 }

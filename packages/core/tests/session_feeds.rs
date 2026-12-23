@@ -252,6 +252,16 @@ fn feed_server() -> (String, Arc<Mutex<HashMap<String, usize>>>) {
                         std::thread::sleep(Duration::from_millis(1500));
                         ("200 OK", GOOD_FEED)
                     }
+                    // Answers once the test counts a visit to "release".
+                    "/held.xml" => {
+                        for _ in 0..3000 {
+                            if counted.lock().unwrap().contains_key("release") {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        ("200 OK", GOOD_FEED)
+                    }
                     _ => ("404 Not Found", "missing"),
                 };
                 let _ = write!(
@@ -478,4 +488,69 @@ fn opml_import_refresh_cancel_and_preview_round_trip() {
     send("quit", "", "");
     let _ = opened.closed.recv_blocking();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unsubscribing_during_a_refresh_says_so_and_stays() {
+    // One Podcast's Refresh, then Refresh Now.
+    for (all, expected) in [
+        (false, "You’re no longer subscribed to “Held”."),
+        (true, "No subscribed podcasts to refresh."),
+    ] {
+        let (base, hits) = feed_server();
+        let dir = std::env::temp_dir().join(format!("podlist-feeds-test-{}", uuid::Uuid::new_v4()));
+        let library = dir.join("standalone");
+        std::fs::create_dir_all(&library).unwrap();
+        let mut db = LocalDatabase::open(library.join("library.sqlite")).unwrap();
+        db.upsert_subscriptions(&[Subscription {
+            id: "held".into(),
+            feed_url: format!("{base}/held.xml"),
+            website_url: None,
+            title: "Held".into(),
+            author: None,
+            description: None,
+            artwork: None,
+            subscribed_at: 0,
+            unsubscribed_at: None,
+            played_threshold: None,
+            playback_settings: Default::default(),
+        }])
+        .unwrap();
+        let opened = RustSession::open_with_config(SessionConfig {
+            data_dir: Some(dir.clone()),
+            muted: true,
+            mcp_enabled: Some(false),
+            cli_enabled: None,
+            use_memory_secrets: true,
+        });
+        let (s, rx) = (&opened.backend, &opened.events);
+        let send = |a: &str, i: &str| s.send(Command::new(a, i, "", 0.0));
+        send("start", "");
+        send("standalone", "");
+        wait_for(rx, |e| matches!(e, Event::Library(l) if !l.busy));
+        send("refreshFeeds", if all { "" } else { "held" });
+        let until = |done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&|| hits.lock().unwrap().contains_key("/held.xml"));
+        send("unsubscribe", "held");
+        until(&|| db.list_subscriptions(false).unwrap().is_empty());
+        hits.lock().unwrap().insert("release".into(), 1);
+
+        let status = refreshed(rx);
+        assert_eq!((status.message.as_str(), status.error), (expected, false));
+        let sub = db.list_subscriptions(true).unwrap().remove(0);
+        assert!(sub.unsubscribed_at.is_some());
+        assert_eq!(sub.title, "Held");
+        assert_eq!(db.get_feed_poll("held").unwrap(), None);
+        assert_eq!(db.catalogue_size().unwrap(), 0);
+
+        send("quit", "");
+        let _ = opened.closed.recv_blocking();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

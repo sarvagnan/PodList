@@ -20,15 +20,16 @@ use super::server_reads::{Job, Reader};
 use super::stream::PlaybackDetail;
 use super::{NavLocation, SessionActor, UiEpisode, UndoStep, now_millis};
 use crate::domain::mentions::fold;
-use crate::domain::types::{Change, Playlist};
+use crate::domain::types::{Change, PlayedFilter, Playlist};
 use crate::domain::view_query::ViewQueryInput;
 use crate::session::{Command, Event};
 use crate::storage::database::PodcastCount;
+use crate::storage::order::follows_state;
 use crate::storage::{
-    BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder, EpisodeSummary, FirstPage,
+    BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder, EpisodeSummary, Facts, FirstPage,
     LocalDatabase, OrderStamp, PAGE_SIZE,
 };
-use crate::sync::first_merge::{self, Undo};
+use crate::sync::first_merge::{self, FactKeeper, Undo};
 use crate::sync::pager::block_of;
 use crate::sync::{
     BatchUpdate, Handoff, HttpTransport, LibraryPager, ListPage, ListRequest, ListUpdate,
@@ -53,6 +54,13 @@ const HEDGE: Duration = Duration::from_millis(1_500);
 const LOCAL_HEDGE: Duration = Duration::from_millis(250);
 /// How long a large list may look for the selected Episode before showing its top.
 const SEEK: Duration = Duration::from_millis(400);
+
+/// How often Episodes are taken out of a list without the user scrolling further. Each
+/// time moves up rows that have to be asked about in turn. In a Library that is mostly
+/// Played that would go on to its end.
+const ROUNDS: usize = 8;
+/// Most rows a list may lose at once and still say which.
+const TAKEN_OUT: usize = 4_096;
 
 /// A read on another thread that a newer list can interrupt.
 #[derive(Default)]
@@ -127,6 +135,8 @@ pub(super) struct Browse {
     deferred: Vec<Command>,
     /// Only valid for the single generation change from titles to full text.
     title_map: Option<(u64, Vec<usize>)>,
+    /// The same, for the rows a list lost.
+    taken_out: Option<(u64, Vec<usize>)>,
     /// The next Library event may keep the shell's rows: nothing in them changed.
     pub(super) keep_rows: bool,
     /// The server announced a change while a sync is running.
@@ -134,9 +144,20 @@ pub(super) struct Browse {
     /// The session's State has the server's merged into it.
     pub(super) state_merged: bool,
     pub(super) last_edit: LastEdit,
-    /// Played and Starred as the server last sent them, until then. One per row paged.
-    facts: HashMap<String, (bool, bool)>,
+    /// Played and Starred as the server last sent them, until then. One per row paged,
+    /// in this session or one before it.
+    facts: Facts,
+    /// Episodes the server described or was asked about in this session.
     facts_asked: HashSet<String>,
+    /// Questions about facts still out. Rows don't move while more is on its way.
+    facts_due: usize,
+    /// Episodes whose facts were saved after the list on screen was read. It may show some
+    /// that its filter leaves out.
+    facts_saved: HashSet<String>,
+    /// How often those can still be taken out of this list.
+    rounds: Option<(NavLocation, Rounds)>,
+    /// Keeps `facts` for the next session. Only until then too.
+    keeper: Option<Arc<FactKeeper>>,
     /// It was read again for that before the sync said so. Rows sent earlier are older.
     caught_up: bool,
 }
@@ -147,19 +168,51 @@ impl Drop for Browse {
     }
 }
 
+/// Which facts of a row are only defaults, because nothing here says what they are.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(super) struct Unknown {
+    pub played: bool,
+    pub starred: bool,
+}
+
+struct Rounds {
+    left: usize,
+    /// The furthest block the shell asked for.
+    furthest: usize,
+}
+
+impl Default for Rounds {
+    fn default() -> Self {
+        Self {
+            left: ROUNDS,
+            furthest: 0,
+        }
+    }
+}
+
 impl Browse {
+    /// Before the Library closes: don't leave facts to a thread that may not finish.
+    pub(super) fn save_facts(&self) {
+        if let Some(keeper) = &self.keeper {
+            keeper.flush();
+        }
+    }
+
     /// The Undo step of the edit just recorded. `undo` is what the caller would undo it
-    /// with. Empty if there is nothing to undo, or no knowing how.
-    pub(super) fn step(&mut self, title: String, undo: Vec<Change>) -> UndoStep {
+    /// with, given when its Episodes were Played. Empty if there is nothing to undo, or no
+    /// knowing how.
+    pub(super) fn step(
+        &mut self,
+        title: String,
+        undo: impl FnOnce(&HashMap<String, i64>) -> Undo,
+    ) -> UndoStep {
         let mut step = UndoStep {
             title,
             ..Default::default()
         };
         match std::mem::take(&mut self.last_edit) {
-            LastEdit::Known(played_at) => (step.changes, step.played_at) = (undo, played_at),
-            LastEdit::Merged(undo) => {
-                (step.changes, step.played_at) = (undo.changes, undo.played_at);
-            }
+            LastEdit::Known(played_at) => step.undo_with(undo(&played_at)),
+            LastEdit::Merged(undo) => step.undo_with(undo),
             LastEdit::Waiting(ids) => step.waiting = ids,
             LastEdit::Lost => {}
         }
@@ -179,6 +232,21 @@ impl Browse {
             .as_ref()
             .filter(|(from, _)| from.wrapping_add(1) == generation)
             .map_or(&[], |(_, positions)| positions.as_slice())
+    }
+
+    pub(super) fn taken_out(&self, generation: u64) -> &[usize] {
+        self.taken_out
+            .as_ref()
+            .filter(|(from, _)| from.wrapping_add(1) == generation)
+            .map_or(&[], |(_, rows)| rows.as_slice())
+    }
+
+    fn rounds(&mut self, nav: NavLocation) -> &mut Rounds {
+        self.rounds.take_if(|(of, _)| *of != nav);
+        &mut self
+            .rounds
+            .get_or_insert_with(|| (nav, Rounds::default()))
+            .1
     }
 
     pub(super) fn published(&self) -> bool {
@@ -202,6 +270,23 @@ impl Browse {
         self.held = None;
         self.pager.hand_over(ids)
     }
+}
+
+/// The rows of `old` that `new` lacks. `None` if there are none, too many, or if `new` doesn't
+/// start with all the others in the same order.
+fn left_out(old: &[String], new: &[String]) -> Option<Vec<usize>> {
+    let mut rest = new.iter().peekable();
+    let mut rows = Vec::new();
+    for (i, id) in old.iter().enumerate() {
+        if rest.next_if_eq(&id).is_none() {
+            if rows.len() == TAKEN_OUT {
+                return None;
+            }
+            rows.push(i);
+        }
+    }
+    let gone: HashSet<&String> = rows.iter().map(|&i| &old[i]).collect();
+    (!gone.is_empty() && !rest.any(|id| gone.contains(id))).then_some(rows)
 }
 
 pub(super) fn state_merged(db: &LocalDatabase) -> bool {
@@ -335,6 +420,7 @@ impl SessionActor {
     /// The replica's complete order, read here because it's small.
     pub(super) fn show_replica(&mut self, query: EpisodeListQuery) {
         let Some(db) = self.db.as_ref() else { return };
+        self.browse.facts_saved.clear();
         match EpisodeOrder::build(db, query, 0) {
             Ok(order) => self.adopt_order(order),
             Err(error) => self.emit_error(error.to_string()),
@@ -355,6 +441,15 @@ impl SessionActor {
             Some(old) => old.ids != order.ids,
             None => false,
         };
+        let old = self
+            .order
+            .as_ref()
+            .filter(|_| same && moved && !windowed && self.unmerged());
+        let mut near = self.selected_index;
+        if let Some(rows) = old.and_then(|old| left_out(&old.ids, &order.ids)) {
+            near -= rows.partition_point(|&row| row < near);
+            self.browse.taken_out = Some((self.generation, rows));
+        }
         self.browse.changes += i64::from(same && moved);
         if !keep {
             self.generation = self.generation.wrapping_add(1);
@@ -363,7 +458,7 @@ impl SessionActor {
         if order.count() == 0 {
             self.selected_index = 0;
         } else {
-            self.selected_index = order.index_of(&self.selected_id, self.selected_index);
+            self.selected_index = order.index_of(&self.selected_id, near);
             self.selected_id = order.ids[self.selected_index].clone();
         }
         self.publish_order(order);
@@ -459,7 +554,7 @@ impl SessionActor {
         }
         shown
             .into_iter()
-            .map(|row| self.ui_episode_from_summary(row))
+            .map(|(row, unknown)| self.ui_episode_from_summary(row, unknown))
             .collect()
     }
 
@@ -470,7 +565,7 @@ impl SessionActor {
             return self.window_rows(rows);
         }
         rows.into_iter()
-            .map(|row| self.ui_episode_from_summary(row))
+            .map(|row| self.ui_episode_from_summary(row, Unknown::default()))
             .collect()
     }
 
@@ -484,22 +579,55 @@ impl SessionActor {
         &self,
         mut rows: Vec<EpisodeSummary>,
         playlist: Option<&Playlist>,
-    ) -> Vec<EpisodeSummary> {
-        match &self.db {
-            // Once merged, the State decides every fact and nothing has to be looked up.
-            Some(db) if self.unmerged() => {
-                for row in &mut rows {
-                    if let Some(&facts) = self.browse.facts.get(&row.id) {
-                        (row.played, row.starred) = facts;
-                    }
-                }
-                // Rows are filled in even if newer edits couldn't be read.
-                let pager = &self.browse.pager;
-                let _ = pager.show_local_edits(&mut rows, db, &self.state, playlist);
+    ) -> Vec<(EpisodeSummary, Unknown)> {
+        // Once merged, the State decides every fact and nothing has to be looked up.
+        let Some(db) = self.db.as_ref().filter(|_| self.unmerged()) else {
+            show_local_state(&mut rows, &self.state, playlist);
+            return rows.into_iter().map(|r| (r, Unknown::default())).collect();
+        };
+        // A row nobody described goes in twice, the second time with its facts inverted.
+        // Only an edit made here leaves both the same, so a difference is an unknown.
+        let shown = rows.len();
+        let mut twins = Vec::new();
+        for (i, row) in rows.iter_mut().enumerate() {
+            match self.browse.facts.get(&row.id) {
+                Some(&facts) => (row.played, row.starred) = facts,
+                None => twins.push((
+                    i,
+                    EpisodeSummary {
+                        played: !row.played,
+                        starred: !row.starred,
+                        ..row.clone()
+                    },
+                )),
             }
-            _ => show_local_state(&mut rows, &self.state, playlist),
+        }
+        let (at, twins): (Vec<usize>, Vec<_>) = twins.into_iter().unzip();
+        rows.extend(twins);
+        // Rows are filled in even if newer edits couldn't be read.
+        let pager = &self.browse.pager;
+        let _ = pager.show_local_edits(&mut rows, db, &self.state, playlist);
+        let inverted = rows.split_off(shown);
+        let mut rows: Vec<_> = rows.into_iter().map(|r| (r, Unknown::default())).collect();
+        for (i, twin) in at.into_iter().zip(inverted) {
+            let (row, unknown) = &mut rows[i];
+            unknown.played = row.played != twin.played;
+            unknown.starred = row.starred != twin.starred;
         }
         rows
+    }
+
+    /// The list was filtered by facts that aren't all known here. The server's own list is
+    /// right, whatever this Device knows.
+    pub(super) fn unverified(&self) -> bool {
+        let from_server = self
+            .browse
+            .pager
+            .window()
+            .is_some_and(|w| matches!(w.source(), WindowSource::Server { .. }));
+        self.unmerged()
+            && (self.order.is_some() || !from_server)
+            && self.current_input().is_some_and(|i| follows_state(&i))
     }
 
     // ---------- Until the server's State is first merged ----------
@@ -549,16 +677,37 @@ impl SessionActor {
             // Without an answer the step goes. Undoing it by a guess could overwrite what
             // the server has.
             let undo = first_merge::undo_all(&std::mem::take(&mut step.waiting), &each);
-            let undo = undo.unwrap_or_default();
-            (step.changes, step.played_at) = (undo.changes, undo.played_at);
+            step.undo_with(undo.unwrap_or_default());
             !step.changes.is_empty()
         });
         if let LastEdit::Waiting(ids) = &self.browse.last_edit {
             let undo = first_merge::undo_all(ids, &each);
             self.browse.last_edit = undo.map_or(LastEdit::Lost, LastEdit::Merged);
         }
-        self.browse.facts = HashMap::new();
+        self.browse.facts = Facts::new();
         self.browse.facts_asked = HashSet::new();
+        self.browse.facts_saved = HashSet::new();
+        self.browse.keeper = None;
+    }
+
+    /// What the server said in an earlier session that ended before the first merge.
+    pub(super) fn restore_facts(&mut self) {
+        let (Some(db), Some(path)) = (self.db.as_ref(), self.db_path.clone()) else {
+            return;
+        };
+        if self.unmerged() {
+            self.browse.facts = db.provisional().unwrap_or_default();
+            let (msg_tx, epoch) = (self.msg_tx.clone(), self.profile_epoch);
+            self.browse.keeper = Some(FactKeeper::new(path, move |ids| {
+                let _ = msg_tx.try_send(super::InternalMsg::Task {
+                    profile_epoch: epoch,
+                    run: Box::new(move |actor| {
+                        actor.browse.facts_saved.extend(ids);
+                        actor.take_out_misplaced();
+                    }),
+                });
+            }));
+        }
     }
 
     /// Takes the last step back if its edits are still waiting for the first merge, which
@@ -595,7 +744,7 @@ impl SessionActor {
         let entries = self.entry_sets();
         let redo = UndoStep {
             title,
-            changes,
+            changes: changes.into_iter().map(|change| (change, None)).collect(),
             ..Default::default()
         };
         self.history.complete_reverse(redo, false);
@@ -609,15 +758,30 @@ impl SessionActor {
     }
 
     /// Before the first merge only the server's rows say what is Played and Starred. Keep
-    /// that for when the same Episodes are shown from the replica.
-    fn learn_facts(&mut self, rows: &[EpisodeSummary]) {
-        if self.unmerged() {
-            let facts = rows.iter().map(|r| (r.id.clone(), (r.played, r.starred)));
-            self.browse.facts.extend(facts);
+    /// that for when the same Episodes are shown from the replica, now or after a restart.
+    /// True if any of it is news.
+    fn learn_facts(&mut self, rows: &[EpisodeSummary]) -> bool {
+        if !self.unmerged() {
+            return false;
         }
+        let browse = &mut self.browse;
+        let mut news = Vec::new();
+        for row in rows {
+            let facts = (row.played, row.starred);
+            browse.facts_asked.insert(row.id.clone());
+            if browse.facts.insert(row.id.clone(), facts) != Some(facts) {
+                news.push((row.id.clone(), facts));
+            }
+        }
+        let learned = !news.is_empty();
+        if let Some(keeper) = &browse.keeper {
+            keeper.keep(news.into_iter());
+        }
+        learned
     }
 
-    /// Ask about the rows of one block the server hasn't described yet, once each.
+    /// Ask about the rows of one block the server hasn't described yet, once each. What an
+    /// earlier session knew is shown meanwhile, but can be old.
     fn want_facts(&mut self, rows: &[EpisodeSummary]) {
         if !self.unmerged() || self.browse.server_lost {
             return;
@@ -625,11 +789,11 @@ impl SessionActor {
         let browse = &mut self.browse;
         let ids: Vec<String> = rows
             .iter()
-            .filter(|r| !browse.facts.contains_key(&r.id))
             .filter(|r| browse.facts_asked.insert(r.id.clone()))
             .map(|r| r.id.clone())
             .collect();
         if !ids.is_empty() {
+            self.browse.facts_due += 1;
             self.ask(Job::Facts { ids });
         }
     }
@@ -639,16 +803,21 @@ impl SessionActor {
         ids: Vec<String>,
         result: Result<Vec<EpisodeSummary>, SyncError>,
     ) {
-        let Ok(rows) = result else {
-            for id in &ids {
-                self.browse.facts_asked.remove(id);
+        self.browse.facts_due = self.browse.facts_due.saturating_sub(1);
+        match result {
+            // Rows leave once this is saved, together with those that waited for it.
+            Ok(rows) if self.learn_facts(&rows) => self.show_learned(),
+            Ok(_) => self.take_out_misplaced(),
+            Err(_) => {
+                for id in &ids {
+                    self.browse.facts_asked.remove(id);
+                }
+                self.take_out_misplaced();
             }
-            return;
-        };
-        self.learn_facts(&rows);
-        if !self.unmerged() || !rows.iter().any(|r| r.played || r.starred) {
-            return;
         }
+    }
+
+    fn show_learned(&mut self) {
         // The shell takes only rows it asked for, so it has to ask again.
         if self.browse.search_preview() {
             // Its generation may have edits waiting for the complete order.
@@ -661,6 +830,117 @@ impl SessionActor {
             self.publish_window();
         }
         self.refresh_queues(true);
+    }
+
+    /// The shell asked for a block. Only going further than before earns another round:
+    /// taking rows out makes it ask for the same blocks again.
+    pub(super) fn scrolled_to(&mut self, offset: usize) {
+        if self.unmerged() {
+            let nav = self.nav();
+            let rounds = self.browse.rounds(nav);
+            if offset > rounds.furthest {
+                rounds.furthest = offset;
+                rounds.left = ROUNDS.min(rounds.left + 1);
+            }
+        }
+    }
+
+    /// Of the Episodes with newly saved facts, those that `query` leaves out. An edit made
+    /// here decides before the server does.
+    fn misplaced(&self, query: &EpisodeListQuery) -> HashSet<String> {
+        let input = query.view_input().map(|(input, _)| input);
+        let (Some(db), Some(input)) = (self.db.as_ref(), input.filter(follows_state)) else {
+            return HashSet::new();
+        };
+        let (played, starred) = (input.filter.played, input.filter.starred);
+        let played = played.map(|played| played == PlayedFilter::Played);
+        let ids: Vec<String> = self.browse.facts_saved.iter().cloned().collect();
+        ids.chunks(PAGE_SIZE)
+            .flat_map(|ids| {
+                let rows = db.summaries_by_ids(ids, None).unwrap_or_default();
+                self.with_local_facts(rows, None)
+            })
+            .filter(|(row, unknown)| {
+                (!unknown.played && played.is_some_and(|played| played != row.played))
+                    || (!unknown.starred && starred.is_some_and(|starred| starred != row.starred))
+            })
+            .map(|(row, _)| row.id)
+            .collect()
+    }
+
+    /// Take Episodes out of the list on screen that the server has since said don't belong.
+    /// Only once that is saved, or the next read of the list would bring them back. The
+    /// order in hand is changed, not read again, so the cost doesn't grow with the Library.
+    fn take_out_misplaced(&mut self) {
+        // An order being read is checked when it arrives.
+        if self.browse.facts_saved.is_empty()
+            || self.browse.facts_due > 0
+            || self.browse.reading_order()
+        {
+            return;
+        }
+        let nav = self.nav();
+        let merged = self.catch_up_with_merge() || !self.unmerged();
+        let shown = !merged && self.browse.shown.as_ref() == Some(&nav);
+        let Some(query) = self.order.as_ref().filter(|_| shown).map(|o| &o.query) else {
+            self.browse.facts_saved.clear();
+            return;
+        };
+        let query = query.clone();
+        let misplaced = self.misplaced(&query);
+        let mut rows = Vec::new();
+        if !misplaced.is_empty()
+            && let Some(order) = &self.order
+        {
+            let listed = order.ids.iter().enumerate();
+            let listed = listed.filter(|(_, id)| misplaced.contains(*id));
+            rows.extend(listed.map(|(i, _)| i).take(misplaced.len()));
+        }
+        if rows.is_empty() {
+            self.browse.facts_saved.clear();
+            return;
+        }
+        // Without a round left they stay, shown as what they are, until the user scrolls
+        // on, the list is read again or the merge comes.
+        self.browse.facts_saved = misplaced;
+        let rounds = self.browse.rounds(nav);
+        if rounds.left == 0 {
+            return;
+        }
+        rounds.left -= 1;
+        let limited = query.view_input().is_some_and(|(i, _)| i.limit.is_some());
+        if limited && self.catalogue_complete() {
+            // Others take their places.
+            self.read_order(query, None);
+        } else {
+            self.browse.facts_saved.clear();
+            self.take_out(rows);
+        }
+    }
+
+    /// `rows` are in order. The selected Episode stays selected. If it goes itself, the one
+    /// after it is.
+    fn take_out(&mut self, rows: Vec<usize>) {
+        let (Some(mut order), Some(db)) = (self.order.take(), self.db.as_ref()) else {
+            return;
+        };
+        let (mut index, mut next) = (0, rows.iter().peekable());
+        order.ids.retain(|_| {
+            let out = next.next_if_eq(&&index).is_some();
+            index += 1;
+            !out
+        });
+        self.selected_index -= rows.partition_point(|&row| row < self.selected_index);
+        self.selected_index = self.selected_index.min(order.count().saturating_sub(1));
+        if let Some(id) = order.ids.get(self.selected_index) {
+            self.selected_id = id.clone();
+        }
+        self.browse.changes += 1;
+        self.browse.taken_out = Some((self.generation, rows));
+        self.generation = self.generation.wrapping_add(1);
+        order.generation = self.generation;
+        order.revision = db.revision();
+        self.publish_order(order);
     }
 
     /// Leave the old list at once, so no command can act on it under the new name, and
@@ -804,6 +1084,7 @@ impl SessionActor {
         };
         let (query, _) = self.current_query(db, now_millis());
         self.browse.stop_order();
+        self.browse.facts_saved.clear();
         let cancel = Arc::new(Cancel::default());
         // Under the list's own number: leaving the list interrupts this too.
         self.browse.order_job = Some((request, cancel.clone()));
@@ -833,6 +1114,7 @@ impl SessionActor {
                 actor.selected_index = order.index_of(&actor.selected_id, actor.selected_index);
                 actor.selected_id = order.ids[actor.selected_index].clone();
                 actor.publish_order(order);
+                actor.take_out_misplaced();
             },
         );
     }
@@ -1275,6 +1557,7 @@ impl SessionActor {
     pub(super) fn forget_other_lists(&mut self) {
         let nav = self.nav();
         self.browse.replica_for.take_if(|refused| *refused != nav);
+        self.browse.rounds.take_if(|(of, _)| *of != nav);
     }
 
     // ---------- Large replicas ----------
@@ -1319,6 +1602,7 @@ impl SessionActor {
             None => pager.renew(),
             Some(_) => pager.next_request(),
         };
+        self.browse.facts_saved.clear();
         let cancel = Arc::new(Cancel::default());
         self.browse.order_job = Some((job, cancel.clone()));
         let msg_tx = self.msg_tx.clone();
@@ -1402,7 +1686,7 @@ impl SessionActor {
         }
         self.browse.order_job = None;
         let Some(db) = self.db.as_ref() else { return };
-        let Some((query, ids)) = result else {
+        let Some((query, mut ids)) = result else {
             // The second connection failed. The session's own can still read it.
             let (query, _) = self.current_query(db, now_millis());
             self.show_replica(query);
@@ -1412,6 +1696,16 @@ impl SessionActor {
         if self.stamp(&query).is_none_or(|now| !now.same(&stamp)) {
             self.read_order(query, None);
             return;
+        }
+        // Facts can have been saved after it was read.
+        if self.unmerged() && !self.browse.facts_saved.is_empty() {
+            let misplaced = self.misplaced(&query);
+            let read = ids.len();
+            ids.retain(|id| !misplaced.contains(id));
+            if ids.len() < read && query.view_input().is_some_and(|(i, _)| i.limit.is_some()) {
+                self.read_order(query, None);
+                return;
+            }
         }
         if self.browse.shown == Some(self.nav())
             && let Some(order) = self.order.as_mut()
@@ -1737,6 +2031,64 @@ mod tests {
             db.set_meta("userCursor", "2").unwrap();
         }
 
+        /// The replica's list of these Episodes on screen instead, under this filter.
+        fn list(&mut self, episodes: usize, filter: serde_json::Value) {
+            let podcast = json!({ "id": "pod", "feedUrl": "http://127.0.0.1:9/feed",
+                "title": "Podcast", "subscribedAt": 0 });
+            let episode = |i: usize| {
+                let episode = json!({ "id": i.to_string(), "subscriptionId": "pod",
+                    "guid": i.to_string(), "title": i.to_string(), "description": "",
+                    "published": 0, "audioUrl": "http://127.0.0.1:9/0.mp3", "chapters": [] });
+                serde_json::from_value(episode).unwrap()
+            };
+            let actor = &mut self.actor;
+            let db = actor.db.as_mut().unwrap();
+            db.upsert_subscriptions(&[serde_json::from_value(podcast).unwrap()])
+                .unwrap();
+            db.upsert_episodes(&(0..episodes).map(episode).collect::<Vec<_>>())
+                .unwrap();
+            let view = json!({ "id": "v", "name": "View", "filter": filter,
+                "sort": "publishedDesc", "limit": null });
+            actor.state.views = vec![serde_json::from_value(view).unwrap()];
+            (actor.scope, actor.key) = ("view".into(), "v".into());
+            actor.browse.facts.clear();
+            actor.browse.facts_asked.clear();
+            let query = actor.current_query(actor.db.as_ref().unwrap(), 0).0;
+            let ids: Vec<String> = (0..episodes).map(|i| i.to_string()).collect();
+            actor.browse.hand_over(&ids);
+            actor.publish_order(EpisodeOrder {
+                generation: actor.generation,
+                revision: actor.db.as_ref().unwrap().revision(),
+                query,
+                ids,
+            });
+            // The test answers for the server.
+            actor.browse.facts_due = 0;
+        }
+
+        /// The server's answer about these Episodes.
+        fn describe(&mut self, facts: &[(usize, bool, bool)]) {
+            let ids: Vec<String> = facts.iter().map(|(i, ..)| i.to_string()).collect();
+            let db = self.actor.db.as_ref().unwrap();
+            let mut rows = db.summaries_by_ids(&ids, None).unwrap();
+            for (row, (_, played, starred)) in rows.iter_mut().zip(facts) {
+                (row.played, row.starred) = (*played, *starred);
+            }
+            self.actor.server_facts_loaded(ids, Ok(rows));
+        }
+
+        /// What [`FactKeeper`] says once it has written these.
+        fn saved(&mut self, ids: &[usize]) {
+            let ids = ids.iter().map(ToString::to_string);
+            self.actor.browse.facts_saved.extend(ids);
+            self.actor.take_out_misplaced();
+        }
+
+        fn listed(&self) -> Vec<usize> {
+            let order = self.actor.order.as_ref().unwrap();
+            order.ids.iter().map(|id| id.parse().unwrap()).collect()
+        }
+
         /// A block's facts, and the work it took to show them.
         fn block(&mut self, offset: usize) -> (Vec<(bool, bool)>, usize) {
             while self.events.try_recv().is_ok() {}
@@ -1770,6 +2122,101 @@ mod tests {
             let (_, steps) = merging.block(offset);
             assert_eq!(steps, 0, "a lookup after the merge");
         }
+    }
+
+    #[test]
+    fn a_row_leaves_only_once_its_facts_are_saved() {
+        let mut merging = Merging::new(0);
+        merging.list(6, json!({ "played": "unplayed" }));
+        merging.actor.selected_index = 3;
+        merging.actor.selected_id = "3".into();
+        merging.describe(&[(1, true, false), (2, false, true), (3, false, false)]);
+        assert_eq!(
+            merging.listed(),
+            [0, 1, 2, 3, 4, 5],
+            "a read could restore it"
+        );
+        let shown = merging.actor.generation;
+
+        // Another answer is on its way. The rows may move once, not twice.
+        merging.actor.browse.facts_due = 1;
+        merging.saved(&[1, 2, 3]);
+        assert_eq!(merging.listed(), [0, 1, 2, 3, 4, 5]);
+        merging
+            .actor
+            .server_facts_loaded(vec!["5".into()], Err(SyncError::HttpStatus(503)));
+        assert_eq!(merging.listed(), [0, 2, 3, 4, 5]);
+        assert_eq!(merging.actor.generation, shown + 1);
+        assert_eq!(merging.actor.browse.taken_out(shown + 1), [1]);
+        assert_eq!(merging.actor.selected_index, 2);
+
+        // The selected Episode itself. The one after it takes its place.
+        merging.describe(&[(3, true, false)]);
+        merging.saved(&[3]);
+        assert_eq!(merging.listed(), [0, 2, 4, 5]);
+        assert_eq!(merging.actor.selected_id, "4");
+        // Nobody described 0, 4 and 5.
+        assert!(merging.actor.unverified());
+    }
+
+    #[test]
+    fn each_filter_loses_what_contradicts_it() {
+        let facts = [
+            (0, false, false),
+            (1, true, false),
+            (2, false, true),
+            (3, true, true),
+        ];
+        for (filter, left) in [
+            (json!({ "played": "unplayed" }), vec![0, 2, 4]),
+            (json!({ "played": "inProgress" }), vec![0, 2, 4]),
+            (json!({ "played": "played" }), vec![1, 3, 4]),
+            (json!({ "starred": true }), vec![2, 3, 4]),
+            (json!({ "starred": false }), vec![0, 1, 4]),
+            (json!({ "played": "unplayed", "starred": true }), vec![2, 4]),
+            (json!({}), vec![0, 1, 2, 3, 4]),
+        ] {
+            let mut merging = Merging::new(0);
+            merging.list(5, filter.clone());
+            merging.describe(&facts);
+            merging.saved(&[0, 1, 2, 3]);
+            assert_eq!(merging.listed(), left, "{filter}");
+        }
+    }
+
+    #[test]
+    fn facts_saved_while_a_list_is_read_are_not_shown_in_it() {
+        let mut merging = Merging::new(0);
+        merging.list(4, json!({ "played": "unplayed" }));
+        merging.describe(&[(1, true, false)]);
+        let actor = &mut merging.actor;
+        actor.browse.order_job = Some((99, Arc::default()));
+        let query = actor.current_query(actor.db.as_ref().unwrap(), 0).0;
+        let stamp = actor.stamp(&query).unwrap();
+        merging.saved(&[1]);
+        assert_eq!(
+            merging.listed(),
+            [0, 1, 2, 3],
+            "left to the list on its way"
+        );
+        // Read before they were saved.
+        let ids = (0..4).map(|i| i.to_string()).collect();
+        merging.actor.order_loaded(99, stamp, Some((query, ids)));
+        assert_eq!(merging.listed(), [0, 2, 3]);
+        let generation = merging.actor.generation;
+        assert_eq!(merging.actor.browse.taken_out(generation), [1]);
+    }
+
+    #[test]
+    fn a_shorter_list_says_what_it_lost_only_if_the_rest_kept_its_order() {
+        let ids = |ids: &str| ids.chars().map(String::from).collect::<Vec<_>>();
+        let lost = |new: &str| left_out(&ids("abcdef"), &ids(new));
+        assert_eq!(lost("acdf"), Some(vec![1, 4]));
+        assert_eq!(lost("acdfxy"), Some(vec![1, 4]), "filled up at its end");
+        assert_eq!(lost(""), Some((0..6).collect()));
+        assert_eq!(lost("abcdef"), None);
+        assert_eq!(lost("abxcdef"), None);
+        assert_eq!(lost("bacdef"), None);
     }
 
     #[test]

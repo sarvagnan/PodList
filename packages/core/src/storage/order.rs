@@ -47,6 +47,12 @@ pub enum EpisodeListQuery {
     Downloads {
         episode_ids: Vec<String>,
     },
+    /// Every Episode of a Podcast that this Device has, in the order of `Podcast`. That
+    /// one is a View, so after Unsubscribe it leaves out what is neither Starred nor an
+    /// Entry. The server has no such list.
+    RetainedPodcast {
+        subscription_id: String,
+    },
 }
 
 impl EpisodeListQuery {
@@ -99,7 +105,10 @@ impl EpisodeListQuery {
                 }),
                 0,
             )),
-            Self::Playlist { .. } | Self::History { .. } | Self::Downloads { .. } => None,
+            Self::Playlist { .. }
+            | Self::History { .. }
+            | Self::Downloads { .. }
+            | Self::RetainedPodcast { .. } => None,
         }
     }
 }

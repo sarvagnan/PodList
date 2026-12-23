@@ -11,13 +11,15 @@
 use podlist_core::automation::{Endpoint, PROTOCOL_VERSION, bridge_endpoint};
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
-    Entry, EpisodeState, Operation, PlaybackSettings, Played, PlayedSource, State,
+    Change, Entry, EpisodeState, HistoryItem, Operation, Placement, PlaybackSettings, Played,
+    PlayedSource, State,
 };
 use podlist_core::session::{
-    Command, Event, OpenedRustSession, RustSession, SessionBackend, SessionConfig,
+    Command, Episode, Event, Library as Listed, OpenedRustSession, RustSession, SessionBackend,
+    SessionConfig,
 };
-use podlist_core::storage::LocalDatabase;
 use podlist_core::storage::order::{BLOCK_SIZE, PAGE_SIZE};
+use podlist_core::storage::{EpisodeListQuery, LocalDatabase};
 use podlist_core::sync::{SyncClient, SyncError, SyncTransport};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -61,6 +63,8 @@ struct Library {
     /// Whether the catalogue can be read too.
     catalogue: bool,
     lists_fail: bool,
+    /// Nothing is answered at all.
+    down: bool,
     /// Lists wait this long for an answer.
     lists_take: Duration,
     lists: usize,
@@ -211,6 +215,9 @@ impl Server {
             reader.read_exact(&mut body)?;
             let body = serde_json::from_slice(&body).unwrap_or_default();
             let route = path.split('?').next().unwrap();
+            if self.library.lock().unwrap().down {
+                return Ok(());
+            }
             let (status, value) = self.answer(route, &body, true);
             let text = value.to_string();
             write!(
@@ -266,6 +273,10 @@ struct Shell {
     busy: bool,
     undo: Option<String>,
     redo: Option<String>,
+    /// The first Episodes of the last list, and what that list said about itself.
+    rows: Vec<Episode>,
+    total: usize,
+    unverified: bool,
 }
 
 impl Drop for Shell {
@@ -280,7 +291,46 @@ impl Drop for Shell {
     }
 }
 
+fn open_session(dir: &std::path::Path) -> OpenedRustSession {
+    RustSession::open_with_config(SessionConfig {
+        data_dir: Some(dir.to_owned()),
+        muted: true,
+        mcp_enabled: Some(false),
+        cli_enabled: Some(true),
+        use_memory_secrets: true,
+    })
+}
+
 impl Shell {
+    /// Quit, and start again on the same data.
+    fn restart(&mut self) {
+        self.send("quit", "", "", 0.0);
+        self.session.closed.recv_blocking().unwrap();
+        self.session = open_session(&self.dir);
+        (self.generation, self.busy) = (0, false);
+        self.rows.clear();
+        self.send("start", "", "", 0.0);
+    }
+
+    /// Wait for a list like this one.
+    fn lists(&mut self, what: &str, expected: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !expected(self) {
+            assert!(Instant::now() < deadline, "{what}: {:?}", self.rows);
+            let Ok(event) = self.session.events.try_recv() else {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            if let Event::Library(library) = event {
+                self.generation = library.generation;
+                self.busy = library.busy;
+                (self.undo, self.redo) = (library.undo_title, library.redo_title);
+                (self.total, self.unverified) = (library.total, library.unverified);
+                self.rows = library.rows;
+            }
+        }
+    }
+
     /// Connected and showing `facts`, which only the server has.
     fn open(episodes: usize, facts: &[Facts]) -> Self {
         Self::open_with(episodes, facts, |_| {})
@@ -296,9 +346,35 @@ impl Shell {
             library.state.episode_states = known.map(|(i, f)| (id(i), state_of(i, *f))).collect();
             change(&mut library);
         }
+        let origin = Self::serve(&server, |_| {});
+        // Short, because the path of a socket has a limit.
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let dir = std::env::temp_dir().join(format!("podlist-u-{}", &name[..8]));
+        let session = open_session(&dir);
+        let mut shell = Self {
+            server,
+            session,
+            dir,
+            shown: facts[..4].to_vec(),
+            generation: 0,
+            busy: false,
+            undo: None,
+            redo: None,
+            rows: Vec::new(),
+            total: 0,
+            unverified: false,
+        };
+        shell.send("start", "", "", 0.0);
+        shell.send("connect", "", &origin, 0.0);
+        shell.shows("server rows", &facts[..4]);
+        shell
+    }
+
+    /// The origin it can then be reached at.
+    fn serve(server: &Arc<Server>, change: impl FnOnce(&mut Library)) -> String {
+        change(&mut server.library.lock().unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let origin = format!("http://127.0.0.1:{}", address.port());
         let serving = server.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -309,30 +385,7 @@ impl Shell {
             }
         });
         wait_until_reachable(address);
-        // Short, because the path of a socket has a limit.
-        let name = uuid::Uuid::new_v4().simple().to_string();
-        let dir = std::env::temp_dir().join(format!("podlist-u-{}", &name[..8]));
-        let session = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(dir.clone()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: Some(true),
-            use_memory_secrets: true,
-        });
-        let mut shell = Self {
-            server,
-            session,
-            dir,
-            shown: facts[..4].to_vec(),
-            generation: 0,
-            busy: false,
-            undo: None,
-            redo: None,
-        };
-        shell.send("start", "", "", 0.0);
-        shell.send("connect", "", &origin, 0.0);
-        shell.shows("server rows", &facts[..4]);
-        shell
+        format!("http://127.0.0.1:{}", address.port())
     }
 
     fn gate(&self, gate: Gate) {
@@ -391,6 +444,10 @@ impl Shell {
                     self.generation = library.generation;
                     self.busy = library.busy;
                     (self.undo, self.redo) = (library.undo_title, library.redo_title);
+                    (self.total, self.unverified) = (library.total, library.unverified);
+                    if library.offset == 0 {
+                        self.rows = library.rows.clone();
+                    }
                     (library.offset, library.rows)
                 }
                 Ok(Event::Rows {
@@ -447,6 +504,11 @@ impl Shell {
 
     /// Ask for one block of the list on screen, as scrolling does.
     fn block(&mut self, what: &str, offset: usize) -> Vec<Facts> {
+        let rows = self.block_rows(what, offset);
+        rows.iter().map(|r| (r.played, r.starred)).collect()
+    }
+
+    fn block_rows(&mut self, what: &str, offset: usize) -> Vec<Episode> {
         let deadline = Instant::now() + PATIENCE;
         self.send("range", &self.generation.to_string(), "", offset as f64);
         loop {
@@ -459,7 +521,7 @@ impl Shell {
                     ..
                 }) if at == offset => {
                     assert_eq!(error, "", "{what}");
-                    return rows.iter().map(|r| (r.played, r.starred)).collect();
+                    return rows;
                 }
                 Ok(Event::Library(library)) if library.generation != self.generation => {
                     self.generation = library.generation;
@@ -962,7 +1024,11 @@ fn repeated(episodes: usize) -> Vec<Facts> {
 
 /// All of the catalogue is here, and asking for the State fails.
 fn without_state(episodes: usize) -> Shell {
-    let mut shell = Shell::open_with(episodes, &repeated(episodes), |library| {
+    without_state_of(&repeated(episodes))
+}
+
+fn without_state_of(facts: &[Facts]) -> Shell {
+    let mut shell = Shell::open_with(facts.len(), facts, |library| {
         library.catalogue = true;
         library.gate = Gate::Failing;
     });
@@ -1085,4 +1151,667 @@ fn a_list_from_the_replica_learns_facts_only_for_the_blocks_it_shows() {
         (1..=BLOCK_SIZE).contains(&most) && times <= 3,
         "{most} {times}"
     );
+}
+
+// ---------- Rows a list turns out not to have ----------
+
+/// Shows the replica's Unplayed Episodes, because the server is slow with its own list. The
+/// first page of the Library was described before. Of the rest nothing is known, except what
+/// is marked Unplayed here first.
+fn unplayed_from_the_replica(
+    facts: &[Facts],
+    by_hand: Option<usize>,
+    limit: Option<usize>,
+) -> Shell {
+    let mut shell = without_state_of(facts);
+    if let Some(i) = by_hand {
+        shell.send("played", &id(i), "", 0.0);
+        shell.lists("edited", |s| s.undo.is_some() && s.busy);
+        shell.idle("edited");
+    }
+    shell.server.library.lock().unwrap().lists_take = Duration::from_secs(30);
+    let view = json!({ "id": "unplayed", "name": "Unplayed", "filter": { "played": "unplayed" },
+        "sort": "publishedDesc", "limit": limit });
+    shell.send("saveView", "", &view.to_string(), 0.0);
+    let deadline = Instant::now() + PATIENCE;
+    let view = loop {
+        assert!(Instant::now() < deadline, "the View wasn't saved");
+        if let Some(view) = shell.db().load_state().unwrap().views.first() {
+            break view.id.clone();
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    shell.server.library.lock().unwrap().named = (0, 0);
+    shell.send("browse", "view", &view, 0.0);
+    shell.lists("the replica's Unplayed", |s| {
+        s.unverified && !s.rows.is_empty()
+    });
+    shell
+}
+
+/// What the replica lists before it learns more: Unplayed as far as the server's first page
+/// goes, then everything.
+fn first_guess(facts: &[Facts]) -> Vec<usize> {
+    (0..facts.len())
+        .filter(|&i| i >= PAGE_SIZE || !facts[i].0)
+        .collect()
+}
+
+/// Reads lists as the app does until `done`: rows only leave by `taken_out`, and every new
+/// generation is asked for the block at `offset` again. Counts the lists that lost rows.
+fn follow(
+    shell: &mut Shell,
+    listed: &mut Vec<usize>,
+    offset: usize,
+    mut done: impl FnMut(&Listed, &[usize]) -> bool,
+) -> usize {
+    let deadline = Instant::now() + PATIENCE;
+    let mut losses = 0;
+    loop {
+        assert!(Instant::now() < deadline, "stuck at {} rows", listed.len());
+        let Ok(event) = shell.session.events.try_recv() else {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        let Event::Library(library) = event else {
+            continue;
+        };
+        if library.generation != shell.generation {
+            if !library.taken_out.is_empty() {
+                assert_eq!(library.generation, shell.generation + 1);
+                losses += 1;
+                for &row in library.taken_out.iter().rev() {
+                    listed.remove(row);
+                }
+            }
+            shell.generation = library.generation;
+            let generation = shell.generation.to_string();
+            shell.send("range", &generation, "", offset as f64);
+        }
+        if done(&library, listed) {
+            return losses;
+        }
+    }
+}
+
+fn numbers(rows: &[Episode]) -> Vec<usize> {
+    rows.iter().map(|r| r.id[3..].parse().unwrap()).collect()
+}
+
+#[test]
+fn an_episode_the_server_says_is_played_leaves_a_local_unplayed_list() {
+    let facts = repeated(1_000);
+    // An edit made here decides, whatever the server says about the same Episode.
+    let by_hand = PAGE_SIZE + 1;
+    let mut shell = unplayed_from_the_replica(&facts, Some(by_hand), None);
+    let mut listed = first_guess(&facts);
+    assert_eq!(shell.total, listed.len());
+    let chosen = PAGE_SIZE + 4;
+    let at = listed.iter().position(|&i| i == chosen).unwrap();
+    let generation = shell.generation.to_string();
+    shell.send("select", &id(chosen), &generation, at as f64);
+
+    shell.send("range", &generation, "", BLOCK_SIZE as f64);
+    let mut first = None;
+    follow(&mut shell, &mut listed, BLOCK_SIZE, |library, listed| {
+        // The selection stays on its Episode, wherever that goes.
+        assert_eq!(listed[library.selection], chosen);
+        let shown = &listed[library.offset..][..library.rows.len()];
+        assert_eq!(numbers(&library.rows), shown);
+        assert_eq!(library.total, listed.len());
+        if first.is_none() && !library.taken_out.is_empty() {
+            first = Some(library.taken_out.clone());
+        }
+        let belongs = |i: &usize| !facts[*i].0 || *i == by_hand;
+        let block = &listed[BLOCK_SIZE..BLOCK_SIZE * 2];
+        first.is_some() && block.iter().all(belongs)
+    });
+    // The first to go are the Played ones of the block that was asked for.
+    let guess = first_guess(&facts);
+    let played = |i: &usize| facts[guess[*i]].0 && guess[*i] != by_hand;
+    let expected: Vec<usize> = (BLOCK_SIZE..BLOCK_SIZE * 2).filter(played).collect();
+    assert_eq!(first, Some(expected));
+    assert!(listed.contains(&by_hand));
+
+    // Every read of the list from now on agrees with it.
+    let db = shell.db();
+    let kept = db.load_state().unwrap().views[0].clone();
+    let query = EpisodeListQuery::View {
+        view: kept,
+        now: 0,
+        search: None,
+    };
+    let read = db.list_episode_ids(&query).unwrap();
+    let listed: Vec<String> = listed.into_iter().map(id).collect();
+    assert_eq!(read, listed);
+}
+
+/// Every row that leaves moves up one nobody described, which has to be asked about too.
+/// Without a bound that would go on to the end of the Library.
+#[test]
+fn a_mostly_played_library_is_not_read_to_its_end_for_one_screen() {
+    let facts: Vec<Facts> = (0..4_000)
+        .map(|i| if i % 100 == 0 { NONE } else { PLAYED })
+        .collect();
+    let mut shell = unplayed_from_the_replica(&facts, None, None);
+    let mut listed = first_guess(&facts);
+    let asked = |shell: &Shell| shell.server.library.lock().unwrap().named;
+    // The rows left once it stops are shown as what they are.
+    let stopped = |library: &Listed, _: &[usize]| {
+        let said = library.rows.iter().all(|r| !r.played_unknown);
+        said && library.rows.iter().filter(|r| r.played).count() > 3 && library.taken_out.is_empty()
+    };
+    let generation = shell.generation.to_string();
+    shell.send("range", &generation, "", 0.0);
+    let mut losses = 0;
+    let deadline = Instant::now() + PATIENCE;
+    while losses < 8 {
+        assert!(Instant::now() < deadline);
+        losses += follow(&mut shell, &mut listed, 0, |l, _| !l.taken_out.is_empty());
+    }
+    follow(&mut shell, &mut listed, 0, stopped);
+    // Long enough for another round, if there was one.
+    thread::sleep(Duration::from_millis(500));
+    while let Ok(event) = shell.session.events.try_recv() {
+        if let Event::Library(library) = event {
+            assert!(library.taken_out.is_empty() && library.unverified);
+            shell.generation = library.generation;
+        }
+    }
+    let (most, times) = asked(&shell);
+    assert!(most <= BLOCK_SIZE && times <= 10, "{most} {times}");
+    assert!(listed.len() > 3_000, "{} left", listed.len());
+
+    // Scrolling on earns one more, which also takes what had to stay.
+    let generation = shell.generation.to_string();
+    shell.send("range", &generation, "", BLOCK_SIZE as f64);
+    let before = listed.len();
+    follow(&mut shell, &mut listed, BLOCK_SIZE, |l, _| {
+        !l.taken_out.is_empty()
+    });
+    assert!(
+        before - listed.len() > BLOCK_SIZE,
+        "{before} {}",
+        listed.len()
+    );
+    thread::sleep(Duration::from_millis(500));
+    while let Ok(event) = shell.session.events.try_recv() {
+        if let Event::Library(library) = event {
+            assert!(library.taken_out.is_empty(), "one block, one round");
+        }
+    }
+    assert!(asked(&shell).1 <= times + 4, "{:?}", asked(&shell));
+}
+
+#[test]
+fn others_take_the_places_in_a_limited_view() {
+    let facts = repeated(1_000);
+    let mut shell = unplayed_from_the_replica(&facts, None, Some(100));
+    assert_eq!(shell.total, 100);
+    let mut listed = first_guess(&facts)[..100].to_vec();
+    let generation = shell.generation.to_string();
+    shell.send("range", &generation, "", BLOCK_SIZE as f64);
+    let mut lost = 0;
+    let mut next = listed.last().unwrap() + 1;
+    let deadline = Instant::now() + PATIENCE;
+    // 193 and 195 go, then 197. Each time the list is filled up again.
+    while lost < 3 {
+        assert!(Instant::now() < deadline);
+        follow(&mut shell, &mut listed, BLOCK_SIZE, |library, _| {
+            lost += library.taken_out.len();
+            assert_eq!(library.total, 100);
+            !library.taken_out.is_empty()
+        });
+        while listed.len() < 100 {
+            listed.push(next);
+            next += 1;
+        }
+    }
+    let rows = shell.block_rows("the end", BLOCK_SIZE);
+    assert_eq!(numbers(&rows), listed[BLOCK_SIZE..]);
+    assert_eq!(listed.last(), Some(&198));
+    assert!(listed.iter().all(|&i| !facts[i].0));
+}
+
+// ---------- After a restart ----------
+
+/// What a row says about Played and Starred. `None` is unknown.
+fn said(row: &Episode) -> (Option<bool>, Option<bool>) {
+    (
+        (!row.played_unknown).then_some(row.played),
+        (!row.starred_unknown).then_some(row.starred),
+    )
+}
+
+fn known((played, starred): Facts) -> (Option<bool>, Option<bool>) {
+    (Some(played), Some(starred))
+}
+
+/// The catalogue is here and two pages were seen. Then the server goes away, before its
+/// State came, and PodList starts again.
+#[test]
+fn a_restart_offline_keeps_what_the_server_said_and_says_what_it_does_not_know() {
+    let mut shell = without_state(1_000);
+    let facts = repeated(1_000);
+    assert_eq!(
+        shell.block("paged", PAGE_SIZE),
+        facts[PAGE_SIZE..PAGE_SIZE + BLOCK_SIZE]
+    );
+    // One Episode the server described, and two it never did.
+    let far = 900;
+    shell.send("star", &id(1), "", 1.0);
+    shell.shows("starred", &[NONE, BOTH, STARRED, BOTH]);
+    shell.send("played", &id(3), "", 0.0);
+    let edited = [NONE, BOTH, STARRED, STARRED];
+    shell.shows("unplayed", &edited);
+    shell.send("star", &id(far), "", 1.0);
+    shell.send("played", &id(far + 1), "", 1.0);
+    let view = json!({ "id": "unplayed", "name": "Unplayed", "filter": { "played": "unplayed" },
+        "sort": "publishedDesc", "limit": null });
+    shell.send("saveView", "", &view.to_string(), 0.0);
+    shell.idle("edited");
+    let deadline = Instant::now() + PATIENCE;
+    while shell.db().load_outbox().unwrap().len() < 5 {
+        assert!(Instant::now() < deadline, "edits weren't saved");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let outbox = shell.db().load_outbox().unwrap();
+    let view = shell.db().load_state().unwrap().views[0].id.clone();
+    shell.server.library.lock().unwrap().down = true;
+    shell.restart();
+
+    let started = Instant::now();
+    shell.lists("offline", |s| s.rows.len() == BLOCK_SIZE);
+    assert!(started.elapsed() < Duration::from_secs(10), "waited");
+    shell.assert_unmerged();
+    assert!(!shell.unverified, "nothing here depends on the facts");
+    let expected = edited
+        .into_iter()
+        .chain(facts[4..BLOCK_SIZE].iter().copied());
+    let expected: Vec<_> = expected.map(known).collect();
+    let rows: Vec<_> = shell.rows.iter().map(said).collect();
+    assert_eq!(rows, expected);
+    assert_eq!(shell.db().load_outbox().unwrap(), outbox, "edits changed");
+
+    // Past the pages seen, only an edit made here says anything, and only about its fact.
+    shell.idle("offline");
+    let block = far / BLOCK_SIZE * BLOCK_SIZE;
+    let rows = shell.block_rows("unseen", block);
+    assert_eq!(said(&rows[far - block]), (None, Some(true)));
+    assert_eq!(said(&rows[far + 1 - block]), (Some(true), None));
+    assert_eq!(said(&rows[far + 2 - block]), (None, None));
+
+    // Unplayed leaves out what is known to be Played, and says the rest isn't verified.
+    shell.send("browse", "view", &view, 0.0);
+    shell.lists("unplayed", |s| s.unverified && s.rows.len() == BLOCK_SIZE);
+    assert_eq!(shell.rows[0].id, id(0));
+    assert_eq!(shell.rows[1].id, id(2));
+    assert_eq!(shell.rows[2].id, id(3), "marked Unplayed here");
+    assert!(shell.rows.iter().all(|r| said(r).0 == Some(false)));
+    let seen = PAGE_SIZE * 2;
+    // Of those seen, 3 is Unplayed by hand. Of the rest, one is Played by hand.
+    assert_eq!(shell.total, seen / 2 + 1 + (1_000 - seen) - 1);
+
+    // The State replaces all of it.
+    shell.send("browse", "all", "", 0.0);
+    shell.lists("all", |s| !s.unverified && s.total == 1_000);
+    {
+        let mut library = shell.server.library.lock().unwrap();
+        (library.down, library.gate) = (false, Gate::Open);
+    }
+    shell.change_elsewhere(0, PLAYED);
+    shell.send("sync", "", "", 0.0);
+    shell.shown = edited.to_vec();
+    let merged = [PLAYED, BOTH, STARRED, STARRED];
+    shell.reaches("merged", &merged);
+    shell.merge(&merged);
+    assert!(
+        shell
+            .rows
+            .iter()
+            .all(|r| !r.played_unknown && !r.starred_unknown)
+    );
+    let left: i64 = shell
+        .db()
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'first_merge_fact'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "provisional facts outlived the merge");
+    shell.send("browse", "view", &view, 0.0);
+    shell.lists("verified", |s| {
+        s.total < 510 && !s.unverified && !s.rows.is_empty()
+    });
+    let on_server = shell.on_server();
+    let unplayed = (0..1_000).filter(|&i| !facts_in(&on_server, i).0);
+    assert_eq!(shell.total, unplayed.count());
+}
+
+/// Two servers with the same Episode IDs. Each has its own answers.
+#[test]
+fn facts_of_one_library_are_not_shown_in_another() {
+    let mut shell = without_state(500);
+    let other = Shell::serve(&Arc::new(Server::default()), |library| {
+        library.episodes = 500;
+        library.catalogue = true;
+        library.lists_fail = true;
+        library.gate = Gate::Failing;
+        library.state = State::initial(PlaybackSettings::default());
+    });
+    shell.server.library.lock().unwrap().down = true;
+    shell.send("connect", "", &other, 0.0);
+    shell.lists("the other Library", |s| {
+        s.total == 500 && s.rows.get(1).is_some_and(|r| said(r) == (None, None))
+    });
+    shell.restart();
+    shell.lists("and again", |s| {
+        s.total == 500 && s.rows.get(1).is_some_and(|r| said(r) == (None, None))
+    });
+}
+
+// ---------- Rewind ----------
+
+/// This Device finished 0 in Up next while the State was on its way. Rewind to before that.
+fn listened_here(library: &mut Library) {
+    with_playlist(library);
+    library.catalogue = true;
+    library.gate = Gate::Failing;
+}
+
+/// Edits as playback records them, while the session is closed, and `later` by hand.
+fn listen(shell: &mut Shell, now: i64, later: Vec<Change>) {
+    let default = shell.on_server().playlists[0].id.clone();
+    let report = |i: usize, position: f64, at: i64| Change::ReportPosition {
+        playlist_id: default.clone(),
+        episode_id: id(i),
+        position,
+        listened_at: at,
+        listening: None,
+    };
+    let add = |i: usize| Change::AddEntry {
+        playlist_id: default.clone(),
+        episode_id: id(i),
+        placement: Placement::Last,
+    };
+    let finished = Change::MarkPlayed {
+        episode_id: id(0),
+        source: PlayedSource::Playback {
+            playlist_id: default.clone(),
+        },
+    };
+    let edits = [
+        (add(0), now - 9 * MINUTE),
+        (add(1), now - 9 * MINUTE),
+        (report(0, 100.0, now - 8 * MINUTE), now - 8 * MINUTE),
+        (finished, now - 5 * MINUTE),
+        (report(1, 33.0, now - 4 * MINUTE), now - 4 * MINUTE),
+    ];
+    let later = later.into_iter().map(|change| (change, now - 3 * MINUTE));
+    let edits = edits.into_iter().chain(later);
+    let edits = (0..).zip(edits).map(|(i, (change, at))| Operation {
+        id: format!("listened-{i}"),
+        device_id: "desktop".into(),
+        sequence: i,
+        recorded_at: at,
+        change,
+    });
+    let edits: Vec<_> = edits.collect();
+    let mut db = shell.db();
+    for edit in &edits {
+        db.append_outbox(edit).unwrap();
+    }
+    let state = apply_operations(&db.load_state().unwrap(), &edits, None).state;
+    db.save_state(&state).unwrap();
+}
+
+const MINUTE: i64 = 60_000;
+
+fn now() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as i64
+}
+
+/// What this Device has once `listen` is replayed on the server's State.
+fn after_listening(shell: &Shell) -> State {
+    apply_operations(&shell.on_server(), &shell.db().load_outbox().unwrap(), None).state
+}
+
+fn rewound(shell: &mut Shell) -> (State, State) {
+    let states = rewound_after(shell, Vec::new());
+    let state = shell.db().load_state().unwrap();
+    assert!(!state.episode_states.contains_key(&id(0)), "still Played");
+    states
+}
+
+fn rewound_after(shell: &mut Shell, later: Vec<Change>) -> (State, State) {
+    shell.idle("first sync");
+    let now = now();
+    listen(shell, now, later);
+    shell.restart();
+    shell.lists("restarted", |s| !s.busy && s.rows.len() == BLOCK_SIZE);
+    let local = shell.db().load_state().unwrap();
+    let expected = after_listening(shell);
+    let playlist = local.playlists[0].id.clone();
+    shell.send("rewind", &playlist, "", (now - 7 * MINUTE) as f64);
+    shell.lists("rewound", |s| s.undo.is_some());
+    let state = shell.db().load_state().unwrap();
+    assert_eq!(state.playlists[0].cursor, Some(id(0)));
+    (local, expected)
+}
+
+fn merged(shell: &mut Shell) {
+    shell.gate(Gate::Open);
+    shell.send("sync", "", "", 0.0);
+    settled(shell);
+}
+
+/// Every edit is on the server, and this Device agrees with it.
+fn settled(shell: &mut Shell) {
+    let deadline = Instant::now() + PATIENCE;
+    let db = shell.db();
+    let same = |shell: &Shell| {
+        db.load_outbox().unwrap().is_empty()
+            && db.get_meta("userCursor").unwrap().is_some()
+            && substance(&db.load_state().unwrap()) == substance(&shell.on_server())
+    };
+    while !same(shell) {
+        assert!(Instant::now() < deadline, "never settled");
+        thread::sleep(Duration::from_millis(5));
+    }
+    shell.idle("settled");
+}
+
+#[test]
+fn a_rewind_is_taken_back_before_the_first_merge() {
+    let mut shell = Shell::open_with(1_000, &SERVER, listened_here);
+    let (local, expected) = rewound(&mut shell);
+    shell.send("undo", "", "", 0.0);
+    shell.lists("undone", |s| s.undo.is_none() && s.redo.is_some());
+    assert_eq!(shell.db().load_state().unwrap(), local);
+    assert_eq!(shell.db().load_outbox().unwrap().len(), 5);
+    merged(&mut shell);
+    assert_eq!(substance(&shell.on_server()), substance(&expected));
+    assert_eq!(shell.server.library.lock().unwrap().early, 0);
+}
+
+#[test]
+fn a_rewind_across_the_first_merge_undoes_to_the_merged_state() {
+    let mut shell = Shell::open_with(1_000, &[NONE, PLAYED, BOTH, BOTH], |library| {
+        listened_here(library);
+        // Another Device finished 2 in the same Playlist moments ago. No preview made here
+        // could say so, but the Rewind takes it back too.
+        let finished = now() - MINUTE;
+        let default = library.state.playlists[0].id.clone();
+        library.state.playlists[0].history.push(HistoryItem {
+            episode_id: id(2),
+            finished_at: finished,
+            followed_by: Some(Some(id(3))),
+        });
+        library.state.playlists[0]
+            .entries
+            .retain(|e| e.episode_id != id(2));
+        let known = library.state.episode_states.get_mut(&id(2)).unwrap();
+        known.played = Some(Played {
+            at: finished,
+            source: PlayedSource::Playback {
+                playlist_id: default,
+            },
+        });
+    });
+    let (_, expected) = rewound(&mut shell);
+    let title = shell.undo.clone().unwrap();
+    assert!(title.starts_with("Rewind "));
+    merged(&mut shell);
+    assert_eq!(shell.undo.as_deref(), Some(&*title), "the step was lost");
+    let rewound = shell.on_server();
+    assert!(rewound.playlists[0].history.is_empty());
+    assert!(!facts_in(&rewound, 0).0 && !facts_in(&rewound, 2).0);
+
+    for round in 0..2 {
+        shell.send("undo", "", "", 0.0);
+        shell.lists("undone", |s| s.undo.is_none() && s.redo.is_some());
+        settled(&mut shell);
+        let undone = shell.on_server();
+        assert_eq!(undone.episode_states, expected.episode_states, "{round}");
+        assert_eq!(by_finish(&undone), by_finish(&expected), "{round}");
+        assert_eq!(
+            substance_of_entries(&undone),
+            substance_of_entries(&expected)
+        );
+        shell.send("redo", "", "", 0.0);
+        shell.lists("redone", |s| s.undo.is_some() && s.redo.is_none());
+        settled(&mut shell);
+        let redone = shell.on_server();
+        assert_eq!(redone.episode_states, rewound.episode_states, "{round}");
+        assert!(redone.playlists[0].history.is_empty());
+    }
+}
+
+/// 0 finished with 1 next. Then it was marked Played by hand, and 1 moved after another.
+fn by_hand(shell: &Shell) -> Vec<Change> {
+    let playlist_id = shell.on_server().playlists[0].id.clone();
+    vec![
+        Change::MarkPlayed {
+            episode_id: id(0),
+            source: PlayedSource::User {},
+        },
+        Change::AddEntry {
+            playlist_id: playlist_id.clone(),
+            episode_id: id(5),
+            placement: Placement::Last,
+        },
+        Change::MoveEntry {
+            playlist_id,
+            episode_id: id(1),
+            after: Some(id(5)),
+        },
+    ]
+}
+
+#[test]
+fn a_rewind_after_edits_by_hand_is_taken_back_before_the_first_merge() {
+    let mut shell = Shell::open_with(1_000, &SERVER, listened_here);
+    let later = by_hand(&shell);
+    let (local, expected) = rewound_after(&mut shell, later);
+    assert_eq!(local.playlists[0].history[0].followed_by, Some(Some(id(1))));
+    shell.send("undo", "", "", 0.0);
+    shell.lists("undone", |s| s.undo.is_none() && s.redo.is_some());
+    assert_eq!(shell.db().load_state().unwrap(), local);
+    merged(&mut shell);
+    assert_eq!(substance(&shell.on_server()), substance(&expected));
+}
+
+#[test]
+fn a_rewind_after_edits_by_hand_undoes_exactly_once_merged() {
+    let mut shell = Shell::open_with(1_000, &SERVER, listened_here);
+    let later = by_hand(&shell);
+    let (_, expected) = rewound_after(&mut shell, later);
+    let source = PlayedSource::User {};
+    let played = expected.episode_states[&id(0)].played.as_ref().unwrap();
+    assert_eq!(played.source, source);
+    assert!(played.at > expected.playlists[0].history[0].finished_at);
+    merged(&mut shell);
+    // The first time the merge says what undoes it, and after that the session does.
+    for round in 0..2 {
+        assert!(shell.on_server().playlists[0].history.is_empty());
+        shell.send("undo", "", "", 0.0);
+        shell.lists("undone", |s| s.undo.is_none() && s.redo.is_some());
+        settled(&mut shell);
+        assert_eq!(
+            substance(&shell.on_server()),
+            substance(&expected),
+            "{round}"
+        );
+        shell.send("redo", "", "", 0.0);
+        shell.lists("redone", |s| s.undo.is_some() && s.redo.is_none());
+        settled(&mut shell);
+    }
+}
+
+/// After the Rewind another Device listened to 0 to its end again. Its earlier finish has no
+/// Entry left to come back from.
+#[test]
+fn a_rewind_is_not_partly_undone_once_an_episode_finished_again() {
+    let mut shell = Shell::open_with(1_000, &SERVER, listened_here);
+    rewound(&mut shell);
+    merged(&mut shell);
+    {
+        let mut library = shell.server.library.lock().unwrap();
+        let again = Change::MarkPlayed {
+            episode_id: id(0),
+            source: PlayedSource::Playback {
+                playlist_id: library.state.playlists[0].id.clone(),
+            },
+        };
+        let again = Operation {
+            id: "again".into(),
+            device_id: "phone".into(),
+            sequence: 0,
+            recorded_at: now(),
+            change: again,
+        };
+        library.state = apply_operations(&library.state, &[again], None).state;
+    }
+    shell.send("sync", "", "", 0.0);
+    settled(&mut shell);
+    let before = shell.on_server();
+    assert_eq!(before.playlists[0].history.len(), 1);
+
+    shell.send("undo", "", "", 0.0);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        assert!(Instant::now() < deadline, "no answer");
+        match shell.session.events.try_recv() {
+            Ok(Event::Error { message }) => {
+                assert!(message.contains("Rewind can't be undone"), "{message}");
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    shell.lists("refused", |s| s.undo.is_none() && s.redo.is_none());
+    assert!(shell.db().load_outbox().unwrap().is_empty());
+    assert_eq!(shell.db().load_state().unwrap(), before);
+}
+
+/// History, newest first. The server's own order depends on which Device it heard first.
+fn by_finish(state: &State) -> Vec<HistoryItem> {
+    let mut history = state.playlists[0].history.clone();
+    history.sort_by_key(|h| std::cmp::Reverse(h.finished_at));
+    history
+}
+
+fn substance_of_entries(state: &State) -> Value {
+    let playlist = &state.playlists[0];
+    let entries = playlist.entries.iter();
+    json!([
+        playlist.cursor,
+        entries
+            .map(|e| json!([e.episode_id, e.position]))
+            .collect::<Vec<_>>()
+    ])
 }

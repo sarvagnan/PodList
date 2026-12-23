@@ -4,8 +4,12 @@
 #![cfg(feature = "sync")]
 use podlist_core::domain::types::{Change, Episode, Operation, Subscription};
 use podlist_core::storage::{DownloadRecord, FeedPollRecord, LocalDatabase};
-use podlist_core::sync::standalone::{refresh_due_feeds, refresh_subscription, subscribe_feed};
-use podlist_core::sync::{SyncClient, SyncError, SyncTransport};
+use podlist_core::sync::standalone::{
+    bring_episode_with_db_mutex, refresh_due_feeds, refresh_due_feeds_with_db_mutex,
+    refresh_feed_with_db_mutex, refresh_subscription, subscribe_feed, subscribe_feed_with_db_mutex,
+    unsubscribe_feed,
+};
+use podlist_core::sync::{Edit, SyncClient, SyncError, SyncTransport};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -566,6 +570,15 @@ fn writes() -> Vec<(&'static str, Attempt)> {
     }
     vec![
         attempt!("edit", |db| edit(db, star("e1"), 30)),
+        attempt!("record_reversible", |db| {
+            let change: Change = serde_json::from_value(star("e1")).unwrap();
+            Client::record_reversible(db, DEVICE, vec![change.into()], 30, true)
+        }),
+        attempt!("undo_reversible", |db| {
+            let change: Change = serde_json::from_value(star("e1")).unwrap();
+            let edit = Edit::from(change);
+            Client::undo_reversible(db, DEVICE, vec![edit], 30, true)
+        }),
         attempt!("save_state", |db| {
             let state = db.load_state().unwrap();
             db.save_state(&state)
@@ -587,6 +600,7 @@ fn writes() -> Vec<(&'static str, Attempt)> {
             subs[0].title = "Late".into();
             db.upsert_subscriptions(&subs)
         }),
+        attempt!("unsubscribe_feed", |db| unsubscribe_feed(db, "science")),
         attempt!("upsert_episodes", |db| {
             let mut episode = db.episode_detail("e1").unwrap().unwrap().episode;
             episode.title = "Late".into();
@@ -596,6 +610,13 @@ fn writes() -> Vec<(&'static str, Attempt)> {
             "e1",
             &[],
             99
+        )),
+        attempt!("save_fetched_chapters", |db| db.save_fetched_chapters(
+            "e1",
+            &[],
+            Some(98),
+            None,
+            "https://example.test/a.mp3",
         )),
         attempt!("index_pending_episodes", |db| db.index_pending_episodes(9)),
         attempt!("record_download", |db| db.record_download(
@@ -771,7 +792,7 @@ fn a_late_sync_result_is_dropped() {
     };
     let again = format!("{} {}", returning(1), lending("paired", 2));
     let mut most = 0;
-    for shared in [false, true] {
+    for how in ["own connection", "shared", "in pages"] {
         for sql in [returning(1), again.clone()] {
             for at in 0.. {
                 let (profile, mut db) = setup("late-sync");
@@ -783,10 +804,12 @@ fn a_late_sync_result_is_dropped() {
                     after: Mutex::default(),
                 };
                 let mut client = SyncClient::new(&server);
-                let result = if shared {
-                    client.sync_with_db_mutex(&Mutex::new(db), "Phone")
-                } else {
-                    client.sync(&mut db, "Phone")
+                let result = match how {
+                    "shared" => client.sync_with_db_mutex(&Mutex::new(db), "Phone"),
+                    "in pages" => {
+                        client.import_with_db_mutex(&Mutex::new(db), "Phone", &mut |_, _| ())
+                    }
+                    _ => client.sync(&mut db, "Phone"),
                 };
                 let asked = server.asked.lock().unwrap();
                 let Some(after) = server.after.lock().unwrap().take() else {
@@ -845,6 +868,12 @@ fn publisher(
     (origin, visits)
 }
 
+/// As `CoreLibrary` holds it.
+fn shared(db: &mut LocalDatabase) -> Mutex<LocalDatabase> {
+    let other = LocalDatabase::open_in_memory().unwrap();
+    Mutex::new(std::mem::replace(db, other))
+}
+
 #[test]
 fn a_late_feed_result_is_dropped() {
     let again = format!("{} {}", returning(1), lending("standalone", 2));
@@ -861,7 +890,7 @@ fn a_late_feed_result_is_dropped() {
                 let mut db = profile.open();
                 let error = run(&mut db, &origin).unwrap();
                 let visits = visits.lock().unwrap();
-                assert_eq!(visits.len(), 1, "{how} {status} kept asking publishers");
+                assert_eq!(visits.len(), 1, "visits for {how} {status}: {error}");
                 assert!(profile.contents() == visits[0], "{how} {status}");
                 error
             };
@@ -871,9 +900,19 @@ fn a_late_feed_result_is_dropped() {
                     (|db, _| refresh_due_feeds(db).err().map(|e| e.to_string()))
                         as fn(&mut LocalDatabase, &str) -> _,
                 ),
+                ("due-shared", |db, _| {
+                    refresh_due_feeds_with_db_mutex(&shared(db))
+                        .err()
+                        .map(|e| e.to_string())
+                }),
                 ("one", |db, _| {
                     let sub = db.list_subscriptions(true).unwrap().remove(0);
                     refresh_subscription(db, &sub, true, 0)
+                        .err()
+                        .map(|e| e.to_string())
+                }),
+                ("one-shared", |db, _| {
+                    refresh_feed_with_db_mutex(&shared(db), "science", true)
                         .err()
                         .map(|e| e.to_string())
                 }),
@@ -882,16 +921,30 @@ fn a_late_feed_result_is_dropped() {
                 assert!(error.contains("changed hands"), "{how} {status}: {error}");
             }
             // Only a feed that answers can be subscribed to, and nothing is saved otherwise.
-            let error = check("new", &|db, origin| {
-                subscribe_feed(db, &format!("{origin}/new"))
-                    .err()
-                    .map(|e| e.to_string())
-            });
-            assert_eq!(
-                error.contains("changed hands"),
-                status == "200 OK",
-                "{error}"
-            );
+            for (how, subscribe) in [
+                (
+                    "new",
+                    (|db, url| subscribe_feed(db, url).map(drop))
+                        as fn(&mut LocalDatabase, &str) -> _,
+                ),
+                ("new-shared", |db, url| {
+                    subscribe_feed_with_db_mutex(&shared(db), url).map(drop)
+                }),
+                ("one-episode", |db, url| {
+                    bring_episode_with_db_mutex(&shared(db), url, "late").map(drop)
+                }),
+            ] {
+                let error = check(how, &|db, origin| {
+                    subscribe(db, &format!("{origin}/new"))
+                        .err()
+                        .map(|e| e.to_string())
+                });
+                assert_eq!(
+                    error.contains("changed hands"),
+                    status == "200 OK",
+                    "{how}: {error}"
+                );
+            }
         }
     }
 }
