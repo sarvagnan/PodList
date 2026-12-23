@@ -38,7 +38,7 @@ const IDLE: usize = 4;
 
 /// Read-only connections for catalogue pages. A first sync reads the whole catalogue, several pages
 /// at a time, and none of that should hold up the connection every other request shares. Full pages
-/// take turns, which leave one processor to other requests where there is more than one.
+/// take turns, at most three at once.
 pub(super) struct Pages {
     path: String,
     turns: Arc<Semaphore>,
@@ -60,7 +60,7 @@ impl Pages {
         let cores = std::thread::available_parallelism().map_or(1, NonZero::get);
         Arc::new(Self {
             path: path.into(),
-            turns: Arc::new(Semaphore::new((cores - 1).clamp(1, 3))),
+            turns: Arc::new(Semaphore::new(cores.min(3))),
             idle: Mutex::default(),
             leaves: OnceLock::new(),
         })
