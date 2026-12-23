@@ -194,6 +194,12 @@ impl LibraryVersion {
     }
 }
 
+/// Whether a row can't be saved because another has its key.
+fn is_taken(error: &rusqlite::Error) -> bool {
+    let code = error.sqlite_error().map(|e| e.extended_code);
+    code == Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+}
+
 pub struct LocalDatabase {
     conn: Connection,
     revision: AtomicI64,
@@ -1009,46 +1015,60 @@ impl LocalDatabase {
                 } = derived.borrow();
                 let desc_folded = column.value(e, notes);
                 let art = e.artwork.as_ref().map(|a| a.url.as_str());
-                match &e.website_url {
-                    Some(website_url) => {
-                        stmt_with_url.execute(rusqlite::params![
-                            e.id,
-                            e.subscription_id,
-                            e.guid,
-                            e.title,
-                            title_folded,
-                            e.description,
-                            desc_folded,
-                            e.published,
-                            e.duration,
-                            e.audio_url,
-                            website_url.as_deref(),
-                            art,
-                            chapters,
-                            e.audio_updated_at,
-                        ])?;
-                    }
-                    None => {
-                        stmt_preserve_url.execute(rusqlite::params![
-                            e.id,
-                            e.subscription_id,
-                            e.guid,
-                            e.title,
-                            title_folded,
-                            e.description,
-                            desc_folded,
-                            e.published,
-                            e.duration,
-                            e.audio_url,
-                            art,
-                            chapters,
-                            e.audio_updated_at,
-                        ])?;
-                    }
+                let mut save = || match &e.website_url {
+                    Some(website_url) => stmt_with_url.execute(rusqlite::params![
+                        e.id,
+                        e.subscription_id,
+                        e.guid,
+                        e.title,
+                        title_folded,
+                        e.description,
+                        desc_folded,
+                        e.published,
+                        e.duration,
+                        e.audio_url,
+                        website_url.as_deref(),
+                        art,
+                        chapters,
+                        e.audio_updated_at,
+                    ]),
+                    None => stmt_preserve_url.execute(rusqlite::params![
+                        e.id,
+                        e.subscription_id,
+                        e.guid,
+                        e.title,
+                        title_folded,
+                        e.description,
+                        desc_folded,
+                        e.published,
+                        e.duration,
+                        e.audio_url,
+                        art,
+                        chapters,
+                        e.audio_updated_at,
+                    ]),
+                };
+                match save() {
+                    Err(error) if is_taken(&error) && Self::free_guid(tx, e)? => _ = save()?,
+                    saved => _ = saved?,
                 }
             }
         }
         Ok(())
+    }
+
+    /// Takes the GUID of this Episode from another one of its Podcast. True if one had it.
+    ///
+    /// Publishers change GUIDs, and then another Episode can get one that was given up. In the
+    /// server's log the new owner may come first, as every change moves an Episode to the end. The
+    /// other one follows with the GUID it has now.
+    fn free_guid(tx: &Connection, e: &Episode) -> rusqlite::Result<bool> {
+        let freed = tx.execute(
+            "UPDATE episode SET guid = 'given up by ' || id
+             WHERE subscription_id = ? AND guid = ? AND id <> ?",
+            [&e.subscription_id, &e.guid, &e.id],
+        )?;
+        Ok(freed > 0)
     }
 
     /// An interactive write shouldn't be the one that copies a large import's log back

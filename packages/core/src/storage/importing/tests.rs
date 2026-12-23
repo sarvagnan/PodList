@@ -789,6 +789,61 @@ fn a_guid_that_two_episodes_have_is_found_when_its_key_is_made() {
     build(&mut db);
 }
 
+/// Whoever has a GUID now can be in the log before the one that gave it up.
+#[test]
+fn a_guid_can_go_to_another_episode_before_its_owner_gives_it_up() {
+    let mut db = LocalDatabase::open_in_memory().unwrap();
+    pages(0..500).for_each(|page| save(&mut db, page));
+    build(&mut db);
+    let guids = |db: &LocalDatabase, n: [usize; 2]| {
+        let guid = "SELECT guid FROM episode WHERE id = ?";
+        n.map(|n| {
+            db.connection()
+                .query_row(guid, [id(n)], |r| r.get::<_, String>(0))
+                .unwrap()
+        })
+    };
+    // A new Episode gets one, and then two that are here change theirs with each other.
+    for (heir, owner) in [(600, 7), (17, 7)] {
+        let [mut heir, mut owner] = [heir, owner].map(episode);
+        owner.subscription_id = episode(7).subscription_id;
+        heir.subscription_id = owner.subscription_id.clone();
+        heir.guid = guids(&db, [7, 7])[0].clone();
+        owner.guid = format!("instead of {}", heir.guid);
+        let (heirs, given) = (heir.guid.clone(), owner.guid.clone());
+        save(&mut db, batch([heir.clone()].into_iter(), 501));
+        save(&mut db, batch([owner].into_iter(), 502));
+        let n = if heir.id == id(600) { 600 } else { 17 };
+        assert_eq!(guids(&db, [n, 7]), [heirs, given]);
+    }
+}
+
+/// The server never does this. If it did, the counts would have to follow.
+#[test]
+fn an_episode_that_changes_podcast_counts_in_one() {
+    for built in [false, true] {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        pages(0..500).for_each(|page| save(&mut db, page));
+        if built {
+            build(&mut db);
+        }
+        let other = podcasts().into_iter().map(|p| p.id);
+        let moved = [3, 4, 900].map(|n| {
+            let mut episode = episode(n);
+            let from = episode.subscription_id.clone();
+            episode.subscription_id = other.clone().find(|id| *id != from).unwrap();
+            episode
+        });
+        save(&mut db, batch([episode(900)].into_iter(), 501));
+        save(&mut db, batch(moved.into_iter(), 502));
+        build(&mut db);
+        let wrong = "SELECT count(*) FROM episode_totals t WHERE episodes <>
+            (SELECT count(*) FROM episode e WHERE e.subscription_id = t.subscription_id)";
+        let wrong: i64 = db.connection().query_row(wrong, [], |r| r.get(0)).unwrap();
+        assert_eq!(wrong, 0, "built: {built}");
+    }
+}
+
 #[test]
 fn ids_that_were_seen_are_never_taken_for_new_ones() {
     let mut seen = Seen::default();

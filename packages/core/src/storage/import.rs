@@ -176,7 +176,8 @@ impl Drop for WithoutTriggers<'_> {
     }
 }
 
-/// Inserts rows until one of them is already there. How many it inserted.
+/// Inserts rows until one of them is already there, or another Episode has its GUID. How many it
+/// inserted.
 fn insert_new(
     conn: &Connection,
     rows: &[CatalogueRow],
@@ -194,10 +195,8 @@ fn insert_new(
         let mut insert = conn.prepare_cached(&format!(
             "INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, {},
                 published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) {}",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             column.name(),
-            // Without a key there is nothing to conflict with.
-            if ids.is_some() { "" } else { "ON CONFLICT(id) DO NOTHING" }
         ))?;
         for row in rows {
             let e = &row.episode;
