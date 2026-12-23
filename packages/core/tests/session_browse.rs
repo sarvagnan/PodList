@@ -992,7 +992,10 @@ fn a_large_replica_opens_at_once_and_keeps_its_place_as_the_order_arrives() {
     let (mut s, server) = populated_replica(total, false);
     assert_eq!(s.library.rows[0].id, id(0));
     assert_eq!(s.row(29_999).id, id(29_999));
-    s.list("synced", |l| !l.busy);
+    // Reading the row may have taken the news of that already.
+    if s.library.busy {
+        s.list("synced", |l| !l.busy);
+    }
     assert_eq!(count(&server, "/api/reads/filter"), 0, "all local");
 
     // The whole order answers ranges, type to select and bulk edits.
