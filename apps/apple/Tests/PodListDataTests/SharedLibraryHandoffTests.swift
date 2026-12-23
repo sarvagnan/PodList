@@ -219,7 +219,10 @@ struct SharedLibraryHandoffTests {
         let profile = try await Self.populated()
         let before = try profile.contents(), state = try await profile.openSwift().loadState()
         await #expect(processExitsWith: .signal(SIGKILL)) { [path = profile.path as String, audio = profile.audio as URL, index = index as Int] in
-            try SharedLibraryHandoff(library: path, audio: audio, standalone: false).lend { step, _ in
+            var handoff = SharedLibraryHandoff(library: path, audio: audio, standalone: false)
+            handoff.rowsAtOnce = 5
+        handoff.pagesAtOnce = 3
+            try handoff.lend { step, _ in
                 if step == SharedLibraryHandoff.LendStep.allCases[index] { SharedLibraryHandoffTests.die() }
             }
         }

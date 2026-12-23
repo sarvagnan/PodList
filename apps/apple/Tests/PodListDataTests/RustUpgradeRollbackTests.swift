@@ -268,10 +268,16 @@ struct RustUpgradeRollbackTests {
         let profile = try await Self.populated(standalone: false)
         let before = try profile.contents(), state = try await profile.openSwift().loadState()
         var crashed: Profile?
+        var handoff = profile.handoff
+        // Few enough for several groups, so that some have their notes and others don't.
+        handoff.rowsAtOnce = 5
+        handoff.pagesAtOnce = 3
         #expect(throws: Interrupted.self) {
-            try profile.handoff.lend { reached, storage in
+            try handoff.lend { reached, storage in
                 // With almost no cache, unfinished work reaches the disk as it would in a large Library.
-                if reached == .guarded { try storage.execute("PRAGMA cache_size = 4") }
+                if reached == .guarded {
+                    try storage.execute("PRAGMA cache_size = 4")
+                }
                 guard reached == step else { return }
                 crashed = try profile.crashCopy()
                 throw Interrupted()
