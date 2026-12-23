@@ -103,6 +103,8 @@ try {
     Move-Item -LiteralPath $portable -Destination $installed
     Check ((& $module { Get-PodListCliPath }) -eq $common) "installed CLI"
     Check ((& $module { Get-PodListAppPath }) -eq $installed) "installed GUI"
+    # The stand-in failed once on purpose. CI ends a step with the last program's exit code.
+    $global:LASTEXITCODE = 0
     Write-Output "PodList PowerShell module checks passed."
 } finally {
     Remove-Module PodList -ErrorAction SilentlyContinue
