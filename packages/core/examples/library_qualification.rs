@@ -769,6 +769,14 @@ mod phases {
         .0
     }
 
+    /// Ends early with the phase, so that this isn't what a kill interrupts.
+    fn pause(stop: &AtomicBool, long: Duration) {
+        let clock = Instant::now();
+        while !stop.load(Ordering::Acquire) && clock.elapsed() < long {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Reads a block near the top of the Library ten times a second, as someone browsing would.
     fn browse_until(path: &Path, stop: &AtomicBool) -> Vec<f64> {
         let mut db = LocalDatabase::open_read_only(path).unwrap();
@@ -778,7 +786,7 @@ mod phases {
             let offset = waits.len() % 30 * BLOCK_SIZE;
             FirstPage::read(&mut db, &everything(), 0, offset, false).unwrap();
             waits.push(ms(clock));
-            thread::sleep(Duration::from_millis(100));
+            pause(stop, Duration::from_millis(100));
         }
         waits
     }
@@ -812,7 +820,7 @@ mod phases {
             let clock = Instant::now();
             edit(&mut db, DEVICE, star.clone(), 1).unwrap();
             waits.push(ms(clock));
-            thread::sleep(Duration::from_millis(250));
+            pause(stop, Duration::from_millis(250));
         }
         waits
     }
