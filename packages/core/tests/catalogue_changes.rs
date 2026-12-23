@@ -787,3 +787,33 @@ fn lists_on_this_device_are_right_after_every_page() {
         );
     }
 }
+
+/// Another Device stars an Episode while this one is importing. Someone looks at a phone for
+/// minutes then, and shouldn't have to wait for the end.
+#[test]
+fn state_from_elsewhere_shows_before_a_long_import_ends() {
+    let (home, server) = (Home::new(), server());
+    let db = Mutex::new(open(&home.library()));
+    let starred = ep(0, 100);
+    let change = json!({ "_tag": "SetStar", "episodeId": starred, "starred": true });
+    let script =
+        Scripted::new(&server, &home.library()).at(When::After(PAGE), End::GoesOn, |server, _| {
+            server.lock().edit(change);
+            // The connection is slow.
+            std::thread::sleep(Duration::from_secs(4));
+        });
+    let mut shown = false;
+    SyncClient::new(&script)
+        .import_with_db_mutex(&db, "Phone", &mut |step, _| {
+            let db = db.lock().unwrap();
+            let states = db
+                .episode_states_of([starred.as_str()].into_iter())
+                .unwrap();
+            shown |= step == ImportStep::State
+                && !states.is_empty()
+                && !db.catalogue_complete().unwrap();
+        })
+        .unwrap();
+    script.finish();
+    assert!(shown, "only after the import");
+}
