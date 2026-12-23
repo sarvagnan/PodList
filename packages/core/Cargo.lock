@@ -1454,6 +1454,7 @@ dependencies = [
  "image",
  "jiff",
  "keyring",
+ "memchr",
  "podlist-audio",
  "proptest",
  "roxmltree",

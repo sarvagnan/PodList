@@ -1094,6 +1094,7 @@ dependencies = [
  "encoding_rs",
  "image",
  "jiff",
+ "memchr",
  "roxmltree",
  "rusqlite",
  "serde",

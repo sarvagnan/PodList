@@ -1309,6 +1309,10 @@ impl LocalDatabase {
     // ---------- View / Search / Playlist queries ----------
 
     pub fn all_subscribed(&self) -> Result<bool, StorageError> {
+        Ok(self.all_subscribed_now()?)
+    }
+
+    pub(super) fn all_subscribed_now(&self) -> rusqlite::Result<bool> {
         let count: i64 = self.conn.query_row(
             "SELECT count(*) FROM subscription WHERE unsubscribed_at IS NOT NULL",
             [],
@@ -1324,6 +1328,9 @@ impl LocalDatabase {
         now: i64,
         use_fts5: bool,
     ) -> Result<Vec<String>, StorageError> {
+        if let Some(ids) = self.view_ids_together(input, now)? {
+            return Ok(ids);
+        }
         let compiled = view_query::compile_ids(
             input,
             now,
@@ -1332,10 +1339,7 @@ impl LocalDatabase {
                 all_subscribed: self.all_subscribed()?,
             },
         );
-        if !use_fts5 {
-            return self.read_view_ids(compiled);
-        }
-        self.reading_ahead(&input.filter, || self.read_view_ids(compiled))
+        self.read_view_ids(compiled)
     }
 
     /// A bounded prefix for a first screen, never a claim that the search is complete.
@@ -1445,14 +1449,14 @@ impl LocalDatabase {
 
     /// What is read while this lives is one version of the Library. Joins a transaction
     /// that is already open.
-    fn snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
+    pub(super) fn snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
         self.conn
             .is_autocommit()
             .then(|| self.conn.unchecked_transaction())
             .transpose()
     }
 
-    fn read_view_ids(
+    pub(super) fn read_view_ids(
         &self,
         compiled: view_query::CompiledQuery,
     ) -> Result<Vec<String>, StorageError> {
@@ -1883,7 +1887,7 @@ fn configure_connection(conn: &mut Connection) -> rusqlite::Result<Claim> {
     Ok(claim)
 }
 
-fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {
+pub(super) fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {
     params
         .iter()
         .map(|p| match p {

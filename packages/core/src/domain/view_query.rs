@@ -67,6 +67,10 @@ pub(crate) fn quote_fts5_phrase(text: &str) -> String {
 /// Use a bounded set of necessary fragments. The LIKE checks below still verify
 /// the entire word, including order, punctuation and field boundaries.
 pub(crate) fn episode_candidates(word: &str) -> String {
+    fragments(word).collect::<Vec<_>>().join(" AND ")
+}
+
+pub(crate) fn fragments(word: &str) -> impl Iterator<Item = String> + use<> {
     let chars: Vec<_> = word.chars().collect();
     // Keep all overlapping trigrams for ordinary words. Bound the MATCH
     // expression for pasted URLs and other unusually long search terms.
@@ -79,7 +83,7 @@ pub(crate) fn episode_candidates(word: &str) -> String {
             terms.push(term);
         }
     }
-    terms.join(" AND ")
+    terms.into_iter()
 }
 
 #[cfg(all(test, feature = "storage"))]
@@ -299,7 +303,64 @@ pub(crate) fn compile_local_count(
     now: i64,
     options: &CompileOptions,
 ) -> CompiledQuery {
-    compile_projection(view, now, options, true, Projection::Count)
+    count_podcasts(view, options)
+        .unwrap_or_else(|| compile_projection(view, now, options, true, Projection::Count))
+}
+
+/// The length of a list of whole Podcasts, from the totals that are kept of each. Counting its
+/// Episodes would read an index of the whole Library.
+#[cfg(feature = "storage")]
+fn count_podcasts(view: &ViewQueryInput, options: &CompileOptions) -> Option<CompiledQuery> {
+    let f = &view.filter;
+    let whole = ViewFilter {
+        podcasts: f.podcasts.clone(),
+        text: f.text.clone().filter(|text| text.trim().is_empty()),
+        not_in_any_playlist: f.not_in_any_playlist.filter(|only| !only),
+        ..Default::default()
+    };
+    if *f != whole {
+        return None;
+    }
+    let mut params = Vec::new();
+    let mut chosen = String::new();
+    if let Some(podcasts) = &f.podcasts {
+        let op = match podcasts.mode {
+            PodcastFilterMode::Include => "IN",
+            PodcastFilterMode::Exclude => "NOT IN",
+        };
+        let marks = vec!["?"; podcasts.subscription_ids.len()].join(", ");
+        chosen = format!(" AND s.id {op} ({marks})");
+        params.extend(
+            podcasts
+                .subscription_ids
+                .iter()
+                .cloned()
+                .map(SqlParam::Text),
+        );
+    }
+    let mut total = format!(
+        "(SELECT COALESCE(sum(t.episodes), 0) FROM subscription s
+          JOIN episode_totals t ON t.subscription_id = s.id
+          WHERE s.unsubscribed_at IS NULL{chosen})"
+    );
+    if !options.all_subscribed {
+        total.push_str(&format!(
+            " + (SELECT count(*) FROM subscription s
+             JOIN episode e ON e.subscription_id = s.id
+             LEFT JOIN episode_state st ON st.episode_id = e.id
+             WHERE s.unsubscribed_at IS NOT NULL AND (st.starred = 1 OR {IN_ENTRY}){chosen})"
+        ));
+        params.extend_from_within(..);
+    }
+    // As in SQL, a negative limit is none.
+    if let Some(limit) = view.limit.filter(|&limit| limit >= 0) {
+        total = format!("min({total}, ?)");
+        params.push(SqlParam::Int(limit));
+    }
+    Some(CompiledQuery {
+        sql: format!("SELECT {total} AS total"),
+        params,
+    })
 }
 
 /// ID projection for bounded server pages. A deep offset walks only the
@@ -316,6 +377,52 @@ pub fn compile_page_ids(
 /// Local ID projection shared by the order reader and its query-plan probe.
 pub fn compile_ids(view: &ViewQueryInput, now: i64, options: &CompileOptions) -> CompiledQuery {
     compile_projection(view, now, options, true, Projection::Ids(None))
+}
+
+/// The same list, for one range of dates at a time: their first and last are the last two
+/// parameters. Selects what lists are ordered by.
+#[cfg(feature = "storage")]
+pub(crate) fn compile_dates(
+    view: &ViewQueryInput,
+    now: i64,
+    options: &CompileOptions,
+) -> CompiledQuery {
+    compile_projection(view, now, options, true, Projection::Dates)
+}
+
+/// Everything a list asks for but its text, for rows that are found another way.
+#[cfg(feature = "storage")]
+pub(crate) struct Facts {
+    /// From the Episode, which is read first, to its State if that is needed.
+    pub sql: String,
+    /// Conditions, to follow another.
+    pub and: String,
+    pub params: Vec<SqlParam>,
+}
+
+#[cfg(feature = "storage")]
+pub(crate) fn compile_facts(view: &ViewQueryInput, now: i64, all_subscribed: bool) -> Facts {
+    let filter = ViewFilter {
+        text: None,
+        ..view.filter.clone()
+    };
+    let options = CompileOptions {
+        use_fts5: false,
+        all_subscribed,
+    };
+    let (clauses, params) = build_where(&filter, now, &options, true);
+    let mut sql = String::from("FROM episode e NOT INDEXED");
+    if !all_subscribed {
+        sql.push_str(" CROSS JOIN subscription s ON s.id = e.subscription_id");
+    }
+    if !all_subscribed || filter.played.is_some() || filter.starred.is_some() {
+        sql.push_str(" LEFT JOIN episode_state st ON st.episode_id = e.id");
+    }
+    Facts {
+        sql,
+        and: clauses.iter().map(|c| format!(" AND {c}")).collect(),
+        params,
+    }
 }
 
 pub(crate) const SEARCH_WINDOW: usize = 2048;
@@ -349,6 +456,8 @@ enum Projection {
     Count,
     /// Optional starting offset of a bounded publication window.
     Ids(Option<usize>),
+    #[cfg(feature = "storage")]
+    Dates,
 }
 
 // ID-only queries can use the covering sort index and skip joins exactly
@@ -374,9 +483,15 @@ fn compile_projection(
         && f.min_duration.is_none()
         && f.max_duration.is_none()
     {
+        let all = if local {
+            "SELECT COALESCE(sum(episodes), 0) FROM episode_totals"
+        } else {
+            "SELECT count(*) FROM episode"
+        };
         return CompiledQuery {
-            sql: "SELECT (SELECT count(*) FROM episode) - (\n  SELECT count(*) FROM episode_state st\n  JOIN episode e ON e.id = st.episode_id\n  WHERE st.played_at IS NOT NULL\n) AS total"
-                .into(),
+            sql: format!(
+                "SELECT ({all}) - (\n  SELECT count(*) FROM episode_state st\n  JOIN episode e ON e.id = st.episode_id\n  WHERE st.played_at IS NOT NULL\n) AS total"
+            ),
             params: Vec::new(),
         };
     }
@@ -391,6 +506,24 @@ fn compile_projection(
         ));
         params.push(SqlParam::Int(SEARCH_WINDOW as i64));
         params.push(SqlParam::Int(offset as i64));
+    }
+    #[cfg(feature = "storage")]
+    if projection == Projection::Dates {
+        where_clauses.push("e.published BETWEEN ? AND ?".into());
+        let mut joins = String::from("FROM episode e");
+        if !options.all_subscribed {
+            joins.push_str(" JOIN subscription s ON s.id = e.subscription_id");
+        }
+        if !options.all_subscribed || f.played.is_some() || f.starred.is_some() {
+            joins.push_str(" LEFT JOIN episode_state st ON st.episode_id = e.id");
+        }
+        return CompiledQuery {
+            sql: format!(
+                "SELECT e.id, e.published, e.duration {joins} WHERE {} ORDER BY e.published DESC, e.id",
+                where_clauses.join(" AND ")
+            ),
+            params,
+        };
     }
     let needs_subscription = !options.all_subscribed || f.text.is_some();
     let needs_episode_state = !options.all_subscribed || f.played.is_some() || f.starred.is_some();

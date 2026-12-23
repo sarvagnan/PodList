@@ -9,9 +9,9 @@ pub mod database;
 mod edit_state;
 pub mod order;
 mod provisional;
-mod read_ahead;
 pub mod schema;
 pub mod sqlite_bridge;
+mod together;
 
 pub use cache::{ArtworkCache, DownloadFiles, default_data_dir, plain_show_notes};
 pub use database::{
