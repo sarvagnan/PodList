@@ -15,11 +15,23 @@ const track: Track = {
   artworkUrl: null,
   startAt: 24
 }
+/** Notes every source an element is given: one element can have several, one after another. */
+const recordSources = (audio: HTMLAudioElement, sources: string[]) => {
+  let src = ""
+  Object.defineProperty(audio, "src", {
+    get: () => src,
+    set: (url: string) => {
+      src = url
+      sources.push(url)
+    }
+  })
+}
 const fixture = (fails: (url: string) => boolean) => {
   const elements: HTMLAudioElement[] = []
+  const sources: string[] = []
   const create = () => {
     const audio = document.createElement("audio")
-    Object.defineProperty(audio, "src", { value: "", writable: true })
+    recordSources(audio, sources)
     audio.load = () => {}
     audio.pause = () => {}
     audio.play = async () => {
@@ -29,7 +41,7 @@ const fixture = (fails: (url: string) => boolean) => {
     elements.push(audio)
     return audio
   }
-  return { elements, layer: Player.layerBrowser(create) }
+  return { elements, sources, layer: Player.layerBrowser(create) }
 }
 
 it("renders the shared processor in a real browser audio worklet", async () => {
@@ -82,11 +94,11 @@ describe("Player source fallback", () => {
         const player = yield* Player
         yield* player.load(track)
         // Loading while paused must not eagerly attach a media src or download audio bytes.
-        expect(fake.elements.filter((e) => e.src)).toHaveLength(0)
+        expect(fake.sources).toHaveLength(0)
         yield* player.setRate(1.5)
         yield* player.play
         yield* Effect.sleep("10 millis")
-        expect(fake.elements.filter((e) => e.src).map((e) => e.src)).toEqual([track.url, "/proxy"])
+        expect(fake.sources).toEqual([track.url, "/proxy"])
         expect(fake.elements.at(-1)?.preload).toBe("none")
         expect(fake.elements.at(-1)?.crossOrigin).toBeNull()
         expect(fake.elements.at(-1)?.currentTime).toBe(24)
@@ -100,7 +112,7 @@ describe("Player source fallback", () => {
       const player = yield* Player
       yield* player.load(track)
       yield* player.seek(77)
-      expect(fake.elements.filter((e) => e.src)).toHaveLength(0)
+      expect(fake.sources).toHaveLength(0)
       yield* player.play
       expect(fake.elements.at(-1)?.src).toBe(track.url)
       expect(fake.elements.at(-1)?.preload).toBe("none")
@@ -121,7 +133,7 @@ describe("Player source fallback", () => {
         Effect.forkScoped
       )
       yield* player.load({ ...track, volumeBoost: true })
-      expect(fake.elements.filter((e) => e.src)).toHaveLength(0)
+      expect(fake.sources).toHaveLength(0)
       yield* player.play
       yield* Effect.sleep("10 millis")
       const withSrc = fake.elements.filter((e) => e.src)
@@ -154,11 +166,11 @@ describe("Player source fallback", () => {
       yield* player.load(track)
       yield* player.play
       yield* Effect.sleep("10 millis")
-      expect(fake.elements.filter((e) => e.src).map((e) => e.src)).toEqual([track.url, "/proxy"])
+      expect(fake.sources).toEqual([track.url, "/proxy"])
       expect(events.some((e) => e._tag === "Failed")).toBe(true)
     }).pipe(Effect.provide(fake.layer))
   })
-  it.live("releases the audio on Stop and prepares a fresh source at the saved Position", () => {
+  it.live("releases the audio on Stop and opens it again at the saved Position", () => {
     const fake = fixture(() => false)
     return Effect.gen(function* () {
       const player = yield* Player
@@ -167,8 +179,9 @@ describe("Player source fallback", () => {
       const before = fake.elements.at(-1)
       yield* player.stop?.(45) ?? Effect.void
       yield* player.play
-      expect(fake.elements.at(-1)).not.toBe(before)
-      expect(fake.elements.at(-1)?.src).toBe(track.url)
+      // WebKit lets the element that the listener started play again, but not every new one.
+      expect(fake.elements.at(-1)).toBe(before)
+      expect(fake.sources).toEqual([track.url, track.url])
       expect(fake.elements.at(-1)?.currentTime).toBe(45)
     }).pipe(Effect.provide(fake.layer))
   })
@@ -400,9 +413,10 @@ describe("Player commands and what it says about them", () => {
 
   it.live("tries the proxy when audio doesn't arrive, then fails and lets go of it", () => {
     const elements: HTMLAudioElement[] = []
+    const sources: string[] = []
     const layer = Player.layerBrowser(() => {
       const audio = document.createElement("audio")
-      Object.defineProperty(audio, "src", { value: "", writable: true })
+      recordSources(audio, sources)
       audio.play = () => new Promise(() => {})
       elements.push(audio)
       return audio
@@ -416,7 +430,7 @@ describe("Player commands and what it says about them", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
       yield* Effect.forkScoped(player.play, { startImmediately: true })
       vi.advanceTimersByTime(10_000)
-      const tried = elements.map((e) => e.src).filter(Boolean)
+      const tried = [...sources]
       vi.advanceTimersByTime(10_000)
       vi.useRealTimers()
       yield* settle

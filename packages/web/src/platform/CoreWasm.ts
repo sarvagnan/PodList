@@ -1,4 +1,7 @@
 import wasmUrl from "./core.wasm?url&no-inline"
+import { getCoreWasm, setCoreWasm } from "./coreClient.ts"
+
+export { getCoreWasm }
 
 interface CoreWasmExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory
@@ -221,23 +224,19 @@ function wrapInstance(instance: WebAssembly.Instance): CoreWasmClient {
   }
 }
 
-let readyClient: CoreWasmClient | undefined
 let loading: Promise<CoreWasmClient> | undefined
-
-/** Returns the initialized Rust WASM core synchronously once loaded. */
-export function getCoreWasm(): CoreWasmClient | undefined {
-  return readyClient
-}
 
 /** Loads and instantiates `core.wasm` (singleton). */
 export function initCoreWasm(): Promise<CoreWasmClient> {
-  if (readyClient) return Promise.resolve(readyClient)
+  const ready = getCoreWasm()
+  if (ready) return Promise.resolve(ready)
   return (loading ??= fetch(wasmUrl)
     .then(async (response) => {
       const bytes = await response.arrayBuffer()
       const { instance } = await WebAssembly.instantiate(bytes, {})
-      readyClient = wrapInstance(instance)
-      return readyClient
+      const client = wrapInstance(instance)
+      setCoreWasm(client)
+      return client
     })
     .catch((error) => {
       loading = undefined

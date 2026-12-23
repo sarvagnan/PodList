@@ -24,7 +24,7 @@ import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import listeningContract from "../../../domain/protocol/listening.json"
 import playbackContract from "../../../domain/protocol/playback-sessions.json"
-import { chaptersFound, DataLayer } from "../data/DataLayer.ts"
+import { chaptersFound, chaptersKey, DataLayer } from "../data/DataLayer.ts"
 import { LocalDataLayer } from "../data/LocalDataLayer.ts"
 import { type CoreWasmClient, initCoreWasm } from "../platform/CoreWasm.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
@@ -379,17 +379,8 @@ describe("Playback", () => {
               })
             )
             yield* eventually(now, (n) => n?.episodeId === session.initial.episodeId)
-            // The contract also counts from a seek or a new speed to the Position after it. The
-            // vectors start counting at that Position.
-            let sinceCommand: number | null = null
-            let extra = 0
             for (const step of session.steps) {
               at = base + step.at
-              if (step.action === "seek" || step.action === "speed") sinceCommand = step.at
-              else if (step.action === "position" && sinceCommand !== null) {
-                extra += (step.at - sinceCommand) / 1000
-                sinceCommand = null
-              }
               switch (step.action) {
                 case "play":
                   yield* playback.play
@@ -427,7 +418,7 @@ describe("Playback", () => {
                   0
                 )
               )
-              const expected = step.expectedSeconds + extra
+              const expected = step.expectedSeconds
               yield* eventually(logged, (seconds) => seconds >= expected)
               // Let the event/report fiber finish before advancing the controlled clock.
               yield* Effect.sleep("10 millis")
@@ -796,6 +787,106 @@ describe("Playback", () => {
       })
     )
   )
+
+  it.live("hiding the page or changing the threshold reaches neither the player nor Sleep", () => {
+    const server = chapterLookups([["One", "Two", "Three"]])
+    const start = new Date()
+    start.setDate(start.getDate() + 1)
+    start.setHours(12, 0, 0, 0)
+    let at = start.getTime()
+    return Effect.gen(function* () {
+      const real = yield* Clock.Clock
+      yield* withDevice(
+        (fake) =>
+          Effect.gen(function* () {
+            const playback = yield* Playback
+            const engine = yield* SyncEngine
+            const sql = yield* SqlClient.SqlClient
+            const listened = Effect.map(state, (s) =>
+              Object.values(s.listeningLog ?? {})
+                .flatMap(Object.values)
+                .reduce((a, b) => a + b, 0)
+            )
+            const hear = (millis: number, seconds: number) =>
+              Effect.gen(function* () {
+                at += millis
+                fake.position(seconds, 600)
+                yield* eventually(now, (n) => n?.position === seconds)
+              })
+            const hide = (type: "pagehide" | "visibilitychange") =>
+              Effect.gen(function* () {
+                const target = type === "pagehide" ? window : document
+                target.dispatchEvent(new Event(type))
+                yield* Effect.sleep("15 millis")
+              })
+            yield* engine.record(
+              change({ _tag: "SetClearOnPlayed", playlistId: "default", clearOnPlayed: false })
+            )
+            yield* eventually(now, (n) => n?.episodeId === "e2")
+            yield* playback.play
+            yield* eventually(now, (n) => n?.chapters.length === 3)
+            yield* playback.setSpeed(1)
+            yield* playback.setSleep({ _tag: "EndOfChapter" })
+            yield* hear(1000, 21)
+            const asked = [...fake.asked]
+            const rates = [...fake.rates]
+            const command = fake.audio.command
+            const reports = (yield* recorded("ReportPosition")).length
+
+            // Between two Positions: the time since the first must not be lost.
+            yield* hear(4000, 25)
+            at += 2000
+            yield* hide("pagehide")
+            yield* eventually(listened, (seconds) => seconds === 5)
+            expect(entry(yield* state, "default", "e2")?.position).toBe(25)
+            yield* hide("pagehide")
+            expect(yield* recorded("ReportPosition")).toHaveLength(reports + 1)
+            yield* hear(2000, 29)
+            Object.defineProperty(document, "visibilityState", {
+              configurable: true,
+              value: "hidden"
+            })
+            yield* hide("visibilitychange").pipe(
+              Effect.ensuring(
+                Effect.sync(() => Reflect.deleteProperty(document, "visibilityState"))
+              )
+            )
+            yield* eventually(listened, (seconds) => seconds === 9)
+
+            // 570 of 600 seconds: Played from 30 seconds in.
+            yield* sql`UPDATE subscription SET played_threshold = 570`
+            yield* Reactivity.invalidate([catalogueKey, chaptersKey])
+            yield* Effect.sleep("30 millis")
+            expect(yield* recorded("MarkPlayed")).toHaveLength(0)
+            yield* hear(2000, 31)
+            yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
+            yield* sql`UPDATE subscription SET played_threshold = 560`
+            yield* Reactivity.invalidate([catalogueKey, chaptersKey])
+            yield* Effect.sleep("30 millis")
+            yield* hear(2000, 33)
+            yield* hide("pagehide")
+            expect(yield* recorded("MarkPlayed")).toHaveLength(1)
+            yield* eventually(listened, (seconds) => seconds === 13)
+
+            expect(fake.asked).toEqual(asked)
+            expect(fake.rates).toEqual(rates)
+            expect(fake.audio.command).toBe(command)
+            expect(yield* now).toMatchObject({
+              playing: true,
+              position: 33,
+              speed: 1,
+              sleep: { _tag: "EndOfChapter", at: 95 }
+            })
+          }),
+        { transport: server.transport }
+      ).pipe(
+        Effect.provideService(
+          Clock.Clock,
+          playbackClock(real, () => at)
+        )
+      )
+    })
+  })
 
   it.live("headset back and forward skip within the Episode", () =>
     withDevice((fake) =>

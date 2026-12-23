@@ -7,6 +7,14 @@ import type { FailureReason } from "./PlaybackContract.ts"
 import { type Effects, effectsNode, hasEffects, supportsEffects } from "./Effects.ts"
 import { Context, Data, Effect, Layer, Queue, Stream } from "effect"
 
+/** How long audio may keep the listener waiting before it is asked for again. */
+const stallMillis = 10_000
+/** How long to go on trying to get playing audio back: the shared core's `READ_BUDGET`. */
+const recoveryMillis = 30_000
+const recoveryPauseMillis = 2_000
+/** An end this far before the duration, in seconds, may be a lost connection. */
+const earlySeconds = 5
+
 // The Player seam (ADR 0007). The web implementation drives an <audio> element and the
 // Media Session API (lock screen, notification and headset controls); a native shell
 // swaps in Media3 / AVPlayer behind the same interface.
@@ -103,16 +111,29 @@ export class Player extends Context.Service<
         let audio = createAudio()
         let cleanup = () => {}
         let context: AudioContext | null = null
+        /** Web Audio has this element's sound, for as long as the element lives. */
+        let wired = false
         let worklet: AudioWorkletNode | null = null
         let track: Track | null = null
         let candidates: Array<{ url: string; boost: boolean }> = []
         let source = 0
+        /** Counts starts, so that a late answer to an earlier one is known. */
+        let starts = 0
         let wanted = false
         let taken = 0
         /** The end was told before the element's own event for it. */
         let endTold = false
         /** This element has said something about its audio. */
         let opened = false
+        /** The loaded audio has played, whichever element it was. */
+        let heard = false
+        /** When the audio stopped arriving, until it moves on from `lostAt`. */
+        let lostSince: number | null = null
+        let lostAt = 0
+        /** The duration while the element still had audio ahead of it. */
+        let promised: number | null = null
+        /** Where audio last ended before that. */
+        let endedAt: number | null = null
         let rate = 1
         const replay = new ContextReplay()
         let intro = 0
@@ -175,7 +196,11 @@ export class Player extends Context.Service<
         let stoppedAt: number | null = null
         let pendingStart: number | null = null
         let timeout: ReturnType<typeof setTimeout> | undefined
-        const clearTimer = () => clearTimeout(timeout)
+        let waitsAt = 0
+        const clearTimer = () => {
+          clearTimeout(timeout)
+          timeout = undefined
+        }
         const dispose = () => {
           clearTimer()
           restoreRate()
@@ -183,6 +208,7 @@ export class Player extends Context.Service<
           pendingStart = null
           opened = false
           endTold = false
+          promised = null
           syncGain = undefined
           cleanup()
           audio.pause()
@@ -194,16 +220,26 @@ export class Player extends Context.Service<
           context = null
         }
         const position = () => pendingStart ?? audio.currentTime
-        const tell = () =>
+        /** WebKit takes the end of a lost connection for the end of the audio, and shortens the
+         * duration to match. That would make the Episode Played. */
+        const cutShort = () =>
+          promised !== null &&
+          promised - audio.currentTime > earlySeconds &&
+          (audio.ended || audio.duration - audio.currentTime < 1)
+        const tell = () => {
+          if (Number.isFinite(audio.duration) && audio.duration - audio.currentTime >= 1)
+            promised = audio.duration
+          const duration = cutShort() ? promised : audio.duration
           offer(
             PlayerEvent.State({
               command: taken,
               seconds: position(),
-              duration: Number.isFinite(audio.duration) ? audio.duration : null,
+              duration: duration !== null && Number.isFinite(duration) ? duration : null,
               playing: wanted,
               trimmed: measureTrim()
             })
           )
+        }
         /** Lets go of the audio, so that nothing plays after a failure was reported. */
         const giveUp = (message: string, reason: FailureReason): Failure => {
           const failure = { command: taken, message, reason, seconds: opened ? position() : null }
@@ -228,17 +264,51 @@ export class Player extends Context.Service<
           if (wanted) void restart()
           return true
         }
+        /** Asks for playing audio again, from each source in turn: false once that took too long.
+         * Browsers differ too much to leave it to them: after a lost connection Chromium asks
+         * again for half a minute, Firefox waits forever and WebKit says it is the end. */
+        const recover = () => {
+          if (!heard) return fallback()
+          const now = performance.now()
+          const from = position()
+          const first = lostSince === null
+          if (lostSince === null) {
+            lostSince = now
+            lostAt = from
+          }
+          if (now - lostSince >= recoveryMillis) return false
+          source = (source + 1) % candidates.length
+          stoppedAt = from
+          dispose()
+          offer(PlayerEvent.Buffering({ command: taken }))
+          timeout = setTimeout(() => void restart(), first ? 0 : recoveryPauseMillis)
+          return true
+        }
+        /** Runs until the audio moves: Firefox can say it plays while it is stuck. */
         const armTimer = () => {
           clearTimer()
+          waitsAt = position()
           timeout = setTimeout(() => {
-            if (wanted && !fallback()) failed("The Episode’s audio didn’t load.", "network")
-          }, 10_000)
+            if (wanted && !recover()) failed("The Episode’s audio didn’t load.", "network")
+          }, stallMillis)
         }
-        // Each source gets a fresh element: Web Audio cannot be detached, and even at
-        // unity gain it silences a CORS-less host (pod-13u).
+        /** The end, unless it came early: then the rest is asked for once. Audio can also be
+         * shorter than it claims, and ends in the same place again. */
+        const endedEarly = () => {
+          if (!cutShort()) return false
+          const at = audio.currentTime
+          if (endedAt !== null && Math.abs(at - endedAt) < 1) return false
+          endedAt = at
+          if (!recover()) failed("The Episode’s audio didn’t load.", "network")
+          return true
+        }
+        // An element that had Web Audio isn't used again: that cannot be detached, and even at
+        // unity gain it silences a CORS-less host (pod-13u). Any other is, because WebKit lets
+        // the element that the listener started play later, but not a new one.
         const select = (position: number) => {
           dispose()
-          audio = createAudio()
+          if (wired) audio = createAudio()
+          wired = false
           const element = audio
           const candidate = candidates[source]
           if (!candidate) return
@@ -253,6 +323,7 @@ export class Player extends Context.Service<
               const ctx = new AudioContext()
               context = ctx
               audio.crossOrigin = "anonymous"
+              wired = true
               const input = ctx.createMediaElementSource(audio)
               input.connect(ctx.destination)
               const bypass = () => {
@@ -294,7 +365,7 @@ export class Player extends Context.Service<
                 })
                 .catch(bypass)
               void ctx.resume().catch(() => {
-                if (element === audio) fallback()
+                if (ctx === context) fallback()
               })
             } catch {
               void context?.close()
@@ -302,6 +373,7 @@ export class Player extends Context.Service<
             }
           } else if (candidate.boost && !wantsEffects) {
             audio.crossOrigin = "anonymous"
+            wired = true
             context = new AudioContext()
             const compressor = context.createDynamicsCompressor()
             compressor.threshold.value = -30
@@ -332,9 +404,10 @@ export class Player extends Context.Service<
               "playing",
               () => {
                 syncGain?.()
-                clearTimer()
+                if (wanted) armTimer()
                 resetTiming()
                 opened = true
+                heard = true
                 tell()
               }
             ],
@@ -357,12 +430,14 @@ export class Player extends Context.Service<
               () => {
                 resetTiming(true)
                 syncGain?.()
+                if (wanted) armTimer()
               }
             ],
             [
               "waiting",
               () => {
                 resetTiming()
+                if (wanted && timeout === undefined) armTimer()
                 offer(PlayerEvent.Buffering({ command: taken }))
               }
             ],
@@ -375,11 +450,19 @@ export class Player extends Context.Service<
             ],
             ["ratechange", () => syncGain?.()],
             [
+              "progress",
+              () => {
+                // Slow audio still arrives. Asking again would lose what came.
+                if (heard && timeout !== undefined) armTimer()
+              }
+            ],
+            [
               "ended",
               () => {
                 const late = endTold && !element.ended
                 endTold = false
-                if (late) return
+                if (late || (wanted && endedEarly())) return
+                clearTimer()
                 wanted = false
                 offer(PlayerEvent.Ended({ command: taken }))
               }
@@ -388,17 +471,30 @@ export class Player extends Context.Service<
               "timeupdate",
               () => {
                 syncGain?.()
+                if (!element.seeking && Math.abs(element.currentTime - waitsAt) > 0.05) {
+                  clearTimer()
+                  if (Math.abs(element.currentTime - lostAt) > 1) lostSince = null
+                  if (endedAt !== null && element.currentTime > endedAt + 1) endedAt = null
+                }
                 tell()
               }
             ],
             [
               "error",
               () => {
-                if (!fallback())
-                  failed(
-                    element.error?.message ?? "Playback failed",
-                    element.error?.code === MediaError.MEDIA_ERR_NETWORK ? "network" : "media"
-                  )
+                const network = element.error?.code === MediaError.MEDIA_ERR_NETWORK
+                if (network && heard && !wanted) {
+                  // Nobody is listening: the next play asks for it again.
+                  stoppedAt = pendingStart ?? element.currentTime
+                  dispose()
+                  return
+                }
+                // A host that can't be reached again looks like one without usable audio.
+                if (wanted && (network || lostSince !== null) ? recover() : fallback()) return
+                failed(
+                  element.error?.message ?? "Playback failed",
+                  network || lostSince !== null ? "network" : "media"
+                )
               }
             ]
           ]
@@ -440,18 +536,20 @@ export class Player extends Context.Service<
             }
           } else if (!resumeContext.get()) replay.clear()
           worklet?.port.postMessage({ detect: resumeContext.get() }, [])
+          if (!wanted) lostSince = null
           wanted = true
-          const element = audio
+          const started = ++starts
           armTimer()
           try {
-            await element.play()
+            await audio.play()
           } catch (error) {
             // An error event may already have switched the source, or a new Entry loaded.
-            if (element !== audio || !wanted) return
+            if (started !== starts || !wanted || stoppedAt !== null) return
             const refused = error instanceof DOMException && error.name === "NotAllowedError"
-            if (!refused && fallback()) return
+            const lost = lostSince !== null
+            if (!refused && (lost ? recover() : fallback())) return
             const message = error instanceof Error ? error.message : String(error)
-            throw new PlayError(giveUp(message, refused ? "output" : "media"))
+            throw new PlayError(giveUp(message, refused ? "output" : lost ? "network" : "media"))
           }
         }
         yield* Effect.addFinalizer(() => Effect.sync(dispose))
@@ -507,6 +605,9 @@ export class Player extends Context.Service<
         const load = (next: Track) =>
           Effect.gen(function* () {
             wanted = false
+            heard = false
+            lostSince = null
+            endedAt = null
             prepare(next)
             // Defer attaching the audio source until play() so startup and cursor
             // changes while paused never speculatively download audio bytes.
@@ -565,7 +666,7 @@ export class Player extends Context.Service<
           take: (command) =>
             Effect.sync(() => {
               // The end came before this command, but the element hasn't said so yet.
-              if (wanted && audio.ended) {
+              if (wanted && audio.ended && !endedEarly()) {
                 wanted = false
                 endTold = true
                 offer(PlayerEvent.Ended({ command: taken }))
@@ -603,6 +704,7 @@ export class Player extends Context.Service<
             Effect.sync(() => {
               replay.clear()
               resetTiming()
+              endedAt = null
               // Applied again once the audio opens, in case the browser forgot it.
               if (pendingStart !== null) pendingStart = seconds
               if (stoppedAt === null) audio.currentTime = seconds

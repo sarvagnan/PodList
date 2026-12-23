@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json",
     "e2e": "playwright test",
+    "e2e:recovery": "playwright test -c playwright.recovery.config.ts",
     "test": "vitest run",
     "ui:flows": "vite build && node ui-flows/flows.mjs",
     "ui:demo": "vite build && node ui-flows/demo.mjs"

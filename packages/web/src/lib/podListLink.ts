@@ -1,4 +1,4 @@
-import { getCoreWasm } from "../platform/CoreWasm.ts"
+import { getCoreWasm } from "../platform/coreClient.ts"
 
 export interface PodListLink {
   readonly kind: "episode" | "playlist" | "view" | "podcast"

@@ -53,6 +53,16 @@ export type PlaybackInput =
       readonly play: boolean
     }
   | { readonly _tag: "Play" | "Pause" | "Tick" | "Stop" }
+  /** `Flush` only reports what hasn't been. `MarkedUnplayed` listens for the finish again. */
+  | { readonly _tag: "Flush" | "MarkedUnplayed" }
+  /** The feed's duration and the Played threshold, when they arrive late or change. */
+  | {
+      readonly _tag: "SetDetails"
+      readonly duration: number | null
+      readonly playedThreshold: number | null
+    }
+  /** Goes where another Device listened to, without reporting it. Ignored while playing. */
+  | { readonly _tag: "AdoptPosition"; readonly position: number }
   | { readonly _tag: "Seek"; readonly position: number }
   | { readonly _tag: "SetSpeed"; readonly speed: number }
   | { readonly _tag: "SetSleep"; readonly sleep: SleepRequest | null }

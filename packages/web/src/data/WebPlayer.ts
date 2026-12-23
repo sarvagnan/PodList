@@ -1,5 +1,11 @@
 import { Effect, Layer } from "effect"
+import { experimentalRenderer } from "../lib/remembered.ts"
 import { Player } from "../platform/Player.ts"
+import { renderedAudio } from "../platform/RenderedAudio.ts"
+
+const browserPlayer = Player.layerBrowser(() =>
+  experimentalRenderer.get() ? renderedAudio() : new Audio()
+)
 
 /** Play only claims this browser profile, never another Device. Pausing the peer
  * uses the normal player event path, which flushes Position and Listening. */
@@ -20,4 +26,4 @@ export const webPlayerLayer = Layer.effect(
       play: player.play.pipe(Effect.tap(() => Effect.sync(() => channel.postMessage("play"))))
     })
   })
-).pipe(Layer.provide(Player.layerWeb))
+).pipe(Layer.provide(browserPlayer))

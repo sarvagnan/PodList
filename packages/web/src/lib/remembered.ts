@@ -121,3 +121,9 @@ export const resumeContext = {
   get: () => read("resume-context") === "on",
   set: (on: boolean) => write("resume-context", on ? "on" : null)
 }
+
+/** The experimental WebAssembly player (docs/performance/browser-renderer.md). No setting shows it. */
+export const experimentalRenderer = {
+  get: () => read("experimental-renderer") === "on",
+  set: (on: boolean) => write("experimental-renderer", on ? "on" : null)
+}

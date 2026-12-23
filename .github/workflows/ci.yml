@@ -50,6 +50,8 @@ jobs:
         run: sh scripts/audio/check-rust.sh
       - name: Install the independent loudness meter and plot filters
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Compare the shipped streaming renderer with freshly compiled Rust
+        run: sh scripts/audio/check-render-wasm.sh
       - name: Check shipped and freshly compiled WebAssembly against the audio worklet
         run: |
           python3 scripts/audio/verify.py

@@ -15,6 +15,7 @@
     "pwa-assets.config.ts",
     "playwright.config.ts",
     "playwright.cross-client.config.ts",
+    "playwright.recovery.config.ts",
     "vitest.config.ts"
   ]
 }

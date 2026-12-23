@@ -283,13 +283,10 @@ export class Playback extends Context.Service<
           return Effect.asVoid(Fiber.await(fiber))
         })
 
-        /** What the player has to do for a `Load`: open the audio, only move in it, or nothing
-         * because the audio it has goes on. */
-        type Audio = "open" | "seek" | "keep"
         interface Input {
           readonly input: PlaybackInput
           /** With `Load`: what it loads. */
-          readonly next?: { readonly loaded: Loaded; readonly audio: Audio }
+          readonly next?: Loaded
           /** The player's words for a `Failed`. */
           readonly message?: string
           readonly trimmed?: number
@@ -300,14 +297,9 @@ export class Playback extends Context.Service<
             if ("command" in effect) yield* player.take(effect.command)
             switch (effect._tag) {
               case "Load": {
-                if (next) loaded = next.loaded
+                if (next) loaded = next
                 if (!loaded) return Effect.void
-                if (next?.audio === "keep") return Effect.void
                 audible = false
-                if (next?.audio === "seek") {
-                  yield* player.seek(effect.position)
-                  return Effect.void
-                }
                 yield* player.load({ ...loaded.track, startAt: effect.position })
                 yield* player.setRate(effect.speed)
                 yield* player.setVolumeBoost(loaded.track.volumeBoost === true)
@@ -356,7 +348,7 @@ export class Playback extends Context.Service<
                 break
               // Waits for the reports: see `apply`.
               case "Advance":
-              // The <audio> element repeats its own requests, so `Interrupted` is never sent.
+              // Player handles recovery alongside the browser, so it never sends `Interrupted`.
               case "Retry":
                 break
             }
@@ -434,10 +426,7 @@ export class Playback extends Context.Service<
             },
             message: failure.message
           }))
-        /** Stores what hasn't been: the contract does so before any new speed, also the same. */
-        const report = apply(() =>
-          status === null ? null : { input: { _tag: "SetSpeed", speed: status.speed } }
-        )
+        const report = give({ _tag: "Flush" })
 
         // The contract stops the audio when an event comes at or after the time. Without
         // events, while it loads or stalls, this does.
@@ -520,8 +509,8 @@ export class Playback extends Context.Service<
             return { info, settings, next }
           })
 
-        /** Loads the Entry the contract already holds, keeping what the listener set. */
-        const loadAgain = (next: Loaded, audio: Audio, position?: number) =>
+        /** Loads other audio for the Entry the contract holds, keeping what the listener set. */
+        const loadAgain = (next: Loaded) =>
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
             const sleep = status?.sleep ?? null
@@ -533,14 +522,13 @@ export class Playback extends Context.Service<
                       _tag: "Load",
                       episodeId: next.episodeId,
                       playlistId: next.playlistId,
-                      position: position ?? status.position,
+                      position: status.position,
                       speed: status.speed,
                       duration: status.duration ?? next.duration,
                       playedThreshold: next.threshold,
                       play: status.playing
                     },
-                    // Audio that failed can't go on.
-                    next: { loaded: next, audio: status.failure === null ? audio : "open" }
+                    next
                   }
             )
             // A load forgets these, being for the Episode before it.
@@ -599,8 +587,7 @@ export class Playback extends Context.Service<
               !status.finished
             ) {
               // Another Device listened to this Entry since this one last reported: the
-              // latest listen wins here too, so a paused player moves to it (ADR 0003). It is
-              // a load, because a seek would report that Position as listened to here.
+              // latest listen wins here too, so a paused player moves to it (ADR 0003).
               const remote = next.entry
               if (
                 !status.playing &&
@@ -608,7 +595,7 @@ export class Playback extends Context.Service<
                 Math.abs(remote.position - status.position) >= 1
               ) {
                 lastReportAt = remote.positionAt
-                yield* loadAgain(loaded, "seek", remote.position)
+                yield* give({ _tag: "AdoptPosition", position: remote.position })
               }
               return why === "play" ? yield* resume : Effect.void
             }
@@ -670,7 +657,7 @@ export class Playback extends Context.Service<
                 playedThreshold: found.next.threshold,
                 play
               },
-              next: { loaded: found.next, audio: "open" }
+              next: found.next
             }))
             lastReportAt = yield* Clock.currentTimeMillis
             return started
@@ -940,11 +927,22 @@ export class Playback extends Context.Service<
               chaptersLookup = null
               yield* update((n) => ({ ...n, chapters: info.chapters }))
             }
-            if (status?.finished === false && (replaced || next.threshold !== before.threshold)) {
-              yield* loadAgain(next, replaced ? "open" : "keep")
+            if (replaced && status?.finished === false) {
+              yield* loadAgain(next)
             } else {
-              // The contract holds an Entry that was already Played, and must not forget that.
+              // A load would forget that this Entry was already Played.
               yield* swapAudio(next, replaced)
+              yield* apply(() =>
+                sameEntry(status, next)
+                  ? {
+                      input: {
+                        _tag: "SetDetails",
+                        duration: next.duration,
+                        playedThreshold: next.threshold
+                      }
+                    }
+                  : null
+              )
             }
             if (!replaced && next.track.effects) {
               yield* player.setEffects?.(next.track.effects) ?? Effect.void
