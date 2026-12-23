@@ -450,12 +450,23 @@ impl Session {
         }
     }
 
-    /// The server's State and Podcasts have arrived, so nothing else is on its way.
-    fn settled(&mut self) {
+    /// The server's State and Podcasts have arrived, and the list has its last generation
+    /// until more of the catalogue does. Rows can show the merged State before the sync
+    /// thread announces it, which replaces them. The catalogue is asked for after that.
+    fn settled(&mut self, server: &Shared) {
         self.until("State and Podcasts", |s, _| {
             let has = |name: &str| s.library.items.iter().any(|i| i.name == name);
             has("Up Next") && has("Test Podcast")
         });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count(server, "/api/library/changes") == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the catalogue was never asked for"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        self.server_answers_applied();
     }
 
     fn list(&mut self, what: &str, mut done: impl FnMut(&Library) -> bool) {
@@ -581,7 +592,7 @@ fn whole_library_is_usable_before_the_replica_exists_and_hands_over_in_place() {
     s.list("server list", |l| l.total == 5_000);
     assert!(s.library.busy);
     assert_eq!(s.library.rows[0].id, id(0));
-    s.settled();
+    s.settled(&server);
 
     // Far past any page the replica has, straight there.
     let before = count(&server, "/api/reads/filter");
@@ -637,7 +648,7 @@ fn an_undisturbed_handover_keeps_the_generation_and_every_loaded_row() {
     let (origin, server) = serve(1_000);
     let mut s = Session::connect(&origin);
     s.list("server list", |l| l.total == 1_000);
-    s.settled();
+    s.settled(&server);
     s.row(700);
     s.send("select", &id(700), &s.library.generation.to_string(), 700.0);
     let (generation, revision) = (s.library.generation, s.library.revision);
@@ -656,7 +667,7 @@ fn a_stale_bulk_edit_reports_the_refresh_and_leaves_current_rows_untouched() {
     let (origin, server) = serve(1_000);
     let mut s = Session::connect(&origin);
     s.list("server list", |l| l.total == 1_000);
-    s.settled();
+    s.settled(&server);
     for local in [false, true] {
         if local {
             release(&server);
@@ -682,7 +693,7 @@ fn edits_and_bulk_edits_during_the_import_reach_the_server_between_pages() {
     let mut s = Session::connect(&origin);
     s.list("server list", |l| l.total == 2_000);
     // An edit by position is refused once the list has changed under it.
-    s.settled();
+    s.settled(&server);
     let selection = json!({ "generation": s.library.generation, "ranges": [[1_000, 1_300]] });
     s.send("batch", "star", &selection.to_string(), 0.0);
     s.until("batch", |s, _| s.library.undo_title.is_some());
@@ -763,7 +774,7 @@ fn a_failing_list_falls_back_to_the_replica_and_failed_blocks_can_be_retried() {
     let (origin, server) = serve(2_000);
     let mut s = Session::connect(&origin);
     s.list("server list", |l| l.total == 2_000);
-    s.settled();
+    s.settled(&server);
     server.lock().unwrap().lists_fail = true;
     let generation = s.library.generation;
     s.send("range", &generation.to_string(), "", 1_024.0);
@@ -1113,7 +1124,7 @@ fn a_slow_search_never_holds_up_the_next_list() {
     server.lock().unwrap().stuck = "xy".into();
     let mut s = Session::connect(&origin);
     s.list("server list", |l| l.total == 3_000);
-    s.settled();
+    s.settled(&server);
     for query in ["xy", "xyz"] {
         s.send("search", "", query, 0.0);
         s.until("a search under way", |s, _| s.library.query == query);
