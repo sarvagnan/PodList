@@ -71,7 +71,7 @@ The search index only finds candidates. The search must then read each candidate
 
 So the publication index was not the cause, and covering it would not help: the notes have to be read anyway. Changing the sort or the index hint made no difference.
 
-[read_ahead.rs](../../packages/core/src/storage/read_ahead.rs) now has eight extra read-only connections read the same rows slightly ahead of the search. They only fill the system's cache. The search itself is unchanged and still decides every match, so the readers can't alter a result. They start only for a text search of the whole Library, and only if 16 sampled matches suggest that there are about 2,000 or more, that they are spread out, and that they are slow to read.
+Eight extra read-only connections then read the same rows slightly ahead of the search. They only filled the system's cache. The search itself was unchanged and still decided every match, so the readers couldn't alter a result. They started only for a text search of the whole Library, and only if 16 sampled matches suggested that there were about 2,000 or more, that they were spread out, and that they were slow to read. Since then, [together.rs](../../packages/core/src/storage/together.rs) has replaced them: its connections share the search itself, and the numbers below are from before it.
 
 These are medians of paired runs of the old and new code on one database, with the range in brackets. There were three pairs, or two for one match and no match at 1,000,000. The VM was the same type as above but a different machine, so compare only within this table.
 

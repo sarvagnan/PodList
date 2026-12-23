@@ -4745,6 +4745,7 @@ dependencies = [
  "image",
  "jiff",
  "keyring",
+ "memchr",
  "podlist-audio",
  "roxmltree",
  "rusqlite",

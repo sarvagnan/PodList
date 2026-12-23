@@ -8,7 +8,7 @@ use crate::domain::protocol::{
     unknown_operations,
 };
 use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State, Subscription};
-use crate::storage::{LocalDatabase, StorageError};
+use crate::storage::{EditState, LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -303,7 +303,9 @@ impl<T: SyncTransport> SyncClient<T> {
             return Ok(Vec::new());
         }
         Self::check_supported(db, changes.iter().map(|(change, _)| change), standalone)?;
-        db.atomically(|db| Self::record_in(db, device_id, with_ids(changes), standalone))
+        db.atomically(|db| {
+            Ok(Self::record_in(db, device_id, with_ids(changes), standalone, None)?.0)
+        })
     }
 
     /// As [`Self::record_edits`], each at its own time. `unmerged` is whether the caller
@@ -312,6 +314,8 @@ impl<T: SyncTransport> SyncClient<T> {
     ///
     /// The reducer leaves Podcasts alone, so their settings are saved here, and nothing else
     /// about them: a feed job or a sync may have newer details than the caller has seen.
+    ///
+    /// Also returns the State after the edits, as far as they needed it.
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub(crate) fn record_dated(
         db: &mut LocalDatabase,
@@ -319,14 +323,14 @@ impl<T: SyncTransport> SyncClient<T> {
         changes: Vec<(Change, i64)>,
         standalone: bool,
         unmerged: bool,
-    ) -> Result<Recorded, SyncError> {
+    ) -> Result<(Recorded, EditState), SyncError> {
         Self::check_supported(db, changes.iter().map(|(change, _)| change), standalone)?;
         db.atomically(|db| {
             let before = match unmerged && first_merge::merged(db)? {
                 true => Some(db.load_state()?),
                 false => None,
             };
-            let ops = Self::record_in(db, device_id, with_ids(changes), standalone)?;
+            let (ops, after) = Self::record_in(db, device_id, with_ids(changes), standalone, None)?;
             for op in &ops {
                 if let Change::SetSubscriptionOverrides {
                     subscription_id,
@@ -345,14 +349,15 @@ impl<T: SyncTransport> SyncClient<T> {
                 }
             }
             let ids = || ops.iter().map(|op| op.id.clone()).collect::<Vec<_>>();
-            Ok(match before {
+            let recorded = match before {
                 Some(before) => {
                     let each = first_merge::undo_each(&before, &ops);
                     Recorded::Merged(first_merge::undo_all(&ids(), &each))
                 }
                 None if unmerged => Recorded::Waiting(ids()),
                 None => Recorded::Known,
-            })
+            };
+            Ok((recorded, after))
         })
     }
 
@@ -379,12 +384,15 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     /// Call this in the transaction that records the edits. Each has the id of its Operation.
+    /// `before` is what [`LocalDatabase::state_for`] read for them in this transaction, if the
+    /// caller did. Returns the State after them, as far as they needed it.
     pub(super) fn record_in(
         db: &LocalDatabase,
         device_id: &str,
         changes: Vec<(String, Change, i64)>,
         standalone: bool,
-    ) -> Result<Vec<Operation>, SyncError> {
+        before: Option<EditState>,
+    ) -> Result<(Vec<Operation>, EditState), SyncError> {
         let earliest = changes.iter().map(|(_, _, at)| *at).min().unwrap_or(0);
         let native = db.next_native_sequence(device_id, earliest, standalone)?;
         let seq = match native {
@@ -405,15 +413,19 @@ impl<T: SyncTransport> SyncClient<T> {
                 change,
             })
             .collect();
-        let before = db.load_state()?;
+        let before = match before {
+            Some(before) => before,
+            None => db.state_for(ops.iter().map(|op| &op.change))?,
+        };
         let history = match native {
-            Some(_) if standalone => Some(db.native_history(&before, &ops)?),
+            Some(_) if standalone => Some(db.native_history(&before.state, &ops)?),
             _ => None,
         };
         let log = history.as_ref().unwrap_or(&ops);
-        let next = crate::domain::reducer::apply_operations(&before, log, None);
-        db.write_state(&next.state, log, standalone.then_some(&before))?;
-        Ok(ops)
+        let after = crate::domain::reducer::apply_operations(&before.state, log, None).state;
+        db.log_edits(log, standalone)?;
+        db.write_changes(&before, &after)?;
+        Ok((ops, before.with(after)))
     }
 
     /// Merge a pull with whatever the outbox holds now. Edits recorded while the
@@ -435,7 +447,7 @@ impl<T: SyncTransport> SyncClient<T> {
             db.forget_sent(sent.iter().map(|op| op.id.as_str()))?;
             db.set_meta("confirmedState", &serde_json::to_string(&next.confirmed)?)?;
             db.set_meta("userCursor", &next.user.to_string())?;
-            db.write_state(&next.local, &[], None)?;
+            db.replace_state(&next.local)?;
             if first {
                 first_merge::keep_undo(db, &next.confirmed, &next.outbox)?;
                 db.drop_provisional()?;

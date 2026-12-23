@@ -127,11 +127,10 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             episode_id,
             placement,
         } => {
-            if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id) {
-                let (updated, changed) = playlist::add_entry(p, episode_id, *placement, at);
-                if changed {
-                    *p = playlist::record_edit(&updated, PlaylistEditKind::Added, episode_id, at);
-                }
+            if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id)
+                && playlist::add_entry_to(p, episode_id, *placement, at)
+            {
+                playlist::record_edit_of(p, PlaylistEditKind::Added, episode_id, at);
             }
         }
         Change::MoveEntry {
@@ -139,22 +138,20 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             episode_id,
             after,
         } => {
-            if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id) {
-                let (updated, changed) = playlist::move_entry(p, episode_id, after.as_deref());
-                if changed {
-                    *p = playlist::record_edit(&updated, PlaylistEditKind::Moved, episode_id, at);
-                }
+            if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id)
+                && playlist::move_entry_in(p, episode_id, after.as_deref())
+            {
+                playlist::record_edit_of(p, PlaylistEditKind::Moved, episode_id, at);
             }
         }
         Change::RemoveEntry {
             playlist_id,
             episode_id,
         } => {
-            if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id) {
-                let (updated, changed) = playlist::remove_entry(p, episode_id);
-                if changed {
-                    *p = playlist::record_edit(&updated, PlaylistEditKind::Removed, episode_id, at);
-                }
+            if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id)
+                && playlist::remove_entry_from(p, episode_id)
+            {
+                playlist::record_edit_of(p, PlaylistEditKind::Removed, episode_id, at);
             }
         }
         Change::SetCursor {
@@ -162,10 +159,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             episode_id,
         } => {
             if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id) {
-                let (updated, changed) = playlist::set_cursor(p, episode_id.as_deref());
-                if changed {
-                    *p = updated;
-                }
+                playlist::set_cursor_of(p, episode_id.as_deref());
             }
         }
         Change::CreatePlaylist {
@@ -277,18 +271,12 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
                     source,
                     PlayedSource::Playback { playlist_id } if playlist_id == &p.id
                 );
-                let had_entry = p.entries.iter().any(|e| e.episode_id == *episode_id);
-                let (next_base, changed) = playlist::on_played(p, episode_id, finished_here, at);
-                let by_hand = matches!(source, PlayedSource::User {}) && (changed || had_entry);
-                if by_hand {
-                    *p = playlist::record_edit(
-                        &next_base,
-                        PlaylistEditKind::MarkedPlayed,
-                        episode_id,
-                        at,
-                    );
-                } else if changed {
-                    *p = next_base;
+                if !p.entries.iter().any(|e| e.episode_id == *episode_id) {
+                    continue;
+                }
+                playlist::on_played_in(p, episode_id, finished_here, at);
+                if matches!(source, PlayedSource::User {}) {
+                    playlist::record_edit_of(p, PlaylistEditKind::MarkedPlayed, episode_id, at);
                 }
             }
         }
@@ -343,7 +331,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
         }
         Change::RecordListening { amounts } => {
             if !amounts.is_empty() {
-                let current = state.listening_log.clone().unwrap_or_default();
+                let current = state.listening_log.take().unwrap_or_default();
                 state.listening_log = Some(listening::add(&current, amounts));
             }
         }
@@ -357,7 +345,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             if let Some(amounts) = listening
                 && !amounts.is_empty()
             {
-                let current = state.listening_log.clone().unwrap_or_default();
+                let current = state.listening_log.take().unwrap_or_default();
                 state.listening_log = Some(listening::add(&current, amounts));
             }
             if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id) {
@@ -365,13 +353,12 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
                 else {
                     return;
                 };
-                let mut recorded =
-                    playlist::record_timeline(p, episode_id, *position, *listened_at);
-                if *listened_at >= recorded.entries[entry_index].position_at {
-                    recorded.entries[entry_index].position = *position;
-                    recorded.entries[entry_index].position_at = *listened_at;
+                let entry = &mut p.entries[entry_index];
+                if *listened_at >= entry.position_at {
+                    entry.position = *position;
+                    entry.position_at = *listened_at;
                 }
-                *p = recorded;
+                playlist::record_timeline_of(p, episode_id, *position, *listened_at);
             }
         }
         Change::Rewind { playlist_id, to } => {

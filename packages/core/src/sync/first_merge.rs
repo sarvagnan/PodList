@@ -202,13 +202,14 @@ pub(crate) fn withdraw(
                 "An edit is missing from the outbox".into(),
             ));
         }
+        db.settle_confirmed()?;
         let base = match db.get_meta("confirmedState")? {
             Some(raw) => serde_json::from_str(&raw)?,
             None => State::initial(PlaybackSettings::default()),
         };
         let state = apply_operations(&base, &left, None).state;
         db.forget_sent(ids.into_iter())?;
-        db.write_state(&state, &[], None)?;
+        db.replace_state(&state)?;
         Ok(Some(taken.into_iter().map(|op| op.change).collect()))
     })
 }

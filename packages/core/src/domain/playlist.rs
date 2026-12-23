@@ -13,6 +13,14 @@ fn index_of(entries: &[Entry], episode_id: &str) -> Option<usize> {
     entries.iter().position(|e| e.episode_id == episode_id)
 }
 
+/// What a rule makes of a Playlist, and whether it changed anything. The rules themselves work in
+/// place: a Playlist has a long timeline, and a step can have hundreds of edits.
+fn changed(playlist: &Playlist, rule: impl FnOnce(&mut Playlist) -> bool) -> (Playlist, bool) {
+    let mut next = playlist.clone();
+    let changed = rule(&mut next);
+    (next, changed)
+}
+
 /// Returns `(next_playlist, changed)`.
 pub fn add_entry(
     playlist: &Playlist,
@@ -20,129 +28,108 @@ pub fn add_entry(
     placement: Placement,
     at: i64,
 ) -> (Playlist, bool) {
+    changed(playlist, |p| add_entry_to(p, episode_id, placement, at))
+}
+
+pub(super) fn add_entry_to(
+    playlist: &mut Playlist,
+    episode_id: &str,
+    placement: Placement,
+    at: i64,
+) -> bool {
     if placement == Placement::Now && playlist.cursor.as_deref() == Some(episode_id) {
-        return (playlist.clone(), false);
+        return false;
     }
 
-    let old_index = index_of(&playlist.entries, episode_id);
-    let entry = old_index
-        .map(|i| playlist.entries[i].clone())
-        .unwrap_or_else(|| Entry {
-            episode_id: episode_id.into(),
-            position: 0.0,
-            position_at: at,
-        });
-
-    let mut cursor = playlist.cursor.clone();
-    if cursor.as_deref() == Some(episode_id) {
-        cursor = old_index
-            .and_then(|i| playlist.entries.get(i + 1))
+    let entries = &mut playlist.entries;
+    let old_index = index_of(entries, episode_id);
+    if playlist.cursor.as_deref() == Some(episode_id) {
+        playlist.cursor = old_index
+            .and_then(|i| entries.get(i + 1))
             .map(|e| e.episode_id.clone());
     }
+    let entry = take_entry(entries, old_index, episode_id).unwrap_or_else(|| Entry {
+        episode_id: episode_id.into(),
+        position: 0.0,
+        position_at: at,
+    });
 
-    let mut rest: Vec<Entry> = playlist
-        .entries
-        .iter()
-        .filter(|e| e.episode_id != episode_id)
-        .cloned()
-        .collect();
-
-    let cursor_index = cursor.as_deref().and_then(|c| index_of(&rest, c));
-
-    let (entries, next_cursor) = match cursor_index {
-        None => {
-            rest.push(entry);
-            (rest, Some(episode_id.to_string()))
+    let cursor = &mut playlist.cursor;
+    let cursor_index = cursor.as_deref().and_then(|c| index_of(entries, c));
+    match (cursor_index, placement) {
+        (None, _) => {
+            entries.push(entry);
+            *cursor = Some(episode_id.to_string());
         }
-        Some(ci) => match placement {
-            Placement::Now => {
-                rest.insert(ci, entry);
-                (rest, Some(episode_id.to_string()))
-            }
-            Placement::Next => {
-                rest.insert(ci + 1, entry);
-                (rest, cursor)
-            }
-            Placement::Last => {
-                rest.push(entry);
-                (rest, cursor)
-            }
-        },
-    };
+        (Some(ci), Placement::Now) => {
+            entries.insert(ci, entry);
+            *cursor = Some(episode_id.to_string());
+        }
+        (Some(ci), Placement::Next) => entries.insert(ci + 1, entry),
+        (Some(_), Placement::Last) => entries.push(entry),
+    }
+    true
+}
 
-    let mut next = playlist.clone();
-    next.entries = entries;
-    next.cursor = next_cursor;
-    (next, true)
+/// Remove every Entry of this Episode, and return the first one, which is at `index`.
+fn take_entry(entries: &mut Vec<Entry>, index: Option<usize>, episode_id: &str) -> Option<Entry> {
+    let entry = entries.remove(index?);
+    entries.retain(|e| e.episode_id != episode_id);
+    Some(entry)
 }
 
 /// Returns `(next_playlist, changed)`.
 pub fn move_entry(playlist: &Playlist, episode_id: &str, after: Option<&str>) -> (Playlist, bool) {
-    let Some(old_index) = index_of(&playlist.entries, episode_id) else {
-        return (playlist.clone(), false);
+    changed(playlist, |p| move_entry_in(p, episode_id, after))
+}
+
+pub(super) fn move_entry_in(
+    playlist: &mut Playlist,
+    episode_id: &str,
+    after: Option<&str>,
+) -> bool {
+    let entries = &mut playlist.entries;
+    let index = index_of(entries, episode_id);
+    if after == Some(episode_id) || after.is_some_and(|after| index_of(entries, after).is_none()) {
+        return false;
+    }
+    let Some(entry) = take_entry(entries, index, episode_id) else {
+        return false;
     };
-    if after == Some(episode_id) {
-        return (playlist.clone(), false);
-    }
-    let entry = playlist.entries[old_index].clone();
-    let mut rest: Vec<Entry> = playlist
-        .entries
-        .iter()
-        .filter(|e| e.episode_id != episode_id)
-        .cloned()
-        .collect();
-
-    match after {
-        None => {
-            rest.insert(0, entry);
-        }
-        Some(anchor) => {
-            let Some(after_index) = index_of(&rest, anchor) else {
-                return (playlist.clone(), false);
-            };
-            rest.insert(after_index + 1, entry);
-        }
-    }
-
-    let mut next = playlist.clone();
-    next.entries = rest;
-    (next, true)
+    let to = after.and_then(|after| index_of(entries, after));
+    entries.insert(to.map_or(0, |anchor| anchor + 1), entry);
+    true
 }
 
 /// Returns `(next_playlist, changed)`.
 pub fn remove_entry(playlist: &Playlist, episode_id: &str) -> (Playlist, bool) {
-    let Some(index) = index_of(&playlist.entries, episode_id) else {
-        return (playlist.clone(), false);
+    changed(playlist, |p| remove_entry_from(p, episode_id))
+}
+
+pub(super) fn remove_entry_from(playlist: &mut Playlist, episode_id: &str) -> bool {
+    let entries = &mut playlist.entries;
+    let Some(index) = index_of(entries, episode_id) else {
+        return false;
     };
-    let cursor = if playlist.cursor.as_deref() == Some(episode_id) {
-        playlist
-            .entries
-            .get(index + 1)
-            .map(|e| e.episode_id.clone())
-    } else {
-        playlist.cursor.clone()
-    };
-    let entries = playlist
-        .entries
-        .iter()
-        .filter(|e| e.episode_id != episode_id)
-        .cloned()
-        .collect();
-    let mut next = playlist.clone();
-    next.entries = entries;
-    next.cursor = cursor;
-    (next, true)
+    if playlist.cursor.as_deref() == Some(episode_id) {
+        playlist.cursor = entries.get(index + 1).map(|e| e.episode_id.clone());
+    }
+    entries.retain(|e| e.episode_id != episode_id);
+    true
 }
 
 pub fn set_cursor(playlist: &Playlist, episode_id: Option<&str>) -> (Playlist, bool) {
+    changed(playlist, |p| set_cursor_of(p, episode_id))
+}
+
+pub(super) fn set_cursor_of(playlist: &mut Playlist, episode_id: Option<&str>) -> bool {
     if let Some(id) = episode_id
         && index_of(&playlist.entries, id).is_none()
     {
-        return (playlist.clone(), false);
+        return false;
     }
-    let mut next = playlist.clone();
-    next.cursor = episode_id.map(str::to_string);
-    (next, true)
+    playlist.cursor = episode_id.map(str::to_string);
+    true
 }
 
 pub fn is_finished(position: f64, duration: Option<f64>, threshold: Option<f64>) -> bool {
@@ -159,134 +146,97 @@ pub fn on_played(
     finished_here: bool,
     at: i64,
 ) -> (Playlist, bool) {
-    let Some(index) = index_of(&playlist.entries, episode_id) else {
-        return (playlist.clone(), false);
+    changed(playlist, |p| on_played_in(p, episode_id, finished_here, at))
+}
+
+pub(super) fn on_played_in(
+    playlist: &mut Playlist,
+    episode_id: &str,
+    finished_here: bool,
+    at: i64,
+) -> bool {
+    let entries = &mut playlist.entries;
+    let Some(index) = index_of(entries, episode_id) else {
+        return false;
     };
-    let mut next = playlist.clone();
-    let mut changed = false;
     if finished_here {
-        let followed_by = playlist
-            .entries
-            .get(index + 1)
-            .map(|e| e.episode_id.clone());
-        let mut history = Vec::with_capacity((playlist.history.len() + 1).min(HISTORY_LIMIT));
-        history.push(HistoryItem {
-            episode_id: episode_id.into(),
-            finished_at: at,
-            followed_by: Some(followed_by),
-        });
-        for item in playlist.history.iter().take(HISTORY_LIMIT - 1) {
-            history.push(item.clone());
-        }
-        next.history = history;
-        changed = true;
+        let followed_by = entries.get(index + 1).map(|e| e.episode_id.clone());
+        playlist.history.truncate(HISTORY_LIMIT - 1);
+        playlist.history.insert(
+            0,
+            HistoryItem {
+                episode_id: episode_id.into(),
+                finished_at: at,
+                followed_by: Some(followed_by.clone()),
+            },
+        );
         if !playlist.clear_on_played {
-            for entry in &mut next.entries {
-                if entry.episode_id == episode_id {
-                    entry.position = 0.0;
-                    entry.position_at = at;
-                }
+            for entry in entries.iter_mut().filter(|e| e.episode_id == episode_id) {
+                entry.position = 0.0;
+                entry.position_at = at;
             }
-            if next.cursor.as_deref() == Some(episode_id) {
-                next.cursor = next.entries.get(index + 1).map(|e| e.episode_id.clone());
+            if playlist.cursor.as_deref() == Some(episode_id) {
+                playlist.cursor = followed_by;
             }
         }
     }
     if playlist.clear_on_played {
-        let (removed, removed_changed) = remove_entry(&next, episode_id);
-        (removed, changed || removed_changed)
-    } else {
-        (next, changed)
+        remove_entry_from(playlist, episode_id);
+        return true;
     }
+    finished_here
 }
 
 pub fn record_timeline(playlist: &Playlist, episode_id: &str, position: f64, at: i64) -> Playlist {
-    let existing = &playlist.timeline;
-    if existing.is_empty() {
-        let mut next = playlist.clone();
-        next.timeline = vec![TimelinePoint {
-            at,
-            episode_id: episode_id.into(),
-            position,
-        }];
-        return next;
-    }
+    let mut next = playlist.clone();
+    record_timeline_of(&mut next, episode_id, position, at);
+    next
+}
 
-    let sorted = existing.windows(2).all(|w| w[1].at >= w[0].at);
-    let last_at = existing[existing.len() - 1].at;
-
-    if sorted && at >= last_at {
-        let min_spacing_at = at - TIMELINE_SPACING_MILLIS;
-        for t in existing.iter().rev() {
-            if t.at <= min_spacing_at {
-                break;
-            }
-            if t.episode_id == episode_id {
-                return playlist.clone();
-            }
-        }
-        let cutoff = at - TIMELINE_RETENTION_MILLIS;
-        let first_keep = existing
-            .iter()
-            .position(|t| t.at >= cutoff)
-            .unwrap_or(existing.len());
-        let mut timeline = existing[first_keep..].to_vec();
-        timeline.push(TimelinePoint {
-            at,
-            episode_id: episode_id.into(),
-            position,
-        });
-        let mut next = playlist.clone();
-        next.timeline = timeline;
-        return next;
-    }
-
-    let newest = existing.iter().map(|t| t.at).fold(at, i64::max);
-    let cutoff = newest - TIMELINE_RETENTION_MILLIS;
-    if at < cutoff {
-        return playlist.clone();
-    }
-    if existing
-        .iter()
-        .any(|t| t.episode_id == episode_id && (t.at - at).abs() < TIMELINE_SPACING_MILLIS)
-    {
-        return playlist.clone();
-    }
-
+pub(super) fn record_timeline_of(
+    playlist: &mut Playlist,
+    episode_id: &str,
+    position: f64,
+    at: i64,
+) {
+    let timeline = &mut playlist.timeline;
     let point = TimelinePoint {
         at,
         episode_id: episode_id.into(),
         position,
     };
-    let mut timeline = Vec::with_capacity(existing.len() + 1);
+    let sorted = timeline.windows(2).all(|w| w[1].at >= w[0].at);
+    if sorted && timeline.last().is_none_or(|last| at >= last.at) {
+        let min_spacing_at = at - TIMELINE_SPACING_MILLIS;
+        let recent = timeline.iter().rev().take_while(|t| t.at > min_spacing_at);
+        if recent.into_iter().any(|t| t.episode_id == episode_id) {
+            return;
+        }
+        let cutoff = at - TIMELINE_RETENTION_MILLIS;
+        let first_keep = timeline.iter().position(|t| t.at >= cutoff);
+        timeline.drain(..first_keep.unwrap_or(timeline.len()));
+        timeline.push(point);
+        return;
+    }
+
+    let newest = timeline.iter().map(|t| t.at).fold(at, i64::max);
+    let cutoff = newest - TIMELINE_RETENTION_MILLIS;
+    if at < cutoff
+        || timeline
+            .iter()
+            .any(|t| t.episode_id == episode_id && (t.at - at).abs() < TIMELINE_SPACING_MILLIS)
+    {
+        return;
+    }
+    timeline.retain(|t| t.at >= cutoff);
     if sorted {
-        let mut inserted = false;
-        for t in existing {
-            if t.at < cutoff {
-                continue;
-            }
-            if !inserted && at < t.at {
-                timeline.push(point.clone());
-                inserted = true;
-            }
-            timeline.push(t.clone());
-        }
-        if !inserted {
-            timeline.push(point);
-        }
+        // After those of the same time.
+        let to = timeline.partition_point(|t| t.at <= at);
+        timeline.insert(to, point);
     } else {
-        for t in existing {
-            if t.at >= cutoff {
-                timeline.push(t.clone());
-            }
-        }
         timeline.push(point);
         timeline.sort_by_key(|t| t.at);
     }
-
-    let mut next = playlist.clone();
-    next.timeline = timeline;
-    next
 }
 
 pub fn point_at(playlist: &Playlist, to: i64) -> Option<&TimelinePoint> {
@@ -299,44 +249,34 @@ pub fn record_edit(
     episode_id: &str,
     at: i64,
 ) -> Playlist {
-    let existing = playlist.edits.as_deref().unwrap_or(&[]);
-    let edit = PlaylistEdit {
+    let mut next = playlist.clone();
+    record_edit_of(&mut next, kind, episode_id, at);
+    next
+}
+
+pub(super) fn record_edit_of(
+    playlist: &mut Playlist,
+    kind: PlaylistEditKind,
+    episode_id: &str,
+    at: i64,
+) {
+    let edits = playlist.edits.get_or_insert_default();
+    let cutoff = at - TIMELINE_RETENTION_MILLIS;
+    let sorted = edits.windows(2).all(|w| w[1].at >= w[0].at);
+    let last = edits.last().is_none_or(|last| at >= last.at);
+    if sorted && last {
+        let first_keep = edits.iter().position(|e| e.at >= cutoff);
+        edits.drain(..first_keep.unwrap_or(edits.len()));
+    } else {
+        edits.retain(|e| e.at >= cutoff);
+    }
+    edits.push(PlaylistEdit {
         at,
         kind,
         episode_id: episode_id.into(),
-    };
-    let cutoff = at - TIMELINE_RETENTION_MILLIS;
-    let edits = if existing.is_empty() {
-        vec![edit]
-    } else {
-        let sorted = existing.windows(2).all(|w| w[1].at >= w[0].at);
-        if sorted && at >= existing[existing.len() - 1].at {
-            let mut first_keep = existing
-                .iter()
-                .position(|e| e.at >= cutoff)
-                .unwrap_or(existing.len());
-            let total = existing.len() - first_keep + 1;
-            if total > TIMELINE_EDIT_LIMIT {
-                first_keep += total - TIMELINE_EDIT_LIMIT;
-            }
-            let mut list = existing[first_keep..].to_vec();
-            list.push(edit);
-            list
-        } else {
-            let mut list: Vec<PlaylistEdit> = existing
-                .iter()
-                .filter(|e| e.at >= cutoff)
-                .cloned()
-                .collect();
-            list.push(edit);
-            list.sort_by_key(|e| e.at);
-            if list.len() > TIMELINE_EDIT_LIMIT {
-                list = list.split_off(list.len() - TIMELINE_EDIT_LIMIT);
-            }
-            list
-        }
-    };
-    let mut next = playlist.clone();
-    next.edits = Some(edits);
-    next
+    });
+    if !(sorted && last) {
+        edits.sort_by_key(|e| e.at);
+    }
+    edits.drain(..edits.len().saturating_sub(TIMELINE_EDIT_LIMIT));
 }

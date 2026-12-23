@@ -1,5 +1,6 @@
 //! Local SQLite database implementation using the shared PodList schema.
 
+use super::edit_state;
 use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
 use super::schema;
@@ -145,6 +146,25 @@ mod turns {
     }
 }
 
+/// What [`LocalDatabase::version`] saw. Comparable for one connection only.
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LibraryVersion {
+    own: i64,
+    others: i64,
+}
+
+#[cfg(feature = "desktop")]
+impl LibraryVersion {
+    /// As it is if the only change since is one through the same connection.
+    pub fn after_one_change(self) -> Self {
+        Self {
+            own: self.own + 1,
+            ..self
+        }
+    }
+}
+
 pub struct LocalDatabase {
     conn: Connection,
     revision: AtomicI64,
@@ -248,6 +268,18 @@ impl LocalDatabase {
 
     pub fn revision(&self) -> i64 {
         self.revision.load(Ordering::Acquire)
+    }
+
+    /// Equal if nothing has changed this Library in between, through `self` or otherwise.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn version(&self) -> Result<LibraryVersion, StorageError> {
+        let others = self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        Ok(LibraryVersion {
+            own: self.revision(),
+            others,
+        })
     }
 
     fn bump_revision(&self) {
@@ -402,6 +434,58 @@ impl LocalDatabase {
     // ---------- State persistence ----------
 
     pub fn load_state(&self) -> Result<State, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let mut state = self.load_state_except_episodes()?;
+        // Without a Playlist nothing has been saved yet.
+        if self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM playlist)", [], |r| r.get(0))?
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT episode_id, played_at, played_source, starred FROM episode_state",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(known) = Self::episode_state(row)? {
+                    state.episode_states.insert(known.episode_id.clone(), known);
+                }
+            }
+        }
+        Ok(state)
+    }
+
+    /// `None` for a row that says nothing.
+    pub(super) fn episode_state(
+        row: &rusqlite::Row<'_>,
+    ) -> Result<Option<EpisodeState>, StorageError> {
+        let played_at: Option<i64> = row.get(1)?;
+        let played_source: Option<String> = row.get(2)?;
+        let starred = row.get::<_, i64>(3)? != 0;
+        let played = match (played_at, played_source) {
+            (Some(at), Some(src)) => {
+                if let Ok(full) = serde_json::from_str::<Played>(&src) {
+                    Some(full)
+                } else {
+                    let source: PlayedSource = serde_json::from_str(&src)?;
+                    Some(Played { at, source })
+                }
+            }
+            _ => None,
+        };
+        let known = played.is_some() || starred;
+        Ok(if known {
+            Some(EpisodeState {
+                episode_id: row.get(0)?,
+                played,
+                starred,
+            })
+        } else {
+            None
+        })
+    }
+
+    /// Everything but Played and Starred, which grow with the Library.
+    pub fn load_state_except_episodes(&self) -> Result<State, StorageError> {
         let playlists: Vec<Playlist> = {
             let mut stmt = self
                 .conn
@@ -429,41 +513,6 @@ impl LocalDatabase {
             }
             out
         };
-
-        let mut episode_states = BTreeMap::new();
-        {
-            let mut stmt = self.conn.prepare(
-                "SELECT episode_id, played_at, played_source, starred FROM episode_state",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let episode_id: String = row.get(0)?;
-                let played_at: Option<i64> = row.get(1)?;
-                let played_source: Option<String> = row.get(2)?;
-                let starred: i64 = row.get(3)?;
-                let played = match (played_at, played_source) {
-                    (Some(at), Some(src)) => {
-                        if let Ok(full) = serde_json::from_str::<Played>(&src) {
-                            Some(full)
-                        } else {
-                            let source: PlayedSource = serde_json::from_str(&src)?;
-                            Some(Played { at, source })
-                        }
-                    }
-                    _ => None,
-                };
-                if played.is_some() || starred != 0 {
-                    episode_states.insert(
-                        episode_id.clone(),
-                        EpisodeState {
-                            episode_id,
-                            played,
-                            starred: starred != 0,
-                        },
-                    );
-                }
-            }
-        }
 
         let mut download_rules = Vec::new();
         {
@@ -525,7 +574,7 @@ impl LocalDatabase {
         Ok(State {
             playlists,
             active_playlist_id,
-            episode_states,
+            episode_states: BTreeMap::new(),
             views,
             download_rules,
             playback_settings,
@@ -538,71 +587,78 @@ impl LocalDatabase {
     }
 
     pub fn save_state(&mut self, state: &State) -> Result<(), StorageError> {
-        self.atomically(|db| db.write_state(state, &[], None))
+        self.atomically(|db| {
+            db.settle_confirmed()?;
+            db.replace_state(state)
+        })
     }
 
-    /// Publish an edit batch, its sequence and its outbox together. A large Podcast
-    /// must never leave a partially marked Library after a failed write, so call this
-    /// inside [`Self::atomically`].
-    pub(crate) fn write_state(
+    /// Add edits to the queue or the history, with the sequence that follows them. Call this in
+    /// the transaction that saves what they change, and before it does.
+    pub(crate) fn log_edits(
         &self,
-        state: &State,
         edits: &[Operation],
-        standalone_before: Option<&State>,
+        standalone: bool,
     ) -> Result<(), StorageError> {
         let tx = &self.conn;
         let native = self.native_profile()?;
-        if let Some(last) = edits.last() {
-            let mut meta = tx.prepare("INSERT INTO sync_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?;
-            meta.execute(["nextSequence", &(last.sequence + 1).to_string()])?;
-            if native == Some(NativeProfile::Standalone) {
-                self.append_native_history(edits)?;
-            } else if let Some(before) = standalone_before {
-                // This table is local to the standalone profile. Preserve the order of
-                // Playlist edits without ever adding them to the sync outbox. Keep a
-                // starting point for Libraries created before recording was available.
+        let Some(last) = edits.last() else {
+            return Ok(());
+        };
+        let mut meta = tx.prepare_cached("INSERT INTO sync_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")?;
+        meta.execute(["nextSequence", &(last.sequence + 1).to_string()])?;
+        if native == Some(NativeProfile::Standalone) {
+            self.append_native_history(edits)?;
+        } else if standalone {
+            // This table is local to the standalone profile. Preserve the order of
+            // Playlist edits without ever adding them to the sync outbox. Keep a
+            // starting point for Libraries created before recording was available.
+            if !schema::table_exists(tx, "standalone_playlist_log")? {
                 tx.execute_batch(
-                    "CREATE TABLE IF NOT EXISTS standalone_playlist_log (
+                    "CREATE TABLE standalone_playlist_log (
                     seq INTEGER PRIMARY KEY, operation TEXT NOT NULL)",
                 )?;
-                let seq = edits[0].sequence.to_string();
-                let previous: Option<String> = tx
-                    .query_row(
-                        "SELECT value FROM sync_meta WHERE key='playlistLogNext'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if previous.as_ref() != Some(&seq) {
-                    // An intervening older build may have changed the Library.
-                    tx.execute("DELETE FROM standalone_playlist_log", [])?;
-                    meta.execute(["playlistLogBase", &serde_json::to_string(before)?])?;
-                }
-                let mut log =
-                    tx.prepare("INSERT INTO standalone_playlist_log(seq,operation) VALUES (?,?)")?;
-                for edit in edits
-                    .iter()
-                    .filter(|op| op.change.affects_playlist_history())
-                {
-                    log.execute(rusqlite::params![
-                        edit.sequence,
-                        serde_json::to_string(edit)?
-                    ])?;
-                }
-                meta.execute(["playlistLogNext", &(last.sequence + 1).to_string()])?;
-                meta.execute(["confirmedState", &serde_json::to_string(state)?])?;
-            } else {
-                let mut enqueue = tx.prepare("INSERT INTO outbox(id,operation) VALUES (?,?)")?;
-                for op in edits {
-                    enqueue.execute([&op.id, &serde_json::to_string(op)?])?;
-                }
+            }
+            let seq = edits[0].sequence.to_string();
+            if self.get_meta("playlistLogNext")?.as_ref() != Some(&seq) {
+                // An intervening older build may have changed the Library.
+                tx.execute("DELETE FROM standalone_playlist_log", [])?;
+                let before = self.load_state()?;
+                meta.execute(["playlistLogBase", &serde_json::to_string(&before)?])?;
+            }
+            let mut log = tx.prepare_cached(
+                "INSERT INTO standalone_playlist_log(seq,operation) VALUES (?,?)",
+            )?;
+            for edit in edits
+                .iter()
+                .filter(|op| op.change.affects_playlist_history())
+            {
+                log.execute(rusqlite::params![
+                    edit.sequence,
+                    serde_json::to_string(edit)?
+                ])?;
+            }
+            meta.execute(["playlistLogNext", &(last.sequence + 1).to_string()])?;
+            self.confirm_every_edit()?;
+        } else {
+            self.settle_confirmed()?;
+            let mut enqueue = tx.prepare_cached("INSERT INTO outbox(id,operation) VALUES (?,?)")?;
+            for op in edits {
+                enqueue.execute([&op.id, &serde_json::to_string(op)?])?;
             }
         }
+        Ok(())
+    }
+
+    /// Save a whole State in place of the one that is there. Call this inside
+    /// [`Self::atomically`], so that a failed write leaves the old one. An edit saves only what
+    /// it changed instead, with [`Self::write_changes`].
+    pub(crate) fn replace_state(&self, state: &State) -> Result<(), StorageError> {
+        self.require_owner()?;
+        let tx = &self.conn;
         tx.execute("DELETE FROM playlist", [])?;
         tx.execute("DELETE FROM entry_index", [])?;
-        tx.execute("DELETE FROM view", [])?;
         tx.execute("DELETE FROM episode_state", [])?;
-        tx.execute("DELETE FROM download_rule", [])?;
         tx.execute("DELETE FROM setting", [])?;
 
         {
@@ -629,17 +685,7 @@ impl LocalDatabase {
             }
         }
 
-        {
-            let mut ins_view =
-                tx.prepare("INSERT INTO view (id, doc, ordinal) VALUES (?, ?, ?)")?;
-            for (ordinal, v) in state.views.iter().enumerate() {
-                ins_view.execute(rusqlite::params![
-                    v.id,
-                    serde_json::to_string(v)?,
-                    ordinal as i64
-                ])?;
-            }
-        }
+        Self::replace_views(tx, state)?;
 
         {
             let mut ins_st = tx.prepare(
@@ -647,82 +693,71 @@ impl LocalDatabase {
                  VALUES (?, ?, ?, ?)",
             )?;
             for st in state.episode_states.values() {
-                let played_at = st.played.as_ref().map(|p| p.at);
-                // Store full Played JSON matching Sql.ts, Apple LocalDatabase.swift, and Android LocalDatabase.kt.
-                let played_source = match &st.played {
-                    Some(p) => Some(serde_json::to_string(p)?),
-                    None => None,
-                };
-                ins_st.execute(rusqlite::params![
-                    st.episode_id,
-                    played_at,
-                    played_source,
-                    i64::from(st.starred)
-                ])?;
+                Self::put_episode_state(&mut ins_st, st)?;
             }
         }
 
-        {
-            let mut ins_rule = tx.prepare(
-                "INSERT INTO download_rule (subscription_id, device_id, mode, keep_at_most, since, ordinal)
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )?;
-            for (ordinal, r) in state.download_rules.iter().enumerate() {
-                let mode = match r.mode {
-                    DownloadMode::Never => "never",
-                    DownloadMode::OnEntry => "onEntry",
-                    DownloadMode::AllNew => "allNew",
-                };
-                ins_rule.execute(rusqlite::params![
-                    r.subscription_id,
-                    r.device_id,
-                    mode,
-                    r.keep_at_most,
-                    r.since,
-                    ordinal as i64
-                ])?;
+        Self::replace_download_rules(tx, state)?;
+
+        let mut ins_set = tx.prepare("INSERT INTO setting (key, value) VALUES (?, ?)")?;
+        for (key, value) in edit_state::settings(state)? {
+            if let Some(value) = value {
+                ins_set.execute([key, &value])?;
             }
         }
+        Ok(())
+    }
 
-        {
-            let mut ins_set = tx.prepare("INSERT INTO setting (key, value) VALUES (?, ?)")?;
-            ins_set.execute(rusqlite::params![
-                "activePlaylistId",
-                serde_json::to_string(&state.active_playlist_id)?
+    pub(super) fn put_episode_state(
+        stmt: &mut rusqlite::Statement<'_>,
+        state: &EpisodeState,
+    ) -> Result<(), StorageError> {
+        // Store full Played JSON matching Sql.ts, Apple LocalDatabase.swift, and Android LocalDatabase.kt.
+        let played_source = match &state.played {
+            Some(p) => Some(serde_json::to_string(p)?),
+            None => None,
+        };
+        stmt.execute(rusqlite::params![
+            state.episode_id,
+            state.played.as_ref().map(|p| p.at),
+            played_source,
+            i64::from(state.starred)
+        ])?;
+        Ok(())
+    }
+
+    pub(super) fn replace_views(tx: &Connection, state: &State) -> Result<(), StorageError> {
+        tx.execute("DELETE FROM view", [])?;
+        let mut stmt = tx.prepare_cached("INSERT INTO view (id, doc, ordinal) VALUES (?, ?, ?)")?;
+        for (ordinal, v) in state.views.iter().enumerate() {
+            stmt.execute(rusqlite::params![
+                v.id,
+                serde_json::to_string(v)?,
+                ordinal as i64
             ])?;
-            ins_set.execute(rusqlite::params![
-                "playbackSettings",
-                serde_json::to_string(&state.playback_settings)?
-            ])?;
-            if let Some(audio) = &state.audio_settings {
-                ins_set.execute(rusqlite::params![
-                    "audioSettings",
-                    serde_json::to_string(audio)?
-                ])?;
-            }
-            if let Some(trash) = &state.trash {
-                ins_set.execute(rusqlite::params!["trash", serde_json::to_string(trash)?])?;
-            }
-            if let Some(days) = state.trash_days {
-                ins_set.execute(rusqlite::params![
-                    "trashDays",
-                    serde_json::to_string(&days)?
-                ])?;
-            }
-            if let Some(log) = &state.listening_log {
-                ins_set.execute(rusqlite::params![
-                    "listeningLog",
-                    serde_json::to_string(log)?
-                ])?;
-            }
-            if let Some(minutes) = state.feed_refresh_minutes {
-                ins_set.execute(rusqlite::params![
-                    "feedRefreshMinutes",
-                    serde_json::to_string(&minutes)?
-                ])?;
-            }
         }
+        Ok(())
+    }
 
+    pub(super) fn replace_download_rules(
+        tx: &Connection,
+        state: &State,
+    ) -> Result<(), StorageError> {
+        tx.execute("DELETE FROM download_rule", [])?;
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO download_rule (subscription_id, device_id, mode, keep_at_most, since, ordinal)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )?;
+        for (ordinal, r) in state.download_rules.iter().enumerate() {
+            stmt.execute(rusqlite::params![
+                r.subscription_id,
+                r.device_id,
+                edit_state::mode_name(r.mode),
+                r.keep_at_most,
+                r.since,
+                ordinal as i64
+            ])?;
+        }
         Ok(())
     }
 
@@ -1274,6 +1309,10 @@ impl LocalDatabase {
     // ---------- View / Search / Playlist queries ----------
 
     pub fn all_subscribed(&self) -> Result<bool, StorageError> {
+        Ok(self.all_subscribed_now()?)
+    }
+
+    pub(super) fn all_subscribed_now(&self) -> rusqlite::Result<bool> {
         let count: i64 = self.conn.query_row(
             "SELECT count(*) FROM subscription WHERE unsubscribed_at IS NOT NULL",
             [],
@@ -1289,6 +1328,9 @@ impl LocalDatabase {
         now: i64,
         use_fts5: bool,
     ) -> Result<Vec<String>, StorageError> {
+        if let Some(ids) = self.view_ids_together(input, now)? {
+            return Ok(ids);
+        }
         let compiled = view_query::compile_ids(
             input,
             now,
@@ -1297,10 +1339,7 @@ impl LocalDatabase {
                 all_subscribed: self.all_subscribed()?,
             },
         );
-        if !use_fts5 {
-            return self.read_view_ids(compiled);
-        }
-        self.reading_ahead(&input.filter, || self.read_view_ids(compiled))
+        self.read_view_ids(compiled)
     }
 
     /// A bounded prefix for a first screen, never a claim that the search is complete.
@@ -1410,14 +1449,14 @@ impl LocalDatabase {
 
     /// What is read while this lives is one version of the Library. Joins a transaction
     /// that is already open.
-    fn snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
+    pub(super) fn snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
         self.conn
             .is_autocommit()
             .then(|| self.conn.unchecked_transaction())
             .transpose()
     }
 
-    fn read_view_ids(
+    pub(super) fn read_view_ids(
         &self,
         compiled: view_query::CompiledQuery,
     ) -> Result<Vec<String>, StorageError> {
@@ -1848,7 +1887,7 @@ fn configure_connection(conn: &mut Connection) -> rusqlite::Result<Claim> {
     Ok(claim)
 }
 
-fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {
+pub(super) fn to_rusqlite_params(params: &[SqlParam]) -> Vec<SqlValue> {
     params
         .iter()
         .map(|p| match p {

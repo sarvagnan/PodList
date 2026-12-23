@@ -23,11 +23,11 @@ use crate::domain::mentions::fold;
 use crate::domain::types::{Change, PlayedFilter, Playlist};
 use crate::domain::view_query::ViewQueryInput;
 use crate::session::{Command, Event};
-use crate::storage::database::PodcastCount;
+use crate::storage::database::{LibraryVersion, PodcastCount};
 use crate::storage::order::follows_state;
 use crate::storage::{
-    BLOCK_SIZE, BatchSelection, EpisodeListQuery, EpisodeOrder, EpisodeSummary, Facts, FirstPage,
-    LocalDatabase, OrderStamp, PAGE_SIZE,
+    BLOCK_SIZE, BatchSelection, EditState, EpisodeListQuery, EpisodeOrder, EpisodeSummary, Facts,
+    FirstPage, LocalDatabase, OrderStamp, PAGE_SIZE,
 };
 use crate::sync::first_merge::{self, FactKeeper, Undo};
 use crate::sync::pager::block_of;
@@ -143,6 +143,8 @@ pub(super) struct Browse {
     pub(super) state_due: Arc<AtomicBool>,
     /// The session's State has the server's merged into it.
     pub(super) state_merged: bool,
+    /// The Library that the session's State was read from.
+    pub(super) state_version: Option<LibraryVersion>,
     pub(super) last_edit: LastEdit,
     /// Played and Starred as the server last sent them, until then. One per row paged,
     /// in this session or one before it.
@@ -636,14 +638,29 @@ impl SessionActor {
         let Some(db) = self.db.as_ref() else { return };
         // Asked first. A merge between the two reads is then found again later.
         let merged = state_merged(db);
+        // Asked first too, so a State read after another change counts as older than it is.
+        let version = db.version().ok();
         if let Ok(state) = db.load_state() {
             let first = merged && self.unmerged();
             self.state = state;
+            self.browse.state_version = version;
             self.browse.state_merged = merged;
             if first {
                 self.settle_steps();
             }
         }
+    }
+
+    /// The State after an edit of this session. Only what the edit touched is new, unless
+    /// something else has changed the Library since the State was last read.
+    pub(super) fn take_edited(&mut self, after: EditState) {
+        let now = self.db.as_ref().and_then(|db| db.version().ok());
+        let next = self.browse.state_version.map(|v| v.after_one_change());
+        if now.is_none() || now != next {
+            return self.read_state();
+        }
+        after.patch(&mut self.state);
+        self.browse.state_version = now;
     }
 
     /// The sync thread commits the first merge before this one hears of it. In between,

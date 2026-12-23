@@ -32,8 +32,8 @@ use crate::playback::{
     PlaybackEngine, PlaybackEvent, SleepMode,
 };
 use crate::storage::{
-    ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EpisodeListQuery,
-    EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
+    ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EditState,
+    EpisodeListQuery, EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
 };
 use crate::sync::client::{ImportHooks, ImportStep};
 use crate::sync::first_merge::{self, Recorded, Undo};
@@ -786,6 +786,7 @@ impl SessionActor {
         let db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
         db.configure_interactive().map_err(|e| e.to_string())?;
         let merged = browse::state_merged(&db);
+        let version = db.version().map_err(|e| e.to_string())?;
         let state = db.load_state().map_err(|e| e.to_string())?;
         let artwork = ArtworkCache::new(base.join("artwork")).map_err(|e| e.to_string())?;
         let downloads = DownloadFiles::new(base.join("downloads")).map_err(|e| e.to_string())?;
@@ -806,6 +807,7 @@ impl SessionActor {
         self.gains = Some(DownloadGains::open(base.join("downloads")));
         self.open_streams(&base);
         self.state = state;
+        self.browse.state_version = Some(version);
         self.browse.state_merged = merged;
         self.restore_facts();
         // Left by a session that closed before it needed them.
@@ -1855,17 +1857,17 @@ impl SessionActor {
         let recorded = SyncClient::<HttpTransport>::record_dated(
             db, &device_id, changes, !connected, unmerged,
         );
-        self.browse.last_edit = match recorded {
-            Ok(Recorded::Known) => LastEdit::Known(played_at),
-            Ok(Recorded::Waiting(ids)) => LastEdit::Waiting(ids),
-            Ok(Recorded::Merged(undo)) => undo.map_or(LastEdit::Lost, LastEdit::Merged),
-            Err(_) => {
-                self.browse.last_edit = LastEdit::Lost;
-                self.emit_error("Could not save changes to the Library.".into());
-                return false;
-            }
+        let Ok((recorded, after)) = recorded else {
+            self.browse.last_edit = LastEdit::Lost;
+            self.emit_error("Could not save changes to the Library.".into());
+            return false;
         };
-        self.read_state();
+        self.browse.last_edit = match recorded {
+            Recorded::Known => LastEdit::Known(played_at),
+            Recorded::Waiting(ids) => LastEdit::Waiting(ids),
+            Recorded::Merged(undo) => undo.map_or(LastEdit::Lost, LastEdit::Merged),
+        };
+        self.take_edited(after);
         if connected {
             self.trigger_sync();
         }
@@ -1911,7 +1913,8 @@ impl SessionActor {
             return;
         };
         let now = now_millis();
-        let mut forward_state = self.state.clone();
+        let named = step.changes.iter().map(|(change, _)| change);
+        let mut forward_state = EditState::copy(&self.state, named);
         let mut changes = Vec::with_capacity(step.changes.len());
         let mut reverses = Vec::new();
         for (ch, at) in step.changes {
@@ -2272,7 +2275,7 @@ impl SessionActor {
     }
 
     fn batch_inverse(&self, changes: &[Change], now: i64) -> Vec<Change> {
-        let mut state = self.state.clone();
+        let mut state = EditState::copy(&self.state, changes);
         let mut groups = Vec::with_capacity(changes.len());
         for change in changes {
             groups.push(inverse_changes(&state, change, now));
@@ -3822,13 +3825,7 @@ impl SessionActor {
                         })
                         .collect()
                 };
-                let mut inv = Vec::new();
-                let mut sim = self.state.clone();
-                for ch in &changes {
-                    inv.push(inverse_changes(&sim, ch, now));
-                    reducer::apply_in_place(&mut sim, ch, now);
-                }
-                let inv = inv.into_iter().rev().flatten().collect();
+                let inv = self.batch_inverse(&changes, now);
                 self.record_changes(changes);
                 self.record_step(tool.to_owned(), inv);
                 self.emit_library();

@@ -455,7 +455,8 @@ struct Browse {
     assist: Option<Arc<Cancel>>,
     /// By the offset asked for.
     pages: HashMap<usize, Arc<Cancel>>,
-    /// The State, and the version of the file it was read from.
+    /// The State, and the version of the file it was read from. Its Episodes are only those of
+    /// the rows given out last: a large Library has too many to read again after each edit.
     state: Option<(i64, State)>,
 }
 
@@ -705,7 +706,7 @@ impl CoreLibraryBrowser {
                         playlist_id,
                         search: None,
                     } if self.reads.is_some() => db
-                        .load_state()?
+                        .load_state_except_episodes()?
                         .playlists
                         .into_iter()
                         .find(|p| p.id == *playlist_id)
@@ -1435,11 +1436,15 @@ impl Turn<'_> {
             .upgrade()
             .is_some_and(|library| library.path.is_some());
         if !on_disk || self.b.state.as_ref().is_none_or(|(at, _)| *at != version) {
-            self.b.state = Some((version, self.db.load_state()?));
+            self.b.state = Some((version, self.db.load_state_except_episodes()?));
         }
-        let Some((_, state)) = &self.b.state else {
+        let connected = self.connected();
+        let Some((_, state)) = &mut self.b.state else {
             return Ok(());
         };
+        let shown = blocks.iter().flat_map(|(_, rows)| rows);
+        state.episode_states = self.db.episode_states_of(shown.map(|r| r.id.as_str()))?;
+        let state = &*state;
         let playlist = self
             .b
             .query
@@ -1447,7 +1452,7 @@ impl Turn<'_> {
             .and_then(playlist_of)
             .and_then(|id| state.playlists.iter().find(|p| p.id == id));
         for (offset, mut rows) in blocks {
-            if self.connected() {
+            if connected {
                 self.b
                     .pager
                     .show_local_edits(&mut rows, self.db, state, playlist)?;

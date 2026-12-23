@@ -119,9 +119,10 @@ impl<T: SyncTransport> SyncClient<T> {
             return Ok(Edited::default());
         }
         db.atomically(|db| {
+            let before = db.state_for(edits.iter().map(|edit| &edit.change))?;
             let mut step = Step {
                 db,
-                state: db.load_state()?,
+                state: before.state.clone(),
                 overrides: HashMap::new(),
                 records: Vec::new(),
                 undo: Vec::new(),
@@ -142,7 +143,7 @@ impl<T: SyncTransport> SyncClient<T> {
             Self::check_supported(db, records.iter().map(|(_, change, _)| change), standalone)?;
             let operations = match records.is_empty() {
                 true => Vec::new(),
-                false => Self::record_in(db, device_id, records, standalone)?,
+                false => Self::record_in(db, device_id, records, standalone, Some(before))?.0,
             };
             Ok(Edited {
                 operations,
@@ -154,7 +155,7 @@ impl<T: SyncTransport> SyncClient<T> {
 
 type Overrides = (PlaybackSettingsOverride, Option<f64>);
 
-/// The edits so far, and the State they lead to.
+/// The edits so far, and the State they lead to, as far as they need it.
 struct Step<'a> {
     db: &'a LocalDatabase,
     state: State,

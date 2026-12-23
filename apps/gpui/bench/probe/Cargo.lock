@@ -421,6 +421,7 @@ dependencies = [
  "dirs",
  "encoding_rs",
  "jiff",
+ "memchr",
  "roxmltree",
  "rusqlite",
  "serde",

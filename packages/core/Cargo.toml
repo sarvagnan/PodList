@@ -7,7 +7,7 @@ publish = false
 [features]
 title-preview = ["storage"]
 default = ["desktop"]
-storage = ["dep:dirs", "dep:rusqlite", "dep:sha2"]
+storage = ["dep:dirs", "dep:memchr", "dep:rusqlite", "dep:sha2"]
 sync = ["storage", "dep:base64", "dep:image", "dep:tungstenite", "dep:ureq", "dep:uuid"]
 keyring = ["dep:keyring"]
 playback = [
@@ -47,6 +47,7 @@ keyring = { version = "3", features = [
   "sync-secret-service"
 ], optional = true }
 podlist-audio = { path = "../audio", optional = true }
+memchr = { version = "2.8", optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks"], optional = true }
 sha2 = { version = "0.10", optional = true }
 souvlaki = { version = "0.8", optional = true }
