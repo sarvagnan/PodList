@@ -169,7 +169,8 @@ jobs:
           }
           .\apps\gpui\build.ps1 -Installer
           # A higher version of the same payload, to check upgrades in place.
-          Push-Location apps\gpui\packaging
+          # build.ps1 leaves this shell in apps\gpui.
+          Push-Location "$env:GITHUB_WORKSPACE\apps\gpui\packaging"
           makensis /V2 /DVERSION=99.0.0 /DVERSION_NUMERIC=99.0.0.0 "/DOUTFILE=..\target\PodList-Setup-upgrade.exe" windows.nsi
           if ($LASTEXITCODE -ne 0) { throw "Upgrade installer build failed." }
           Pop-Location
