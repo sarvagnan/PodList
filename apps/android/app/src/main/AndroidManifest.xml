@@ -11,6 +11,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Media3 trusts a controller that may read notifications, such as a launcher's media
+         widget, but only if this app can see its package. Otherwise Play and Pause there fail. -->
+    <queries>
+        <intent><action android:name="android.service.notification.NotificationListenerService" /></intent>
+    </queries>
     <!-- Publishers may use HTTP for feeds and audio. ServerAddress separately requires
          HTTPS for paired servers except the emulator host in debug builds. -->
     <application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:name=".PodListApplication" android:usesCleartextTraffic="true" android:enableOnBackInvokedCallback="true" android:label="@string/app_name" android:theme="@style/Theme.PodList" android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true">
