@@ -52,7 +52,7 @@ struct Reader {
     ordered: HashMap<usize, bool>,
     rows: Vec<u8>,
     body: Vec<u8>,
-    gzip: encode::Gzip,
+    compressors: encode::Compressors,
 }
 
 impl Pages {
@@ -77,7 +77,7 @@ impl Pages {
             ordered: HashMap::new(),
             rows: vec![],
             body: vec![],
-            gzip: encode::Gzip::new(),
+            compressors: encode::Compressors::default(),
         })
     }
 
@@ -144,7 +144,7 @@ pub(super) async fn changes(
         let mut reader = pages.reader()?;
         reader.load(&pages, q.since, limit, version(&headers))?;
         let answer = if method == Method::GET {
-            encode::finish(&headers, &reader.body, &mut reader.gzip)?
+            encode::finish(&headers, &reader.body, &mut reader.compressors)?
         } else {
             ([("content-type", "application/json")], reader.body.clone()).into_response()
         };

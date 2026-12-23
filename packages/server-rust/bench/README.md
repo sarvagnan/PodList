@@ -84,9 +84,24 @@ During a walk of a million, the cursors and Episode reads took 19 to 52 ms at th
 
 **What sets the floor.** The aim was ten times less work, and this is not it: instructions fell 3.4 to 3.8 times at a million Episodes, 3.2 times at 100,000 and 2.8 times at 10,000, and 4.6 times with varied notes. For 100,000 Episodes, reading the rows through SQLite takes 1.3 × 10⁹ instructions and libdeflate at its fastest 2.4 × 10⁹, which is 3.7 of the 5.0 that are left. Going further needs one of these:
 
-- A client that accepts zstd. With varied notes zstd at level 1 compresses twice as fast as libdeflate at level 1 and makes 5 % less. The server already answers with it when asked.
+- A client that accepts zstd, which [the Rust clients now do](#zstd-instead-of-gzip).
 - Pages kept compressed between Devices. That doesn't help the first Device, and needs invalidation.
 
 **Costs.** gzip at level 1 sends 16 % more of the repeated text and 5 % more of the varied notes. Read-ahead that finds everything in memory already costs about 2 % more instructions.
 
-**Fewer cores.** With two turns instead of three on the same Mac, a million took 3.2 s and 4.9 s of processor time, against 15.1 s and 23.3 s for the build before in the same pair. That stands in for a two-core server but isn't one. The new build has not been run on Linux.
+**Fewer cores.** With two turns instead of three on the same Mac, a million took 3.2 s and 4.9 s of processor time, against 15.1 s and 23.3 s for the build before in the same pair. That stands in for a two-core server but isn't one. It has since run on small Linux machines for whole first syncs.
+
+## zstd instead of gzip
+
+Measured on 24 December 2026 on the same Mac at load 9 to 12, with 100,000 Episodes with varied notes, dates in no order and `Accept-Encoding: zstd, gzip`. The walk alone took six pages at a time, three rounds for each level. Unpacking was timed in one process on twelve of those pages, at load 5. The decoder is the C library's. The one written in Rust, `ruzstd`, took 2.3 ms at level 3.
+
+| Coding | Server instructions (10⁹) | Server CPU (s) | Sent (MiB) | Unpacking a page (ms) |
+|---|---|---|---|---|
+| gzip 1, before | 8.8–9.1 | 1.3–1.7 | 54.8 | 2.7 |
+| zstd 1 | 6.8 | 0.9–1.1 | 50.9 | 0.75 |
+| zstd 2 | 6.9 | 1.0–1.2 | 45.5 | 0.8 |
+| zstd 3, now | 7.5–7.6 | 1.1–1.3 | 44.4 | 0.85 |
+| zstd 4 | 7.5 | 1.0–1.4 | 44.0 | 0.9 |
+| zstd 6 | 21.0–21.4 | 2.4–3.0 | 42.6 | 0.85 |
+
+On 10,123 Episodes of public feeds zstd 1 and 3 sent 15 % and 24 % less than gzip 1, so 3 is worth its cost. An import by the Rust client over a line of 100 Mbit/s and 30 ms, simulated without TLS, took 5.1 to 5.2 s with gzip and 4.4 to 4.5 s with zstd 3. On loopback the client's own saving decides, so the time stays the same within the noise: 1.3 to 1.5 s against 1.5 to 1.8 s at 100,000, and 56 to 61 s against 52 to 71 s at a million. The client ran 21.5 and 19.1 × 10⁹ instructions at 100,000. At a million the server sent 548 and 444 MiB. Small answers cost the same as with gzip. Pages and State carry a checksum, as gzip does. Other answers come from `CompressionLayer`, which adds none.
