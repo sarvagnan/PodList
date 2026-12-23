@@ -116,6 +116,9 @@ pub struct AudioTrack {
 #[derive(Debug, Clone)]
 pub enum PlaybackCommand {
     Load(Box<AudioTrack>),
+    /// Go on from this copy of the loaded audio. It is neither a load nor a seek: what is
+    /// decoded already is still heard, and the copy follows it.
+    SwitchInput(AudioInput),
     Play,
     Pause,
     Toggle,
@@ -611,6 +614,8 @@ struct Player {
     /// Opened again where playback was, and nothing was decoded since. An end now
     /// means that the audio got shorter, not that it was heard.
     resumed: bool,
+    /// Another copy of the audio is opening to follow what is queued.
+    joining: bool,
     /// A changed file was opened again since the listener last asked for it.
     recovered: bool,
     /// So was one that kept changing, as one response.
@@ -655,6 +660,7 @@ impl Player {
             dry: None,
             stalled: false,
             resumed: false,
+            joining: false,
             recovered: false,
             fell_back: false,
             closed: false,
@@ -750,6 +756,7 @@ impl Player {
         self.snapshot.position = position;
         self.ended = false;
         self.resumed = false;
+        self.joining = false;
     }
 
     /// [`Self::restart`] somewhere else, perhaps in another Chapter.
@@ -812,6 +819,7 @@ impl Player {
                 self.emit();
             }
             PlaybackCommand::Load(track) => self.load(*track),
+            PlaybackCommand::SwitchInput(input) => self.switch(input),
             PlaybackCommand::Play => self.play(),
             PlaybackCommand::Pause => {
                 self.set_playing(false);
@@ -893,6 +901,32 @@ impl Player {
             settings: track.audio_settings,
         });
         self.open(if start > 0.5 { start } else { 0.0 });
+    }
+
+    fn switch(&mut self, input: AudioInput) {
+        if self.source.is_none() {
+            return;
+        }
+        // Without one, playing or seeking opens the new input anyway.
+        let working = self.worker.is_some();
+        self.leave_worker(true);
+        self.given_up = 0;
+        (self.recovered, self.fell_back) = (false, false);
+        self.lead = Lead::new(Supply::of(&input));
+        if let Some(source) = self.source.as_mut() {
+            source.stream = input.stream();
+            source.input = input;
+        }
+        if let Some(seek) = self.seek.as_mut() {
+            seek.sent = false;
+        } else if self.loading {
+            self.open(self.snapshot.position);
+        } else if working && !self.ended {
+            let end = self.output().timeline.end();
+            // As in `resume`: an end before anything is decoded means that this copy is shorter.
+            (self.joining, self.resumed) = (true, true);
+            self.open(end);
+        }
     }
 
     fn play(&mut self) {
@@ -1146,7 +1180,9 @@ impl Player {
         }
         self.opened = None;
         self.show_clock();
-        if self.resumed {
+        if std::mem::take(&mut self.joining) {
+            // Its audio goes behind what is queued.
+        } else if self.resumed {
             // The listener didn't go anywhere, so the Chapter to sleep at stays.
             self.restart(position);
             self.resumed = true;

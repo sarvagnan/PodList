@@ -39,7 +39,8 @@ fn wav(seconds: u32) -> Vec<u8> {
 }
 
 /// Serves `/<seconds>/<name>.wav`. Names with "slow" get 64 KB per second, and names
-/// with "stall" no answer.
+/// with "stall" no answer. "crawl" and "halt" are the same for a stream only, not for a
+/// Download of the whole file.
 struct Host {
     base: String,
     /// Path and first byte of every request.
@@ -106,7 +107,7 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<(String, usize)>>, sent: &Mute
         // A Download asks for the whole file.
         let (from, to) = range.unwrap_or((0, usize::MAX - 1));
         seen.lock().unwrap().push((path.clone(), from));
-        if path.contains("stall") {
+        if path.contains("stall") || range.is_some() && path.contains("halt") {
             let _ = lines.read_line(&mut String::new());
             return;
         }
@@ -123,7 +124,7 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<(String, usize)>>, sent: &Mute
             return;
         }
         for piece in body[from..to].chunks(8 * 1024) {
-            if path.contains("slow") {
+            if path.contains("slow") || range.is_some() && path.contains("crawl") {
                 thread::sleep(Duration::from_millis(125));
             }
             if stream.write_all(piece).is_err() {
@@ -520,6 +521,74 @@ fn leaving_the_library_ends_its_requests_and_deletes_its_audio() {
     let before = host.count("/a.wav");
     send(&s, "play", "a", "q", 0.0);
     until("a from its host", || host.count("/a.wav") > before);
+    quit(s);
+}
+
+#[test]
+fn a_finished_download_takes_over_from_the_stream_at_once() {
+    let fixture = Fixture::new(&[track("crawl", 600)]);
+    let host = &fixture.host;
+    let kept = DownloadFiles::new(fixture.dir.join("standalone/downloads")).unwrap();
+    for paused in [false, true] {
+        let s = fixture.open();
+        send(&s, "play", "crawl", "q", 0.0);
+        let before = player(&s, "playback", |p| p.playing && p.position > 1.0);
+        if paused {
+            send(&s, "toggle", "", "", 0.0);
+            player(&s, "the pause", |p| !p.playing);
+        }
+        send(&s, "download", "crawl", "", 0.0);
+        until("the Download", || kept.exists("crawl"));
+        let mut last = before.position;
+        if !paused {
+            player(&s, "a second more, without a break", |p| {
+                assert!(p.playing && !p.buffering && p.error.is_empty(), "{p:?}");
+                assert!(
+                    (last - 0.01..last + 1.0).contains(&p.position),
+                    "{last} {p:?}"
+                );
+                last = p.position;
+                last > before.position + 1.5
+            });
+        }
+        ticks();
+        // The stream alone would take 150 seconds.
+        let (requests, sent) = (host.count("/crawl.wav"), host.pieces("/crawl.wav"));
+        ticks();
+        assert_eq!(host.pieces("/crawl.wav"), sent);
+        if paused {
+            send(&s, "toggle", "", "", 0.0);
+        }
+        let on = player(&s, "it to go on", |p| p.playing && p.position > last + 0.5);
+        assert!(on.position < last + 5.0, "{last} {on:?}");
+        // The stream never got this far.
+        send(&s, "seek", "", "", 500.0);
+        player(&s, "a seek", |p| p.playing && p.position > 500.5);
+        assert_eq!(host.count("/crawl.wav"), requests);
+        send(&s, "removeDownload", "crawl", "", 0.0);
+        until("the removal", || !kept.exists("crawl"));
+        quit(s);
+    }
+}
+
+#[test]
+fn a_finished_download_opens_what_the_host_never_sent() {
+    let fixture = Fixture::new(&[Track {
+        position: 40.0,
+        ..track("halt", 60)
+    }]);
+    let s = fixture.open();
+    send(&s, "play", "halt", "q", 0.0);
+    until("the request", || fixture.host.count("/halt.wav") == 1);
+    let started = Instant::now();
+    send(&s, "download", "halt", "", 0.0);
+    let playing = player(&s, "playback", |p| {
+        assert!(p.error.is_empty(), "{p:?}");
+        p.playing && !p.buffering && p.position > 40.2
+    });
+    assert!(playing.position < 43.0, "{playing:?}");
+    // Its request may last 30 seconds.
+    assert!(started.elapsed() < Duration::from_secs(15));
     quit(s);
 }
 

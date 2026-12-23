@@ -82,6 +82,20 @@ impl SessionActor {
         }
     }
 
+    /// The loaded Episode's audio comes from its host.
+    pub(super) fn is_streaming(&self, episode_id: &str) -> bool {
+        let playing = self.streams.playing.as_ref();
+        playing.is_some_and(|p| p.episode_id == episode_id && p.control.is_some())
+    }
+
+    /// The engine plays a Download instead. What the next Entry fetches goes on.
+    pub(super) fn end_playing_stream(&mut self) {
+        let playing = self.streams.playing.as_mut();
+        if let Some(control) = playing.and_then(|p| p.control.take()) {
+            control.cancel();
+        }
+    }
+
     /// `networkCost` from the shell: "metered", "unmetered" or "unknown". Only the
     /// prefetch depends on it. Playback and Downloads were asked for.
     pub(super) fn set_network_cost(&mut self, cost: &str) {

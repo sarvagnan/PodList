@@ -501,6 +501,7 @@ impl SessionActor {
                     match result {
                         Ok(()) => {
                             self.download_stored(episode_id.clone());
+                            self.play_download(&episode_id);
                         }
                         Err(err) => {
                             self.download_status
@@ -2471,24 +2472,38 @@ impl SessionActor {
     /// The audio for a load that is about to be sent, and the stream it replaces ends.
     fn resolve_audio_input(&mut self, episode_id: &str, remote_url: &str) -> AudioInput {
         self.context.clear();
-        let hint = remote_url
-            .split('?')
-            .next()
-            .and_then(|s| s.rsplit('.').next())
-            .filter(|ext| ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
-            .map(str::to_owned);
-        let input = match self.downloads.as_ref() {
-            Some(files) if files.exists(episode_id) => AudioInput::LocalFile {
-                path: files.path_for(episode_id),
-                hint,
-            },
-            _ => AudioInput::RemoteUrl {
+        let input = self
+            .downloaded_input(episode_id, remote_url)
+            .unwrap_or_else(|| AudioInput::RemoteUrl {
                 url: remote_url.to_owned(),
                 bearer: None,
-                hint,
-            },
-        };
+                hint: format_hint(remote_url),
+            });
         self.begin_stream(episode_id, input)
+    }
+
+    fn downloaded_input(&self, episode_id: &str, remote_url: &str) -> Option<AudioInput> {
+        let files = self.downloads.as_ref()?;
+        files.exists(episode_id).then(|| AudioInput::LocalFile {
+            path: files.path_for(episode_id),
+            hint: format_hint(remote_url),
+        })
+    }
+
+    /// A finished Download takes over from the stream at once, so losing the connection
+    /// can no longer stop it.
+    fn play_download(&mut self, episode_id: &str) {
+        if !self.is_streaming(episode_id) {
+            return;
+        }
+        let Some(detail) = self.playback_detail(episode_id) else {
+            return;
+        };
+        if let Some(input) = self.downloaded_input(episode_id, &detail.audio_url) {
+            // First, or the engine would hear that its stream failed.
+            self.playback.send(PlaybackCommand::SwitchInput(input));
+            self.end_playing_stream();
+        }
     }
 
     /// Whether the Episode plays, or will once the engine catches up.
@@ -3904,6 +3919,15 @@ impl SessionActor {
 /// An edit of an Undo step with the time to record it at. An Entry the step has just put
 /// back takes its Position, which the time of the original edit would be too old for. So
 /// does one that was `rewound` and listened to since.
+/// The extension of the audio's address, which says what its format may be.
+fn format_hint(url: &str) -> Option<String> {
+    url.split('?')
+        .next()
+        .and_then(|s| s.rsplit('.').next())
+        .filter(|ext| ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_owned)
+}
+
 fn dated(
     mut change: Change,
     at: Option<i64>,
