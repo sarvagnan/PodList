@@ -10,7 +10,7 @@ const SMALL: Limits = Limits {
     run_bytes: 200_000,
     run_rows: usize::MAX,
     runs: 1,
-    at_risk: Duration::ZERO,
+    wait: |_| Duration::ZERO,
 };
 /// A run for every chunk, and none are merged at the end.
 const TINY: Limits = Limits {
@@ -21,7 +21,7 @@ const TINY: Limits = Limits {
 
 /// Every run waits in the file until all are read.
 const SPILLED: Limits = Limits {
-    at_risk: Duration::from_secs(3_600),
+    wait: |_| Duration::MAX,
     ..SMALL
 };
 
@@ -346,7 +346,11 @@ fn a_build_can_stop_anywhere_and_go_on_later() {
     for limits in [SMALL, TINY, SPILLED] {
         let (mut stops, mut partly) = (0, false);
         // It reports less often until it writes a segment.
-        let often = if limits.at_risk.is_zero() { 5 } else { 1 };
+        let often = if (limits.wait)(Duration::MAX).is_zero() {
+            5
+        } else {
+            1
+        };
         for after in (1..).step_by(often) {
             let library = Library::new(50, 2_000);
             let (mut step, mut indexed) = (0, 0);
@@ -407,7 +411,7 @@ fn fts5_updates_and_merges_what_was_built() {
     all(&mut db, TINY);
     let index = structure(&db.conn).unwrap();
     let ours = index.segments().filter(|s| OURS.contains(&s.id)).count();
-    assert_eq!(ours, 6);
+    assert_eq!(ours, 3_000_usize.div_ceil(CHUNK as usize));
     check(&db);
     // Runs that are only a few pages are merged with what FTS5 adds.
     let steps = [

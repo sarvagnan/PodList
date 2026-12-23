@@ -7,8 +7,8 @@
 //! updates it and merges it, and earlier versions of this app and other clients can too.
 //!
 //! - **A run** is made of consecutive Episodes, as many as fit in its memory.
-//! - **A segment** holds the runs of a few seconds, because a search takes longer the more segments
-//!   there are. Until then they wait in a file without a name, which goes when the process does.
+//! - **A segment** holds the runs of up to a few seconds, because a search takes longer the more
+//!   segments there are. Until then they wait in a file without a name, which goes when the process does.
 //!   The segment's pages are written first, a few at a time, and mean nothing to anyone yet. One
 //!   last transaction adds the segment to the index and takes its Episodes off the waiting list.
 //!   If the process is killed, only the segment it was working on is lost.
@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 /// Episodes that FTS5 indexes in one transaction. An edit may have to wait for one.
 const SMALL_BATCH: u32 = 64;
 /// Episodes that a thread reads at once.
-const CHUNK: i64 = 512;
+const CHUNK: i64 = 256;
 /// Rows of the index's tables written in one transaction.
 const BLOCKS: usize = 256;
 /// Runs that may wait for the merge. FTS5 stops at 64 levels, and each run has its own.
@@ -61,17 +61,18 @@ struct Limits {
     run_rows: usize,
     /// Runs that searches may have to look in.
     runs: usize,
-    /// Work that a kill may cost. Runs wait in a file for others to share a segment with for so
-    /// long, because a search takes longer the more segments there are.
-    at_risk: Duration,
+    /// How long runs may wait in a file for others to share a segment with, given the time spent
+    /// so far. A search takes longer the more segments there are, but a kill costs one.
+    wait: fn(Duration) -> Duration,
 }
 
 const LIMITS: Limits = Limits {
     fewest: 2_000,
     run_bytes: 16 << 20,
-    run_rows: 32_768,
+    run_rows: 16_384,
     runs: 4,
-    at_risk: Duration::from_secs(5),
+    // No more than was spent before, so that a process that is always killed soon gets on too.
+    wait: |spent| spent.min(Duration::from_secs(5)),
 };
 
 /// Why a build ends before all is indexed.
@@ -188,7 +189,7 @@ fn connect(path: &str) -> rusqlite::Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     // Everything is read once and in order, so a cache doesn't help.
-    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA cache_size = -1024;")?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA cache_size = -256;")?;
     Ok(conn)
 }
 
@@ -213,6 +214,7 @@ struct Build<'a> {
     pages: Connection,
     path: String,
     owner: i64,
+    started: Instant,
     /// For the next segment.
     next: i64,
     progress: Progress<'a>,
@@ -374,6 +376,7 @@ impl<'a> Build<'a> {
             db,
             path,
             owner,
+            started: Instant::now(),
             progress,
             limits,
             stopping: false,
@@ -535,7 +538,7 @@ impl<'a> Build<'a> {
             let Limits {
                 run_bytes,
                 run_rows,
-                at_risk,
+                wait,
                 ..
             } = self.limits;
             let full =
@@ -547,7 +550,7 @@ impl<'a> Build<'a> {
                     last: if indexable { last } else { after },
                     totals: [run.rows as u64, run.tokens[0], run.tokens[1]],
                 };
-                let goes_on = spills && !ends && began.elapsed() < at_risk;
+                let goes_on = spills && !ends && began.elapsed() < wait(began - self.started);
                 let spilled = (goes_on || !spill.parts.is_empty())
                     && spill.add(&self.path, &mut run, part)?;
                 if !(spilled && goes_on) {
