@@ -1,23 +1,22 @@
 # Paired protocol 12 measurements
 
-The production entry points used their normal access middleware. The harness created disposable device sessions through the Node access store and sent bearer credentials to both implementations. It only accepts temporary databases with the synthetic benchmark marker. The original executable in the [experiment](../../../spikes/rust-server/README.md) retains its separate fixture guard.
+The production entry points used their normal access middleware. The harness created disposable device sessions through the Node access store and sent bearer credentials to both implementations. It only accepts temporary databases with the synthetic benchmark marker. The [retired prototype's measurements](experiment.md) include its historical latency samples and explain how that experiment differed from these runs.
 
-Run from the repository root after installing the server workspace dependencies. Each full measurement needs room for a seed and two private copies. The million-episode seed is about 8 GiB. Use a private, disposable machine and keep other workloads idle.
+Run from the repository root after installing the server workspace dependencies. Each full measurement needs room for a seed and two private copies. The million-episode seed is about 8 GiB. Use a private, disposable machine and keep other workloads idle. Both runners disable background duration probes because the synthetic audio URLs cannot resolve.
 
 ```sh
 make -C packages/server-rust build
 for size in 10000 100000 1000000
 do
-  seed=$(node spikes/rust-server/seed.mjs "$size")
-  node spikes/rust-server/compare.mjs "$seed" --paired --full > "paired-$size.json"
+  seed=$(node packages/server-rust/bench/seed.mjs "$size")
+  node packages/server-rust/bench/compare.mjs "$seed" --full > "paired-$size.json"
 done
 
-# Separate diagnostic on the original prototype, with its guard intact.
-cargo build --manifest-path spikes/rust-server/Cargo.toml --release --locked -j 2
-node spikes/rust-server/compare.mjs "$seed" --positions > positions.json
+# Compare 100 timed playback-position writes on the production servers.
+node packages/server-rust/bench/compare.mjs "$seed" --positions > positions.json
 ```
 
-The runner cleans its copies and leaves each synthetic seed in a temporary directory. Use `--paired --smoke` for a short check. The machine for these samples was a fresh small Boat Linux x86-64 VM with two build jobs, 4 GiB RAM, Node 26.15.1, pnpm 12.18.0 and Rust 1.97.1. It had no inherited environment or snapshots. The benchmark used private loopback HTTP with identity encoding.
+The runner cleans its copies and leaves each synthetic seed in a temporary directory. Use `--smoke` for a short check, optionally with `--full` to compare the catalogue walks. Pairing is always enabled. The older `--paired` flag remains optional. The machine for these samples was a fresh small Boat Linux x86-64 VM with two build jobs, 4 GiB RAM, Node 26.15.1, pnpm 12.18.0 and Rust 1.97.1. It had no inherited environment or snapshots. The benchmark used private loopback HTTP with identity encoding.
 
 Each size first compares decoded responses, query ordering, paging, retry acknowledgements, entry indexes, persisted state and Node readback after Rust writes. The full catalogue walk checks the episode count and ordered ID digest. Numeric spelling, opaque validators and continuation bytes can differ. The differential integration suite separately checks operation tags and errors.
 
@@ -43,7 +42,7 @@ The million-episode walk took 129 seconds on Rust and 99 seconds on Node. Both r
 [walk.mjs](walk.mjs) isolates the walk. Each trial copies the seed, pairs a disposable bearer device, flushes the copy with `sync`, drops the kernel page cache, starts one production entry point and pages `/api/library/changes?limit=500` to the end. It records the ordered ID digest, server CPU time and bytes read from `/proc/PID`, device reads from `/proc/diskstats` and peak RSS. Every trial below returned the same 1,000,000 episodes in the same order (digest `7c4d7fb7…`) across 2,006 pages. Machine as above, a fresh small Boat VM on 21 December 2026, seed 8.3 GB.
 
 ```sh
-seed=$(node spikes/rust-server/seed.mjs 1000000)
+seed=$(node packages/server-rust/bench/seed.mjs 1000000)
 node packages/server-rust/bench/walk.mjs "$seed" --drop-caches --order rust,node,node,rust,rust,node > walk.json
 python3 -I packages/server-rust/bench/walk-sql.py "$seed" id rowid par2 par4 par8
 ```
@@ -62,4 +61,4 @@ python3 -I packages/server-rust/bench/walk-sql.py "$seed" id rowid par2 par4 par
 
 **Change.** The Rust server hedges a large page's read. Once a page has at least 64 episodes, it runs the unchanged query in the request's own read transaction. If that query is still running after 2 ms, the page is treated as cold, and eight lazily opened read-only connections (`query_only`, 2 MiB page cache, no mmap) read the same rows in the IN list's sorted order, each taking every eighth ID. They discard the rows and stop as soon as the request's query finishes. The readers only warm the OS page cache, so contents, order, cursor, snapshot, conditional responses and access checks are unchanged. Reader errors are ignored. A unit test compares every page with and without prefetch. The median Rust cold walk fell from 98.8 to 30.5 s, about 3.2 times faster, and peak RSS did not increase. Node is unchanged.
 
-The first, eager version always prefetched before the query. In a warm [paired run](../../../spikes/rust-server/compare.mjs) at 100,000 episodes it doubled SQLite work, and Rust `catalogue500` went from 2.7 and 4.7 ms to 5.7 and 5.9 ms over two runs each. The hedge removed that cost within noise. Over three alternating runs each in [warm-ab100.json](warm-ab100.json), the Rust `catalogue500` median was 2.84–3.65 ms hedged and 2.55–3.04 ms without prefetch. Mixed throughput was 770–934 and 837–986 requests per second. Node measured 6.5–8.8 ms and 417–486 requests per second in the same runs. A small cost under concurrent warm load cannot be ruled out at this noise level. The cost is up to nine short-lived threads on a slow page and eight more file descriptors.
+The first, eager version always prefetched before the query. In a warm [paired run](compare.mjs) at 100,000 episodes it doubled SQLite work, and Rust `catalogue500` went from 2.7 and 4.7 ms to 5.7 and 5.9 ms over two runs each. The hedge removed that cost within noise. Over three alternating runs each in [warm-ab100.json](warm-ab100.json), the Rust `catalogue500` median was 2.84–3.65 ms hedged and 2.55–3.04 ms without prefetch. Mixed throughput was 770–934 and 837–986 requests per second. Node measured 6.5–8.8 ms and 417–486 requests per second in the same runs. A small cost under concurrent warm load cannot be ruled out at this noise level. The cost is up to nine short-lived threads on a slow page and eight more file descriptors.

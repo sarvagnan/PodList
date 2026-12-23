@@ -1,6 +1,6 @@
 // Cold full-catalogue walk on the paired production entry points, one server at a time.
 // Linux only. Run on a private disposable machine with a synthetic seed from
-// spikes/rust-server/seed.mjs. Every trial gets a fresh private copy of the seed.
+// packages/server-rust/bench/seed.mjs. Every trial gets a fresh private copy of the seed.
 //
 //   node packages/server-rust/bench/walk.mjs SEED [--order node,rust,rust,node]
 //     [--drop-caches] [--limit 500] [--perf DIR]
@@ -123,6 +123,7 @@ async function trial(kind, index) {
         PORT: String(port),
         DATABASE_PATH: file,
         HOST: "127.0.0.1",
+        PODLIST_DURATION_PROBES: "0",
         PODLIST_LOG: "quiet"
       },
       stdio: ["ignore", "ignore", "pipe"]
