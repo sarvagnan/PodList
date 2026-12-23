@@ -39,6 +39,10 @@ struct Server {
     turn: Arc<Condvar>,
     /// Text found in this Episode's notes and nowhere else.
     noted: Option<(String, usize)>,
+    /// Every tenth Episode is of another Podcast, which may be unsubscribed by now.
+    second: Option<Subscription>,
+    /// Episodes that came later than the rest, from [`LATER`] on.
+    later: usize,
     state: State,
     operations: Vec<Operation>,
     requests: HashMap<String, usize>,
@@ -46,6 +50,8 @@ struct Server {
 }
 
 type Shared = Arc<Mutex<Server>>;
+
+const LATER: usize = 500_000;
 
 fn id(i: usize) -> String {
     format!("ep-{i:06}")
@@ -59,7 +65,15 @@ fn title(i: usize) -> String {
     }
 }
 
-/// Newest first, so the list's index is the Episode's number.
+/// Newest first, so the list's index is the Episode's number. Those that came later are above them.
+fn published(i: usize) -> i64 {
+    2_000_000_000_000
+        + match i.checked_sub(LATER) {
+            Some(later) => (later as i64 + 1) * 1000,
+            None => -(i as i64) * 1000,
+        }
+}
+
 fn episode(i: usize) -> Episode {
     Episode {
         id: id(i),
@@ -67,7 +81,7 @@ fn episode(i: usize) -> Episode {
         guid: format!("g-{i}"),
         title: title(i),
         description: format!("Notes for {i}"),
-        published: 2_000_000_000_000 - i as i64 * 1000,
+        published: published(i),
         duration: Some(1800.0),
         audio_url: format!("http://127.0.0.1:9/{i}.mp3"),
         website_url: None,
@@ -123,10 +137,52 @@ fn state(entries: &[usize]) -> State {
 }
 
 impl Server {
+    fn podcast_of(&self, i: usize) -> &str {
+        match &self.second {
+            Some(podcast) if i % 10 == 3 => &podcast.id,
+            _ => "pod-1",
+        }
+    }
+
+    /// The Episodes of every list, in its order.
+    fn all(&self) -> impl Iterator<Item = usize> {
+        let gone = |p: &Subscription| p.unsubscribed_at.is_some();
+        let gone = self.second.as_ref().is_some_and(gone);
+        let later = (LATER..LATER + self.later).rev();
+        later
+            .chain(0..self.episodes)
+            .filter(move |&i| !gone || self.podcast_of(i) == "pod-1")
+    }
+
+    /// Changes in the log: the Episodes from the beginning, later ones, and an Unsubscribe.
+    fn log(&self) -> usize {
+        let gone = |p: &Subscription| p.unsubscribed_at.is_some();
+        self.episodes + self.later + usize::from(self.second.as_ref().is_some_and(gone))
+    }
+
+    fn changes(&self, start: usize) -> Value {
+        let end = self.log().min(start + PAGE);
+        let numbers = (start..end).filter_map(|n| match n.checked_sub(self.episodes) {
+            None => Some(n),
+            Some(later) => (later < self.later).then_some(LATER + later),
+        });
+        let episodes: Vec<_> = numbers
+            .map(|i| Episode {
+                subscription_id: self.podcast_of(i).into(),
+                ..episode(i)
+            })
+            .collect();
+        let podcasts = [Some(podcast()), self.second.clone()];
+        let sent = start == 0 || end == self.log();
+        let podcasts: Vec<_> = podcasts.into_iter().flatten().filter(|_| sent).collect();
+        json!({ "cursor": end, "subscriptions": podcasts, "episodes": episodes,
+            "more": end < self.log() })
+    }
+
     fn row(&self, i: usize) -> Value {
         let s = self.state.episode_states.get(&id(i));
-        json!({ "id": id(i), "subscriptionId": "pod-1", "title": title(i),
-            "podcast": "Test Podcast", "published": episode(i).published, "duration": 1800,
+        json!({ "id": id(i), "subscriptionId": self.podcast_of(i), "title": title(i),
+            "podcast": "Test Podcast", "published": published(i), "duration": 1800,
             "artworkUrl": null, "websiteUrl": null,
             "played": s.is_some_and(|s| s.played.is_some()),
             "starred": s.is_some_and(|s| s.starred) })
@@ -138,7 +194,8 @@ impl Server {
         }
         let text = body["filter"]["text"].as_str().unwrap_or("").to_lowercase();
         let unplayed = body["filter"]["played"].as_str().is_some();
-        let all: Vec<usize> = (0..self.episodes)
+        let all: Vec<usize> = self
+            .all()
             .filter(|&i| match &self.noted {
                 Some((noted, found)) if *noted == text => i == *found,
                 _ => title(i).to_lowercase().contains(&text),
@@ -165,7 +222,7 @@ impl Server {
             .map(|&i| self.row(i))
             .collect();
         let mut page = json!({ "items": items, "total": all.len(),
-            "cursors": { "state": self.operations.len() + 1, "library": self.episodes },
+            "cursors": { "state": self.operations.len() + 1, "library": self.log() },
             "continuation": (self.old && end < all.len()).then(|| end.to_string()) });
         if !self.old && offset.is_some() {
             page["offset"] = json!(start);
@@ -204,17 +261,7 @@ impl Server {
                 json!({ "cursor": self.operations.len() + 1, "snapshot": self.state,
                     "operations": [] }),
             ),
-            ("GET", "/api/library/changes") => {
-                let start = since();
-                let end = self.episodes.min(start + PAGE);
-                (
-                    200,
-                    json!({ "cursor": end,
-                        "subscriptions": if start == 0 { vec![podcast()] } else { vec![] },
-                        "episodes": (start..end).map(episode).collect::<Vec<_>>(),
-                        "more": end < self.episodes }),
-                )
-            }
+            ("GET", "/api/library/changes") => (200, self.changes(since())),
             ("POST", "/api/reads/filter") => self.list(&body),
             ("POST", "/api/reads/episodes") => {
                 let rows: Vec<_> = body["ids"]
@@ -325,6 +372,8 @@ fn serve(episodes: usize) -> (String, Shared) {
         hold_lists: false,
         turn: Arc::default(),
         noted: None,
+        second: None,
+        later: 0,
         state: state(&[]),
         operations: Vec::new(),
         requests: HashMap::new(),
@@ -705,6 +754,69 @@ fn an_undisturbed_handover_keeps_the_generation_and_every_loaded_row() {
     assert_eq!(s.library.selection, 700);
     assert_eq!(s.rows[&700].id, id(700));
     assert_eq!(s.row(900).id, id(900));
+    s.quit();
+}
+
+/// New Episodes come to the top and a Podcast is unsubscribed while the import runs.
+#[test]
+fn a_list_never_mixes_up_its_rows_while_the_server_changes() {
+    let (origin, server) = serve(2_000);
+    server.lock().unwrap().second = Some(Subscription {
+        id: "pod-2".into(),
+        feed_url: "https://example.test/other".into(),
+        ..podcast()
+    });
+    let mut s = Session::connect(&origin);
+    s.list("server list", |l| l.total == 2_000);
+    s.settled(&server);
+    s.row(1_234);
+    let generation = s.library.generation.to_string();
+    s.send("select", &id(1_234), &generation, 1_234.0);
+
+    // Within a generation, no row becomes another and none is there twice.
+    let mut seen: HashMap<(u64, usize), String> = HashMap::new();
+    let mut check = |s: &Session| {
+        let mut ids: Vec<_> = s.rows.values().map(|row| &row.id).collect();
+        ids.sort();
+        assert!(ids.windows(2).all(|two| two[0] != two[1]), "a row twice");
+        for (index, row) in &s.rows {
+            let place = (s.library.generation, *index);
+            assert_eq!(seen.entry(place).or_insert(row.id.clone()), &row.id);
+        }
+    };
+    for (pages, row) in [(2, 700), (5, 1_500), (8, 64)] {
+        {
+            let mut server = server.lock().unwrap();
+            server.later += 3;
+            if pages == 5 {
+                server.second.as_mut().unwrap().unsubscribed_at = Some(9);
+            }
+            server.open_pages = pages;
+        }
+        // Rows that were not loaded before, from the server's list as it is now.
+        s.row(row);
+        check(&s);
+        s.within(Duration::from_millis(100), |s, _| {
+            check(s);
+            false
+        });
+    }
+    release(&server);
+    s.until("handover", |s, e| {
+        check(s);
+        matches!(e, Event::Library(_)) && !s.library.busy
+    });
+    let expected: Vec<_> = server.lock().unwrap().all().map(id).collect();
+    assert_eq!(expected.len(), 1_808);
+    s.until("the last list", |s, _| {
+        check(s);
+        s.library.total == expected.len()
+    });
+    for (index, expected) in expected.iter().enumerate() {
+        assert_eq!(&s.row(index).id, expected);
+        check(&s);
+    }
+    assert_eq!(expected[s.library.selection], id(1_234), "still selected");
     s.quit();
 }
 
