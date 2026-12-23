@@ -156,7 +156,8 @@ fn check(db: &Mutex<LocalDatabase>, server: &Server) {
     let indexes: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_schema
-             WHERE name GLOB 'importing_*' OR (type = 'index' AND tbl_name = 'episode' AND sql IS NOT NULL)
+             WHERE name GLOB 'importing_*'
+                OR (type = 'index' AND tbl_name = 'episode' AND sql IS NOT NULL)
              ORDER BY 1",
         )
         .unwrap()
@@ -164,10 +165,14 @@ fn check(db: &Mutex<LocalDatabase>, server: &Server) {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(indexes, INDEXES);
+    // A Library that had one page has its keys in the table.
+    let keys: &[&str] = match every {
+        0..=500 => &[],
+        _ => &["episode_guid", "episode_id"],
+    };
+    let dates = ["episode_published", "episode_subscription_published"];
+    assert_eq!(indexes, [keys, &dates].concat());
 }
-
-const INDEXES: [&str; 2] = ["episode_published", "episode_subscription_published"];
 
 fn library() -> Mutex<LocalDatabase> {
     Mutex::new(LocalDatabase::open_in_memory().unwrap())

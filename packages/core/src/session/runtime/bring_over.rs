@@ -252,10 +252,6 @@ fn preview(
         .into_iter()
         .map(|s| (s.feed_url, s.id))
         .collect();
-    let mut stmt = target
-        .connection()
-        .prepare("SELECT guid FROM episode WHERE subscription_id = ?")
-        .map_err(storage)?;
     for sub in &snapshot.subscriptions {
         let guids = source
             .guids
@@ -265,11 +261,7 @@ fn preview(
         match by_feed.get(&sub.feed_url) {
             Some(target_id) => {
                 counts.merged_subscriptions += 1;
-                let have: HashSet<String> = stmt
-                    .query_map([target_id], |r| r.get::<_, String>(0))
-                    .map_err(storage)?
-                    .filter_map(Result::ok)
-                    .collect();
+                let have = target.guids_of(target_id).map_err(storage)?;
                 let merged = guids.iter().filter(|g| have.contains(*g)).count();
                 counts.merged_episodes += merged;
                 counts.added_episodes += guids.len() - merged;

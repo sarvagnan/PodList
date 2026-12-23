@@ -460,9 +460,9 @@ fn a_sync_left_behind_by_reconnecting_does_not_bring_back_an_older_page() {
     desktop.connect(&server);
     let db = desktop.paired_library();
     assert_eq!((added(&db).as_deref(), cursor(&db)), (Some("New"), 3));
-    let reads = server.with(|c| c.reads);
     release.send(()).unwrap();
-    wait_until(|| server.with(|c| c.reading == 0 && c.reads > reads));
+    // It has its answer now, and ends without asking for more.
+    wait_until(|| server.with(|c| c.reading == 0));
     thread::sleep(LONG_ENOUGH);
     assert_eq!((added(&db).as_deref(), cursor(&db)), (Some("New"), 3));
     desktop.close();

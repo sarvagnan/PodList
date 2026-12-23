@@ -10,7 +10,7 @@ use crate::domain::protocol::{
 };
 use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State, Subscription};
 use crate::storage::import::{CatalogueBatch, CatalogueRow, Imported, More};
-use crate::storage::importing::Aside;
+use crate::storage::importing::{Aside, Seen};
 use crate::storage::log_keeper::LogKeeper;
 use crate::storage::{EditState, LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
@@ -686,6 +686,7 @@ impl<T: SyncTransport> SyncClient<T> {
             done.and(stopped.map_err(Into::into))
         })?;
         catalogue.complete()?;
+        db.release_memory()?;
         built(match db.reopen()? {
             Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
             None => db.build_indexes(&Arc::default())?,
@@ -875,6 +876,14 @@ impl<T: SyncTransport> SyncClient<T> {
             guard.require_owner()?;
             Catalogue::new(&guard)?
         };
+        // Reading all that an earlier import saved could hold up an edit.
+        let reader = lock(db)?.reopen()?;
+        if let Some(reader) = reader {
+            catalogue
+                .seen
+                .catch_up(reader.connection())
+                .map_err(StorageError::from)?;
+        }
         let mut received = 0usize;
         let mut push = self.blocked.is_none();
 
@@ -912,7 +921,11 @@ impl<T: SyncTransport> SyncClient<T> {
         })?;
         catalogue.complete()?;
         // An edit waits for that lock where a build can't see it.
-        let own = lock(db)?.reopen()?;
+        let own = {
+            let db = lock(db)?;
+            db.release_memory()?;
+            db.reopen()?
+        };
         built(match own {
             Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
             None => lock(db)?.build_indexes(&Arc::default())?,
@@ -952,6 +965,7 @@ struct Catalogue {
     first_import: bool,
     /// Its indexes will be built at the end.
     aside: bool,
+    seen: Seen,
 }
 
 impl Catalogue {
@@ -963,6 +977,7 @@ impl Catalogue {
             more: true,
             first_import: !db.catalogue_complete()?,
             aside: false,
+            seen: Seen::default(),
         })
     }
 
@@ -981,6 +996,7 @@ impl Catalogue {
             subscriptions: page.subscriptions,
             rows,
             cursor: self.waiting.is_empty().then_some(page.cursor),
+            more: self.more,
         }
     }
 
@@ -996,11 +1012,15 @@ impl Catalogue {
         let since = self.saved;
         let batch = self.batch(page);
         let done = if let Some(turn) = turn.filter(|_| self.first_import) {
-            db.import_catalogue(since, batch, turn, &mut |wait| match pages.ready(wait) {
+            let mut seen = std::mem::take(&mut self.seen);
+            let mut more = |wait| match pages.ready(wait) {
                 Ready::Page(page) => More::Batch(self.batch(page)),
                 Ready::NotYet => More::NotYet,
                 Ready::Nothing => More::Nothing,
-            })?
+            };
+            let done = db.import_catalogue(since, batch, turn, &mut more, &mut seen)?;
+            self.seen = seen;
+            done
         } else {
             let done = Imported {
                 cursor: batch.cursor.unwrap_or(since),

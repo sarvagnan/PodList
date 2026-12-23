@@ -1416,12 +1416,7 @@ impl SessionActor {
             return;
         };
         let prefix = crate::domain::mentions::fold(&cmd.value);
-        let result = db.connection().query_row(
-            "SELECT min(j.key) FROM json_each(?1) j CROSS JOIN episode e
-             ON e.id=j.value WHERE instr(e.title_folded, ?2)=1",
-            rusqlite::params![encoded, prefix],
-            |row| row.get::<_, Option<u32>>(0),
-        );
+        let result = db.first_titled(&encoded, &prefix);
         match result {
             Ok(index) => {
                 let _ = self.events.try_send(Event::TitleMatch {

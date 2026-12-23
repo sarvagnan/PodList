@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 use super::*;
 use crate::domain::types::{
     Change, Episode, PlayedFilter, PodcastFilter, PodcastFilterMode, PublishedFilter, State,
@@ -89,6 +89,7 @@ fn batch(episodes: impl Iterator<Item = Episode>, cursor: usize) -> CatalogueBat
         subscriptions: podcasts(),
         rows: episodes.map(|e| CatalogueRow::new(e).unwrap()).collect(),
         cursor: Some(cursor as i64),
+        more: true,
     }
 }
 
@@ -131,7 +132,15 @@ fn pages(episodes: Range<usize>) -> impl Iterator<Item = CatalogueBatch> {
 
 fn save(db: &mut LocalDatabase, page: CatalogueBatch) {
     let since = db.library_cursor().unwrap();
-    let saved = db.import_catalogue(since, page, Duration::ZERO, &mut |_| More::Nothing);
+    // Whatever `Seen` has, it catches up.
+    let mut seen = Seen::default();
+    let saved = db.import_catalogue(
+        since,
+        page,
+        Duration::ZERO,
+        &mut |_| More::Nothing,
+        &mut seen,
+    );
     assert!(saved.unwrap().is_some());
 }
 
@@ -143,23 +152,42 @@ fn build(db: &mut LocalDatabase) {
     assert!(db.build_indexes(&Arc::default()).unwrap());
 }
 
-/// A Library with Episodes that an older build saved. Its first page is saved with indexes, and
-/// the rest without.
-fn importing(path: &Path, episodes: usize) -> LocalDatabase {
+/// What a first import begins with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum From {
+    /// Episodes that an older build saved, or a native client.
+    Older,
+    /// Nothing.
+    New,
+}
+
+const EACH: [From; 2] = [From::Older, From::New];
+
+/// Imported without indexes from the second page on, or from the beginning.
+fn importing(path: &Path, from: From, episodes: usize) -> LocalDatabase {
     let mut db = LocalDatabase::open(path).unwrap();
-    for page in pages(0..PAGE * 2) {
-        let since = db.library_cursor().unwrap();
-        db.commit_catalogue_page(&page, since, true).unwrap();
-    }
-    set_aside(&db);
-    for page in pages(PAGE * 2..episodes) {
-        save(&mut db, page);
+    for (at, page) in pages(0..episodes).enumerate() {
+        first_pages(&mut db, from, at, page);
     }
     db.save_state(&state()).unwrap();
     db
 }
 
-fn names(db: &LocalDatabase) -> Vec<String> {
+/// Saves one of the pages of an import that begins with `from`.
+fn first_pages(db: &mut LocalDatabase, from: From, at: usize, page: CatalogueBatch) {
+    if from == From::Older && at < 2 {
+        let since = db.library_cursor().unwrap();
+        db.commit_catalogue_page(&page, since, true).unwrap();
+        if at == 1 {
+            set_aside(db);
+        }
+    } else {
+        save(db, page);
+    }
+    assert_eq!(ById::now(db.connection()).unwrap().key, from == From::Older);
+}
+
+fn names(db: &LocalDatabase) -> std::collections::BTreeSet<String> {
     db.connection()
         .prepare(
             // The triggers differ with how notes are kept.
@@ -169,8 +197,20 @@ fn names(db: &LocalDatabase) -> Vec<String> {
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
+        // Two keys of the table, or the indexes that do the same.
+        .map(|name: rusqlite::Result<String>| {
+            let name = name.unwrap();
+            match name.as_str() {
+                "episode_idCREATE UNIQUE INDEX episode_id ON episode (id)" => {
+                    "sqlite_autoindex_episode_1".into()
+                }
+                "episode_guidCREATE UNIQUE INDEX episode_guid ON episode (subscription_id, guid)" => {
+                    "sqlite_autoindex_episode_2".into()
+                }
+                _ => name,
+            }
+        })
+        .collect::<std::collections::BTreeSet<_>>()
 }
 
 /// Everything about Episodes that a client can ask a Library.
@@ -365,17 +405,24 @@ fn lists_and_lookups_are_the_same_at_every_step() {
     assert_eq!(names(&db), schema);
 
     // Saved without indexes.
-    let other = Dir::new();
-    let mut db = importing(&other.library(), EPISODES);
-    same(&mut db, &expected, "at the end");
-    let runs: i64 = db
-        .connection()
-        .query_row("SELECT count(*) FROM importing_run", [], |r| r.get(0))
-        .unwrap();
-    assert!((3..=SMALL_RUNS as i64 + 8).contains(&runs), "{runs}");
-    build(&mut db);
-    same(&mut db, &expected, "when it is built");
-    assert_eq!(names(&db), schema);
+    for from in EACH {
+        let other = Dir::new();
+        let mut db = importing(&other.library(), from, EPISODES);
+        same(&mut db, &expected, "at the end");
+        let runs: i64 = db
+            .connection()
+            .query_row("SELECT count(*) FROM importing_run", [], |r| r.get(0))
+            .unwrap();
+        assert!((3..=SMALL_RUNS as i64 + 8).contains(&runs), "{runs}");
+        // With one index after the other.
+        while let Some(sql) = db.next_index().unwrap() {
+            db.connection().execute_batch(&sql).unwrap();
+        }
+        same(&mut db, &expected, "before the runs are gone");
+        build(&mut db);
+        same(&mut db, &expected, "when it is built");
+        assert_eq!(names(&db), schema);
+    }
 }
 
 /// An Episode that the server changed after it was sent: another name, date, length and Podcast.
@@ -432,24 +479,36 @@ fn check_runs(db: &LocalDatabase) {
         )
         .unwrap();
     assert_eq!(wrong, 0);
+    if !ById::now(db.connection()).unwrap().key {
+        let wrong: i64 = db
+            .connection()
+            .query_row(
+                "SELECT (SELECT count(*) FROM importing_id) - (SELECT count(*) FROM episode) + (
+                    SELECT count(*) FROM importing_by_id k LEFT JOIN episode e ON e.rowid = k.episode
+                    WHERE k.id IS NOT e.id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wrong, 0);
+    }
 }
 
 #[test]
 fn an_episode_that_comes_again_replaces_the_one_that_is_there() {
     let expected = rows(&plain(with_changes()));
-    let mut db = LocalDatabase::open_in_memory().unwrap();
-    for (at, page) in with_changes().enumerate() {
-        save(&mut db, page);
-        if at == 1 {
-            set_aside(&db);
+    for from in EACH {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        for (at, page) in with_changes().enumerate() {
+            first_pages(&mut db, from, at, page);
+            if at > 1 {
+                check_runs(&db);
+            }
         }
-        if at > 1 {
-            check_runs(&db);
-        }
+        assert!(rows(&db) == expected);
+        build(&mut db);
+        assert!(rows(&db) == expected);
     }
-    assert!(rows(&db) == expected);
-    build(&mut db);
-    assert!(rows(&db) == expected);
 }
 
 #[test]
@@ -457,61 +516,68 @@ fn an_import_killed_at_any_step_goes_on_in_a_new_process() {
     const COUNT: usize = 2_250;
     let expected = rows(&plain(pages(0..COUNT)));
     let schema = names(&plain(pages(0..PAGE)));
-    let dir = Dir::new();
-    let mut db = LocalDatabase::open(dir.library()).unwrap();
-    // Goes on from what a killed process left, and compares.
-    let finish = || {
-        let (_dir, mut db) = dir.as_if_killed();
-        let from = db.library_cursor().unwrap() as usize;
-        for page in pages(from..COUNT) {
-            save(&mut db, page);
-            set_aside(&db);
+    for from in EACH {
+        let dir = Dir::new();
+        let mut db = LocalDatabase::open(dir.library()).unwrap();
+        // Goes on from what a killed process left, and compares.
+        let finish = || {
+            let (_dir, mut db) = dir.as_if_killed();
+            let saved = db.library_cursor().unwrap() as usize;
+            for page in pages(saved..COUNT) {
+                save(&mut db, page);
+                set_aside(&db);
+            }
+            assert!(!db.catalogue_complete().unwrap());
+            build(&mut db);
+            db.set_meta("librarySyncCompleted", "true").unwrap();
+            assert!(db.catalogue_complete().unwrap());
+            assert!(rows(&db) == expected);
+            assert_eq!(names(&db), schema);
+        };
+        for (at, page) in pages(0..COUNT).enumerate() {
+            if from == From::New || at >= 5 {
+                save(&mut db, page);
+                while db.set_indexes_aside().unwrap() == Aside::Partly {
+                    finish();
+                }
+                finish();
+            } else {
+                let since = db.library_cursor().unwrap();
+                db.commit_catalogue_page(&page, since, true).unwrap();
+            }
         }
-        assert!(!db.catalogue_complete().unwrap());
-        build(&mut db);
-        db.set_meta("librarySyncCompleted", "true").unwrap();
-        assert!(db.catalogue_complete().unwrap());
-        assert!(rows(&db) == expected);
-        assert_eq!(names(&db), schema);
-    };
-    for (at, page) in pages(0..COUNT).enumerate() {
-        save(&mut db, page);
-        if at < 5 {
-            continue;
-        }
-        while db.set_indexes_aside().unwrap() == Aside::Partly {
+        // Between two builds, and before what stood in for the indexes is gone.
+        while let Some(sql) = db.next_index().unwrap() {
+            db.connection().execute_batch(&sql).unwrap();
             finish();
         }
-        finish();
-    }
-    // Between two builds, and before what stood in for the indexes is gone.
-    while let Some(sql) = db.next_index().unwrap() {
-        db.connection().execute_batch(&sql).unwrap();
-        finish();
     }
 }
 
 #[test]
 fn a_library_without_its_indexes_is_never_complete() {
-    let mut db = LocalDatabase::open_in_memory().unwrap();
-    pages(0..500).for_each(|page| save(&mut db, page));
-    set_aside(&db);
-    // As an older build does, which knows nothing of all this. It also saves with triggers.
-    db.set_meta("librarySyncCompleted", "true").unwrap();
-    db.upsert_episodes(&[changed(7), episode(900)]).unwrap();
-    db.connection()
-        .execute("DELETE FROM episode WHERE id = ?", [id(8)])
-        .unwrap();
-    check_runs(&db);
-    assert!(!db.catalogue_complete().unwrap());
-    build(&mut db);
-    assert!(db.catalogue_complete().unwrap());
+    for from in EACH {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        for (at, page) in pages(0..500).enumerate() {
+            first_pages(&mut db, from, at, page);
+        }
+        // As an older build does, which knows nothing of all this. It also saves with triggers.
+        db.set_meta("librarySyncCompleted", "true").unwrap();
+        db.upsert_episodes(&[changed(7), episode(900)]).unwrap();
+        db.connection()
+            .execute("DELETE FROM episode WHERE id = ?", [id(8)])
+            .unwrap();
+        check_runs(&db);
+        assert!(!db.catalogue_complete().unwrap());
+        build(&mut db);
+        assert!(db.catalogue_complete().unwrap());
+    }
 }
 
 #[test]
 fn a_build_stops_when_it_is_told_to() {
     let dir = Dir::new();
-    let mut db = importing(&dir.library(), 2_000);
+    let mut db = importing(&dir.library(), From::New, 2_000);
     let stop = Arc::new(AtomicBool::new(true));
     assert!(!db.build_indexes(&stop).unwrap());
     let own = db.reopen().unwrap().unwrap();
@@ -525,7 +591,7 @@ fn a_build_stops_when_it_is_told_to() {
 #[test]
 fn edits_are_let_in_during_a_build_and_cannot_hold_it_up_for_ever() {
     let dir = Dir::new();
-    let mut db = importing(&dir.library(), EPISODES);
+    let mut db = importing(&dir.library(), From::New, EPISODES);
     let (done, ready) = (AtomicBool::new(false), std::sync::Barrier::new(2));
     let edits = std::thread::scope(|scope| {
         let editor = scope.spawn(|| {
@@ -553,7 +619,7 @@ fn edits_are_let_in_during_a_build_and_cannot_hold_it_up_for_ever() {
 #[test]
 fn a_build_without_room_fails_and_goes_on_when_there_is_some() {
     let dir = Dir::new();
-    let mut db = importing(&dir.library(), EPISODES);
+    let mut db = importing(&dir.library(), From::New, EPISODES);
     let expected = rows(&db);
     let pages: i64 = db
         .connection()
@@ -649,8 +715,12 @@ fn steps(db: &mut LocalDatabase, work: impl FnOnce(&mut LocalDatabase)) -> usize
 
 #[test]
 fn no_lookup_reads_through_the_library() {
+    EACH.into_iter().for_each(no_lookup_reads_through);
+}
+
+fn no_lookup_reads_through(from: From) {
     let dir = Dir::new();
-    let mut db = importing(&dir.library(), EPISODES);
+    let mut db = importing(&dir.library(), from, EPISODES);
     let scan = steps(&mut db, |db| {
         let count = "SELECT count(*) FROM episode WHERE duration > 0";
         db.connection().query_row(count, [], |_| Ok(())).unwrap();
@@ -678,4 +748,52 @@ fn no_lookup_reads_through_the_library() {
     });
     // A twelfth of the Episodes, with the State of each.
     assert!(podcast < scan * 2, "{podcast} of {scan}");
+}
+
+#[test]
+fn only_a_build_that_knows_of_it_opens_a_library_without_keys() {
+    let dir = Dir::new();
+    let mut db = importing(&dir.library(), From::New, 1_000);
+    // `native_profile.rs` tests that others refuse a profile they don't know.
+    let profile = |db: &LocalDatabase| db.get_meta("nativeProfile").unwrap();
+    assert_eq!(profile(&db).as_deref(), Some("rustImportingWithoutKeys"));
+    let other = LocalDatabase::open(dir.library()).unwrap();
+    build(&mut db);
+    assert_eq!(profile(&db).as_deref(), Some("rustComputedNotes"));
+    other.set_meta("other", "1").unwrap();
+    LocalDatabase::open(dir.library())
+        .unwrap()
+        .set_meta("again", "1")
+        .unwrap();
+}
+
+#[test]
+fn a_guid_that_two_episodes_have_is_found_when_its_key_is_made() {
+    let mut db = LocalDatabase::open_in_memory().unwrap();
+    pages(0..500).for_each(|page| save(&mut db, page));
+    let mut twin = episode(600);
+    let first = episode(7);
+    (twin.guid, twin.subscription_id) = (first.guid.clone(), first.subscription_id.clone());
+    save(&mut db, batch([twin.clone()].into_iter(), 501));
+    let StorageError::Sqlite(error) = db.build_indexes(&Arc::default()).unwrap_err() else {
+        panic!("another error");
+    };
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::ConstraintViolation)
+    );
+    assert!(!db.catalogue_complete().unwrap());
+    // The server could never have both, so it sends one of them again.
+    twin.guid = "another".into();
+    save(&mut db, batch([twin].into_iter(), 502));
+    build(&mut db);
+}
+
+#[test]
+fn ids_that_were_seen_are_never_taken_for_new_ones() {
+    let mut seen = Seen::default();
+    let ids = |from: usize| (from..from + 150_000).map(|n| format!("{n:x}-{}", n * 31));
+    let missed = ids(0).filter(|id| !seen.add(id)).count();
+    assert!(seen.filters.len() == 2 && missed < 750, "{missed}");
+    assert!(ids(0).all(|id| !seen.add(&id)));
 }
