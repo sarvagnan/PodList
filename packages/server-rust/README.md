@@ -85,11 +85,12 @@ The following manual steps apply when changing engines.
 ```sh
 make -C packages/server-rust check
 make -C packages/server-rust test
+make -C packages/server-rust changing
 pnpm --filter @podlist/server... install --frozen-lockfile
 make -C packages/server-rust compatibility
 ```
 
-The first two targets use Rust alone. The compatibility target also needs Node 26 and pnpm 12.18.0, and exercises both real entry points on ephemeral loopback ports with temporary databases and test-only upstreams. It includes the native sync transport, the web Transport and LibraryClient modules using their pre-WASM fallback, and the core protocol vectors. The web test supplies browser cookie and Origin handling in Node. The sharing test uses a stub executable in a private PATH. It makes no Tailscale changes.
+The first two targets use Rust alone. `changing` needs only Node 26 besides: it makes first syncs while feeds, Subscriptions and State change on a server of its own, kills some of them, and compares each Library with one synced afterwards. It prints a seed, and `node tests/changing.mjs` repeats a run or makes longer ones. The compatibility target also needs Node 26 and pnpm 12.18.0, and exercises both real entry points on ephemeral loopback ports with temporary databases and test-only upstreams. It includes the native sync transport, the web Transport and LibraryClient modules using their pre-WASM fallback, and the core protocol vectors. The web test supplies browser cookie and Origin handling in Node. The sharing test uses a stub executable in a private PATH. It makes no Tailscale changes.
 
 When the TypeScript contract changes, run `make -C packages/server-rust contracts` and inspect the three generated JSON files. The generator extracts Effect JSON Schemas, OpenAPI, and ordered SQL from the domain and server modules. The compatibility gate checks for drift. Keep data backfills, custom validation, protocol version boundaries and the Rust core in sync with the corresponding TypeScript changes. Review migration logic manually when it starts depending on SQL results.
 

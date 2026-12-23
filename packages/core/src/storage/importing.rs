@@ -684,13 +684,17 @@ impl LocalDatabase {
         }
         let _building = turns::building();
         let mut tries = 0;
-        while let Some(sql) = self.next_index()? {
+        while next_index(self.connection())?.is_some() {
             turns::give_way();
             let (stopped, patient) = (Arc::clone(stop), tries < RETRIES);
             let give_up = move || stopped.load(Ordering::Relaxed) || (patient && turns::asked());
             self.connection_mut()
                 .progress_handler(2_000, Some(give_up))?;
-            let built = self.write(|conn| Ok(conn.execute_batch(&sql)?));
+            // Another sync may have made one while this waited to write.
+            let built = self.write(|conn| match next_index(conn)? {
+                Some(sql) => Ok(conn.execute_batch(&sql)?),
+                None => Ok(()),
+            });
             self.connection_mut()
                 .progress_handler(0, None::<fn() -> bool>)?;
             match built {
@@ -708,6 +712,9 @@ impl LocalDatabase {
         }
         turns::give_way();
         self.write(|conn| {
+            if !unfinished(conn)? {
+                return Ok(());
+            }
             let keys = ById::now(conn)?.key;
             conn.execute_batch(NO_TABLES)?;
             if !keys {
@@ -769,22 +776,22 @@ impl LocalDatabase {
             None => self.build_indexes(&Arc::default()),
         }
     }
+}
 
-    fn next_index(&self) -> Result<Option<String>, StorageError> {
-        let conn = self.connection();
-        if !without_dates(conn)? {
-            return Ok(None);
-        }
-        Ok(conn
-            .query_row(
-                "SELECT sql FROM importing_index
-                 WHERE name NOT IN (SELECT name FROM sqlite_schema WHERE type = 'index')
-                 ORDER BY rowid LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?)
+/// What makes the first index that is missing.
+fn next_index(conn: &Connection) -> Result<Option<String>, StorageError> {
+    if !without_dates(conn)? {
+        return Ok(None);
     }
+    Ok(conn
+        .query_row(
+            "SELECT sql FROM importing_index
+             WHERE name NOT IN (SELECT name FROM sqlite_schema WHERE type = 'index')
+             ORDER BY rowid LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// The last Podcast that was copied, while there are more.

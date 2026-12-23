@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
 use uuid::Uuid;
 
@@ -729,8 +729,8 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     /// [`Self::sync_with_db_mutex`] for an import that may take minutes. It leaves search
-    /// indexing to [`LocalDatabase::index_pending_episodes`], sends edits between pages, and
-    /// reports every page it saved.
+    /// indexing to [`LocalDatabase::index_pending_episodes`], sends edits and gets those of other
+    /// Devices between pages, and reports every page it saved.
     ///
     /// Each page is saved together with the place to go on from. To stop, let the transport
     /// fail and say that it has [`stopped`](SyncTransport::stopped): nothing more is asked for or
@@ -805,6 +805,11 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     pub fn sync_state_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
+        self.exchange_state(db).map(|_| ())
+    }
+
+    /// Sends the edits made here and gets those made elsewhere. False if there were none.
+    fn exchange_state(&self, db: &Mutex<LocalDatabase>) -> Result<bool, SyncError> {
         let (sent, since) = {
             let guard = db
                 .lock()
@@ -874,10 +879,16 @@ impl<T: SyncTransport> SyncClient<T> {
             ));
         }
 
+        // Saving writes the whole State again.
+        let nothing = sent.is_empty() && page.operations.is_empty() && page.snapshot.is_none();
+        if nothing && page.cursor == since {
+            return Ok(false);
+        }
         let mut guard = db
             .lock()
             .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-        Self::commit_pull(&mut guard, &page, &sent, false)
+        Self::commit_pull(&mut guard, &page, &sent, false)?;
+        Ok(true)
     }
 
     pub fn sync_library_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
@@ -904,6 +915,7 @@ impl<T: SyncTransport> SyncClient<T> {
         }
         let mut received = 0usize;
         let mut push = self.blocked.is_none();
+        let mut pulled = Instant::now();
 
         thread::scope(|scope| {
             let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED_AHEAD);
@@ -925,15 +937,18 @@ impl<T: SyncTransport> SyncClient<T> {
                 while turn.is_some() && catalogue.set_aside(&*lock(db)?)? {
                     thread::sleep(SHARED_GAP);
                 }
-                // As in `import_pages`: a failure leaves the outbox to the next sync.
+                // As in `import_pages`: a failure leaves the outbox to the next sync. Nobody
+                // tells this one when something changes elsewhere, so it asks.
                 if let Some(progress) = progress.as_mut()
                     && push
-                    && lock(db)?.has_outbox()?
+                    && (pulled.elapsed() >= SHARED_PULL || lock(db)?.has_outbox()?)
                 {
-                    push = self.sync_state_with_db_mutex(db).is_ok();
-                    if push {
+                    let exchanged = self.exchange_state(db);
+                    push = exchanged.is_ok();
+                    if exchanged.is_ok_and(|new| new) {
                         progress(ImportStep::State, received);
                     }
+                    pulled = Instant::now();
                 }
             }
         })?;
@@ -971,6 +986,8 @@ const SHARED_AHEAD: usize = 2;
 /// and the next leaves an edit time to wake up and take the lock.
 const SHARED_TURN: Duration = Duration::ZERO;
 const SHARED_GAP: Duration = Duration::from_millis(1);
+/// How long edits from other Devices wait for each other during such an import.
+const SHARED_PULL: Duration = Duration::from_secs(3);
 
 /// How far a sync of the catalogue has got.
 struct Catalogue {

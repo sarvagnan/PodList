@@ -35,6 +35,10 @@ struct Remote {
     /// Episodes, and a number that changes with them.
     episodes: usize,
     library: usize,
+    /// Episodes that came later than the rest, from [`LATER`] on.
+    later: usize,
+    /// The Podcast of some of the Episodes was unsubscribed.
+    unsubscribed: bool,
     /// The body of every list read.
     reads: Vec<Value>,
     fail: Option<fn() -> SyncError>,
@@ -46,8 +50,36 @@ struct Remote {
 #[derive(Clone, Default)]
 struct Server(Arc<(Mutex<Remote>, Condvar)>);
 
+const LATER: usize = 50_000;
+
 fn id(i: usize) -> String {
     format!("ep-{i:05}")
+}
+
+/// Newest first, with those that came later above the rest.
+fn published(i: usize) -> usize {
+    match i.checked_sub(LATER) {
+        Some(later) => 1_000_001 + later,
+        None => 1_000_000 - i,
+    }
+}
+
+fn podcast_of(i: usize) -> &'static str {
+    if (1_600..1_800).contains(&i) {
+        "other"
+    } else {
+        "pod"
+    }
+}
+
+impl Remote {
+    /// The Episodes of every list, in its order.
+    fn all(&self) -> Vec<usize> {
+        let later = (LATER..LATER + self.later).rev();
+        let all = later.chain(0..self.episodes);
+        all.filter(|&i| !self.unsubscribed || podcast_of(i) == "pod")
+            .collect()
+    }
 }
 
 impl Server {
@@ -91,17 +123,19 @@ impl Server {
 
 fn row(state: &State, i: usize) -> Value {
     let facts = state.episode_states.get(&id(i));
-    json!({ "id": id(i), "subscriptionId": "pod", "title": format!("Episode {i}"),
-        "podcast": "Podcast", "published": 1_000_000 - i, "duration": null, "artworkUrl": null,
+    json!({ "id": id(i), "subscriptionId": podcast_of(i), "title": format!("Episode {i}"),
+        "podcast": "Podcast", "published": published(i), "duration": null, "artworkUrl": null,
         "played": facts.is_some_and(|f| f.played.is_some()),
         "starred": facts.is_some_and(|f| f.starred) })
 }
 
 fn episode(i: usize) -> Episode {
-    serde_json::from_value(json!({ "id": id(i), "subscriptionId": "pod", "guid": id(i),
-        "title": format!("Episode {i}"), "description": "notes", "published": 1_000_000 - i,
+    serde_json::from_value(
+        json!({ "id": id(i), "subscriptionId": podcast_of(i), "guid": id(i),
+        "title": format!("Episode {i}"), "description": "notes", "published": published(i),
         "duration": null, "audioUrl": "https://example.test/a.mp3", "websiteUrl": null,
-        "artwork": null, "chapters": [], "audioUpdatedAt": null }))
+        "artwork": null, "chapters": [], "audioUpdatedAt": null }),
+    )
     .unwrap()
 }
 
@@ -136,26 +170,38 @@ impl SyncTransport for Server {
                 "snapshot": r.state, "operations": [] }),
             "/api/library/changes" => {
                 let start: usize = query.strip_prefix("since=").unwrap().parse().unwrap();
-                let end = r.episodes.min(start + 500);
-                let podcast = json!({ "id": "pod", "feedUrl": "https://example.test/feed",
-                    "websiteUrl": null, "title": "Podcast", "author": null, "description": null,
-                    "artwork": null, "subscribedAt": 1, "unsubscribedAt": null,
-                    "playedThreshold": null, "playbackSettings": {} });
-                json!({ "cursor": end, "more": end < r.episodes, "subscriptions": [podcast],
-                    "episodes": (start..end).map(episode).collect::<Vec<_>>() })
+                // The Episodes from the beginning, later ones, and then an Unsubscribe.
+                let log = r.episodes + r.later + usize::from(r.unsubscribed);
+                let end = log.min(start + 500);
+                let episodes = (start..end).filter_map(|n| match n.checked_sub(r.episodes) {
+                    None => Some(n),
+                    Some(later) => (later < r.later).then_some(LATER + later),
+                });
+                let podcast = |id: &str, unsubscribed: bool| {
+                    json!({ "id": id, "feedUrl": format!("https://example.test/{id}"),
+                        "websiteUrl": null, "title": "Podcast", "author": null,
+                        "description": null, "artwork": null, "subscribedAt": 1,
+                        "unsubscribedAt": unsubscribed.then_some(9), "playedThreshold": null,
+                        "playbackSettings": {} })
+                };
+                json!({ "cursor": end, "more": end < log,
+                    "subscriptions": [podcast("pod", false), podcast("other", r.unsubscribed)],
+                    "episodes": episodes.map(episode).collect::<Vec<_>>() })
             }
             "/api/reads/filter" => {
                 let offset = body["offset"].as_u64().unwrap() as usize;
-                let end = r
-                    .episodes
+                let all = r.all();
+                let end = all
+                    .len()
                     .min(offset + body["pageSize"].as_u64().unwrap() as usize);
-                json!({ "items": (offset..end).map(|i| row(&r.state, i)).collect::<Vec<_>>(),
-                    "total": r.episodes, "offset": offset, "continuation": null,
+                let items = all.get(offset..end).unwrap_or_default();
+                json!({ "items": items.iter().map(|&i| row(&r.state, i)).collect::<Vec<_>>(),
+                    "total": all.len(), "offset": offset, "continuation": null,
                     "cursors": { "state": r.operations.len() + 1, "library": r.library } })
             }
             "/api/reads/episodes" => {
                 let ids: Vec<String> = serde_json::from_value(body["ids"].clone()).unwrap();
-                let known = (0..r.episodes).filter(|i| ids.contains(&id(*i)));
+                let known = r.all().into_iter().filter(|i| ids.contains(&id(*i)));
                 Value::Array(known.map(|i| row(&r.state, i)).collect())
             }
             _ => return Err(SyncError::HttpStatus(404)),
@@ -371,6 +417,61 @@ fn a_list_opened_between_pages_stays_in_place_when_the_import_ends() {
         phone.library.search_index_progress().unwrap().waiting,
         1_000
     );
+}
+
+/// Each page of the import comes with new Episodes at the top, and one with an Unsubscribe.
+struct Changing<'a>(&'a Phone, Mutex<usize>);
+
+impl CoreSyncListener for Changing<'_> {
+    fn progressed(&self, progress: CoreSyncProgress) {
+        let phone = self.0;
+        if progress.step != CoreSyncStep::Catalogue {
+            return;
+        }
+        let mut pages = self.1.lock().unwrap();
+        *pages += 1;
+        // The last page is the one after that, so that these are part of the same sync.
+        if *pages > 2 {
+            return;
+        }
+        phone.server.edit(|r| {
+            r.later += 3;
+            r.unsubscribed = *pages == 2;
+            r.library += 4;
+        });
+        // Scrolled on in the list from before.
+        let further = *pages as u64 * 600;
+        phone.settle(phone.browser.want(further).unwrap());
+        let all: Vec<_> = phone.server.edit(|r| r.all()).into_iter().map(id).collect();
+        let list = phone.browser.list().unwrap();
+        assert_eq!((list.total, list.importing), (all.len() as u64, true));
+        assert_eq!(phone.block(0)[0].id, all[0]);
+    }
+}
+
+#[test]
+fn a_list_follows_a_server_that_changes_during_the_import() {
+    let phone = Phone::new(2_000);
+    phone.settle(phone.open(search("")));
+    let changing = Changing(&phone, Mutex::default());
+    let end = phone.library.sync_over(
+        Arc::new(phone.server.clone()),
+        "Phone",
+        DeviceKind::Android,
+        CoreCancelToken::new(),
+        &changing,
+    );
+    assert_eq!(end, CoreSyncEnd::Complete);
+    let done = phone.settle(phone.browser.refresh().unwrap());
+    assert_eq!(done.list.stage, CoreListStage::Complete);
+    let expected = phone.server.edit(|r| r.all());
+    assert_eq!((done.list.total, expected.len()), (1_806, 1_806));
+    let shown: Vec<_> = (0..done.list.total)
+        .step_by(64)
+        .flat_map(|row| phone.block(row))
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(shown, expected.into_iter().map(id).collect::<Vec<_>>());
 }
 
 #[test]

@@ -364,7 +364,7 @@ mod headless {
         let check: String = conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap();
-        json!({
+        let mut digest = json!({
             "episodes": rows("SELECT id, subscription_id, guid, title, title_folded, description,
                 description_folded, published, duration, audio_url, website_url, artwork_url,
                 chapters, audio_updated_at FROM episode ORDER BY id"),
@@ -382,6 +382,48 @@ mod headless {
             "stars": rows("SELECT episode_id FROM episode_state WHERE starred ORDER BY 1"),
             "outbox": rows("SELECT id FROM outbox"),
             "check": check,
-        })
+        });
+        for (name, answer) in answers(path) {
+            digest[name] = answer;
+        }
+        digest
+    }
+
+    /// What someone finds once the search index is built, and their State. Leaves the index there.
+    fn answers(path: &Path) -> Vec<(String, Value)> {
+        let hash = |what: String, n: usize| {
+            let hash = Sha256::digest(what);
+            let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+            json!(format!("{n}:{hex}"))
+        };
+        let mut db = LocalDatabase::open(path).unwrap();
+        db.index_search(&mut |_| true).unwrap();
+        let state = db.load_state().unwrap();
+        let text = serde_json::to_string(&state).unwrap();
+        let mut all = vec![("state".into(), hash(text, state.episode_states.len()))];
+        let mut lists = vec![EpisodeListQuery::Playlist {
+            playlist_id: "default".into(),
+            search: None,
+        }];
+        for query in [
+            "",
+            "weather",
+            "tramlines",
+            "größe",
+            "night sky episode 77",
+            "podcast 1",
+        ] {
+            lists.push(EpisodeListQuery::Search {
+                query: query.into(),
+            });
+        }
+        for list in lists {
+            let ids = db.list_episode_ids(&list).unwrap();
+            all.push((format!("{list:?}"), hash(ids.join(","), ids.len())));
+        }
+        let mut counts: Vec<_> = db.count_podcasts().unwrap().into_iter().collect();
+        counts.sort_by(|a, b| a.0.cmp(&b.0));
+        all.push(("counts".into(), hash(format!("{counts:?}"), counts.len())));
+        all
     }
 }

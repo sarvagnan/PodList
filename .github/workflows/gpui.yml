@@ -57,6 +57,21 @@ jobs:
           (cd packages/core-wasm && cargo +stable deny --locked check)
           (cd packages/core-ffi && cargo +stable deny --locked check)
 
+  changing-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: First syncs from the real server while it changes
+        run: make -C packages/server-rust changing JOBS=4
+
   core-safety:
     runs-on: ubuntu-latest
     timeout-minutes: 25
