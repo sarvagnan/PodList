@@ -13,7 +13,8 @@ if ($IsWindows -or $env:OS -eq "Windows_NT") {
     $fake = Join-Path $work "podlist.cmd"
     Set-Content -LiteralPath $fake -Encoding ascii -Value @"
 @echo off
-echo %*>>"%PODLIST_FAKE_LOG%"
+rem The redirect comes first: after "--limit 5" it would read as handle 5.
+>>"%PODLIST_FAKE_LOG%" echo %*
 if "%2"=="views" goto views
 if "%2"=="search" goto episodes
 if "%2"=="now-playing" goto fail
