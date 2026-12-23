@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs a phase of the library_speed example and prints what each step cost. macOS only.
 
-    scripts/core/library-speed.py <binary> <edits|open|search> <arguments>
+    scripts/core/library-speed.py <binary> <edits|busy|open|search> <arguments>
 
 For each step: seconds, billions of instructions, MB written to and read from the disk, and the
 peak memory so far. The process waits at the end of a step until its counters are read.

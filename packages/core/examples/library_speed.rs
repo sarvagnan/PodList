@@ -212,7 +212,8 @@ mod phases {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
     use std::path::Path;
-    use std::time::Instant;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     const NOW: i64 = 1_790_000_100_000;
 
@@ -237,7 +238,27 @@ mod phases {
                 *mode == "standalone",
                 rounds.parse().unwrap(),
             ),
+            ["busy", db, size, mode, rounds] => busy(
+                Path::new(db),
+                size.parse().unwrap(),
+                *mode == "standalone",
+                rounds.parse().unwrap(),
+            ),
             ["open", db] => open(Path::new(db)),
+            ["loop", db, text] => {
+                let db = LocalDatabase::open_read_only(Path::new(db)).unwrap();
+                let query = EpisodeListQuery::Search {
+                    query: (*text).into(),
+                };
+                let clock = Instant::now();
+                let mut n = 0;
+                while clock.elapsed().as_secs() < 8 {
+                    db.list_episode_ids(&query).unwrap();
+                    n += 1;
+                }
+                println!("{n}");
+            }
+            ["repeat", db, text] => repeat(Path::new(db), text),
             ["search", db, text] => search(Path::new(db), text),
             ["lists", db, size] => lists(Path::new(db), size.parse().unwrap()),
             ["state", db] => println!("{}", tables(Path::new(db))),
@@ -465,6 +486,40 @@ mod phases {
         }
     }
 
+    /// Star an Episode every 50 ms while another connection builds the search index in the
+    /// batches that the desktop session uses.
+    fn busy(path: &Path, size: usize, standalone: bool, rounds: usize) {
+        let mut db = LocalDatabase::open(path).unwrap();
+        step("open", Value::Null);
+        let done = AtomicBool::new(false);
+        let indexed = AtomicUsize::new(0);
+        let mut waits = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut db = LocalDatabase::open(path).unwrap();
+                while !done.load(Ordering::Relaxed) {
+                    let rows = db.index_pending_episodes(256).unwrap();
+                    assert!(rows > 0, "nothing left to index beside the edits");
+                    indexed.fetch_add(rows, Ordering::Relaxed);
+                }
+            });
+            for i in 0..rounds {
+                std::thread::sleep(Duration::from_millis(50));
+                let star = json!({"_tag": "SetStar", "episodeId": episode_id((i * 7_919 + 101) % size), "starred": true});
+                let clock = Instant::now();
+                Client::record_edit(&mut db, "bench", change(star), NOW + i as i64, standalone)
+                    .unwrap();
+                waits.push(clock.elapsed().as_secs_f64() * 1e3);
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        waits.sort_by(f64::total_cmp);
+        step(
+            "stars while indexing",
+            json!({"ms": waits[rounds / 2], "longest": waits[rounds - 1], "indexed": indexed.into_inner()}),
+        );
+    }
+
     fn hex(hash: Sha256) -> String {
         hash.finalize()[..8]
             .iter()
@@ -605,6 +660,18 @@ mod phases {
                 json!({"ms": ms, "rows": ids.len(), "digest": of(&ids)}),
             );
         }
+    }
+
+    /// The same search for some seconds, for a profiler.
+    fn repeat(path: &Path, text: &str) {
+        let db = LocalDatabase::open_read_only(path).unwrap();
+        let query = EpisodeListQuery::Search { query: text.into() };
+        let (clock, mut times) = (Instant::now(), 0);
+        while clock.elapsed() < Duration::from_secs(5) {
+            db.list_episode_ids(&query).unwrap();
+            times += 1;
+        }
+        println!("{times} times");
     }
 
     /// Every kind of list, with its count and a few of its blocks.
