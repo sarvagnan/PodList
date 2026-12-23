@@ -405,14 +405,14 @@ class Rust:
     renders = 2
     exact = True
 
-    def __init__(self, tmp):
-        core = ROOT / "packages/core"
+    def __init__(self, tmp, root=ROOT):
+        core = root / "packages/core"
         run(
             *[
                 "cargo",
                 "build",
                 "-j",
-                "2",
+                "1",
                 "--release",
                 "--locked",
                 "--no-default-features",
@@ -428,9 +428,14 @@ class Rust:
         )
         target = Path(os.environ.get("CARGO_TARGET_DIR", core / "target"))
         self.tool = target / "release/examples/playback_speed"
+        playback = core / "src/playback"
+        # speech.py can also build older snapshots, before the scaler moved.
+        scaler = root / "packages/audio/src/time_scale.rs"
+        if not scaler.is_file():
+            scaler = playback / "time_scale.rs"
         self.version = ", ".join(
-            f"{name}.rs {digest(core / f'src/playback/{name}.rs')[:12]}"
-            for name in ("time_scale", "decoder", "engine")
+            f"{path.name} {digest(path)[:12]}"
+            for path in (scaler, playback / "decoder.rs", playback / "engine.rs")
         )
 
     def scale(self, folder, name, speed, out):

@@ -1,6 +1,9 @@
 """Metric tests on signals with known faults. No engine, tool or recording."""
 
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 import speed
@@ -15,6 +18,22 @@ class SpeedTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = speed.fixtures()
+
+    def test_fingerprint_tracks_the_scaler_in_both_source_layouts(self):
+        with TemporaryDirectory() as tmp, patch.object(speed, "run"):
+            root = Path(tmp)
+            playback = root / "packages/core/src/playback"
+            playback.mkdir(parents=True)
+            for name in ("time_scale.rs", "decoder.rs", "engine.rs"):
+                (playback / name).write_text(name)
+            original = speed.Rust(tmp, root).version
+            scaler = root / "packages/audio/src/time_scale.rs"
+            scaler.parent.mkdir(parents=True)
+            (playback / "time_scale.rs").rename(scaler)
+            (playback / "time_scale.rs").write_text("pub use podlist_audio::WsolaTimeScaler;")
+            self.assertEqual(original, speed.Rust(tmp, root).version)
+            scaler.write_text("updated implementation")
+            self.assertNotEqual(original, speed.Rust(tmp, root).version)
 
     def test_unchanged_input_is_clean(self):
         for tone in speed.tone_metrics(stereo(self.source["tones"]), 1).values():

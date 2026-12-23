@@ -4,7 +4,7 @@
 
 | Path | What ran | What did not |
 | --- | --- | --- |
-| Rust WSOLA | The [production scaler](../../packages/core/src/playback/time_scale.rs), file decoder and playback worker | cpal and a sound device. The worker used its muted virtual clock |
+| Rust WSOLA | The [production scaler](../../packages/audio/src/time_scale.rs), file decoder and playback worker | cpal and a sound device. The worker used its muted virtual clock |
 | Android Sonic | `SonicAudioProcessor` from the Media3 1.11.2 package the app ships, on the host JVM | `DefaultAudioSink`, `AudioTrack`, a device or an emulator |
 | Apple time-domain | AVFoundation's `.timeDomain` algorithm through `AVAssetReader` | `AVPlayer`, which the app uses |
 | Browser | A media element in headless Chromium 158 with audio output disabled, captured in an AudioWorklet in real time | Safari, Firefox and the Electron build |
@@ -143,7 +143,7 @@ uv run --script scripts/audio/speed.py --engine rust --engine sonic
 cd scripts/audio && uv run --no-project --python 3.11 --with numpy==2.4.6 python -m unittest test_speed
 ```
 
-The first command took three minutes. Each run saves its report, fixtures and spoken renders under the ignored `test-results/audio/`. The measurements here are in `speed-pbtp8dcn`. The Rust build uses two jobs.
+The first command took three minutes. Each run saves its report, fixtures and spoken renders under the ignored `test-results/audio/`. The measurements here are in `speed-pbtp8dcn`. The Rust build uses one job.
 
 For a blind comparison, play `listening/listen.m3u8` in that folder at a fixed volume and fill in `ratings.csv` before opening `reveal.json`. The 18 pairs cover every engine pair at 1.5x, 2x and 2.5x, matched within 0.2 LU. The speech comes from the macOS Samantha voice.
 
