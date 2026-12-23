@@ -12,6 +12,7 @@
 //! - A Library that has no Episodes yet stops storing a second copy of notes that only differ in
 //!   ASCII case. See [`compact_notes`].
 
+use super::database::native::mark_computed_notes;
 use super::database::{LocalDatabase, StorageError, turns};
 use super::notes::{Derived, NotesColumn};
 use crate::domain::types::{Episode, Subscription};
@@ -45,7 +46,8 @@ fn compact_notes(conn: &Connection) -> rusqlite::Result<bool> {
     const WATCHED: &str = "UPDATE OF title_folded, description_folded ON";
     let empty = conn.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM episode) AND NOT EXISTS(SELECT 1 FROM sqlite_schema
-            WHERE name IN ('apple_migration', 'android_migration', 'local_operation'))",
+            WHERE name IN ('apple_migration', 'android_migration', 'local_operation'))
+            AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key = 'nativeProfile')",
         [],
         |r| r.get::<_, bool>(0),
     )?;
@@ -73,6 +75,7 @@ fn compact_notes(conn: &Connection) -> rusqlite::Result<bool> {
             "UPDATE OF title_folded, description, notes_folded ON",
         ))?;
     }
+    mark_computed_notes(conn)?;
     Ok(true)
 }
 
@@ -367,7 +370,8 @@ mod tests {
             "SELECT id, title FROM subscription ORDER BY id",
             "SELECT * FROM episode_totals ORDER BY 1",
             "SELECT * FROM episode_search_pending ORDER BY 1",
-            "SELECT * FROM sync_meta ORDER BY 1",
+            // The one key that tells how notes are stored.
+            "SELECT * FROM sync_meta WHERE key <> 'nativeProfile' ORDER BY 1",
             "PRAGMA integrity_check",
         ] {
             let mut stmt = conn.prepare(sql).unwrap();
@@ -522,12 +526,34 @@ mod tests {
             import(&mut db, 0, batch(0..20)).unwrap();
             assert!(NotesColumn::of(db.connection()).unwrap() == NotesColumn::Every);
             assert!(contents(&db) == contents(&in_pages(&[[0, 20]])));
+            assert_eq!(db.get_meta("nativeProfile").unwrap(), None);
         }
         // An import that an older version began.
         let mut db = in_pages(&[[0, 20]]);
         import(&mut db, 20, batch(20..50)).unwrap();
         assert!(NotesColumn::of(db.connection()).unwrap() == NotesColumn::Every);
         assert!(contents(&db) == contents(&in_pages(&[[0, 20], [20, 50]])));
+    }
+
+    #[test]
+    fn only_older_builds_refuse_a_library_with_computed_notes() {
+        let path =
+            std::env::temp_dir().join(format!("podlist-notes-{}.sqlite", std::process::id()));
+        let mut db = LocalDatabase::open(&path).unwrap();
+        let other = LocalDatabase::open(&path).unwrap();
+        import(&mut db, 0, batch(0..10)).unwrap();
+        // `native_profile.rs` tests that they refuse a profile they don't know.
+        let profile = db.get_meta("nativeProfile").unwrap();
+        assert_eq!(profile.as_deref(), Some("rustComputedNotes"));
+        // Connections that were open go on, and new ones open.
+        other.set_meta("other", "1").unwrap();
+        import(&mut db, 10, batch(10..20)).unwrap();
+        let again = LocalDatabase::open(&path).unwrap();
+        again.set_meta("again", "1").unwrap();
+        drop((db, other, again));
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@
 //! the Library back under the same lock, so a late write either finishes first or is refused.
 //! The SQL bridge isn't covered. That is Kotlin's own connection.
 //!
-//! Without either key nothing here applies. Kotlin writes both in `PortableHandoff.kt`. Swift has
+//! Without either key nothing here applies. [`COMPUTED_NOTES`] counts as none. Kotlin writes both in `PortableHandoff.kt`. Swift has
 //! no shipped conversion. One must write it together with `nextSequence`: the `apple_library` journal
 //! row alone keeps Rust's own logging, because older Rust builds used Libraries in that form.
 
@@ -40,6 +40,9 @@ use serde::Deserialize;
 use std::fmt;
 
 const NATIVE_PROFILE_KEY: &str = "nativeProfile";
+/// Not a profile: marks a Library of Rust's own whose `description_folded` is computed. Builds that
+/// would fail to save Episodes in it refuse any profile they don't know, and say to update.
+const COMPUTED_NOTES: &str = "rustComputedNotes";
 const HANDOFF_KEY: &str = "portableHandoff";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,10 +135,10 @@ impl Claim {
     /// One statement, so both come from the same snapshot.
     fn keys(conn: &Connection) -> rusqlite::Result<Self> {
         conn.prepare_cached(
-            "SELECT (SELECT value FROM sync_meta WHERE key = ?1),
+            "SELECT (SELECT value FROM sync_meta WHERE key = ?1 AND value <> ?3),
                     (SELECT value FROM sync_meta WHERE key = ?2)",
         )?
-        .query_row([NATIVE_PROFILE_KEY, HANDOFF_KEY], |r| {
+        .query_row([NATIVE_PROFILE_KEY, HANDOFF_KEY, COMPUTED_NOTES], |r| {
             Ok(Self {
                 profile: r.get(0)?,
                 handoff: r.get(1)?,
@@ -167,6 +170,15 @@ impl Claim {
             ))
         }
     }
+}
+
+/// Have older builds refuse this Library. Connections of this build that are open don't notice.
+pub(in crate::storage) fn mark_computed_notes(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO sync_meta (key, value) VALUES (?, ?)",
+        [NATIVE_PROFILE_KEY, COMPUTED_NOTES],
+    )?;
+    Ok(())
 }
 
 impl LocalDatabase {
