@@ -240,6 +240,38 @@ class PortableLibraryTest {
         }
     }
 
+    @Test fun `an edit stops an index build, and waits for one that goes on past the limit for a lock`() {
+        HomeServer(150).use { server ->
+            server.failing["GET /api/library/changes?since=100"] = 503
+            phone("building", server) {
+                assertFailsWith<HttpFailure> { sync(server) }
+                server.failing.clear()
+                // The next sync builds what this lists. Its last one takes about eight seconds, and a lock five.
+                val slow = List(400) { "length(replace(title || hex(zeroblob(8000)), '0', '11'))" }.joinToString(" + ")
+                execute("INSERT INTO importing_index VALUES ('slow', ?)", listOf("CREATE INDEX slow ON episode ($slow)"))
+                fun left() = query("SELECT name FROM importing_index WHERE name NOT IN (SELECT name FROM sqlite_schema)").map { it["name"] }
+                assertTrue(left().size > 1, "The import has set no index aside")
+                var failure: Throwable? = null
+                val syncing = thread { failure = runCatching { sync(server) }.exceptionOrNull() }
+                while (syncing.isAlive && episodes() < 150 || syncing.isAlive && left() != listOf<Any?>("slow")) Thread.sleep(5)
+                Thread.sleep(100)
+                val waits = mutableListOf<Long>()
+                while (syncing.isAlive) {
+                    val started = System.nanoTime()
+                    record(Change.SetStar("ep-${waits.size % 150}", true), Clock + waits.size)
+                    waits += (System.nanoTime() - started) / 1_000_000
+                    Thread.sleep(20)
+                }
+                println("Kotlin edits during an index build waited $waits ms")
+                assertNull(failure)
+                assertTrue(waits.take(10).all { it < 1_000 }, "$waits")
+                assertTrue(waits.max() > 5_000, "No build went on for longer than a lock may take: $waits")
+                assertTrue(hasCompletedLibrarySync())
+                assertEquals(minOf(waits.size, 150), loadState().episodeStates.values.count { it.starred })
+            }
+        }
+    }
+
     @Test fun `a first import can be stopped at once, and goes on from there`() {
         HomeServer(200).use { server ->
             phone("stopped", server) {

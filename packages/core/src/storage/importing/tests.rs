@@ -648,6 +648,29 @@ fn a_build_goes_on_from_what_another_did_meanwhile() {
     }
 }
 
+/// The apps hold a build open for longer in tests of their own, through the connections they edit with.
+#[test]
+fn the_connection_that_kotlin_edits_with_is_let_in_too() {
+    use crate::storage::SqliteBridge;
+    let dir = Dir::new();
+    let db = LocalDatabase::open(dir.library()).unwrap();
+    db.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let edit = scope.spawn(|| {
+            let kotlin = SqliteBridge::open(dir.library(), false).unwrap();
+            kotlin.execute("INSERT INTO sync_meta VALUES ('edit', '1')", &[])
+        });
+        while !turns::asked() {
+            std::thread::yield_now();
+        }
+        db.connection().execute_batch("COMMIT").unwrap();
+        assert_eq!(edit.join().unwrap().unwrap(), 1);
+    });
+    // Longer than for any other lock.
+    let _building = turns::building();
+    assert!(turns::wait(1_000_000));
+}
+
 #[test]
 fn a_build_without_room_fails_and_goes_on_when_there_is_some() {
     let dir = Dir::new();

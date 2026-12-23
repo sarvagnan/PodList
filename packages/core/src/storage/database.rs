@@ -133,16 +133,29 @@ pub(super) mod turns {
         START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
     }
 
-    /// The busy handler of interactive connections: try again for about five seconds.
+    /// The busy handler of interactive connections: try again for about five seconds, or until an
+    /// index is built.
     pub fn wait(attempt: i32) -> bool {
-        WAITING.store(clock(), Ordering::Release);
+        let building = waiting();
         sleep(Duration::from_millis(1));
-        attempt < 4_000 || BUILDING.load(Ordering::Acquire) > 0
+        attempt < 4_000 || building
+    }
+
+    /// Say that someone wants to write and found the lock taken, so background work lets them. True
+    /// while an index is built, which may take longer than anyone should wait for another lock.
+    pub fn waiting() -> bool {
+        let now = clock();
+        WAITING.store(now, Ordering::Release);
+        // One who found the lock taken just before the end may only ask now, and has to try again.
+        let built = BUILT.load(Ordering::Acquire);
+        BUILDING.load(Ordering::Acquire) > 0 || built != 0 && now.saturating_sub(built) <= 1_000
     }
 
     /// Imports that are building an index. An edit may have to wait longer for one than for
     /// anything else, but not for ever.
     static BUILDING: AtomicUsize = AtomicUsize::new(0);
+    /// When the last of them ended.
+    static BUILT: AtomicU64 = AtomicU64::new(0);
 
     pub struct Building;
 
@@ -154,6 +167,7 @@ pub(super) mod turns {
 
     impl Drop for Building {
         fn drop(&mut self) {
+            BUILT.store(clock(), Ordering::Release);
             BUILDING.fetch_sub(1, Ordering::AcqRel);
         }
     }

@@ -465,6 +465,63 @@ struct SharedLibraryScreensTests {
         #expect(try await db.spotlightCheckpoint() == "two")
     }
 
+    @Test("An edit stops an index build, and waits for one that goes on past the limit for a lock", .timeLimit(.minutes(2)))
+    func editDuringIndexBuild() async throws {
+        let profile = try Profile(), broken = Mutex(true)
+        let server = try LoopbackAPI { request in
+            func json(_ text: String) -> LoopbackAPI.Answer { (200, ["Content-Type": "application/json"], Data(text.utf8)) }
+            let path = String(request.head.split(separator: " ")[1])
+            if path == "/api/health" { return json(#"{"status":"ok","protocolVersion":12,"release":null}"#) }
+            if path == "/api/devices" { return json(String(decoding: request.body, as: UTF8.self)) }
+            if path == "/api/sync/push" { return json(#"{"cursor":1,"accepted":1}"#) }
+            if path.hasPrefix("/api/sync/pull") { return json(#"{"cursor":1,"snapshot":null,"operations":[]}"#) }
+            let since = path.split(separator: "=").last.flatMap { Int($0) } ?? 0
+            guard path.hasPrefix("/api/library/changes"), since < 100 || !broken.withLock({ $0 }) else { return (503, [:], Data()) }
+            let end = min(150, since + 50)
+            let episodes = (since..<max(since, end)).map { index in
+                Episode(id: "new-\(index)", subscriptionId: "sub-a", guid: "new-\(index)", title: "Episode \(index)", description: "Notes",
+                        published: 1_000_000 - Int64(index), duration: 60, audioUrl: "https://cdn.example/\(index).mp3",
+                        artwork: nil, chapters: [], audioUpdatedAt: nil, websiteUrl: nil)
+            }
+            let page = LibraryPage(cursor: Int64(end), subscriptions: [Profile.subscriptions[0]], episodes: episodes, more: end < 150)
+            return (try? ProtocolJSON.encode(page)).map(json) ?? (500, [:], Data())
+        }
+        let db = try await Self.open(profile)
+        let client = SyncClient(db: db, transport: HttpTransport(address: server.address))
+        await #expect(throws: HttpFailure.self) { try await client.sync() }
+        broken.withLock { $0 = false }
+        // The next sync builds what this lists. Its last one takes about four seconds, and a lock two.
+        let slow = Array(repeating: "length(replace(title || hex(zeroblob(4000)), '0', '11'))", count: 400).joined(separator: " + ")
+        try SQLite(path: profile.handoff.copy, create: false)
+            .execute("INSERT INTO importing_index VALUES ('slow', ?)", [.text("CREATE INDEX slow ON episode (\(slow))")])
+        func left() async throws -> [String] {
+            try await db.query("SELECT name FROM main.importing_index WHERE name NOT IN (SELECT name FROM main.sqlite_schema)")
+                .compactMap { $0["name"]?.string }
+        }
+        #expect(try await left().count > 1, "The import has set no index aside")
+        let ended = Mutex(false)
+        let syncing = Task {
+            defer { ended.withLock { $0 = true } }
+            try await client.sync()
+        }
+        while !ended.withLock({ $0 }), try await Self.episodeCount(db) != 150 { try await Task.sleep(for: .milliseconds(5)) }
+        while !ended.withLock({ $0 }), try await left() != ["slow"] { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        var waits: [Duration] = []
+        while !ended.withLock({ $0 }) {
+            let started = ContinuousClock.now
+            _ = try await db.record(.setStar(episodeId: "new-\(waits.count % 150)", starred: true), at: 1_000 + Int64(waits.count))
+            waits.append(.now - started)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        print("Swift edits during an index build waited", waits.map { Int($0 / .milliseconds(1)) }, "ms")
+        try await syncing.value
+        #expect(waits.prefix(10).allSatisfy { $0 < .seconds(1) })
+        #expect(try #require(waits.max()) > .seconds(2), "No build went on for longer than a lock may take")
+        #expect(try await db.initialCatalogueComplete())
+        try await db.handBack()
+    }
+
     // MARK: Chapters, Downloads and feeds
 
     @Test("Chapters are saved for the audio they were read from, and come back with the Library")

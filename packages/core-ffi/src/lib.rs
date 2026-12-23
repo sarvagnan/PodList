@@ -634,6 +634,14 @@ pub struct CoreWalCheckpoint {
     pub checkpointed_frames: i32,
 }
 
+/// For the app's own SQLite connections: call this each time one of them finds the Library locked.
+/// Rust's background work then lets it write. True while an index is being built, which may keep the
+/// lock for longer than anything else: go on waiting then, whatever the usual limit is.
+#[uniffi::export]
+pub fn waiting_for_library_lock() -> bool {
+    podlist_core::storage::waiting_for_lock()
+}
+
 #[derive(uniffi::Object)]
 pub struct CoreCancelHandle {
     handle: Arc<podlist_core::storage::sqlite_bridge::InterruptHandleReexport>,
