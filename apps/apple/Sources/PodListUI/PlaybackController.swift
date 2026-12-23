@@ -923,6 +923,20 @@ public final class PlaybackController {
             proxy: episodeID.flatMap { id in origin.map { AudioSource.proxy($0, episodeID: id) } })
         sourceIndex = 0
     }
+    /// The Episode's download finished. It goes on from the file at once, where it is, so losing
+    /// the connection can no longer stop it.
+    func downloadLanded(_ id: String) { enqueue { try await $0.playStored(id) } }
+    private func playStored(_ id: String) async throws {
+        guard streams(id), await downloads?.stored(id) != nil else { return }
+        await chooseSources()
+        try await send(sampled(moment()), urgent: false)
+        guard prepared, id == episodeID, !ended else { return }
+        try await reopen(play: wantsPlayback)
+        publish()
+    }
+    private func streams(_ id: String) -> Bool {
+        prepared && id == episodeID && !ended && sources.indices.contains(sourceIndex) && !sources[sourceIndex].isFileURL
+    }
     /// Plays the loaded Entry, and opens it first if it isn't.
     private func begin() async throws {
         var inputs = sampled(moment())

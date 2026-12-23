@@ -14,7 +14,7 @@ import PodListData
     let clock: FakePlayerClock
 
     init(path: String = ":memory:", seeded: Bool = false, now: Int64 = 0, threshold: Double? = nil,
-         outro: Double = 0, chapters: [Double] = [], origin: URL? = nil) async throws {
+         outro: Double = 0, chapters: [Double] = [], origin: URL? = nil, downloads: DownloadStore? = nil) async throws {
         db = try LocalDatabase(path: path)
         clock = FakePlayerClock(now: now)
         if !seeded {
@@ -28,7 +28,7 @@ import PodListData
             first.chapters = chapters.map { Chapter(start: $0, title: "Chapter", artwork: nil, url: nil) }
             try await db.upsertLibrary(subscriptions: [podcast], episodes: [first, episode("b", duration: 100)])
         }
-        player = PlaybackController(database: db, origin: origin, audio: audio, clock: clock.clock,
+        player = PlaybackController(database: db, origin: origin, downloads: downloads, audio: audio, clock: clock.clock,
                                     systemIntegration: false, chapters: { _, _ in [] })
         player.refresh(); await player.settle()
     }
@@ -379,6 +379,45 @@ struct PlaybackAdapterTests {
         it.player.pause(); await it.player.settle()
         let log = try await it.db.loadState().listeningLog
         #expect(log?["1970-01-01"]?["s"] == 5 && log?["1970-01-02"]?["s"] == 7)
+        await it.player.shutdown()
+    }
+
+    @Test("A finished download takes over from the stream at once, where it is", arguments: [true, false])
+    func downloadTakesOver(playing: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "podlist-adapter-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let downloads = try DownloadStore(directory: folder.appending(path: "audio"), identifier: UUID().uuidString)
+        let source = folder.appending(path: "source.mp3")
+        try Data([1, 2, 3]).write(to: source)
+        let it = try await Adapter(origin: URL(string: "https://server")!, downloads: downloads)
+        await it.play()
+        it.player.setSpeed(1.5); await it.player.settle()
+        await it.listen(4, to: 6)
+        if !playing { it.player.pause(); await it.player.settle() }
+        let before = try await it.changes().count
+
+        // Another Episode's download, and a notice without a file, change nothing.
+        try await downloads.importStored(source, id: "b", bytes: 3)
+        it.player.downloadLanded("b"); it.player.downloadLanded("a"); await it.player.settle()
+        #expect(it.audio.loads.count == 1)
+
+        try await downloads.importStored(source, id: "a", bytes: 3)
+        it.player.downloadLanded("a"); it.player.downloadLanded("a"); await it.player.settle()
+        #expect(it.audio.loads.count == 2)
+        let load = try #require(it.audio.loads.last)
+        #expect(load.0 == (await downloads.stored("a")) && load.1 == 6 && load.2 == 1.5)
+        #expect(it.audio.isPlaying == playing && it.player.wantsPlayback == playing && it.player.error == nil)
+        #expect(it.player.display?.position == 6)
+        #expect(try await it.changes().count == before)
+
+        if !playing { await it.play() }
+        await it.listen(2, to: 9)
+        it.player.pause(); await it.player.settle()
+        #expect(it.audio.loads.count == 2)
+        #expect(try await it.positions().last == 9)
+        // All six seconds heard, before and after the change of source, and no more.
+        let log = try await it.db.loadState().listeningLog ?? [:]
+        #expect(log.values.flatMap(\.values).reduce(0, +) == 6)
         await it.player.shutdown()
     }
 

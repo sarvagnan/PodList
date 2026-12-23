@@ -1252,6 +1252,7 @@ public final class ApplicationModel {
             return safe
         }
         updateDownloadStatuses(sanitized)
+        for (id, stored) in completed where stored { playback?.downloadLanded(id) }
         if let database, database.isShared {
             Task {
                 do { try await database.recordDownloads(statuses) }
