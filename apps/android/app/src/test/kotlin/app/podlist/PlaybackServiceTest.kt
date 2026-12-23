@@ -5,6 +5,7 @@ import app.podlist.data.LocalDatabase
 import app.podlist.domain.*
 import java.io.File
 import java.time.Duration
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -130,6 +131,46 @@ class PlaybackServiceTest {
         assertFalse(checkNotNull(model.playback.value).error)
         assertTrue("Started at ${position()}", position() in 12.0..17.0)
         assertEquals(1, played("a"))
+    }
+
+    /** The file is longer than the stream, so the duration tells which one plays. */
+    @Test fun aFinishedDownloadTakesOverAtOnceWhetherPlayingOrPaused() {
+        fun settle() = repeat(50) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(2)); Thread.sleep(1) }
+        fun duration() = model.playback.value?.duration ?: 0.0
+        fun land(id: String, seconds: Int) = runBlocking {
+            val bytes = model.downloads(checkNotNull(model.session.value)).audioFiles().save(id, listOf("host")) { _, output ->
+                silence("$id-download", seconds).inputStream().use { it.copyTo(output) }
+            }
+            db.execute("INSERT INTO download (episode_id, manual, bytes, saved_at) VALUES (?, 1, ?, 0)", listOf(id, bytes))
+            db.notifyChanged()
+        }
+        model.playEntry(DefaultPlaylistId, "a")
+        playing("a")
+        model.speed(1.5f)
+        await("speed") { model.playback.value?.speed == 1.5f && position() > 2 }
+        assertEquals(60.0, duration(), 1.0)
+        val before = position()
+        land("a", 90)
+        await("the file plays") { duration() > 85 && model.playback.value?.playing == true && position() > before + 0.5 }
+        assertTrue("Went on at ${position()} after $before", position() < before + 5)
+        assertEquals(1.5f, model.playback.value?.speed)
+        // One listen at 1x and then 1.5x, with nothing heard twice at the switch.
+        val listened = db.loadState().listeningLog.orEmpty().values.flatMap { it.values }.sum()
+        assertTrue("Listened $listened to ${position()}", listened in before / 1.5 - 0.5..position())
+
+        model.playEntry(DefaultPlaylistId, "b")
+        playing("b")
+        model.togglePlayback()
+        await("paused") { model.playback.value?.active == false }
+        settle()
+        val paused = position()
+        land("b", 80)
+        settle()
+        assertEquals(false, model.playback.value?.active)
+        assertEquals(paused, position(), 0.01)
+        model.togglePlayback()
+        await("the file plays from there") { duration() > 75 && model.playback.value?.playing == true && position() > paused + 0.5 }
+        assertTrue("Went on at ${position()} after $paused", position() < paused + 5)
     }
 
     /** MPEG-1 Layer III, 128 kbps at 44.1 kHz: 1152 samples in 417 bytes, without a seek table. */

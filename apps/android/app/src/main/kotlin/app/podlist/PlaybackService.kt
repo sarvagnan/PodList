@@ -543,9 +543,15 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         if (fresh.subscriptionId == null) return
         coordinator.catalogued(fresh.subscriptionId, fresh.playedThreshold, fresh.duration)
         info = fresh
-        if (fresh.audioUrl != null && (fresh.audioUrl != metadata.audioUrl || fresh.audioUpdatedAt != metadata.audioUpdatedAt)) {
-            coordinator.flush()
-            chapterLookups.load(fresh.episodeId)
+        val replaced = fresh.audioUrl != null && (fresh.audioUrl != metadata.audioUrl || fresh.audioUpdatedAt != metadata.audioUpdatedAt)
+        // A finished download takes over from the stream at once, so losing the connection can't stop it.
+        val landed = !replaced && transport.streaming && coordinator.status?.ended != true &&
+            model.downloads(session).storedUri(fresh.episodeId) != null
+        if (replaced || landed) {
+            if (replaced) {
+                coordinator.flush()
+                chapterLookups.load(fresh.episodeId)
+            }
             transport.prepare(PlaybackPolicy.sources(model.downloads(session).storedUri(fresh.episodeId), fresh.audioUrl, session.source.audioFallback(fresh.episodeId)))
             // The same Episode goes on where it is. After a failure the next Play loads this instead.
             if (coordinator.status?.failure == null) transport.reopen()

@@ -38,6 +38,7 @@ internal class Media3Transport(
     var resumeAt: Double? = null
 
     val source get() = sources.getOrNull(candidate)
+    val streaming get() = source?.startsWith("file:") == false
     val position get() = audio.currentPosition.coerceAtLeast(0) / 1000.0
     val duration get() = audio.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000.0)
     /** Play was asked for and no audio is coming out yet. A paused seek loads quietly. */
