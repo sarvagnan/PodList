@@ -228,6 +228,10 @@ impl LocalDatabase {
     /// Index every Episode that waits, until `progress` returns false. What was indexed by then
     /// stays, and the next call goes on from there. Other connections can write meanwhile.
     pub fn index_search(&mut self, progress: Progress<'_>) -> Result<(), StorageError> {
+        #[cfg(feature = "sync")]
+        if !self.restore_native_indexes(progress)? {
+            return Ok(());
+        }
         match self.index_waiting(progress, LIMITS) {
             Ok(()) | Err(End::Stopped) => Ok(()),
             Err(End::Failed(e)) => Err(e),

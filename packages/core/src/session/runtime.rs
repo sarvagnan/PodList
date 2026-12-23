@@ -38,7 +38,7 @@ use crate::storage::{
 use crate::sync::client::{ImportHooks, ImportStep};
 use crate::sync::first_merge::{self, Recorded, Undo};
 use crate::sync::{
-    HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncTransport,
+    HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncError, SyncTransport,
     export_opml, fetch_artwork_base64, fetch_episode_audio, refresh_due_feeds, subscribe_feed,
 };
 use serde::{Deserialize, Serialize};
@@ -231,6 +231,19 @@ pub(super) fn spawn_session(
 // ============================================================================
 // Session Actor
 // ============================================================================
+
+/// The server, for a sync that ends when its profile is closed.
+struct Stoppable(HttpTransport, Arc<AtomicBool>);
+
+impl SyncTransport for Stoppable {
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
+        self.0.request(method, path, body)
+    }
+
+    fn stopped(&self) -> bool {
+        self.1.load(Ordering::Acquire)
+    }
+}
 
 struct SessionActor {
     config: SessionConfig,
@@ -1015,7 +1028,7 @@ impl SessionActor {
                     .map_err(|e| e.to_string())
                     .and_then(|mut db| {
                         db.configure_catalogue().map_err(|e| e.to_string())?;
-                        let transport = HttpTransport::new(addr, access);
+                        let transport = Stoppable(HttpTransport::new(addr, access), stop.clone());
                         let mut client = SyncClient::new(transport).merging_first();
                         let mut progress = |step: ImportStep| {
                             let _ = msg_tx.try_send(InternalMsg::Task {

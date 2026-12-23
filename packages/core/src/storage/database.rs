@@ -3,6 +3,7 @@
 use super::edit_state;
 #[cfg(feature = "sync")]
 use super::import::{CatalogueBatch, CatalogueRow};
+use super::importing::{self, current};
 use super::notes::{Derived, NotesColumn};
 use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
@@ -119,7 +120,7 @@ pub struct PodcastCount {
 /// locked says so here, and background writers pause until it has had its turn.
 pub(super) mod turns {
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -136,7 +137,25 @@ pub(super) mod turns {
     pub fn wait(attempt: i32) -> bool {
         WAITING.store(clock(), Ordering::Release);
         sleep(Duration::from_millis(1));
-        attempt < 4_000
+        attempt < 4_000 || BUILDING.load(Ordering::Acquire) > 0
+    }
+
+    /// Imports that are building an index. An edit may have to wait longer for one than for
+    /// anything else, but not for ever.
+    static BUILDING: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct Building;
+
+    #[cfg(feature = "sync")]
+    pub fn building() -> Building {
+        BUILDING.fetch_add(1, Ordering::AcqRel);
+        Building
+    }
+
+    impl Drop for Building {
+        fn drop(&mut self) {
+            BUILDING.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     /// Whether another connection is waiting to write.
@@ -260,6 +279,11 @@ impl LocalDatabase {
         &self.conn
     }
 
+    #[cfg(feature = "sync")]
+    pub(super) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Every change to the Library goes through here or [`Self::atomically`]: a connection must
     /// not write once the client that lent the Library has taken it back. Joins a transaction
     /// that is already open, which then decides whether the change is kept.
@@ -334,7 +358,11 @@ impl LocalDatabase {
 
     /// The first import finished, so an order read here covers the whole catalogue.
     pub fn catalogue_complete(&self) -> Result<bool, StorageError> {
-        Ok(self.get_meta("librarySyncCompleted")?.as_deref() == Some("true"))
+        // An older build doesn't know that indexes are missing.
+        Ok(
+            self.get_meta("librarySyncCompleted")?.as_deref() == Some("true")
+                && !importing::unfinished(&self.conn)?,
+        )
     }
 
     pub fn delete_meta(&self, key: &str) -> Result<(), StorageError> {
@@ -1115,6 +1143,7 @@ impl LocalDatabase {
                     Self::write_rows(conn, &page.rows)?;
                 }
             }
+            importing::merge_runs(conn)?;
             if let Some(cursor) = page.cursor {
                 Self::save_library_cursor(conn, cursor)?;
             }
@@ -1526,7 +1555,7 @@ impl LocalDatabase {
     ) -> Result<Vec<String>, StorageError> {
         let sql_params = to_rusqlite_params(&compiled.params);
         let _snapshot = self.snapshot()?;
-        let mut stmt = self.conn.prepare(&with_facts(&self.conn, &compiled.sql)?)?;
+        let mut stmt = self.conn.prepare(&current(&self.conn, &compiled.sql)?)?;
         let rows = stmt.query_map(params_from_iter(sql_params), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1547,7 +1576,7 @@ impl LocalDatabase {
         );
         let sql_params = to_rusqlite_params(&compiled.params);
         let _snapshot = self.snapshot()?;
-        let sql = with_facts(&self.conn, &compiled.sql)?;
+        let sql = current(&self.conn, &compiled.sql)?;
         Ok(self
             .conn
             .query_row(&sql, params_from_iter(sql_params), |r| r.get(0))?)
@@ -1576,7 +1605,7 @@ impl LocalDatabase {
         ]);
         let sql = format!("SELECT * FROM ({}) LIMIT ? OFFSET ?", compiled.sql);
         let _snapshot = self.snapshot()?;
-        let mut stmt = self.conn.prepare(&with_facts(&self.conn, &sql)?)?;
+        let mut stmt = self.conn.prepare(&current(&self.conn, &sql)?)?;
         let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -1694,12 +1723,12 @@ impl LocalDatabase {
             }
             EpisodeListQuery::Downloads { episode_ids } => Ok(episode_ids.clone()),
             EpisodeListQuery::RetainedPodcast { subscription_id } => {
-                let mut stmt = self.conn.prepare(
-                    "SELECT e.id FROM episode e
+                let _snapshot = self.snapshot()?;
+                let sql = "SELECT e.id FROM episode e
                      JOIN subscription s ON s.id = e.subscription_id
                      WHERE s.id = ?
-                     ORDER BY e.published DESC, e.id",
-                )?;
+                     ORDER BY e.published DESC, e.id";
+                let mut stmt = self.conn.prepare(&importing::for_lists(&self.conn, sql)?)?;
                 let rows = stmt.query_map([subscription_id], |r| r.get::<_, String>(0))?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             }

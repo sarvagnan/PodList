@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[derive(Debug, Clone)]
 pub(crate) struct EditState {
     pub state: State,
-    episodes: BTreeSet<String>,
+    pub(super) episodes: BTreeSet<String>,
 }
 
 impl EditState {

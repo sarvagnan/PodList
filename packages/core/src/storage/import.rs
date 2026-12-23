@@ -14,6 +14,7 @@
 
 use super::database::native::mark_computed_notes;
 use super::database::{LocalDatabase, StorageError, turns};
+use super::importing::{add_run, copied_to, merge_runs, unfinished};
 use super::notes::{Derived, NotesColumn};
 use crate::domain::types::{Episode, Subscription};
 use rusqlite::config::DbConfig;
@@ -125,8 +126,13 @@ const REPLACED: [(&str, &str); 2] = [
 /// Whether inserting an Episode sets off those triggers and no others. Otherwise they all run.
 fn known_triggers(conn: &Connection) -> rusqlite::Result<bool> {
     let words = |sql: &str| -> Vec<String> { sql.split_whitespace().map(str::to_owned).collect() };
+    // What `importing.rs` adds is done by `add_run`, once it covers every Podcast.
+    if unfinished(conn)? && copied_to(conn)?.is_some() {
+        return Ok(false);
+    }
     let mut stmt = conn.prepare(
-        "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='episode'",
+        "SELECT name, sql FROM sqlite_schema
+         WHERE type='trigger' AND tbl_name='episode' AND name NOT GLOB 'importing_*'",
     )?;
     let mut rows = stmt.query([])?;
     let mut found = 0;
@@ -220,6 +226,7 @@ fn insert_new(
         "INSERT INTO episode_search_pending SELECT rowid FROM episode WHERE rowid > ?",
     )?
     .execute([last])?;
+    add_run(conn, &rows[..inserted], last)?;
     Ok(inserted)
 }
 
@@ -293,6 +300,7 @@ impl LocalDatabase {
                 }
             }
             add_totals(conn, totals)?;
+            merge_runs(conn)?;
             if let Some(cursor) = cursor {
                 Self::save_library_cursor(conn, cursor)?;
             }
