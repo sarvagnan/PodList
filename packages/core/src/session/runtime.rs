@@ -32,8 +32,8 @@ use crate::playback::{
     PlaybackEngine, PlaybackEvent, SleepMode,
 };
 use crate::storage::{
-    ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EpisodeListQuery,
-    EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
+    ArtworkCache, BLOCK_SIZE, BatchSelection, DownloadFiles, DownloadRecord, EditState,
+    EpisodeListQuery, EpisodeOrder, EpisodeSummary, LocalDatabase, default_data_dir,
 };
 use crate::sync::client::{ImportHooks, ImportStep};
 use crate::sync::first_merge::{self, Recorded, Undo};
@@ -1912,7 +1912,8 @@ impl SessionActor {
             return;
         };
         let now = now_millis();
-        let mut forward_state = self.state.clone();
+        let named = step.changes.iter().map(|(change, _)| change);
+        let mut forward_state = EditState::copy(&self.state, named);
         let mut changes = Vec::with_capacity(step.changes.len());
         let mut reverses = Vec::new();
         for (ch, at) in step.changes {
@@ -2273,7 +2274,7 @@ impl SessionActor {
     }
 
     fn batch_inverse(&self, changes: &[Change], now: i64) -> Vec<Change> {
-        let mut state = self.state.clone();
+        let mut state = EditState::copy(&self.state, changes);
         let mut groups = Vec::with_capacity(changes.len());
         for change in changes {
             groups.push(inverse_changes(&state, change, now));
@@ -3809,13 +3810,7 @@ impl SessionActor {
                         })
                         .collect()
                 };
-                let mut inv = Vec::new();
-                let mut sim = self.state.clone();
-                for ch in &changes {
-                    inv.push(inverse_changes(&sim, ch, now));
-                    reducer::apply_in_place(&mut sim, ch, now);
-                }
-                let inv = inv.into_iter().rev().flatten().collect();
+                let inv = self.batch_inverse(&changes, now);
                 self.record_changes(changes);
                 self.record_step(tool.to_owned(), inv);
                 self.emit_library();

@@ -24,6 +24,26 @@ impl EditState {
         Self { state, ..self }
     }
 
+    /// A copy of a whole State to try these changes on.
+    #[cfg(feature = "desktop")]
+    pub fn copy<'a>(whole: &State, changes: impl IntoIterator<Item = &'a Change>) -> State {
+        let named = changes.into_iter().flat_map(|c| named_by(c, whole));
+        let known = named.filter_map(|id| whole.episode_states.get_key_value(id));
+        State {
+            episode_states: known.map(|(id, s)| (id.clone(), s.clone())).collect(),
+            playlists: whole.playlists.clone(),
+            active_playlist_id: whole.active_playlist_id.clone(),
+            views: whole.views.clone(),
+            download_rules: whole.download_rules.clone(),
+            playback_settings: whole.playback_settings.clone(),
+            audio_settings: whole.audio_settings.clone(),
+            trash: whole.trash.clone(),
+            trash_days: whole.trash_days,
+            listening_log: whole.listening_log.clone(),
+            feed_refresh_minutes: whole.feed_refresh_minutes,
+        }
+    }
+
     /// Bring a whole State, as it was before the edits, up to this one.
     #[cfg(feature = "desktop")]
     pub fn patch(mut self, whole: &mut State) {
@@ -575,6 +595,35 @@ mod tests {
             let replica = Client::load_replica(&db).unwrap();
             assert_eq!(replica.confirmed, confirmed);
             assert!(replica.local.episode_states.contains_key(id));
+        }
+    }
+
+    /// Undo on the desktop works on a copy without the Episodes that a step doesn't name.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_partial_copy_undoes_as_the_whole_state_does() {
+        use crate::domain::reducer::apply_in_place;
+        use crate::sync::first_merge::undo_one;
+        for seed in 0..40 {
+            let mut dice = Dice(seed);
+            let mut whole = State::default();
+            for round in 0..60 {
+                let at = 1_000_000_000 + round * 70_000;
+                let step: Vec<_> = (0..1 + dice.roll(4)).map(|_| dice.change(at)).collect();
+                let mut copy = EditState::copy(&whole, &step);
+                for change in &step {
+                    let (a, b) = (undo_one(&whole, change, at), undo_one(&copy, change, at));
+                    assert_eq!(a.changes, b.changes, "seed {seed}, {change:?}");
+                    assert_eq!(a.finishes, b.finishes, "seed {seed}, {change:?}");
+                    apply_in_place(&mut whole, change, at);
+                    apply_in_place(&mut copy, change, at);
+                }
+                for (id, state) in &copy.episode_states {
+                    assert_eq!(whole.episode_states.get(id), Some(state));
+                }
+                copy.episode_states = whole.episode_states.clone();
+                assert!(copy == whole, "seed {seed}");
+            }
         }
     }
 }

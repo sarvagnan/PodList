@@ -9,8 +9,8 @@ use crate::domain::types::{
     Change, DownloadMode, DownloadRule, PlaybackSettingsOverride, Subscription,
 };
 use crate::session::ToolPodcastRow;
-use crate::storage::LocalDatabase;
 use crate::storage::database::PodcastCount;
+use crate::storage::{EditState, LocalDatabase};
 use crate::sync::{HttpTransport, StandaloneError, SyncTransport, unsubscribe_feed};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -522,7 +522,7 @@ impl SessionActor {
             })
             .collect();
         let now = now_millis();
-        let mut before = self.state.clone();
+        let mut before = EditState::copy(&self.state, &changes);
         let mut undo = Vec::new();
         for change in &changes {
             undo.extend(inverse_changes(&before, change, now));
