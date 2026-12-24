@@ -356,6 +356,15 @@ ZXing decode QR codes locally. Only a confirmed invitation reaches the server.
 The camera is optional. Pasting the link or entering the address and code works
 without camera access. The phone’s regular Camera app opens the browser instead.
 
+From Android 17, an app that targets it needs `ACCESS_LOCAL_NETWORK` (“Nearby devices” in
+Settings) for a server on the local network. What counts as local depends on the network that
+leads to an address, so a server reached through a VPN usually needs nothing. `LocalNetwork`
+looks the server up, starts a connection to each address and asks Android whether local network
+protection stopped it. Connecting then asks through the system dialog and goes on once someone
+allows it. Sync never opens the dialog by itself: its notice says what is missing and has the
+button. When Android no longer shows the dialog, the button opens the app's Settings page. Feeds
+and audio from a publisher on the local network need the same permission, but don't ask for it.
+
 First run presents the agreed welcome: Start on this device or Connect to a server. Starting on this device persists a Standalone Device
 session, creates its Default Playlist and creates the three FirstRun.tsx starter
 Views once. Their creation and once-only marker commit atomically; deleting them
