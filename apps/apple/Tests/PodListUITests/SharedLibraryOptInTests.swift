@@ -165,6 +165,8 @@ struct SharedLibraryOptInTests {
         try await folder.handoff(id).takeBack()
         for _ in 0..<4 {
             clock.advance(10); audio.tick(audio.position + 10); await player.settle()
+            // The other copy's window comes to the front, and something asks for the current state.
+            player.flush(); player.refresh(); await player.settle()
         }
         let reached = audio.position
         #expect(player.error == nil && player.wantsPlayback && audio.isPlaying)
@@ -178,6 +180,30 @@ struct SharedLibraryOptInTests {
         #expect(player.error == nil && player.wantsPlayback && audio.isPlaying && audio.loads.count == 1)
         await player.shutdown()
         #expect(try await position() == reached)
+    }
+
+    @Test("An Episode that ends while an older copy takes the Library back becomes Played, and the next one plays")
+    func endingMeanwhile() async throws {
+        let folder = Folder(), store = try await Self.paired(folder), id = store.databaseID(for: Self.origin)
+        var state = fixtureState()
+        state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0), .init(episodeId: "t1", position: 0, positionAt: 0)]
+        try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: false).saveState(state)
+        let db = try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: true, secrets: NoKeychain())
+        let audio = FakeAudio(), clock = FakePlayerClock(now: 1_000_000)
+        let player = PlaybackController(database: db, origin: URL(string: Self.origin), audio: audio, clock: clock.clock, systemIntegration: false,
+                                        chapters: { _, _ in [] })
+        player.refresh(); await player.settle(); player.play(); await player.settle()
+        #expect(player.display?.episodeID == "a" && audio.isPlaying)
+
+        try await folder.handoff(id).takeBack()
+        clock.advance(100); audio.position = 100; audio.isPlaying = false; audio.event?(.ended); await player.settle()
+        #expect(player.error == nil && audio.loads.count == 1)
+        #expect(await db.releaseIfTakenBack())
+        let next = try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: false)
+        player.move(to: next); await player.settle()
+        #expect(try await next.loadState().episodeStates["a"]?.played != nil)
+        #expect(player.display?.episodeID == "t1" && player.error == nil && audio.isPlaying && audio.loads.count == 2)
+        await player.shutdown()
     }
 
     @Test("The search index is made in the background after each open, until nothing waits")
