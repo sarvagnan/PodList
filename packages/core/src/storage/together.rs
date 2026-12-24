@@ -1280,6 +1280,21 @@ mod tests {
     #[test]
     fn podcasts_are_counted_from_their_totals() {
         let (_dir, db) = library();
+        // All State is only read if the list has far more Episodes.
+        let few = |mode, id: &str| {
+            let subscription_ids = vec![id.into()];
+            let filter = ViewFilter {
+                podcasts: Some(PodcastFilter {
+                    mode,
+                    subscription_ids,
+                }),
+                ..Default::default()
+            };
+            db.few_have_state(&list(filter, ViewSort::PublishedDesc, None))
+                .unwrap()
+        };
+        assert!(few(PodcastFilterMode::Exclude, "p1"));
+        assert!(!few(PodcastFilterMode::Include, "p1"));
         for mode in [PodcastFilterMode::Include, PodcastFilterMode::Exclude] {
             for limit in [None, Some(-1), Some(0), Some(100), Some(100_000)] {
                 for ids in [vec![], vec!["p1"], vec!["p18"], vec!["p1", "p19", "gone"]] {

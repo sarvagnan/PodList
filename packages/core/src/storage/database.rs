@@ -12,7 +12,7 @@ use crate::domain::mentions;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
     ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
-    Playlist, State, Subscription, TrashedPlaylist, View,
+    Playlist, PodcastFilterMode, State, Subscription, TrashedPlaylist, View,
 };
 use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use rusqlite::functions::FunctionFlags;
@@ -1623,7 +1623,7 @@ impl LocalDatabase {
             use_fts5,
             all_subscribed: self.all_subscribed()?,
         };
-        let few = self.few_have_state()?;
+        let few = self.few_have_state(input)?;
         let compiled = (few.then(|| view_query::compile_unplayed(input, now, &options)))
             .flatten()
             .unwrap_or_else(|| view_query::compile_local_count(input, now, &options, few));
@@ -1634,12 +1634,24 @@ impl LocalDatabase {
             .query_row(&sql, params_from_iter(sql_params), |r| r.get(0))?)
     }
 
-    /// Whether it takes less to look up every Episode that has State or is an Entry than to read all Episodes.
-    fn few_have_state(&self) -> Result<bool, StorageError> {
+    /// Whether it takes less to look up every Episode that has State or is an Entry than to read all
+    /// Episodes, or all of the Podcasts that a list is limited to.
+    pub(super) fn few_have_state(&self, input: &ViewQueryInput) -> Result<bool, StorageError> {
         if importing::without_dates(&self.conn)? {
             return Ok(false);
         }
-        let some = self.catalogue_size()? / 8;
+        let podcasts = input.filter.podcasts.as_ref();
+        let all = match podcasts.filter(|p| p.mode == PodcastFilterMode::Include) {
+            Some(only) => {
+                let sql = "SELECT COALESCE(sum(t.episodes), 0) FROM json_each(?) j
+                    CROSS JOIN episode_totals t ON t.subscription_id = j.value";
+                let ids = serde_json::json!(only.subscription_ids).to_string();
+                let n: i64 = self.conn.query_row(sql, [ids], |r| r.get(0))?;
+                n.max(0) as usize
+            }
+            None => self.catalogue_size()?,
+        };
+        let some = all / 8;
         let sql = "SELECT count(*) FROM (
             SELECT 1 FROM episode_state UNION ALL SELECT 1 FROM entry_index LIMIT ?)";
         let mut stmt = self.conn.prepare_cached(sql)?;
