@@ -11,6 +11,7 @@ import { buildPollingVectors } from "../scripts/feed-polling-vectors.ts"
 import { buildId3Vectors } from "../scripts/id3-chapters-vectors.ts"
 import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
+import { buildPlayVectors } from "../scripts/play-placement-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
@@ -134,6 +135,10 @@ it("listening-stats.json matches the reference", () => {
 
 it("artwork.json matches the reference", () => {
   expect(read("artwork.json")).toEqual(JSON.parse(JSON.stringify(buildArtworkVectors())))
+})
+
+it("play-placement.json matches the reference", () => {
+  expect(read("play-placement.json")).toEqual(JSON.parse(JSON.stringify(buildPlayVectors())))
 })
 
 it("opml.json matches the reference", () => {

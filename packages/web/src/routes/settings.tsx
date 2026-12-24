@@ -1,6 +1,6 @@
 import { Tabs } from "@base-ui/react/tabs"
 import { useAtomSet } from "@effect/atom-react"
-import { Operation, PlaybackSettings, State } from "@podlist/domain"
+import { Operation, PlaybackSettings, PlayPlacement, State } from "@podlist/domain"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { useEffect, useId, useRef, useState } from "react"
@@ -22,6 +22,7 @@ import { PageHeader } from "../components/shell/PageHeader.tsx"
 import {
   desktopSettingsPane,
   episodeSwipe,
+  playPlacement,
   resumeContext,
   singleKeyShortcuts
 } from "../lib/remembered.ts"
@@ -90,6 +91,7 @@ function SettingsScreen() {
   useEffect(() => {
     if (opml && loaded) section.current?.focus()
   }, [opml, loaded])
+  const [place, setPlace] = useState(playPlacement.get)
   const [replay, setReplay] = useState(resumeContext.get)
   const [singleKeys, setSingleKeys] = useState(singleKeyShortcuts.get)
   if (state === null) return <LoadingRows label="Loading settings" />
@@ -121,6 +123,26 @@ function SettingsScreen() {
           Playback
         </h2>
         <div className="rounded-xl border bg-card">
+          <SettingsRow
+            label="Play puts an Episode"
+            htmlFor={`${id}-place`}
+            help="Playing from the Playlist itself keeps its order. On this Device."
+          >
+            <select
+              id={`${id}-place`}
+              aria-describedby={`${id}-place-help`}
+              value={place}
+              onChange={(event) => {
+                if (!PlayPlacement.isPlayPlacement(event.target.value)) return
+                playPlacement.set(event.target.value)
+                setPlace(playPlacement.get())
+              }}
+              className={fieldControl}
+            >
+              <option value="beforeCurrent">Before the current Episode</option>
+              <option value="top">At the top of the Playlist</option>
+            </select>
+          </SettingsRow>
           <SettingsRow
             label="Speed"
             htmlFor={`${id}-speed`}

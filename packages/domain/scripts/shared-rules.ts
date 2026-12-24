@@ -71,6 +71,13 @@ export const sharedRules: Rule[] = [
     kotlin: "DownloadPlannerTest"
   },
   {
+    name: "Play placement",
+    clients: devices,
+    fixtures: ["play-placement.json"],
+    swift: "EditHistoryTests",
+    kotlin: "EpisodeActionsTest"
+  },
+  {
     name: "Playback sessions",
     clients: devices,
     fixtures: ["playback-sessions.json"],

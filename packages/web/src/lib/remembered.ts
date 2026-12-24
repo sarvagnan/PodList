@@ -1,3 +1,4 @@
+import { PlayPlacement } from "@podlist/domain"
 import { isSwipeAction, type SwipeAction, type SwipeDirection } from "./swipeActions.ts"
 
 // Small per-Device conveniences kept in browser storage: where you were, and which
@@ -120,6 +121,16 @@ export const desktopSettingsPane = {
 export const resumeContext = {
   get: () => read("resume-context") === "on",
   set: (on: boolean) => write("resume-context", on ? "on" : null)
+}
+
+/** Where Play puts an Episode that isn’t started from the Playlist itself. */
+export const playPlacement = {
+  get: (): PlayPlacement.PlayPlacement => {
+    const value = read("play-placement")
+    return PlayPlacement.isPlayPlacement(value) ? value : PlayPlacement.defaultChoice
+  },
+  set: (place: PlayPlacement.PlayPlacement) =>
+    write("play-placement", place === PlayPlacement.defaultChoice ? null : place)
 }
 
 /** The experimental WebAssembly player (docs/performance/browser-renderer.md). No setting shows it. */

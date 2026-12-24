@@ -6,6 +6,7 @@ import { vi } from "vitest"
 import { DataLayer, recordBatch } from "../data/DataLayer.ts"
 import { LocalDataLayer } from "../data/LocalDataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
+import { playPlacement } from "../lib/remembered.ts"
 import { type NowPlaying, Playback } from "../playback/Playback.ts"
 import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
 import { SyncEngine } from "../sync/SyncEngine.ts"
@@ -135,6 +136,24 @@ describe("automation uses the local edit layer and named Undo", () => {
       const after = (yield* SubscriptionRef.get(data.state)).playlists[0]
       expect(after?.entries).toEqual(before?.entries)
       expect(after?.cursor).toEqual(before?.cursor)
+    }).pipe(Effect.provide(layer))
+  )
+  it.effect("Play Now follows this Device's Play setting, and one Undo takes it back", () =>
+    Effect.gen(function* () {
+      const data = yield* seed
+      yield* data.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "b" }))
+      const before = (yield* SubscriptionRef.get(data.state)).playlists[0]
+      playPlacement.set("top")
+      const result = yield* perform("play_episode", { episode_id: "c" }).pipe(
+        Effect.ensuring(Effect.sync(() => playPlacement.set("beforeCurrent")))
+      )
+      const played = (yield* SubscriptionRef.get(data.state)).playlists[0]
+      expect(played?.entries.map((e) => e.episodeId)).toEqual(["c", "a", "b"])
+      expect(played?.cursor).toBe("c")
+      for (const c of result.outcome?.undo ?? []) yield* data.record(c)
+      const after = (yield* SubscriptionRef.get(data.state)).playlists[0]
+      expect(after?.entries).toEqual(before?.entries)
+      expect(after?.cursor).toBe("b")
     }).pipe(Effect.provide(layer))
   )
   for (const playlistId of ["default", "other"])

@@ -93,6 +93,22 @@ export const scenarios: ReadonlyArray<Scenario> = [
     changes: [...abc, add("X", "now"), add("Y", "next"), add("Z", "last")]
   },
   {
+    name: "play-at-the-top",
+    description:
+      "Play Now followed by a move to the front puts a new or existing Entry first and keeps it current; the other Entries keep their order and Positions.",
+    changes: [
+      ...abc,
+      add("D"),
+      add("E"),
+      { change: { _tag: "SetCursor", playlistId: "default", episodeId: "C" } },
+      report("C", 300, 5),
+      add("X", "now"),
+      { change: { _tag: "MoveEntry", playlistId: "default", episodeId: "X", after: null } },
+      add("E", "now"),
+      { change: { _tag: "MoveEntry", playlistId: "default", episodeId: "E", after: null } }
+    ]
+  },
+  {
     name: "add-moves-existing-entry",
     description: "Adding an Episode that is already an Entry moves it and keeps its Position.",
     changes: [...abc, report("C", 120, 5), add("C", "next")]

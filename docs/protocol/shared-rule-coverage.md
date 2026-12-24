@@ -13,6 +13,7 @@ Web/Electron includes the offline rules run by Standalone Electron.
 | Sync compatibility | Server, Web/Electron, Swift, Kotlin | [sync-compatibility.json](../../packages/domain/protocol/sync-compatibility.json) | ProtocolTests | ProtocolTest |
 | Sync engine | Web/Electron, Swift, Kotlin | [sync-engine.json](../../packages/domain/protocol/sync-engine.json) | SyncVectorTests | SyncVectorTest |
 | Download planning | Web/Electron, Swift, Kotlin | [downloads.json](../../packages/domain/protocol/downloads.json) | DownloadPlannerTests | DownloadPlannerTest |
+| Play placement | Web/Electron, Swift, Kotlin | [play-placement.json](../../packages/domain/protocol/play-placement.json) | EditHistoryTests | EpisodeActionsTest |
 | Playback sessions | Web/Electron, Swift, Kotlin | [playback-sessions.json](../../packages/domain/protocol/playback-sessions.json) | PlaybackPolicyTests | PlaybackPolicyTest (sources), PlaybackContractFixtureTest, PlaybackCoordinatorTest |
 | Migration backfills | Server, Web/Electron, Swift, Kotlin | [migrations.json](../../packages/domain/protocol/migrations.json) | DatabaseTests, SyncTests | DatabaseTest, SyncTest |
 | Listening stats | Web/Electron, Swift, Kotlin | [listening-stats.json](../../packages/domain/protocol/listening-stats.json) | ListeningStatsTests | ListeningStatsVectorTest |
