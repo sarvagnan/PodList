@@ -9,7 +9,6 @@ const SMALL: Limits = Limits {
     fewest: 1,
     threads: usize::MAX,
     run_bytes: 200_000,
-    most_bytes: usize::MAX,
     run_rows: |_| i64::MAX,
     runs: 1,
     wait: |_| Duration::ZERO,
@@ -582,7 +581,6 @@ fn a_build_keeps_a_little_soon_and_more_later() {
     let mut kept = Vec::new();
     let limits = Limits {
         run_bytes: usize::MAX,
-        most_bytes: usize::MAX,
         wait: |_| Duration::ZERO,
         ..LIMITS
     };

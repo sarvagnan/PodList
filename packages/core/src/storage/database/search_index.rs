@@ -65,10 +65,8 @@ struct Limits {
     fewest: i64,
     /// The most threads that collect trigrams. See [`threads`].
     threads: usize,
-    /// Memory for the lists of the runs that are being made, all together.
+    /// Memory for the lists of one run. Each thread makes one at a time.
     run_bytes: usize,
-    /// The most for one of them, also if only one thread makes runs.
-    most_bytes: usize,
     /// The most Episodes in one run, given how many were begun before.
     run_rows: fn(u32) -> i64,
     /// Runs that searches may have to look in.
@@ -82,8 +80,7 @@ struct Limits {
 const LIMITS: Limits = Limits {
     fewest: 2_000,
     threads: usize::MAX,
-    run_bytes: 8 << 20,
-    most_bytes: 4 << 20,
+    run_bytes: 4 << 20,
     // Few at first, so that a process that is always killed at once gets on too. Not too many
     // when the lists are short, so that stopping is quick.
     run_rows: |made| 1_024 << made.min(4),
@@ -749,10 +746,7 @@ impl<'a> Build<'a> {
         thread::scope(|scope| {
             let threads = threads().min(self.limits.threads);
             let collectors: Vec<Collector> = (0..threads)
-                .map(|_| {
-                    let bytes = (self.limits.run_bytes / threads).min(self.limits.most_bytes);
-                    Collector::start(scope, &self.path, bytes, &self.orders)
-                })
+                .map(|_| Collector::start(scope, &self.path, self.limits.run_bytes, &self.orders))
                 .collect::<Result<_, _>>()?;
             let done = self.add_parts(&collectors);
             // Whatever they still do isn't needed.
