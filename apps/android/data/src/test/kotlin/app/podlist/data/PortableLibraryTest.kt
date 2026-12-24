@@ -241,13 +241,21 @@ class PortableLibraryTest {
     }
 
     @Test fun `an edit stops an index build, and waits for one that goes on past the limit for a lock`() {
+        // The last build has to take longer than a lock may, which is five seconds. Machines differ in how much work that is.
+        val longest = generateSequence(8_000) { it * 2 }.take(4).map(::longestWaitDuringBuild).firstOrNull { it > 5_000 }
+        assertNotNull(longest, "No build went on for longer than a lock may take")
+    }
+
+    /** Edits while a sync builds an index over [size] bytes a term, and returns the longest wait in milliseconds. */
+    private fun longestWaitDuringBuild(size: Int): Long {
+        var longest = 0L
         HomeServer(150).use { server ->
             server.failing["GET /api/library/changes?since=100"] = 503
-            phone("building", server) {
+            phone("building-$size", server) {
                 assertFailsWith<HttpFailure> { sync(server) }
                 server.failing.clear()
-                // The next sync builds what this lists. Its last one takes about eight seconds, and a lock five.
-                val slow = List(400) { "length(replace(title || hex(zeroblob(8000)), '0', '11'))" }.joinToString(" + ")
+                // The next sync builds what this lists.
+                val slow = List(400) { "length(replace(title || hex(zeroblob($size)), '0', '11'))" }.joinToString(" + ")
                 execute("INSERT INTO importing_index VALUES ('slow', ?)", listOf("CREATE INDEX slow ON episode ($slow)"))
                 fun left() = query("SELECT name FROM importing_index WHERE name NOT IN (SELECT name FROM sqlite_schema)").map { it["name"] }
                 assertTrue(left().size > 1, "The import has set no index aside")
@@ -265,11 +273,12 @@ class PortableLibraryTest {
                 println("Kotlin edits during an index build waited $waits ms")
                 assertNull(failure)
                 assertTrue(waits.take(10).all { it < 1_000 }, "$waits")
-                assertTrue(waits.max() > 5_000, "No build went on for longer than a lock may take: $waits")
+                longest = waits.maxOrNull() ?: 0
                 assertTrue(hasCompletedLibrarySync())
                 assertEquals(minOf(waits.size, 150), loadState().episodeStates.values.count { it.starred })
             }
         }
+        return longest
     }
 
     @Test fun `a first import can be stopped at once, and goes on from there`() {

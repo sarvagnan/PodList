@@ -467,6 +467,13 @@ struct SharedLibraryScreensTests {
 
     @Test("An edit stops an index build, and waits for one that goes on past the limit for a lock", .timeLimit(.minutes(2)))
     func editDuringIndexBuild() async throws {
+        // The last build has to take longer than a lock may, which is two seconds. Machines differ in how much work that is.
+        for size in [4_000, 8_000, 16_000, 32_000] where try await longestWaitDuringBuild(size) > .seconds(2) { return }
+        Issue.record("No build went on for longer than a lock may take")
+    }
+
+    /// Edits while a sync builds an index over `size` bytes a term, and returns the longest wait.
+    private func longestWaitDuringBuild(_ size: Int) async throws -> Duration {
         let profile = try Profile(), broken = Mutex(true)
         let server = try LoopbackAPI { request in
             func json(_ text: String) -> LoopbackAPI.Answer { (200, ["Content-Type": "application/json"], Data(text.utf8)) }
@@ -490,8 +497,8 @@ struct SharedLibraryScreensTests {
         let client = SyncClient(db: db, transport: HttpTransport(address: server.address))
         await #expect(throws: HttpFailure.self) { try await client.sync() }
         broken.withLock { $0 = false }
-        // The next sync builds what this lists. Its last one takes about four seconds, and a lock two.
-        let slow = Array(repeating: "length(replace(title || hex(zeroblob(4000)), '0', '11'))", count: 400).joined(separator: " + ")
+        // The next sync builds what this lists.
+        let slow = Array(repeating: "length(replace(title || hex(zeroblob(\(size))), '0', '11'))", count: 400).joined(separator: " + ")
         try SQLite(path: profile.handoff.copy, create: false)
             .execute("INSERT INTO importing_index VALUES ('slow', ?)", [.text("CREATE INDEX slow ON episode (\(slow))")])
         func left() async throws -> [String] {
@@ -517,9 +524,9 @@ struct SharedLibraryScreensTests {
         print("Swift edits during an index build waited", waits.map { Int($0 / .milliseconds(1)) }, "ms")
         try await syncing.value
         #expect(waits.prefix(10).allSatisfy { $0 < .seconds(1) })
-        #expect(try #require(waits.max()) > .seconds(2), "No build went on for longer than a lock may take")
         #expect(try await db.initialCatalogueComplete())
         try await db.handBack()
+        return waits.max() ?? .zero
     }
 
     // MARK: Chapters, Downloads and feeds
