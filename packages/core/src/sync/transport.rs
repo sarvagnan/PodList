@@ -428,6 +428,9 @@ mod tests {
     const CHANGES: &str = "/api/library/changes?since=0";
 
     /// Answers one request on 127.0.0.1, a byte at a time with `gap` before each.
+    ///
+    /// Join this only after an answer. On a busy machine a client can give up before it connects, and
+    /// then this waits for it for good.
     fn server(gap: Duration) -> (HttpTransport, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -459,22 +462,19 @@ mod tests {
 
     #[test]
     fn android_gives_up_on_an_answer_that_stalls() {
-        let (transport, server) = server(Duration::from_millis(400));
+        let (transport, _) = server(Duration::from_millis(400));
         let transport = transport.waiting(Duration::from_millis(100));
         let failure = transport.request("GET", PULL, None).unwrap_err();
         assert!(matches!(failure, SyncError::Network(_)), "{failure:?}");
-        server.join().unwrap();
     }
 
     #[test]
     fn a_desktop_waits_for_state_as_long_as_it_keeps_coming() {
         let limit = Duration::from_millis(500);
         let ask = |gap, path| {
-            let (mut transport, server) = server(Duration::from_millis(gap));
+            let (mut transport, _) = server(Duration::from_millis(gap));
             transport.sync_agent = HttpTransport::agent(Limit::Request, limit);
-            let answer = transport.request("GET", path, None);
-            server.join().unwrap();
-            answer
+            transport.request("GET", path, None)
         };
         // A second in all.
         assert_eq!(ask(100, PULL).unwrap(), "0123456789");
@@ -687,7 +687,8 @@ mod tests {
             let origin = format!("http://{}", listener.local_addr().unwrap());
             let part = whole[..whole.len() - 8].to_vec();
             let (done, wait) = std::sync::mpsc::channel::<()>();
-            let server = thread::spawn(move || {
+            // Not joined, as for `server`.
+            thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 while !lines.next().unwrap().unwrap().is_empty() {}
@@ -709,7 +710,6 @@ mod tests {
             };
             assert!(why.contains("timeout"), "{why}");
             drop(done);
-            server.join().unwrap();
         }
     }
 }
