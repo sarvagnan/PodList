@@ -87,7 +87,7 @@ Clicking either title or the background of the bar toggles Now Playing and prese
 - **Motion.** The reveal eases out over 180 ms and is immediate with Reduce Motion. The Library reserves the collapsed bar’s height throughout. A trackpad swipe that opens or closes the player consumes its remaining scrolling and momentum.
 - **Toolbar:** the window toolbar stays in place. The sidebar and list retain their toolbar insets and scroll positions even while covered. Every bar control stays usable while the sheet is open.
 - **Left section:** a **Chapters | Details** switch. Chapters lists the Chapters with the current one highlighted; clicking one seeks. Details shows Episode details and show notes, whose links and timestamps work in place.
-- **Right section:** **Up Next** for the Active Playlist, with Play from Here, reorder and Switch Playlist. The bar's queue button opens this section.
+- **Right section:** **Up Next** for the Active Playlist, with Play from Here, dragging to reorder and Switch Playlist. Move Up and Move Down are in the row’s context menu and the Episode menu. The bar's queue button opens this section.
 
 Everything opened from Now Playing stays inside the sheet until it is closed.
 - The Add sheet opens above it. Adding Next or Last keeps the sheet's context.

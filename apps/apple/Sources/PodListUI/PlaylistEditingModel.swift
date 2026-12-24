@@ -610,6 +610,21 @@ public final class PlaylistEditingModel {
         }
     }
 
+    /// Before an upcoming Entry, or `nil` for the end. Nothing can go before the Episode that plays.
+    func moveInQueue(playlistID: String, episodeID: String, loaded: PlaybackQueueTarget?, before beforeID: String?) async {
+        _ = await performEdit(name: "Move Entries", message: nil, reload: false, start: false,
+                              undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
+            guard state.activePlaylistId == playlistID,
+                  let list = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
+            let entries = PlaylistEntryLookup(list)
+            let first = PlaybackQueueTarget.firstUpcoming(in: list, loaded: loaded, indexOf: entries.index(of:))
+            guard let from = entries.index(of: episodeID), from >= first,
+                  let to = beforeID.map({ entries.index(of: $0) }) ?? list.entries.count, to >= first,
+                  to != from, to != from + 1 else { return [] }
+            return EpisodeActions.move([episodeID], in: list, to: to)
+        }
+    }
+
     public func rewind(_ id: String, to: Int64) async -> Bool {
         await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
     }

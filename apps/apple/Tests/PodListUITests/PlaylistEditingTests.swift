@@ -215,6 +215,46 @@ import PodListDomain
     #expect(announcements.isEmpty)
 }
 
+@MainActor @Test func upNextDropsStayAfterTheEpisodeThatPlays() async throws {
+    let (db, model) = try await editingFixture()
+    func order() async throws -> [String] { try await db.loadState().playlists[0].entries.map(\.episodeId) }
+    // "a" plays, so "b" and "pending" are upcoming.
+    await model.move(["a"], playlistID: "default", to: 0)
+    #expect(try await order() == ["a", "b", "pending"])
+
+    await model.moveInQueue(playlistID: "default", episodeID: "pending", loaded: nil, before: "b")
+    #expect(try await order() == ["a", "pending", "b"])
+    #expect(model.undoTitle == "Undo Move Entries")
+    await model.moveInQueue(playlistID: "default", episodeID: "pending", loaded: nil, before: nil)
+    #expect(try await order() == ["a", "b", "pending"])
+
+    // Before the Episode that plays, moving that Episode, an Entry that is gone, and its own place.
+    for (id, before) in [("pending", "a"), ("a", "pending"), ("pending", "gone"), ("gone", "b"), ("b", "pending"), ("b", "b")] {
+        await model.moveInQueue(playlistID: "default", episodeID: id, loaded: nil, before: before)
+        #expect(try await order() == ["a", "b", "pending"], "\(id) before \(before)")
+    }
+    // Another Playlist became active during the drag.
+    try await db.recordAll([.createPlaylist(playlistId: "other", name: "Other", clearOnPlayed: false),
+                            .setActivePlaylist(playlistId: "other")], at: 0)
+    await model.moveInQueue(playlistID: "default", episodeID: "pending", loaded: nil, before: "b")
+    #expect(try await order() == ["a", "b", "pending"])
+}
+
+#if os(macOS)
+@MainActor @Test func upNextTakesOnlyItsOwnEntry() {
+    func transfer(_ ids: [String], from playlist: String?) -> EpisodeTransfer {
+        EpisodeTransfer(episodes: ids.map { DraggedEpisode(episodeID: $0) }, sourcePlaylistID: playlist, title: "Title", shareURL: nil)
+    }
+    let own = transfer(["b"], from: "default")
+    #expect(NowPlayingQueueCommand.dragged([own], playlistID: "default") == "b")
+    #expect(NowPlayingQueueCommand.dragged([own], playlistID: "other") == nil)
+    #expect(NowPlayingQueueCommand.dragged([transfer(["b"], from: nil)], playlistID: "default") == nil)
+    #expect(NowPlayingQueueCommand.dragged([transfer(["b", "c"], from: "default")], playlistID: "default") == nil)
+    #expect(NowPlayingQueueCommand.dragged([own, own], playlistID: "default") == nil)
+    #expect(NowPlayingQueueCommand.dragged([], playlistID: "default") == nil)
+}
+#endif
+
 @MainActor @Test func trashRestoreRepeatedUndoRedoChoosesNextFreeNameAndRetainsRecords() async throws {
     let (db, model) = try await editingFixture()
     let id = try #require(await model.create(name: "Commute"))

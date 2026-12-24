@@ -51,6 +51,13 @@ struct PlaybackQueueSummary: Equatable, Sendable {
             await editing.moveInQueue(playlistID: playlistID, episodeID: episodeID, loaded: loaded, down: down)
         }
     }
+
+    /// The Entry dragged from this list, unless something else was dropped or the list changed meanwhile.
+    static func dragged(_ values: [EpisodeTransfer], playlistID: String) -> String? {
+        guard values.count == 1, let value = values.first, value.isValid,
+              value.sourcePlaylistID == playlistID, value.episodes.count == 1 else { return nil }
+        return value.episodes.first?.episodeID
+    }
 }
 
 /// A focused scope gates every covered Library selection, even when Up Next has no selection.
@@ -210,7 +217,7 @@ struct NowPlayingQueue: SwiftUI.View {
             ContentUnavailableView("No Upcoming Entries", systemImage: "music.note.list")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            Table(contents.rows, selection: $selected) {
+            Table(of: Row.self, selection: $selected) {
                 TableColumn("Upcoming Entries") { row in
                     HStack(spacing: 8) {
                         ArtworkView(url: row.artwork, title: row.podcast, size: 28, initials: row.initials)
@@ -221,8 +228,6 @@ struct NowPlayingQueue: SwiftUI.View {
                         }
                         Spacer(minLength: 2)
                         let action = command(row, contents: contents, loaded: loaded)
-                        moveButton(action, down: false)
-                        moveButton(action, down: true)
                         Button { action.play(editing) } label: {
                             MacIconLabel(title: "Play from Here", systemImage: "play.fill")
                         }
@@ -232,6 +237,14 @@ struct NowPlayingQueue: SwiftUI.View {
                     }
                     .padding(.vertical, 3)
                     .macRowActions(isSelected: selected == row.id)
+                }
+            } rows: {
+                ForEach(contents.rows) { row in
+                    TableRow(row).draggable(EpisodeTransfer(episodes: [DraggedEpisode(episodeID: row.id, title: row.title)],
+                                                            sourcePlaylistID: contents.playlistID, title: row.title, shareURL: nil))
+                }
+                .dropDestination(for: EpisodeTransfer.self) { index, values in
+                    drop(values, at: index, contents: contents, loaded: loaded)
                 }
             }
             .tableStyle(.inset(alternatesRowBackgrounds: false))
@@ -250,7 +263,7 @@ struct NowPlayingQueue: SwiftUI.View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .accessibilityLabel("Up Next Entries").accessibilityIdentifier("nowPlaying.queue")
+            .accessibilityLabel("Up Next Entries in order; drag to reorder or use Move Up and Move Down in the Episode menu").accessibilityIdentifier("nowPlaying.queue")
         }
     }
 
@@ -276,13 +289,13 @@ struct NowPlayingQueue: SwiftUI.View {
         }
     }
 
-    private func moveButton(_ command: NowPlayingQueueCommand, down: Bool) -> some SwiftUI.View {
-        let title = down ? "Move Down" : "Move Up"
-        return Button { command.move(editing, down: down) } label: {
-            MacIconLabel(title: title, systemImage: down ? "chevron.down" : "chevron.up")
+    private func drop(_ values: [EpisodeTransfer], at index: Int, contents: Contents, loaded: PlaybackQueueTarget?) {
+        guard let editing, !editing.busy,
+              let id = NowPlayingQueueCommand.dragged(values, playlistID: contents.playlistID) else { return }
+        let before = contents.rows.indices.contains(index) ? contents.rows[index].id : nil
+        EditOrigin.start(origin) {
+            await editing.moveInQueue(playlistID: contents.playlistID, episodeID: id, loaded: loaded, before: before)
         }
-        .buttonStyle(.borderless).help(title)
-        .disabled(editing?.busy != false || !(down ? command.canMoveDown : command.canMoveUp))
     }
 
     private func command(_ row: Row, contents: Contents, loaded: PlaybackQueueTarget?, metadata: EpisodeCommandMetadata? = nil) -> NowPlayingQueueCommand {
