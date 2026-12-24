@@ -1030,6 +1030,11 @@ impl LocalDatabase {
                 ListStart { ids, total }
             }));
         }
+        // Without that index, the first rows cost a read of all Episodes with their notes.
+        let by_length = matches!(input.sort, ViewSort::DurationAsc | ViewSort::DurationDesc);
+        if by_length && !importing::with_lengths(self.connection())? {
+            return Ok(None);
+        }
         let ids = match most {
             0 => Vec::new(),
             _ => self.page_view_ids(input, now, most, 0)?,
@@ -1159,7 +1164,10 @@ mod tests {
                 .unwrap();
             }
         }
-        conn.execute_batch("COMMIT").unwrap();
+        conn.execute_batch(
+            "CREATE INDEX episode_length ON episode (duration, id, subscription_id, published); COMMIT",
+        )
+        .unwrap();
         (dir, db)
     }
 
@@ -1274,6 +1282,20 @@ mod tests {
                 assert!(db.view_ids_together(&input, NOW).unwrap().is_none());
                 assert_starts(&db, &input, &alone(&db, &input));
             }
+        }
+    }
+
+    #[test]
+    fn a_list_by_length_waits_for_its_index() {
+        let (_dir, db) = library();
+        db.connection()
+            .execute_batch("DROP INDEX episode_length")
+            .unwrap();
+        for sort in SORTS {
+            let input = list(ViewFilter::default(), sort, None);
+            let by_length = matches!(sort, ViewSort::DurationAsc | ViewSort::DurationDesc);
+            let start = db.start_of(&input, NOW, 200).unwrap();
+            assert_eq!(start.is_none(), by_length, "{sort:?}");
         }
     }
 

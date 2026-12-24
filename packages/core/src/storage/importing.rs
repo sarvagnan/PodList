@@ -130,6 +130,13 @@ pub(super) fn without_dates(conn: &Connection) -> rusqlite::Result<bool> {
     table_exists(conn, "importing_index")
 }
 
+/// Whether lists have an index by length, which is made after the first import.
+pub(super) fn with_lengths(conn: &Connection) -> rusqlite::Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index'
+        AND name IN ('episode_length', 'episode_duration_asc'))";
+    conn.query_row(sql, [], |r| r.get(0))
+}
+
 /// How to find an Episode by its id: with the key, or in the runs of an import that has none yet.
 /// Ask for this and run the query in one snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -906,10 +913,7 @@ type NextIndex = fn(&Connection) -> Result<Option<String>, StorageError>;
 
 #[cfg(feature = "sync")]
 fn length_index(conn: &Connection) -> Result<Option<String>, StorageError> {
-    let there = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index'
-        AND name IN ('episode_length', 'episode_duration_asc'))";
-    let there: bool = conn.query_row(there, [], |r| r.get(0))?;
-    Ok((!there && !unfinished(conn)?).then(|| {
+    Ok((!with_lengths(conn)? && !unfinished(conn)?).then(|| {
         "CREATE INDEX episode_length ON episode (duration, id, subscription_id, published)".into()
     }))
 }

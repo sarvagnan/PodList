@@ -718,9 +718,12 @@ class PortableLibraryTest {
                 assertEquals(listOf(200, count), listOf(done.rows.size, done.totalCount))
                 seen.clear()
                 // A View doesn't wait for its order, so it is complete at once.
-                val view = listPaged(View("v", "", ViewFilter(minDuration = 0.0), ViewSort.DurationAsc, null), Clock, 200) { seen += it }
+                val view = listPaged(View("v", "", ViewFilter(minDuration = 0.0), ViewSort.PublishedAsc, null), Clock, 200) { seen += it }
                 assertEquals(listOf(200, count, false), listOf(view.rows.size, view.totalCount, view.partial))
                 assertTrue(seen.isEmpty())
+                // By length it does until that has an index. Its first rows come with its count.
+                assertEquals(200, listPaged(View("v", "", ViewFilter(minDuration = 0.0), ViewSort.DurationAsc, null), Clock, 200) { seen += it }.rows.size)
+                assertEquals(listOf(64, count, true), seen.single().let { listOf(it.rows.size, it.totalCount, it.partial) })
 
                 // Nothing recent matches, so the server helps while this Device reads every note.
                 val slow = (filler + "zebra").joinToString(" ")
