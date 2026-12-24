@@ -5,9 +5,9 @@
 //! indexes away, and [`LocalDatabase::build_indexes`] makes them once at the end.
 //!
 //! Lists still have to work meanwhile, as they do when the server is lost. `importing_order` has what
-//! they need of each Episode. It is in runs, each in order by itself: a page adds one at the end,
-//! where nothing has to be rewritten, and [`merge_runs`] keeps them few enough to look in all of
-//! them. Rows saved any other way go to run 0, by triggers. Then:
+//! they need of each Episode. It is in runs, each in order by itself: a transaction adds its own at
+//! the end, where nothing has to be rewritten, and [`merge_runs`] keeps them few enough to look in
+//! all of them. Rows saved any other way go to run 0, by triggers. Then:
 //!
 //! - `importing_index` holds the indexes to make, as they were. While it exists the lists read
 //!   `importing_brief`, which is a view of all runs. See [`for_lists`].
@@ -233,37 +233,106 @@ pub(super) fn for_lists<'a>(conn: &Connection, sql: &'a str) -> rusqlite::Result
     Ok(Cow::Owned(sql))
 }
 
-/// Add a run with the rows that `insert_new` inserted without triggers. Their rowids follow `last`.
+/// What a transaction inserted without triggers, until it is saved as a run. One large run costs much
+/// less than a small one for each page, which would then be merged. Save it before anything else in
+/// the transaction looks for Episodes or changes them, and at the end.
 #[cfg(feature = "sync")]
-pub(super) fn add_run(conn: &Connection, rows: &[CatalogueRow], last: i64) -> rusqlite::Result<()> {
-    if rows.is_empty() || !unfinished(conn)? {
-        return Ok(());
+#[derive(Default)]
+pub(super) struct NewRun {
+    rows: Vec<NewRow>,
+    /// The Podcast and the id of each row, which take less memory together than as strings.
+    text: String,
+    /// Hashes of the ids. Only filled if the table has no keys.
+    ids: std::collections::HashSet<u64>,
+}
+
+#[cfg(feature = "sync")]
+struct NewRow {
+    /// Where its Podcast begins in the text, its id, and where that ends.
+    text: [usize; 3],
+    published: i64,
+    duration: Option<f64>,
+    row: i64,
+}
+
+#[cfg(feature = "sync")]
+impl NewRow {
+    fn podcast<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.text[0]..self.text[1]]
     }
-    let run = new_run(conn, rows.len() as i64)?;
-    let mut order: Vec<_> = (last + 1..).zip(rows.iter().map(|r| &r.episode)).collect();
-    order.sort_unstable_by(|(_, a), (_, b)| {
-        let podcast = a.subscription_id.cmp(&b.subscription_id);
-        podcast.then_with(|| (b.published, &a.id).cmp(&(a.published, &b.id)))
-    });
-    let mut add = conn.prepare_cached("INSERT INTO importing_order VALUES (?, ?, ?, ?, ?, ?)")?;
-    for (row, e) in &order {
-        add.execute(params![
-            run,
-            e.subscription_id,
-            e.published,
-            e.id,
-            e.duration,
-            row
-        ])?;
+
+    fn id<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.text[1]..self.text[2]]
     }
-    if !ById::now(conn)?.key {
-        order.sort_unstable_by(|(_, a), (_, b)| a.id.cmp(&b.id));
-        let mut add = conn.prepare_cached("INSERT INTO importing_id VALUES (?, ?, ?)")?;
-        for (row, e) in &order {
-            add.execute(params![run, e.id, row])?;
+}
+
+#[cfg(feature = "sync")]
+impl NewRun {
+    /// Add rows whose rowids follow `last`.
+    pub fn add(
+        &mut self,
+        conn: &Connection,
+        rows: &[CatalogueRow],
+        last: i64,
+    ) -> rusqlite::Result<()> {
+        if rows.is_empty() || !unfinished(conn)? {
+            return Ok(());
         }
+        for (row, CatalogueRow { episode: e, .. }) in (last + 1..).zip(rows) {
+            let podcast = self.text.len();
+            self.text.push_str(&e.subscription_id);
+            let id = self.text.len();
+            self.text.push_str(&e.id);
+            self.rows.push(NewRow {
+                text: [podcast, id, self.text.len()],
+                published: e.published,
+                duration: e.duration,
+                row,
+            });
+        }
+        if self.rows.len() as i64 >= LARGE_RUN {
+            self.save(conn)?;
+        }
+        Ok(())
     }
-    Ok(())
+
+    pub fn save(&mut self, conn: &Connection) -> rusqlite::Result<()> {
+        let Self { rows, text, ids } = self;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let run = new_run(conn, rows.len() as i64)?;
+        rows.sort_unstable_by(|a, b| {
+            let podcast = a.podcast(text).cmp(b.podcast(text));
+            let newest = || b.published.cmp(&a.published);
+            podcast
+                .then_with(newest)
+                .then_with(|| a.id(text).cmp(b.id(text)))
+        });
+        let mut add =
+            conn.prepare_cached("INSERT INTO importing_order VALUES (?, ?, ?, ?, ?, ?)")?;
+        for e in rows.iter() {
+            add.execute(params![
+                run,
+                e.podcast(text),
+                e.published,
+                e.id(text),
+                e.duration,
+                e.row
+            ])?;
+        }
+        if !ById::now(conn)?.key {
+            rows.sort_unstable_by(|a, b| a.id(text).cmp(b.id(text)));
+            let mut add = conn.prepare_cached("INSERT INTO importing_id VALUES (?, ?, ?)")?;
+            for e in rows.iter() {
+                add.execute(params![run, e.id(text), e.row])?;
+            }
+        }
+        rows.clear();
+        text.clear();
+        ids.clear();
+        Ok(())
+    }
 }
 
 #[cfg(feature = "sync")]
@@ -273,8 +342,8 @@ fn new_run(conn: &Connection, episodes: i64) -> rusqlite::Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-/// Make one run of the small ones, once there are enough of them. Call this after each page, in its
-/// transaction.
+/// Make one run of the small ones, once there are enough of them. Call this at the end of each
+/// transaction that saves pages.
 #[cfg(feature = "sync")]
 pub(super) fn merge_runs(conn: &Connection) -> rusqlite::Result<()> {
     if !unfinished(conn)? {
@@ -589,14 +658,18 @@ pub(super) struct NewIds<'a> {
     by_id: rusqlite::CachedStatement<'a>,
     /// Whether others saved Episodes that aren't in a run yet, and so aren't in `seen`.
     loose: bool,
-    /// Those that this inserts now, for which there is no run yet.
-    here: std::collections::HashSet<&'a str>,
+    /// Those of the run that isn't saved yet.
+    unsaved: &'a mut std::collections::HashSet<u64>,
 }
 
 #[cfg(feature = "sync")]
 impl<'a> NewIds<'a> {
     /// `None` if the table has its key.
-    pub fn start(conn: &'a Connection, seen: &'a mut Seen) -> rusqlite::Result<Option<Self>> {
+    pub fn start(
+        conn: &'a Connection,
+        seen: &'a mut Seen,
+        run: &'a mut NewRun,
+    ) -> rusqlite::Result<Option<Self>> {
         if ById::now(conn)?.key {
             return Ok(None);
         }
@@ -607,16 +680,17 @@ impl<'a> NewIds<'a> {
             seen,
             by_id: conn.prepare_cached("SELECT 1 FROM importing_by_id WHERE id = ?")?,
             loose,
-            here: Default::default(),
+            unsaved: &mut run.ids,
         }))
     }
 
-    pub fn is_new(&mut self, id: &'a str) -> rusqlite::Result<bool> {
+    /// It may say no for one that is new, but never the other way round.
+    pub fn is_new(&mut self, id: &str) -> rusqlite::Result<bool> {
         let unseen = self.seen.add(id);
         if (!unseen || self.loose) && self.by_id.exists([id])? {
             return Ok(false);
         }
-        Ok(self.here.insert(id))
+        Ok(self.unsaved.insert(Seen::hash(id)))
     }
 }
 
