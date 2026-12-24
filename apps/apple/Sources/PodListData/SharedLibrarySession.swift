@@ -194,11 +194,13 @@ enum SharedLibraryTables {
                 try storage.execute("CREATE TABLE main.shared_spotlight_known (kind TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (kind, id))")
                 try storage.execute("INSERT INTO main.shared_spotlight_known \(spotlightState)")
             }
-            // An older build may have made these.
-            for name in try storage.read("SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND (name GLOB 'shared_*' OR name GLOB 'spotlight_*')", map: { $0.text(0)! }) {
-                try storage.execute("DROP TRIGGER main.\"\(name)\"")
+            // An older build may have made others.
+            let there = try storage.read("SELECT name, sql FROM main.sqlite_master WHERE type = 'trigger' AND (name GLOB 'shared_*' OR name GLOB 'spotlight_*')") { ($0.text(0)!, $0.text(1)!) }
+            let wanted = try triggers(storage)
+            if Set(there.map(\.1)) != Set(wanted) {
+                for (name, _) in there { try storage.execute("DROP TRIGGER main.\"\(name)\"") }
+                for trigger in wanted { try storage.execute(trigger) }
             }
-            for trigger in try triggers(storage) { try storage.execute(trigger) }
             if try storage.meta("initialCatalogueComplete") == "true" || library.standalone {
                 try storage.setMeta("spotlightBulkCatalogue", nil)
             }
