@@ -29,7 +29,7 @@ struct PhoneConnection: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        Section("Library") {
+        Section {
             if app.isStandalone {
                 Text("Standalone on this Device")
                 TextField("Server Address", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }))

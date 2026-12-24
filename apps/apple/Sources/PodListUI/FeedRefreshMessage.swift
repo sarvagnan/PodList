@@ -34,7 +34,9 @@ enum FeedRefreshMessage {
 
 /// The synced "Check Feeds" setting's choices, labelled once rather than in a view's body.
 enum FeedCheckChoices {
+    /// Also names the saved draft and the Undo step.
     static let setting = "Check Feeds"
+    static let title = "Check feeds"
     static let all: [(minutes: Int64, label: String)] = [
         (30, "Every 30 minutes"), (60, "Every hour"), (120, "Every 2 hours"),
         (360, "Every 6 hours"), (720, "Every 12 hours"), (1440, "Daily")

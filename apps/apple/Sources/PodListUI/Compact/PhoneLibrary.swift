@@ -1,6 +1,7 @@
 #if os(iOS)
 import CoreSpotlight
 import PodListData
+import AppIntents
 import SwiftUI
 
 /// The iPhone and iPad app: Welcome until a Library opens, then the Library.
@@ -155,7 +156,7 @@ struct PhoneLibrary: View {
     }
 }
 
-/// Device preferences and Publisher Feeds settings for iPhone and iPad.
+/// Settings for iPhone and iPad: the shared groups, each with its own page.
 struct PhoneSettings: View {
     let app: ApplicationModel
     @Binding var alertView: String
@@ -163,47 +164,90 @@ struct PhoneSettings: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    if let library = app.library {
-                        NavigationLink("New Episode Notifications") { PhoneAlertSettings(library: library, selected: $alertView) }
-                        NavigationLink("Downloads") { PhoneDownloads(app: app, library: library) }
-                    }
-                    NavigationLink("Listening Stats") { PhoneStatistics(app: app) }
-                    if let editor = app.libraryEditing, let library = app.library {
-                        NavigationLink("Import and Export OPML") { PhoneOPML(editor: editor, library: library) }
-                    }
-                }
-                if let library = app.library, let editing = app.editing {
-                    PhonePreferences(library: library, editing: editing).id(library.deviceID)
-                }
-                PhoneConnection(app: app)
-                if let editor = app.libraryEditing {
-                    Button("Show Getting Started in Views") { editor.showGettingStarted = true; dismiss() }
-                }
-                Section("Episode Swipes") {
-                    EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
-                }
-                Section {
-                    if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
-                        PhoneFeedCheckInterval(library: library, editing: editing).id(editor.scope)
-                    }
-                    let refresh = app.feedRefreshAction(.all)
-                    Button("Refresh Now") { refresh?() }.disabled(refresh == nil)
-                    if let progress = app.feedRefreshProgress {
-                        HStack { ProgressView(); Text(progress) }.foregroundStyle(.secondary)
-                    } else if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
-                        Text(status).foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Publisher Feeds")
-                } footer: {
-                    Text("Each feed is checked at most this often, including Refresh Now and pull to refresh.")
-                }
+            List(SettingsGroup.allCases) { group in
+                NavigationLink(value: group) { Label(group.title, systemImage: group.symbol) }
+            }
+            .navigationDestination(for: SettingsGroup.self) { group in
+                page(group).navigationTitle(group.title)
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+
+    @ViewBuilder private func page(_ group: SettingsGroup) -> some View {
+        Form {
+            switch group {
+            case .playback:
+                if let library = app.library, let editing = app.editing {
+                    PhonePlaybackSettings(library: library, editing: editing).id(library.deviceID)
+                } else { PhonePlayPlacement() }
+            case .playlists: PhonePlaylistSettings(app: app, alertView: $alertView)
+            case .appearance:
+                Section("Episode swipes") { EpisodeSwipePickers(preferences: app.episodeSwipePreferences) }
+            case .server: PhoneConnection(app: app)
+            case .automation: PhoneAutomation()
+            case .help:
+                if let editor = app.libraryEditing {
+                    Button("Show Getting started in Views") { editor.showGettingStarted = true; dismiss() }
+                }
+                NavigationLink("Listening stats") { PhoneStatistics(app: app) }
+            }
+        }
+    }
+}
+
+private struct PhonePlaylistSettings: View {
+    let app: ApplicationModel
+    @Binding var alertView: String
+
+    var body: some View {
+        if let library = app.library, let editing = app.editing {
+            Section { PhoneDeletedPlaylists(library: library, editing: editing).id(library.deviceID) }
+        }
+        Section {
+            if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
+                PhoneFeedCheckInterval(library: library, editing: editing).id(editor.scope)
+            }
+            let refresh = app.feedRefreshAction(.all)
+            Button("Refresh Now") { refresh?() }.disabled(refresh == nil)
+            if let progress = app.feedRefreshProgress {
+                HStack { ProgressView(); Text(progress) }.foregroundStyle(.secondary)
+            } else if let status = app.feedRefreshIssue?.message ?? app.feedRefreshStatus {
+                Text(status).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("Each feed is checked at most this often, including Refresh Now and pull to refresh.")
+        }
+        if let library = app.library {
+            Section {
+                NavigationLink("New Episode notifications") { PhoneAlertSettings(library: library, selected: $alertView) }
+                NavigationLink("Downloads") { PhoneDownloads(app: app, library: library) }
+                if let editor = app.libraryEditing {
+                    NavigationLink("Import and export (OPML)") { PhoneOPML(editor: editor, library: library) }
+                }
+            }
+        }
+    }
+}
+
+/// Everything here works from the start, so it says what there is and where to find it.
+private struct PhoneAutomation: View {
+    var body: some View {
+        Section("Shortcuts and Siri") {
+            Text("Play, pause, add Episodes to a Playlist, mark them, or open a View or Playlist.")
+            ShortcutsLink()
+        }
+        Section("Widgets and controls") {
+            Text("Add the PodList widget to the Home Screen or Lock Screen, or a PodList control to Control Center. They can resume, star the current Episode or switch Playlist.")
+        }
+        Section {
+            Text("Show a View or Playlist during a Focus. Choose it in the Settings app, under Focus.")
+        } header: {
+            Text("Focus")
+        } footer: {
+            Text("There’s nothing to turn on in PodList.")
         }
     }
 }
@@ -211,7 +255,7 @@ struct PhoneSettings: View {
 private struct PhoneFeedCheckInterval: View {
     let library: LibraryModel
     let editing: PlaylistEditingModel
-    // Built once per view identity, not on every body pass, like the Mac's Check Feeds field.
+    // Built once per view identity, not on every body pass, like the Mac's Check feeds field.
     @StateObject private var state: SheetState<GeneralSettingsEdits>
     private var draft: GeneralSettingsEdits { state.value }
 
@@ -221,7 +265,7 @@ private struct PhoneFeedCheckInterval: View {
     }
 
     var body: some View {
-        Picker(FeedCheckChoices.setting, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
+        Picker(FeedCheckChoices.title, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
             ForEach(FeedCheckChoices.all, id: \.minutes) { Text($0.label).tag($0.minutes) }
         }
         .onChange(of: library.feedRefreshMinutes) { _, minutes in draft.reconcile(feedRefreshMinutes: minutes) }

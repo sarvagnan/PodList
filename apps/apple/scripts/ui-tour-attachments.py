@@ -10,11 +10,12 @@ from pathlib import Path
 
 def catalog(source):
     screens = set(re.findall(r'try capture\("([^"\n]+)"', source.read_text()))
-    if len(screens) != 49:
-        raise SystemExit("Tour screen catalog must have 49 distinct screens")
+    if len(screens) != 51:
+        raise SystemExit("Tour screen catalog must have 51 distinct screens")
     borders = {
         "02-new-this-week", "03-episode-inspector", "13-new-playlist",
-        "27-settings-general-top", "30-settings-automation",
+        "27-settings-playback", "28-settings-playlists", "28a-settings-appearance",
+        "28b-settings-help", "29-settings-server", "30-settings-automation",
     }
     if not borders <= screens:
         raise SystemExit("Show Borders screens must match baseline screen names")

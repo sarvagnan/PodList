@@ -74,7 +74,7 @@ struct CompactConnectForm: View {
             } header: {
                 Text("Connect to a Server")
             } footer: {
-                Text("On an administrator device, open Settings → Devices on your server and create a pairing link. Scan its QR code, paste the link, or enter the address and code.")
+                Text("On an administrator device, open Settings → Server on your server and create a pairing link. Scan its QR code, paste the link, or enter the address and code.")
             }
             if offersStandalone {
                 Section {

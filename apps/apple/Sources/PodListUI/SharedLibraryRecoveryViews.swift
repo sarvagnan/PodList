@@ -32,9 +32,9 @@ struct LibraryRecovery {
     }
 
     #if os(macOS)
-    static let place = "Settings → General → Server Connection"
+    static let place = "Settings → Server"
     #else
-    static let place = "Settings → Library"
+    static let place = "Settings → Server"
     #endif
 }
 

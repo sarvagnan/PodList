@@ -384,7 +384,7 @@ author, description, Search Episodes and Add/Play actions before subscribing. Re
 alone does not add metadata to the Library; adding/playing one Episode retains only that
 Episode, using the same feed/guid identity when subscribing later. Cached Podcast pages remain
 usable without networking. Subscribe leaves Add podcasts open and preserves the field.
-Podcast › Refresh All Feeds and Settings › General › Refresh Now show which feed
+Podcast › Refresh All Feeds and Settings › Playlists and Podcasts › Refresh Now show which feed
 is being checked out of the current Library's total. Cancel Feed Refresh is
 available in the status row and Podcast menu. A connected server may still finish
 the feed it already received. Settings shows progress while checking a connection.
@@ -415,7 +415,7 @@ Undo/Redo also expose retry after a failed network action. Part 4a's editing int
 use `LibraryEditingModel` alongside its Episode/Playlist undo history.
 
 Settings (⌘,) edits saved Playback Settings, Trash retention, Appearance and the server
-connection. OPML import/export is in Settings and File, using native panels. Imports report
+connection. OPML import/export is in Settings › Playlists and Podcasts and File, using native panels. Imports report
 progress, already subscribed feeds and per-feed failures; Retry failed imports preserves
 successful work. Window ▸ Listening stats shows Monday-based weekly, monthly and all-time
 totals, playback-source Episodes finished from retained metadata, streak, top podcasts and a
@@ -433,7 +433,7 @@ guid. Disconnect and choose Start on this Mac to return to the retained source L
 
 Standalone polling persists ETag/Last-Modified, check times and failure state in `feed_state`.
 Automatic checks use 30-minute intervals and the server's exponential failure backoff capped
-at one day, across restarts. Settings > Publisher feeds > Refresh now bypasses the wait.
+at one day, across restarts. Settings > Playlists and Podcasts > Refresh Now bypasses the wait.
 `BringOverTests`, `FeedPollingTests` and `ApplicationModelTests` cover lost responses,
 restart/resume, source retention, declining/reopening the offer, conditional 304 handling,
 validator replacement, backoff persistence and failed-feed isolation.
@@ -756,11 +756,11 @@ signing/notarization are outside this check; no account credentials are requeste
 
 ### Tour coverage and isolation
 
-The 49 main-tour states (01–44, 11a, 34a and three playback captures) cover Subscriptions grouped by Download Rule,
+The 51 main-tour states (01–44, 11a, 28a, 28b, 34a and three playback captures) cover Subscriptions grouped by Download Rule,
 Views and Inspector, Default Entries/History/Timeline and the Rewind preview,
 Commute/Settings/Rename, New Playlist, Trash, Search, View editors, Market Hours
 and its subscription controls, Add to a Playlist, Add podcasts, Download Rules,
-Now Playing, General/Automation Settings, Listening stats, Getting started and
+Now Playing, each Settings tab, Listening stats, Getting started and
 View multi-selection. Screens 35–36 cover the minimum window size and scrolling
 under the bars. Screens 37–39 use Window → Move & Resize → Left to capture New
 this week with a selected Episode and its Inspector open, the Market Hours Podcast
@@ -769,7 +769,7 @@ and visible, scoped Playlist Search at that width. Screens 40–42 show 30 Views
 30 Playlists using a separate demo Library. Screen 11a shows deleted Playlist Settings
 with Restore Playlist and Close. The tour verifies that clicking Close, pressing Return,
 and pressing Escape all preserve the draft after Trash Restore. Editable Cancel discards it.
-Screen 32 shows the Getting Started window, reached from Settings › General or
+Screen 32 shows the Getting Started window, reached from Settings › Help or
 Help › Getting Started. Screen 34a shows Rewind on a selected Timeline row, and
 43 shows the Inspector explicitly opened at minimum width. The tour asserts that
 the Length column and rows fit the new viewport.
@@ -810,7 +810,7 @@ sheets) and a text tree, attached with `.keepAlways`. `xcresulttool export
 attachments` produces `light/NN-name.png` and `.txt`, `dark/NN-name.png` and
 `.txt`, and `menus.txt`. After the main tours, a macOS 27 Show Borders pass captures
 New this week with the player bar, the Episode Inspector, the New Playlist sheet,
-and General and Automation Settings in `borders-light/` and `borders-dark/`.
+and Playback and Automation Settings in `borders-light/` and `borders-dark/`.
 The Library captures show the borders on row, Inspector, player and sidebar actions.
 The full tour exports 219 required attachments, including menu and timing text.
 Each main pass attempts five runs per task and attaches `light--timings.txt` or

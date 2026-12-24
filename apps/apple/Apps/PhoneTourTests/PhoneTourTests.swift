@@ -71,8 +71,21 @@ import XCTest
         launch("server")
         app.tabBars.buttons["Library"].tap()
         button("Settings").tap()
-        XCTAssertTrue(button("New Episode Notifications").exists)
-        capture("Server Settings")
+        let groups = ["Playback", "Playlists and Podcasts", "Appearance", "Server", "Automation", "Help"]
+        for group in groups { XCTAssertTrue(button(group).waitForExistence(timeout: 5), group) }
+        capture("Settings")
+        for group in groups {
+            button(group).tap()
+            XCTAssertTrue(app.navigationBars[group].waitForExistence(timeout: 5), group)
+            if group == "Playback" {
+                XCTAssertTrue(app.buttons["Before the current Episode"].isSelected)
+                XCTAssertTrue(app.buttons["At the top of the Playlist"].exists)
+            }
+            capture("Settings " + group)
+            app.navigationBars[group].buttons["Settings"].tap()
+        }
+        button("Playlists and Podcasts").tap()
+        XCTAssertTrue(button("New Episode notifications").waitForExistence(timeout: 5))
         button("Downloads").tap()
         button("Storage and Transfers").tap()
         XCTAssertTrue(app.navigationBars["Storage and Transfers"].waitForExistence(timeout: 5), app.debugDescription)
@@ -82,8 +95,9 @@ import XCTest
     private func openListeningStats() {
         app.tabBars.buttons["Library"].tap()
         button("Settings").tap()
-        button("Listening Stats").tap()
-        XCTAssertTrue(app.navigationBars["Listening Stats"].waitForExistence(timeout: 5))
+        button("Help").tap()
+        button("Listening stats").tap()
+        XCTAssertTrue(app.navigationBars["Listening stats"].waitForExistence(timeout: 5))
     }
 
     func testEmptyListeningStats() {
@@ -111,7 +125,8 @@ import XCTest
         XCTAssertFalse(app.buttons["History"].exists)
         XCTAssertFalse(app.buttons["Music"].exists)
         button("Settings").tap()
-        button("Import and Export OPML").tap()
+        button("Playlists and Podcasts").tap()
+        button("Import and export (OPML)").tap()
         XCTAssertTrue(app.staticTexts["3 podcasts, 1 already in your Library."].waitForExistence(timeout: 5), app.debugDescription)
         capture("OPML preview with duplicate removed")
         app.buttons["Import"].tap()
@@ -123,7 +138,8 @@ import XCTest
         XCTAssertTrue(app.staticTexts["2 added, 1 already in the Library, 0 failed."].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(retry.exists)
         capture("OPML after retry")
-        app.navigationBars["Import and Export"].buttons["Settings"].tap()
+        app.navigationBars["Import and export"].buttons["Playlists and Podcasts"].tap()
+        app.navigationBars["Playlists and Podcasts"].buttons["Settings"].tap()
         app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue(app.buttons["Music"].waitForExistence(timeout: 5))
         for title in ["History", "Science", "Music", "Design"] {

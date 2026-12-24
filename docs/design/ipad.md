@@ -47,7 +47,7 @@ Status, 21 December 2026: **proposed, implemented, not yet graded** (`pod-apx.29
 
 - **Open in New Window** opens a View, Playlist or podcast in its own window. Each window restores its own place after Stage Manager changes and relaunch. A window applies the link it opened with only once. The Library, edits and the player are shared, so an edit in one window appears in every other.
 - **Drag** one Episode, or a selection of several in list order, onto a Playlist in the sidebar, onto an open Playlist at a position, or onto an empty Playlist. Drops copy: an Episode that's already an Entry keeps its place, and each drop is one Undo step. A drag within the same Playlist moves the Entries. Views, podcasts and Search don't accept drops. A cancelled drag changes nothing. Add to Playlist, Move Up and Move Down are the non-drag alternatives. The drag type `app.podlist.episode` uses the Mac app's JSON shape.
-- **OPML** import and export stay in Settings, through Files, with the phone's preview before confirmation.
+- **OPML** import and export stay in Settings › Playlists and Podcasts, through Files, with the phone's preview before confirmation.
 
 ## Parity with iPhone
 
@@ -65,7 +65,7 @@ Status, 21 December 2026: **proposed, implemented, not yet graded** (`pod-apx.29
 | Episode details, chapters, show notes, share | Same view in the third column | |
 | Player, Now Playing, Up Next, sleep, speed | Same drawer | One mini player under all columns |
 | Downloads, storage, Download Rules | Settings and Subscription controls | |
-| Settings, notifications, listening stats, OPML | Same sheet | |
+| Settings, notifications, listening stats, OPML | Same sheet, with the same list of groups and a page for each | |
 | Focus filters | Same Focus history: a Focus selects its View or Playlist, and the previous place returns afterwards | |
 | Incoming links, shared links, Spotlight | Same handling. Links select the destination in the sidebar | |
 | Widgets, Shortcuts, Siri | Shared app session | Window targeting not yet checked |

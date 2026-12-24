@@ -769,23 +769,25 @@ final class PodListUITour: XCTestCase {
         library.typeKey(.escape, modifierFlags: [])
         try waitForNowPlayingToClose()
 
-        let settings = try openGeneralSettings()
+        let settings = try openSettings()
         assertSettingsControlsNamed(in: settings)
-        for label in ["Skip Intro", "Skip Outro"] { try ready(settings.textFields[label].firstMatch) }
-        try capture("27-settings-general-top", in: settings)
+        for label in ["Skip intro", "Skip outro"] { try ready(settings.textFields[label].firstMatch) }
+        try ready(settings.popUpButtons["Play puts an Episode"].firstMatch)
+        try capture("27-settings-playback", in: settings)
         // Settings sizes to its content; scroll only if the pane still scrolls.
         XCTAssertLessThanOrEqual(settings.frame.height, 680 + 120, "A long Settings pane must stop at a height that opens fully on screen, and scroll")
-        let form = settings.scrollViews.firstMatch
-        if form.exists { form.hover(); form.scroll(byDeltaX: 0, deltaY: -280) }
-        assertSettingsControlsNamed(in: settings)
-        try capture("28-settings-general-middle", in: settings)
-        if form.exists { form.scroll(byDeltaX: 0, deltaY: -1800) }
+        try showSettings("Playlists and Podcasts", in: settings)
+        try capture("28-settings-playlists", in: settings)
+        try showSettings("Appearance", in: settings)
+        try capture("28a-settings-appearance", in: settings)
+        try showSettings("Help", in: settings)
+        try capture("28b-settings-help", in: settings)
+        try showSettings("Server", in: settings)
+        try capture("29-settings-server", in: settings)
         try ready(button("Disconnect", in: settings))
         try ready(text("Server Address", in: settings))
-        assertSettingsControlsNamed(in: settings)
-        try capture("29-settings-general-bottom", in: settings)
         let mcp = try openAutomationSettings(in: settings)
-        let automationScope = settings.staticTexts["This setting applies only to this Mac. App Intents and Shortcuts are always available."].firstMatch
+        let automationScope = settings.staticTexts["This setting applies only to this Mac."].firstMatch
         try ready(automationScope)
         let cli = settings.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR title == %@", "Enable Command-Line Tool", "Enable Command-Line Tool")).firstMatch
@@ -829,14 +831,7 @@ final class PodListUITour: XCTestCase {
 
         app.typeKey(",", modifierFlags: .command)
         try ready(settings)
-        try click(settingsTab("General", in: settings))
-        let generalForm = settings.scrollViews.firstMatch
-        if generalForm.exists {
-            generalForm.hover()
-            // Return from the bottom far enough to reveal the Library section.
-            generalForm.scroll(byDeltaX: 0, deltaY: 1800)
-            try reveal(button("Getting started", in: settings), in: generalForm)
-        }
+        try click(settingsTab("Help", in: settings))
         try click(button("Getting started", in: settings))
         let introduction = app.windows["Getting Started"].firstMatch
         try ready(introduction.buttons["Hide Getting Started"])
@@ -1238,7 +1233,8 @@ final class PodListUITour: XCTestCase {
 
     private func checkDisconnectedSettingsAddress(reconnectTo origin: String) throws {
         // Run after all steps that need this pass's demo connection.
-        let settings = try openGeneralSettings()
+        let settings = try openSettings()
+        try click(settingsTab("Server", in: settings))
         let disconnect = button("Disconnect", in: settings)
         let form = settings.scrollViews.firstMatch
         if form.exists { try reveal(disconnect, in: form) }
@@ -2142,8 +2138,13 @@ final class PodListUITour: XCTestCase {
         try openNewPlaylist()
         try capture("13-new-playlist", expectsSheet: true)
         try dismissSheet("Cancel")
-        let settings = try openGeneralSettings()
-        try capture("27-settings-general-top", in: settings)
+        let settings = try openSettings()
+        try capture("27-settings-playback", in: settings)
+        for (group, name) in [("Playlists and Podcasts", "28-settings-playlists"), ("Appearance", "28a-settings-appearance"),
+                              ("Help", "28b-settings-help"), ("Server", "29-settings-server")] {
+            try showSettings(group, in: settings)
+            try capture(name, in: settings)
+        }
         _ = try openAutomationSettings(in: settings)
         try capture("30-settings-automation", in: settings)
     }
@@ -2231,17 +2232,23 @@ final class PodListUITour: XCTestCase {
         try sheet("New Playlist")
     }
 
-    private var settingsWindow: XCUIElement { app.windows.containing(.any, identifier: "General").firstMatch }
+    private var settingsWindow: XCUIElement { app.windows.containing(.any, identifier: "Playlists and Podcasts").firstMatch }
 
-    private func openGeneralSettings() throws -> XCUIElement {
+    private func openSettings() throws -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
         let settings = settingsWindow
         try ready(settings)
-        try click(settingsTab("General", in: settings))
+        try click(settingsTab("Playback", in: settings))
         try ready(text("Speed", in: settings))
         try ready(settingsTab("Automation", in: settings))
-        XCTAssertFalse(mcpSetting(in: settings).exists, "Only the General pane should be exposed")
+        XCTAssertFalse(mcpSetting(in: settings).exists, "Only the Playback pane should be exposed")
         return settings
+    }
+
+    private func showSettings(_ group: String, in settings: XCUIElement) throws {
+        try click(settingsTab(group, in: settings))
+        XCTAssertTrue(mcpSetting(in: settings).waitForNonExistence(timeout: 5), "Only the \(group) pane should be exposed")
+        assertSettingsControlsNamed(in: settings)
     }
 
     private func openAutomationSettings(in settings: XCUIElement) throws -> XCUIElement {

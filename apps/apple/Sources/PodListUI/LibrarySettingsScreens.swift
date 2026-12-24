@@ -9,17 +9,25 @@ import PodListData
 struct AutomationSettingsScreen: SwiftUI.View {
     @Bindable var settings: AutomationSettings
     @Environment(\.hostedOpenWindow) private var hostedOpenWindow
+    @Environment(\.openURL) private var openURL
     var body: some SwiftUI.View {
         Group {
             Form {
-                Section("MCP") {
+                if hostedOpenWindow == nil {
+                    Section("Shortcuts and Siri") {
+                        Text("Play, pause, add Episodes to a Playlist, mark them and more from Shortcuts, Spotlight and Siri. There’s nothing to turn on.")
+                            .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                        Button("Open Shortcuts") { if let url = URL(string: "shortcuts://") { openURL(url) } }
+                    }
+                }
+                Section("MCP server") {
                     Toggle("Enable MCP Server", isOn: Binding(get: { settings.isEnabled }, set: { settings.setEnabled($0) }))
                         // A grouped Form draws the title beside an unnamed switch for accessibility.
                         .accessibilityLabel("Enable MCP Server")
                     Text("Any app running as this user on this Mac can then read the Library and control playback.")
                         .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                     Text(hostedOpenWindow == nil
-                         ? "This setting applies only to this Mac. App Intents and Shortcuts are always available."
+                         ? "This setting applies only to this Mac."
                          : "This setting applies only to PodList GPUI on this Mac. Use the GPUI bridge path below to access this Library.")
                         .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                     if let error = settings.error {
@@ -32,7 +40,7 @@ struct AutomationSettingsScreen: SwiftUI.View {
                         Button("Copy Configuration", action: copyConfiguration)
                     }
                 }
-                Section("Command-Line Tool") {
+                Section("Command-line tool") {
                     Toggle("Enable Command-Line Tool", isOn: Binding(get: { settings.isCLIEnabled }, set: { settings.setCLIEnabled($0) }))
                         .accessibilityLabel("Enable Command-Line Tool")
                     Text("The podlist command can then play, seek, change speed, edit and undo in this Library. It works without MCP. Any app running as this user on this Mac can run it.")
@@ -51,12 +59,8 @@ struct AutomationSettingsScreen: SwiftUI.View {
                     }
                 }
             }.formStyle(.grouped)
-                .contentSizedSettingsForm(pane: "automation")
+                .contentSizedSettingsForm(pane: .automation)
         }
-        .focusedSceneValue(\.podListSettingsActions, MenuActionContext(actions: [
-            .copyConfiguration: settings.isEnabled ? { copyConfiguration() } : nil,
-            .retryAutomation: settings.error != nil || settings.cliError != nil ? { settings.retry() } : nil
-        ].compactMapValues { $0 }))
     }
     private func copyConfiguration() {
         NSPasteboard.general.clearContents()
@@ -64,129 +68,197 @@ struct AutomationSettingsScreen: SwiftUI.View {
     }
 }
 
-public struct LibrarySettingsScreen: SwiftUI.View {
-    @Bindable var app: ApplicationModel
-    @AppStorage("PodList.serverDraft") private var serverDraft = ""
-    @AppStorage("PodList.appearance") private var appearance = "System"
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
-    public init(app: ApplicationModel) { self.app = app }
-    public var body: some SwiftUI.View {
-        // A grouped Form owns its scrolling and keeps labels and prose inside
-        // the pane. A columns Form can grow wider than its proposed width.
-        Group {
-            Form {
-                if let library = app.library {
-                    if let editor = app.libraryEditing, let editing = app.editing {
-                        GeneralLibrarySettingsFields(library: library, editor: editor, editing: editing).id(editor.scope)
-                    }
-                    Section("Library") {
-                        Button("Import OPML…") { LibraryFileActions.importOPML(app) }
-                        if let editor = app.libraryEditing {
-                            OPMLImportContent(editor: editor, choose: { LibraryFileActions.importOPML(app) }, showsFileChooser: false)
-                        }
-                        Button("Export OPML…") { LibraryFileActions.exportOPML(app) }
-                        Button("Listening Stats") { hostedOpenWindow?("listening-stats") ?? openWindow(id: "listening-stats") }
-                        Button("Getting Started") { hostedOpenWindow?("getting-started") ?? openWindow(id: "getting-started") }.disabled(app.libraryEditing == nil)
-                    }
-                }
-                if let library = app.library {
-                    Section("Publisher Feeds") {
-                        if let editor = app.libraryEditing, let editing = app.editing {
-                            FeedCheckIntervalField(library: library, editing: editing).id(editor.scope)
-                        }
-                        let refresh = app.feedRefreshAction(.all)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Button("Refresh Now") { refresh?() }.disabled(refresh == nil)
-                            Text(app.isStandalone
-                                 ? "Each feed is checked at most this often while PodList runs, including Refresh Now. Failed checks retry with increasing waits, up to a day. The wait survives restarting PodList."
-                                 : "Each feed is checked at most this often, including Refresh Now. The setting syncs to all your devices.")
-                                .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if app.feedRefreshProgress != nil || app.feedRefreshIssue != nil || app.feedRefreshStatus != nil {
-                            FeedRefreshFeedback(app: app)
-                        }
-                        if let error = app.syncError { Text(error).foregroundStyle(Color.podListError) }
-                    }
-                }
-                Section("Appearance") {
-                    MacTextSizeControl()
-                    Picker("Appearance", selection: $appearance) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) } }
-                        .accessibilityLabel("Appearance")
-                }
-                Section("Episode Swipes") {
-                    EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
-                }
-                Section("Server Connection") {
-                    if app.connecting {
-                        ProgressView("Checking Connection…")
-                            .controlSize(.small)
-                            .accessibilityIdentifier("settings.connectionProgress")
-                    }
-                    if let origin = app.origin {
-                        LabeledContent("Server Address") {
-                            Text(origin).foregroundStyle(.primary).textSelection(.enabled)
-                        }
-                        Button("Devices…") {
-                            Task { if let url = await app.deviceManagementURL() { NSWorkspace.shared.open(url) } }
-                        }
-                        SecureField("Pairing code or link", text: $app.pairingInput)
-                        Button("Pair This Mac") { Task { await app.pairCurrentServer() } }.disabled(app.pairingInput.isEmpty || app.connecting)
-                        if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
-                        if app.bringOverAvailable { Button("Bring Library from This Mac…") { Task { await app.offerBringOver() } }.disabled(app.syncing) }
-                        if let job = app.bringOverJob {
-                            Text(job.complete ? "Library brought over. The original Library on this Mac is retained." : "Bringing over: \(CountText.format(job.imported.count, .podcast)) transferred, \(CountText.format(job.copied.count, .download)) copied. Progress is saved.")
-                                .macContentFont(.callout)
-                            if !job.complete { Button("Retry") { Task { await app.sync(forceRefresh: true) } }.disabled(app.syncing || app.refreshingFeeds != nil) }
-                        }
-                        if let error = app.bringOverError { Text(error).foregroundStyle(Color.podListError).textSelection(.enabled) }
-                        Button("Disconnect") { app.disconnect() }
-                    } else {
-                        Text(app.isStandalone ? "Standalone Device — your Library is on this Mac." : "Connect to a server from Welcome.")
-                            .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle()).fixedSize(horizontal: false, vertical: true)
-                        LabeledContent("Server Address") {
-                            // One name only: a title plus an accessibility label read as
-                            // "Server Address, Server Address"; LabeledContent adds none.
-                            TextField("", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }), prompt: Text("https://podlist.example.ts.net"))
-                                .labelsHidden()
-                                .accessibilityLabel("Server Address")
-                                .accessibilityIdentifier("settings.serverAddress")
-                        }
-                        SecureField("Pairing code or link", text: $app.pairingInput)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Button("Check and Connect") { Task { await app.connect() } }.disabled(app.connecting || app.serverInput.isEmpty)
-                            if app.isStandalone {
-                                Text("You can preview bringing this Library over after checking the server. Not now keeps the Libraries separate.")
-                                    .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
-                    }
-                    LibraryRecoveryOptions(app: app)
-                }
-            }.formStyle(.grouped)
-                .contentSizedSettingsForm(pane: "general")
-        }
-        .sheet(isPresented: Binding(get: { app.bringOverPreview != nil }, set: { if !$0 { app.declineBringOver() } })) {
-            if let preview = app.bringOverPreview { BringOverPreviewScreen(app: app, preview: preview) }
-        }
-        .focusedSceneValue(\.podListSettingsActions, settingsMenuActions)
-        .onAppear { if app.serverInput.isEmpty { app.serverInput = serverDraft } }
-        .onChange(of: app.serverInput) { _, text in serverDraft = text.contains("#") ? "" : text }
-    }
-    private var settingsMenuActions: MenuActionContext {
-        var actions: [MenuAction: () -> Void] = [:]
-        if app.origin != nil {
-            actions[.disconnect] = { app.disconnect() }
-            if app.bringOverAvailable && !app.syncing { actions[.offerBringOver] = { Task { await app.offerBringOver() } } }
-        } else if !app.connecting && !app.serverInput.isEmpty { actions[.connect] = { Task { await app.connect() } } }
-        return MenuActionContext(actions: actions)
+/// Settings' own copy of a pane that needs an open Library.
+private struct NoLibrarySettings: SwiftUI.View {
+    var body: some SwiftUI.View {
+        Text("Open a Library to change these settings.")
+            .macContentFont(.callout).foregroundStyle(MacReadableSecondaryStyle())
     }
 }
 
-private struct BringOverPreviewScreen: SwiftUI.View {
+struct PlaybackSettingsScreen: SwiftUI.View {
+    let app: ApplicationModel
+    @AppStorage(ContextReplay.preference) private var resumeContext = false
+    var body: some SwiftUI.View {
+        Form {
+            if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
+                PlaybackSettingsFields(library: library, editor: editor, editing: editing, resumeContext: $resumeContext).id(editor.scope)
+            } else {
+                Section {
+                    PlayPlacementField()
+                    ResumeContextField(on: $resumeContext)
+                }
+                Section("Sound") { NoLibrarySettings() }
+            }
+        }.formStyle(.grouped)
+            .contentSizedSettingsForm(pane: .playback)
+    }
+}
+
+private struct PlayPlacementField: SwiftUI.View {
+    var body: some SwiftUI.View {
+        VStack(alignment: .leading, spacing: 5) {
+            // Only on the pop-up: as a list of choices it would replace each choice's own name.
+            PlayPlacementPicker().accessibilityLabel(PlayPlacement.setting)
+            Text(PlayPlacement.help)
+                .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct ResumeContextField: SwiftUI.View {
+    @Binding var on: Bool
+    var body: some SwiftUI.View {
+        Toggle("Resume with context", isOn: $on)
+            .accessibilityLabel("Resume with context")
+            .help("On this Mac, replay a few seconds after a longer pause.")
+    }
+}
+
+struct PlaylistSettingsScreen: SwiftUI.View {
+    let app: ApplicationModel
+    var body: some SwiftUI.View {
+        Form {
+            if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
+                Section { DeletedPlaylistsField(library: library, editing: editing).id(editor.scope) }
+                Section {
+                    FeedCheckIntervalField(library: library, editing: editing).id(editor.scope)
+                    let refresh = app.feedRefreshAction(.all)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Button("Refresh Now") { refresh?() }.disabled(refresh == nil)
+                        Text(app.isStandalone
+                             ? "Each feed is checked at most this often while PodList runs, including Refresh Now. Failed checks retry with increasing waits, up to a day. The wait survives restarting PodList."
+                             : "Each feed is checked at most this often, including Refresh Now. The setting syncs to all your devices.")
+                            .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if app.feedRefreshProgress != nil || app.feedRefreshIssue != nil || app.feedRefreshStatus != nil {
+                        FeedRefreshFeedback(app: app)
+                    }
+                    if let error = app.syncError { Text(error).foregroundStyle(Color.podListError) }
+                }
+                Section("Import and export (OPML)") {
+                    Button("Import OPML…") { LibraryFileActions.importOPML(app) }
+                    OPMLImportContent(editor: editor, choose: { LibraryFileActions.importOPML(app) }, showsFileChooser: false)
+                    Button("Export OPML…") { LibraryFileActions.exportOPML(app) }
+                }
+            } else {
+                Section { NoLibrarySettings() }
+            }
+        }.formStyle(.grouped)
+            .contentSizedSettingsForm(pane: .playlists)
+    }
+}
+
+struct AppearanceSettingsScreen: SwiftUI.View {
+    let app: ApplicationModel
+    @AppStorage("PodList.appearance") private var appearance = "System"
+    var body: some SwiftUI.View {
+        Form {
+            Section {
+                Picker("Theme", selection: $appearance) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) } }
+                    .accessibilityLabel("Theme")
+                MacTextSizeControl()
+            }
+            Section("Episode swipes") {
+                EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
+            }
+        }.formStyle(.grouped)
+            .contentSizedSettingsForm(pane: .appearance)
+    }
+}
+
+struct ServerSettingsScreen: SwiftUI.View {
+    @Bindable var app: ApplicationModel
+    @AppStorage("PodList.serverDraft") private var serverDraft = ""
+    var body: some SwiftUI.View {
+        Form {
+            Section {
+                if app.connecting {
+                    ProgressView("Checking Connection…")
+                        .controlSize(.small)
+                        .accessibilityIdentifier("settings.connectionProgress")
+                }
+                if let origin = app.origin {
+                    LabeledContent("Server Address") {
+                        Text(origin).foregroundStyle(.primary).textSelection(.enabled)
+                    }
+                    Button("Devices…") {
+                        Task { if let url = await app.deviceManagementURL() { NSWorkspace.shared.open(url) } }
+                    }
+                    SecureField("Pairing code or link", text: $app.pairingInput)
+                    Button("Pair This Mac") { Task { await app.pairCurrentServer() } }.disabled(app.pairingInput.isEmpty || app.connecting)
+                    if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
+                    if app.bringOverAvailable { Button("Bring Library from This Mac…") { Task { await app.offerBringOver() } }.disabled(app.syncing) }
+                    if let job = app.bringOverJob {
+                        Text(job.complete ? "Library brought over. The original Library on this Mac is retained." : "Bringing over: \(CountText.format(job.imported.count, .podcast)) transferred, \(CountText.format(job.copied.count, .download)) copied. Progress is saved.")
+                            .macContentFont(.callout)
+                        if !job.complete { Button("Retry") { Task { await app.sync(forceRefresh: true) } }.disabled(app.syncing || app.refreshingFeeds != nil) }
+                    }
+                    if let error = app.bringOverError { Text(error).foregroundStyle(Color.podListError).textSelection(.enabled) }
+                    Button("Disconnect") { app.disconnect() }
+                } else {
+                    Text(app.isStandalone ? "Standalone Device — your Library is on this Mac." : "Connect to a server from Welcome.")
+                        .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle()).fixedSize(horizontal: false, vertical: true)
+                    LabeledContent("Server Address") {
+                        // One name only: a title plus an accessibility label read as
+                        // "Server Address, Server Address"; LabeledContent adds none.
+                        TextField("", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }), prompt: Text("https://podlist.example.ts.net"))
+                            .labelsHidden()
+                            .accessibilityLabel("Server Address")
+                            .accessibilityIdentifier("settings.serverAddress")
+                    }
+                    SecureField("Pairing code or link", text: $app.pairingInput)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Button("Check and Connect") { Task { await app.connect() } }.disabled(app.connecting || app.serverInput.isEmpty)
+                        if app.isStandalone {
+                            Text("You can preview bringing this Library over after checking the server. Not now keeps the Libraries separate.")
+                                .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
+                }
+                LibraryRecoveryOptions(app: app)
+            }
+        }.formStyle(.grouped)
+            .contentSizedSettingsForm(pane: .server)
+            .onAppear { if app.serverInput.isEmpty { app.serverInput = serverDraft } }
+            .onChange(of: app.serverInput) { _, text in serverDraft = text.contains("#") ? "" : text }
+    }
+}
+
+struct HelpSettingsScreen: SwiftUI.View {
+    let app: ApplicationModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.hostedOpenWindow) private var hostedOpenWindow
+    var body: some SwiftUI.View {
+        Form {
+            Section {
+                Button("Getting started") { open("getting-started") }.disabled(app.libraryEditing == nil)
+                Button("Listening stats") { open("listening-stats") }.disabled(app.library == nil)
+                if hostedOpenWindow == nil { Button("PodList Help and keyboard shortcuts") { open("help") } }
+            }
+        }.formStyle(.grouped)
+            .contentSizedSettingsForm(pane: .help)
+    }
+    private func open(_ window: String) { hostedOpenWindow?(window) ?? openWindow(id: window) }
+}
+
+extension ApplicationModel {
+    /// What the menu bar can do for the server while Settings has focus, on any tab.
+    var serverMenuActions: [MenuAction: () -> Void] {
+        var actions: [MenuAction: () -> Void] = [:]
+        if origin != nil {
+            actions[.disconnect] = { self.disconnect() }
+            if bringOverAvailable && !syncing { actions[.offerBringOver] = { Task { await self.offerBringOver() } } }
+        } else if !connecting && !serverInput.isEmpty { actions[.connect] = { Task { await self.connect() } } }
+        return actions
+    }
+}
+
+struct BringOverPreviewScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     let preview: BringOverPreview
     var body: some SwiftUI.View {
@@ -212,78 +284,67 @@ private struct BringOverPreviewScreen: SwiftUI.View {
     }
 }
 
-private struct GeneralLibrarySettingsFields: SwiftUI.View {
-    @AppStorage(ContextReplay.preference) private var resumeContext = false
+private struct PlaybackSettingsFields: SwiftUI.View {
     let library: LibraryModel
     @Bindable var editor: LibraryEditingModel
     let editing: PlaylistEditingModel
+    @Binding var resumeContext: Bool
     @StateObject private var state: SheetState<GeneralSettingsEdits>
     private var draft: GeneralSettingsEdits { state.value }
-    init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel) {
-        self.library = library; self.editor = editor; self.editing = editing
+    init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel, resumeContext: Binding<Bool>) {
+        self.library = library; self.editor = editor; self.editing = editing; _resumeContext = resumeContext
         _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
             playback: library.state.playbackSettings, effects: library.state.audioSettings?.defaults ?? AudioChoices(), trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
     }
     var body: some SwiftUI.View {
         Group {
-            Section("Playback Settings") {
-                PlayPlacementPicker()
-                Text(PlayPlacement.help)
-                    .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+            Section {
+                PlayPlacementField()
                 Picker("Speed", selection: field(\.speed, setting: "Speed")) {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { Text("\($0.formatted())×").tag($0) }
                     if ![0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3].contains(draft.playback.speed) { Text("\(draft.playback.speed.formatted())×").tag(draft.playback.speed) }
                 }.accessibilityLabel("Speed")
                 playbackFailure("Speed")
-                PersistentNumberField(label: "Skip Intro", field: "settings.skipIntro", value: draft.playback.skipIntro, editor: editor) {
+                PersistentNumberField(label: "Skip intro", field: "settings.skipIntro", value: draft.playback.skipIntro, editor: editor) {
                     draft.playback.skipIntro = $0; savePlayback("Skip Intro")
                 }
                 playbackFailure("Skip Intro")
-                PersistentNumberField(label: "Skip Outro", field: "settings.skipOutro", value: draft.playback.skipOutro, editor: editor) {
+                PersistentNumberField(label: "Skip outro", field: "settings.skipOutro", value: draft.playback.skipOutro, editor: editor) {
                     draft.playback.skipOutro = $0; savePlayback("Skip Outro")
                 }
                 playbackFailure("Skip Outro")
-                Toggle("Volume Boost", isOn: field(\.volumeBoost, setting: "Volume Boost"))
-                    .accessibilityLabel("Volume Boost")
+                ResumeContextField(on: $resumeContext)
+            }
+            Section("Sound") {
+                Toggle("Volume boost", isOn: field(\.volumeBoost, setting: "Volume Boost"))
+                    .accessibilityLabel("Volume boost")
                 playbackFailure("Volume Boost")
-                Picker("Trim Silence", selection: effect(\.trimSilence, fallback: .off)) {
+                Toggle("Normalize volume", isOn: effect(\.normalizeVolume, fallback: false))
+                    .accessibilityLabel("Normalize volume")
+                    .help("Even out recordings. Volume boost pauses while normalization is on.")
+                Picker("Enhance speech", selection: effect(\.enhanceSpeech, fallback: .off)) {
+                    Text("Off").tag(EnhanceSpeech.off)
+                    Text("Light").tag(EnhanceSpeech.light)
+                    Text("Strong").tag(EnhanceSpeech.strong)
+                }.accessibilityLabel("Enhance speech")
+                Picker("Trim silence", selection: effect(\.trimSilence, fallback: .off)) {
                     Text("Off").tag(TrimSilence.off)
                     Text("Gentle").tag(TrimSilence.gentle)
                     Text("Balanced").tag(TrimSilence.balanced)
                     Text("Aggressive").tag(TrimSilence.aggressive)
-                }.help("Speed through long pauses without changing Episode positions.")
-                Toggle("Resume with Context", isOn: $resumeContext)
-                    .help("On this Mac, replay a few seconds after a longer pause.")
-                Toggle("Normalize Volume", isOn: effect(\.normalizeVolume, fallback: false))
-                    .help("Even out recordings. Volume Boost pauses while normalization is on.")
-                Picker("Enhance Speech", selection: effect(\.enhanceSpeech, fallback: .off)) {
-                    Text("Off").tag(EnhanceSpeech.off)
-                    Text("Light").tag(EnhanceSpeech.light)
-                    Text("Strong").tag(EnhanceSpeech.strong)
-                }
-                Toggle("Mono Audio", isOn: effect(\.monoAudio, fallback: false))
+                }.accessibilityLabel("Trim silence")
+                    .help("Speed through long pauses without changing Episode positions.")
+                Toggle("Mono audio", isOn: effect(\.monoAudio, fallback: false))
+                    .accessibilityLabel("Mono audio")
                     .help("Hear both channels in either ear.")
                 if let error = draft.failures["Audio Effects"] {
                     SettingFailure(message: error) { saveEffects() }
                 }
             }
-            Section("Trash") {
-                Picker("Keep in Trash", selection: Binding(get: { draft.trashDays }, set: {
-                    draft.trashDays = $0; draft.save(.setTrashDays(days: $0), setting: "Keep Playlists in Trash", using: editing)
-                })) {
-                    ForEach([1, 7, 14, 30, 60, 90, 365] as [Int64], id: \.self) { Text(CountText.format($0, .day)).tag($0) }
-                    if ![1, 7, 14, 30, 60, 90, 365].contains(draft.trashDays) { Text(CountText.format(draft.trashDays, .day)).tag(draft.trashDays) }
-                }.accessibilityLabel("Keep in Trash")
-                if let error = draft.failures["Keep Playlists in Trash"] {
-                    SettingFailure(message: error) { draft.save(.setTrashDays(days: draft.trashDays), setting: "Keep Playlists in Trash", using: editing) }
-                }
-            }
         }
         .onChange(of: library.state.audioSettings?.defaults) { _, value in draft.reconcile(effects: value ?? AudioChoices()) }
-        .onChange(of: library.state.playbackSettings) { _, _ in reconcile() }
-        .onChange(of: library.state.trashDays) { _, _ in reconcile() }
+        .onChange(of: library.state.playbackSettings) { _, value in draft.reconcile(playback: value, trashDays: library.state.trashDays ?? 30) }
     }
-    private func reconcile() { draft.reconcile(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30) }
     private func field<T>(_ path: WritableKeyPath<PlaybackSettings, T>, setting: String) -> Binding<T> {
         Binding(get: { draft.playback[keyPath: path] }, set: { draft.playback[keyPath: path] = $0; savePlayback(setting) })
     }
@@ -297,7 +358,37 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     }
 }
 
-/// The synced "Check Feeds" setting, edited like the other general settings.
+private struct DeletedPlaylistsField: SwiftUI.View {
+    let library: LibraryModel
+    let editing: PlaylistEditingModel
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
+    init(library: LibraryModel, editing: PlaylistEditingModel) {
+        self.library = library; self.editing = editing
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
+            playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
+    }
+    var body: some SwiftUI.View {
+        Group {
+            Picker(TrashSetting.title, selection: Binding(get: { draft.trashDays }, set: { save($0) })) {
+                ForEach([1, 7, 14, 30, 60, 90, 365] as [Int64], id: \.self) { Text(CountText.format($0, .day)).tag($0) }
+                if ![1, 7, 14, 30, 60, 90, 365].contains(draft.trashDays) { Text(CountText.format(draft.trashDays, .day)).tag(draft.trashDays) }
+            }.accessibilityLabel(TrashSetting.title)
+            if let error = draft.failures[TrashSetting.edit] {
+                SettingFailure(message: error) { save(draft.trashDays) }
+            }
+        }
+        .onChange(of: library.state.trashDays) { _, days in
+            draft.reconcile(playback: library.state.playbackSettings, trashDays: days ?? 30)
+        }
+    }
+    private func save(_ days: Int64) {
+        draft.trashDays = days
+        draft.save(.setTrashDays(days: days), setting: TrashSetting.edit, using: editing)
+    }
+}
+
+/// The synced "Check feeds" setting, edited like the other general settings.
 private struct FeedCheckIntervalField: SwiftUI.View {
     let library: LibraryModel
     let editing: PlaylistEditingModel
@@ -309,9 +400,9 @@ private struct FeedCheckIntervalField: SwiftUI.View {
     }
     var body: some SwiftUI.View {
         Group {
-            Picker(FeedCheckChoices.setting, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
+            Picker(FeedCheckChoices.title, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
                 ForEach(FeedCheckChoices.all, id: \.minutes) { Text($0.label).tag($0.minutes) }
-            }.accessibilityLabel(FeedCheckChoices.setting)
+            }.accessibilityLabel(FeedCheckChoices.title)
             if let error = draft.failures[FeedCheckChoices.setting] {
                 SettingFailure(message: error) { save(draft.feedRefreshMinutes) }
             }

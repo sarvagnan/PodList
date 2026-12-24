@@ -107,13 +107,13 @@ explicit Quit flushes local Position/listening before termination.
 
 The native menu bar follows [Apple’s menu-bar structure](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar): standard menus cover application settings, files, editing, presentation and windows; object menus cover Episodes, Playlists, Podcasts and saved Views. Every persistent object command remains reachable from a menu (MENU-02). Sheet buttons, transient recovery controls and Settings configuration helpers stay on their own surfaces.
 
-The usual shortcuts are shown in the menus: ⌘N New View, ⇧⌘N New Playlist, ⌘Z / ⇧⌘Z Undo and Redo, Space playback, ⌘→ / ⌘← skip, ⌘, Settings and ⌥⌘I Inspector. Settings uses the standard Settings window. Moving commands preserves their shortcuts, focused object, validation and busy state.
+The usual shortcuts are shown in the menus: ⌘N New View, ⇧⌘N New Playlist, ⌘Z / ⇧⌘Z Undo and Redo, Space playback, ⌘→ / ⌘← skip, ⌘, Settings and ⌥⌘I Inspector. Settings uses the standard Settings window, with one tab for each [shared group](product-behaviour.md#settings-and-listening-stats). Moving commands preserves their shortcuts, focused object, validation and busy state.
 
 ### Final menu map (round 5, MENU-01/MENU-02)
 
 | Menu | Commands and groups |
 | --- | --- |
-| PodList | Standard About, Settings…, Services, Hide and Quit. **Connection** submenu: Check and Connect, Start on This Mac, Disconnect, Bring Library from this Mac…, Retry Bring Over. **Automation** submenu: Copy Configuration, Retry MCP Server. Commands use the existing operation validation; server options and MCP configuration remain in Settings › General and Automation. |
+| PodList | Standard About, Settings…, Services, Hide and Quit. **Connection** submenu: Check and Connect, Start on This Mac, Disconnect, Bring Library from this Mac…, Retry Bring Over. **Automation** submenu: Copy Configuration, Retry MCP Server. Commands use the existing operation validation; server options and MCP configuration remain in Settings › Server and Automation. |
 | File | New Window, New View…, New Playlist…, Open in New Window; Import OPML…, Export OPML…, Cancel Import, Retry Failed Imports, Show Import Results; standard Close / Close All. Open in New Window opens the current destination. |
 | Edit | Standard text editing, named Undo/Redo, Cut/Copy/Paste and Select All; Search Library and Clear Search. Text editing keeps native Undo and keyboard behavior. |
 | View | Sidebar, Inspector, Text Size, Show/Hide Description, **Listening Stats › Show Daily Table**, and standard full-screen controls. |
@@ -250,7 +250,7 @@ Library's synced **Check Feeds** interval (30 minutes unless set, never shorter)
 after failures the server's 30-minute, one-hour, two-hour exponential waits, capped at one day, if
 longer. These waits survive restart. Only a new Subscription's first fetch is exempt. Each feed
 fails independently and keeps its cached Episodes. A concurrent Unsubscribe stays removed when the
-fetch returns. Settings > Publisher feeds offers **Check Feeds** and **Refresh Now**; Refresh Now,
+fetch returns. Settings › Playlists and Podcasts offers **Check feeds** and **Refresh Now**; Refresh Now,
 Refresh All Feeds, a podcast's Refresh and Try again check only the feeds that are due and say when
 the others were last checked ("Checked 12 minutes ago."). Periodic checks run
 while the app lives, with foreground/network recovery triggers. Sleep/wake timing, real publisher

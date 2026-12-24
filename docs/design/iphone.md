@@ -6,6 +6,8 @@ On 14 December 2026 the owner chose **A, Tabs** from the [interactive navigation
 
 Use four bottom tabs in order, Views, Playlists, Library and Search. Start in Views. Each tab remembers its own place. Browsing another Playlist leaves the active Playlist and its playback position alone. Library holds Subscriptions, Add Podcast and Settings.
 
+Settings is a sheet that lists the [shared groups](product-behaviour.md#settings-and-listening-stats). Each opens a page. Notifications, Downloads and OPML are in Playlists and Podcasts. Automation has nothing to switch on: it says what Shortcuts, Siri, widgets, controls and Focus can do, and links to the Shortcuts app.
+
 On a narrow screen, drill into a list and then an Episode. Back returns to the same list. On a wide phone, show the sidebar beside the list when both fit. Opening Episode details hides the sidebar first. Showing the sidebar closes details. Closing details or widening the screen alone never brings back a hidden sidebar. Use one column when larger text needs the space. Keep selections by ID across these transitions.
 
 ## Listening

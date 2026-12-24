@@ -167,7 +167,7 @@ struct Request: Decodable {
             NSPasteboard.general.setString(PodListLink.episode(id).url.absoluteString, forType: .string)
             return
         case "import":
-            UserDefaults.standard.set("general", forKey: "PodList.settingsPane")
+            UserDefaults.standard.set("playlists", forKey: "PodList.settingsPane")
             show("Settings", PodListSettings(app: app), 640, 640)
             LibraryFileActions.importOPML(app); return
         case "export": LibraryFileActions.exportOPML(app); return
@@ -288,7 +288,7 @@ struct Request: Decodable {
         guard let url = URL(string: raw), let library = app.library else { return }
         if url.isFileURL && url.pathExtension.lowercased() == "opml" {
             await app.libraryEditing?.selectOPMLFile(url)
-            UserDefaults.standard.set("general", forKey: "PodList.settingsPane")
+            UserDefaults.standard.set("playlists", forKey: "PodList.settingsPane")
             show("Settings", PodListSettings(app: app), 640, 640)
             return
         }

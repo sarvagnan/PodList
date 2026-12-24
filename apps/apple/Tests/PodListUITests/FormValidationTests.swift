@@ -209,3 +209,10 @@ func lastDaysDraftsRequireAnEditableWholeNumberWithinRange(_ identifier: String)
     #expect(FormNumbers.seekPosition(" 1:30:08 ", duration: 6000, locale: locale) == 5408)
     #expect(FormNumbers.seekProblem("1", duration: nil, locale: locale) == "The Episode duration is unavailable.")
 }
+
+@Test func settingsUseTheSharedGroupsInOrder() {
+    #expect(SettingsGroup.allCases.map(\.title) == ["Playback", "Playlists and Podcasts", "Appearance", "Server", "Automation", "Help"])
+    // Settings remembers its tab by name. The one from before the groups opens the first.
+    #expect(SettingsGroup(rawValue: "general") == nil)
+    #expect(SettingsGroup(rawValue: "automation") == .automation)
+}

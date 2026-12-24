@@ -57,9 +57,9 @@ public enum ConnectionValidation {
     }
     private static var unpairedMessage: String {
         #if os(macOS)
-        "Pair this Mac under Settings → Server Connection using a new device link."
+        "Pair this Mac under Settings → Server using a new device link."
         #else
-        "Pair this device: paste a new pairing link or code from Settings → Devices on your server."
+        "Pair this device: paste a new pairing link or code from Settings → Server on your server."
         #endif
     }
     fileprivate static let unusableCopyMessage = "This Library can’t open, because a file with its latest changes is missing, damaged or doesn’t match it. Nothing was deleted. Restore both files from the same backup."
