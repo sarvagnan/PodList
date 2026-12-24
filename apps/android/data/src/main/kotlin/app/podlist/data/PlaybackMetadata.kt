@@ -54,7 +54,7 @@ fun LocalDatabase.withPlaybackDurations(rows: List<Row>): List<Row> {
     return rows.map { row -> durations[row["id"]]?.let { row + ("duration" to it) } ?: row }
 }
 
-fun LocalDatabase.playbackMetadata(episodeId: String): PlaybackMetadata = transaction {
+fun LocalDatabase.playbackMetadata(episodeId: String): PlaybackMetadata = readTransaction {
     val row = query("""SELECT e.*, s.title AS podcast, s.artwork_url AS podcast_artwork,
         s.playback_settings, s.played_threshold FROM episode e JOIN subscription s ON s.id = e.subscription_id WHERE e.id = ?""", listOf(episodeId)).firstOrNull()
     val pending = pendingSubscriptionOverrides().lastOrNull { it.subscriptionId == row?.get("subscription_id") }

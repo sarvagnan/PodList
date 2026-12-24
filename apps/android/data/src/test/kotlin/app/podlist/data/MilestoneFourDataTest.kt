@@ -27,6 +27,22 @@ class MilestoneFourDataTest {
         }
     }
 
+    @Test fun `the player learns about an Entry while an import is writing`() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        val path = dir.resolve("library.sqlite").absolutePath
+        try {
+            LocalDatabase(path).use { db ->
+                val sub = Subscription("s", "https://podcast.test/rss", "Podcast", null, null, null, 0, null, 30.0, PlaybackSettingsOverride())
+                db.upsertLibrary(listOf(sub), listOf(Episode("e", "s", "g", "Episode", "", 0, 2712.0, "https://podcast.test/a", null, emptyList(), null)))
+                LocalDatabase(path).use { import ->
+                    import.transaction { assertEquals("Episode", db.playbackMetadata("e").title) }
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun `measured duration survives a cold open and stays scoped to the same Episode and enclosure`() {
         val dir = kotlin.io.path.createTempDirectory().toFile()
         val path = dir.resolve("library.sqlite").absolutePath
