@@ -475,7 +475,7 @@ struct SharedLibraryHandoffTests {
     func swappedGuids() async throws {
         let profile = try await Self.populated()
         let guids = { (path: String) in
-            try SQLite(path: path).query("SELECT id, guid FROM episode ORDER BY id").map { "\($0)" }
+            try SQLite(path: path).read("SELECT id, guid FROM episode ORDER BY id") { [$0.text(0)!, $0.text(1)!] }
         }
         let podcast = "SELECT subscription_id FROM episode WHERE id = 'episode-2'"
         try profile.handoff.lend()
