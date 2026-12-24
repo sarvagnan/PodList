@@ -504,6 +504,9 @@ class PortableLibraryTest {
         }
         // No fake server has a certificate, so this only pins the words.
         assertIs<javax.net.ssl.SSLException>(syncFailure(CoreReadFailure.Offline("Network error: io: invalid peer certificate: UnknownIssuer")))
+        // The server went away in the middle of an answer. Its certificate was fine.
+        assertFalse(syncFailure(CoreReadFailure.Offline("Network error: io: peer closed connection without sending TLS close_notify: " +
+            "https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof")) is javax.net.ssl.SSLException)
     }
 
     private fun assertVersions(tag: String, minimum: Int?, server: Int?, failure: Exception) {

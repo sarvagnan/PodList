@@ -328,7 +328,8 @@ internal fun syncFailure(failure: CoreReadFailure): Exception = when (failure) {
     is CoreReadFailure.Refused -> HttpFailure(failure.status.toInt())
     is CoreReadFailure.ServerTooOld -> serverTooOld(failure.minimumVersion, failure.serverVersion)
     is CoreReadFailure.UpdateRequired -> updateRequired(failure.minimumVersion)
-    is CoreReadFailure.Offline -> if (listOf("certificate", "tls").any { it in failure.detail.lowercase() })
+    // rustls names TLS too when the server just went away: "closed connection without sending TLS close_notify".
+    is CoreReadFailure.Offline -> if (listOf("certificate", "tls").any { it in failure.detail.lowercase() } && "close_notify" !in failure.detail)
         SSLException(failure.detail) else IOException(failure.detail)
     is CoreReadFailure.Unusable -> SyncResponseFailure()
     is CoreReadFailure.Device -> PortableLibraryFailure(failure.detail)
