@@ -30,6 +30,14 @@ pub(super) struct Page {
     entries: i64,
 }
 
+impl Page {
+    /// Whether this was read before the log got as far as where it starts. The page before it said
+    /// that there is more, so it doesn't end the catalogue and has to be asked for again.
+    fn too_early(&self) -> bool {
+        self.entries == 0 && !self.more
+    }
+}
+
 pub(super) fn read(transport: &impl SyncTransport, since: i64) -> Result<Page, SyncError> {
     let path = format!("/api/library/changes?since={since}");
     let text = transport.request("GET", &path, None)?;
@@ -111,7 +119,11 @@ impl<'scope, 'env, T: SyncTransport> ReadAhead<'scope, 'env, T> {
             return Err(error);
         }
         let answer = match self.asked.pop_front() {
-            Some((since, page)) if since == self.cursor => page.recv().map_err(|_| lost())?,
+            Some((since, page)) if since == self.cursor => Some(page.recv().map_err(|_| lost())?),
+            _ => None,
+        };
+        let answer = match answer {
+            Some(answer) if !answer.as_ref().is_ok_and(Page::too_early) => answer,
             _ => {
                 self.restart(self.cursor);
                 read(self.transport, self.cursor)
@@ -138,6 +150,10 @@ impl<'scope, 'env, T: SyncTransport> ReadAhead<'scope, 'env, T> {
         };
         self.asked.pop_front();
         match answer {
+            Ok(page) if page.too_early() => {
+                self.restart(self.cursor);
+                Ready::Nothing
+            }
             Ok(page) => Ready::Page(self.follow(page)),
             Err(error) => {
                 // Save what came before it first.

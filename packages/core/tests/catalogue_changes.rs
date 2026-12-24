@@ -652,6 +652,19 @@ fn a_page_that_fills_up_after_the_next_one_was_made_empty_leaves_no_guid_twice()
     one_sync_is_enough(&Server(Mutex::new(small)), grows);
 }
 
+#[test]
+fn a_page_that_was_made_empty_does_not_end_a_sync_once_the_log_has_reached_it() {
+    // As above, but the third page fills up without a gap, so the next one starts where it was guessed.
+    let mut small = Catalogue::default();
+    subscribe(&mut small, 0, 2 * PAGE + 99);
+    let grows = |c: &mut Catalogue| {
+        while c.last() < 3 * PAGE as i64 + 50 {
+            c.put_episode(episode(0, 5_000 + c.last() as usize));
+        }
+    };
+    one_sync_is_enough(&Server(Mutex::new(small)), grows);
+}
+
 /// Changes something before every answer.
 struct Restless<'a>(&'a Server, Mutex<usize>);
 
