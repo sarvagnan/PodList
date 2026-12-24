@@ -122,15 +122,37 @@ mod tests {
         let commits = 40_i64;
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
-            // Edits come all the time, so the log is never copied and quiet by chance.
+            // Somebody is always reading, so the log never starts again by chance: whoever starts
+            // to read does so before the last one ends.
+            scope.spawn(|| {
+                let read = |conn: &Connection| {
+                    conn.execute_batch("BEGIN").unwrap();
+                    conn.query_row("SELECT count(*) FROM sync_meta", [], |r| r.get::<_, i64>(0))
+                        .unwrap();
+                };
+                let readers = [(); 2].map(|()| LocalDatabase::open_read_only(&path).unwrap());
+                let [mut one, mut next] = readers.each_ref().map(|db| db.connection());
+                read(one);
+                while !done.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(10));
+                    read(next);
+                    one.execute_batch("COMMIT").unwrap();
+                    std::mem::swap(&mut one, &mut next);
+                }
+                one.execute_batch("COMMIT").unwrap();
+            });
             scope.spawn(|| {
                 let editor = LocalDatabase::open(&path).unwrap();
                 plain(editor.connection());
                 let mut n = 0;
                 while !done.load(std::sync::atomic::Ordering::Acquire) {
                     n += 1;
+                    let started = std::time::Instant::now();
                     editor.set_meta("edit", &n.to_string()).unwrap();
-                    std::thread::sleep(Duration::from_millis(1));
+                    // On a slow disk an edit takes long, and with no rest it would hold the Library
+                    // nearly all the time.
+                    let rest = (Duration::from_millis(1), Duration::from_millis(20));
+                    std::thread::sleep(started.elapsed().clamp(rest.0, rest.1));
                 }
             });
             let mut log = LogKeeper::start(scope, &db).unwrap().unwrap();
@@ -151,8 +173,8 @@ mod tests {
         let size = std::fs::metadata(path.with_extension("sqlite-wal"))
             .unwrap()
             .len() as i64;
-        // How often it starts again depends on the disk: a moment can be missed several times on a slow one.
-        assert!(size < (commits << 24) / 2, "{size}");
+        // A moment can be missed on a slow disk. Without any the log has nearly all of it.
+        assert!(size < (commits << 24) / 4 * 3, "{size}");
         let every: i64 = db
             .connection()
             .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
