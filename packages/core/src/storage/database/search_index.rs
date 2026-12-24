@@ -38,7 +38,7 @@ use spill::{Lists, Part, Spill};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -48,6 +48,11 @@ const SMALL_BATCH: u32 = 64;
 const CHUNK: i64 = 128;
 /// Rows of the index's tables written in one transaction.
 const BLOCKS: usize = 256;
+/// Past this size the log has to start from the beginning again. SQLite only does that when nobody
+/// reads from it, and a thread that is behind reads all the time.
+const MOST_LOG: i64 = 64 << 20;
+/// How long edits may wait for that.
+const MOMENT: Duration = Duration::from_millis(100);
 /// Runs that may wait for the merge. FTS5 stops at 64 levels, and each run has its own.
 const MOST_WAITING_RUNS: usize = 40;
 /// Runs that go into one segment. Each takes some memory while they are merged.
@@ -71,6 +76,8 @@ struct Limits {
     run_rows: fn(u32) -> i64,
     /// Runs that searches may have to look in.
     runs: usize,
+    /// See [`MOST_LOG`].
+    log: i64,
     /// How long runs may wait in a file for others to share a segment with, given the time spent
     /// so far. A search takes longer the more segments there are, but a kill or a change to their
     /// text costs one.
@@ -85,13 +92,16 @@ const LIMITS: Limits = Limits {
     // when the lists are short, so that stopping is quick.
     run_rows: |made| 1_024 << made.min(4),
     runs: 4,
+    log: MOST_LOG,
     // No more than was spent before, so that a process that is always killed soon gets on too.
     wait: |spent| spent.min(Duration::from_secs(5)),
 };
 
-/// While an import goes on. Fewer and larger segments leave less to merge after it.
+/// While an import goes on. Fewer and larger segments leave less to merge after it. Four threads
+/// were hardly quicker than two and took 50 MB more.
 #[cfg(feature = "sync")]
 const WHILE_IMPORTING: Limits = Limits {
+    threads: 2,
     wait: |spent| spent.min(Duration::from_secs(60)),
     ..LIMITS
 };
@@ -136,6 +146,62 @@ impl Importing {
             Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
             Err(TryLockError::WouldBlock) => None,
         }
+    }
+}
+
+/// Keeps the write-ahead log from growing as long as a build goes on.
+struct Log {
+    /// Not the one that writes, because this one doesn't wait long.
+    conn: Connection,
+    page: i64,
+    most: i64,
+    /// It is left alone up to this size. More than `most` after it was told to start again, which
+    /// it does with the next write, or if somebody else was reading then.
+    next: i64,
+}
+
+impl Log {
+    fn open(writer: &Connection, path: &str, most: i64) -> rusqlite::Result<Self> {
+        let number = |name: &str| writer.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.pragma_update(None, "synchronous", number("synchronous")?)?;
+        conn.busy_timeout(MOMENT)?;
+        Ok(Self {
+            conn,
+            page: number("page_size")?,
+            most,
+            next: most,
+        })
+    }
+
+    /// Whether it was held up, and the bytes in the log.
+    fn checkpoint(&self, how: &str) -> rusqlite::Result<(bool, i64)> {
+        self.conn
+            .query_row(&format!("PRAGMA wal_checkpoint({how})"), [], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) * self.page))
+            })
+    }
+
+    /// Returns whether it had to do something.
+    fn keep_short(&mut self, reading: &RwLock<()>) -> rusqlite::Result<bool> {
+        // This only looks.
+        let (_, bytes) = self.checkpoint("NOOP")?;
+        if bytes <= self.most {
+            self.next = self.most;
+        }
+        if bytes <= self.next {
+            return Ok(false);
+        }
+        // This holds up nobody, and leaves little to do for the one that does.
+        self.checkpoint("PASSIVE")?;
+        turns::give_way();
+        let _nobody = reading.write().unwrap_or_else(PoisonError::into_inner);
+        let (busy, bytes) = self.checkpoint("RESTART")?;
+        self.next = if busy { bytes + self.most / 4 } else { bytes };
+        Ok(true)
     }
 }
 
@@ -235,6 +301,8 @@ struct Orders {
     stop: AtomicBool,
     /// Ranges asked for in an earlier round aren't wanted any more.
     round: AtomicU32,
+    /// Shared by the threads while they read from the Library.
+    reading: RwLock<()>,
 }
 
 /// A thread with its own connection. It makes runs of the ranges in the order it is asked.
@@ -313,7 +381,13 @@ impl Runs {
             if orders.round.load(Ordering::Relaxed) != round {
                 return Ok(Told::Changed);
             }
-            let read = read(conn, (after, last), &mut self.trigrams)?;
+            let read = {
+                let _reading = orders
+                    .reading
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                read(conn, (after, last), &mut self.trigrams)?
+            };
             if *changes.get_or_insert(read.changes) != read.changes {
                 return Ok(Told::Changed);
             }
@@ -375,6 +449,7 @@ struct Build<'a> {
     db: LocalDatabase,
     /// Reads the pages of runs that are merged.
     pages: Connection,
+    log: Log,
     path: String,
     owner: i64,
     started: Instant,
@@ -613,6 +688,7 @@ impl<'a> Build<'a> {
         Ok(Self {
             next: newest.map_or(*OURS.start(), |id| id + 1),
             pages: connect(&path)?,
+            log: Log::open(&db.conn, &path, limits.log)?,
             db,
             path,
             owner,
@@ -703,6 +779,7 @@ impl<'a> Build<'a> {
                 }
                 Ok(())
             })?;
+            self.log.keep_short(&self.orders.reading)?;
             self.report(0);
         }
         Ok(())
@@ -796,6 +873,11 @@ impl<'a> Build<'a> {
                         // The import has yet to save enough.
                         thread::sleep(POLL);
                     }
+                    let alone = self.import.map(Importing::try_alone);
+                    if !matches!(alone, Some(None)) {
+                        self.log.keep_short(&self.orders.reading)?;
+                    }
+                    drop(alone);
                     self.report(0);
                     if !self.stopping && !idle {
                         continue;

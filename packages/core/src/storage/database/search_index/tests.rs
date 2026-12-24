@@ -11,6 +11,7 @@ const SMALL: Limits = Limits {
     run_bytes: 200_000,
     run_rows: |_| i64::MAX,
     runs: 1,
+    log: MOST_LOG,
     wait: |_| Duration::ZERO,
 };
 /// A run for every chunk, and none are merged at the end.
@@ -490,6 +491,96 @@ fn an_import_makes_its_indexes_undisturbed() {
     all(&mut db, limits);
     check(&db);
     same_results(&db);
+}
+
+/// A thread that is behind reads one part after another, and an app may be reading too. SQLite
+/// would then add to its log for as long as the import goes on.
+#[test]
+fn the_log_does_not_grow_with_an_import() {
+    const LOG: i64 = 1 << 20;
+    let limits = Limits {
+        fewest: 100,
+        run_rows: |_| 200,
+        log: LOG,
+        ..SMALL
+    };
+    let library = Library::new(0, 0);
+    let (mut db, other) = (library.open(), library.open());
+    let import = Importing::default();
+    let done = AtomicBool::new(false);
+    let log = thread::scope(|scope| {
+        // Whoever starts to read does so before the last one ends.
+        scope.spawn(|| {
+            let [one, next] = [(); 2].map(|()| library.open());
+            let (mut one, mut next) = (&one.conn, &next.conn);
+            let read = "BEGIN; SELECT count(*) FROM sync_meta;";
+            one.execute_batch(read).unwrap();
+            while !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+                next.execute_batch(read).unwrap();
+                one.execute_batch("COMMIT").unwrap();
+                std::mem::swap(&mut one, &mut next);
+            }
+        });
+        let mut saved = 0;
+        let end = db.follow_import(
+            &import,
+            &mut |_| {
+                if saved < 15_000 {
+                    add(&other.conn, saved..saved + 150, true);
+                    saved += 150;
+                } else {
+                    import.done();
+                }
+                true
+            },
+            limits,
+        );
+        done.store(true, Ordering::Release);
+        assert!(end.is_ok());
+        std::fs::metadata(library.0.join("library.sqlite-wal"))
+            .unwrap()
+            .len()
+    });
+    // It only grows. What is written while it starts again comes on top.
+    assert!(log < 6 * LOG as u64, "{log} bytes");
+    all(&mut db, limits);
+    check(&db);
+    same_results(&db);
+}
+
+/// It stops every thread for a moment, so once has to be enough.
+#[test]
+fn the_log_starts_again_once() {
+    const LOG: i64 = 1 << 20;
+    let library = Library::new(0, 0);
+    let db = library.open();
+    db.conn
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    let mut log = Log::open(&db.conn, db.conn.path().unwrap(), LOG).unwrap();
+    let mut keep = || log.keep_short(&RwLock::default()).unwrap();
+    let mut at = 0;
+    let mut save = |count| {
+        add(&db.conn, at..at + count, true);
+        at += count;
+    };
+    for _ in 0..2 {
+        assert!(!keep());
+        save(2_000);
+        assert!(keep());
+        assert!(!keep(), "nothing was written since");
+        save(1);
+        assert!(!keep(), "it is short again");
+    }
+    // While somebody else reads it can't, so it waits for more before it holds anyone up again.
+    let other = library.open();
+    let read = "BEGIN; SELECT count(*) FROM episode;";
+    other.conn.execute_batch(read).unwrap();
+    save(2_000);
+    assert!(keep());
+    save(1);
+    assert!(!keep());
 }
 
 /// Killed, stopped or without its server, an import goes on later, and so does its index.
