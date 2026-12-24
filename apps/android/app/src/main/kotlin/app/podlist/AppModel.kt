@@ -160,7 +160,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal fun playbackEdit(playlist: String? = null, action: suspend () -> Unit) = withPlayback { it.playlistAction(playlist, action) }
     fun playNow(episode: String) = withPlayback { it.playNow(episode) }
     fun pauseEntry(playlist: String, episode: String) = withPlayback { it.pauseEntry(playlist, episode) }
+    /** Plays an Entry where it is in its Playlist. */
     fun playEntry(playlist: String, episode: String) = withPlayback { it.playEntry(playlist, episode) }
+    /** Plays from a row in the Playlist's own list, which follows "Playing from a Playlist". */
+    fun playRow(playlist: String, episode: String) = withPlayback { it.playRow(playlist, episode) }
     fun switchPlaylist(playlist: String) = withPlayback { it.switchPlaylist(playlist) }
     fun restorePlayback() = withPlayback { it.restore() }
     fun togglePlayback() = withPlayback { it.toggle() }
@@ -469,6 +472,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _playlistPlay = MutableStateFlow(PlaylistPlay.Default)
+    internal val playlistPlay = _playlistPlay.asStateFlow()
+
+    internal fun setPlaylistPlay(value: PlaylistPlay) {
+        editDevicePreference(SettingKey.PlaylistPlay, value, { playlistPlay.value }, ::playlistPlayLabel) { play ->
+            withContext(Dispatchers.IO) { deviceSettings.playlistPlay = play }
+            _playlistPlay.value = play
+        }
+    }
+
     private val _directoryLayouts = MutableStateFlow(DirectoryPage.entries.associateWith { DirectoryLayout.Default })
     internal val directoryLayouts = _directoryLayouts.asStateFlow()
 
@@ -575,6 +588,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 recoverServerDraft()
                 _trueBlack.value = withContext(Dispatchers.IO) { deviceSettings.trueBlack }
                 _playPlacement.value = withContext(Dispatchers.IO) { deviceSettings.playPlacement }
+                _playlistPlay.value = withContext(Dispatchers.IO) { deviceSettings.playlistPlay }
                 _directoryLayouts.value = withContext(Dispatchers.IO) { DirectoryPage.entries.associateWith(deviceSettings::directoryLayout) }
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }

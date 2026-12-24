@@ -803,16 +803,17 @@ internal fun EpisodeRow(
     fun playEpisode() {
         if (!playable) return
         if (playAction != null) playAction() else {
-            if (entryPlaylist == null) model.playNow(id) else model.playEntry(entryPlaylist, id)
+            if (entryPlaylist == null) model.playNow(id) else model.playRow(entryPlaylist, id)
             started()
         }
     }
+    val playlistPlay by model.playlistPlay.collectAsStateWithLifecycle()
+    val playLabel = if (entryPlaylist == null) R.string.play_now else entryPlayLabel(playlistPlay)
     val transportLabel = if (previewEntry) {
         stringResource(if (pauseEntry != null) R.string.preview_pause else R.string.preview_play, row["title"] as String)
     } else stringResource(when {
         pauseEntry != null -> R.string.pause_episode
-        entryPlaylist != null -> R.string.play_from_here
-        else -> R.string.play_now
+        else -> playLabel
     })
     val transport = pauseEntry ?: ::playEpisode
     val actions: @Composable () -> Unit = {
@@ -831,7 +832,7 @@ internal fun EpisodeRow(
     val swipesEnabled = showActions && actionsEnabled && !actionBusy && onClick != null
     fun display(action: EpisodeSwipeAction?): EpisodeActionDisplay? =
         action?.takeIf { it.availableForRow(swipesEnabled, selecting, hasAudio) }
-            ?.display(entryPlaylist != null, starred, played, downloadPhase)
+            ?.display(playLabel, starred, played, downloadPhase)
     fun runSwipe(direction: EpisodeSwipeDirection) {
         val action = swipeSettings?.get(direction) ?: return
         if (!action.availableForRow(swipesEnabled, selection?.ids?.isNotEmpty() == true, hasAudio)) return
@@ -923,6 +924,10 @@ internal fun EpisodeRow(
                 PodListDropdownMenu(expanded = true, onDismissRequest = { menuOffset = null }, offset = offset) {
                     DropdownMenuItem(text = { Text(transportLabel) },
                         enabled = actionsEnabled, onClick = { menuOffset = null; transport() })
+                    if (entryPlaylist != null && playlistPlay != PlaylistPlay.Keep && pauseEntry == null) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.play_from_here)) }, enabled = actionsEnabled && playable,
+                            onClick = { menuOffset = null; model.playEntry(entryPlaylist, id); started() })
+                    }
                     DropdownMenuItem(text = { Text(stringResource(R.string.add_to_playlist)) },
                         enabled = actionsEnabled, onClick = { menuOffset = null; addEpisode() })
                     if (selection != null) DropdownMenuItem(text = { Text(stringResource(R.string.select_episode)) },

@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Properties
 import app.podlist.domain.PlayPlacement
+import app.podlist.domain.PlaylistPlay
 import app.podlist.domain.ProtocolJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -54,6 +55,10 @@ class DeviceSettingsStore(private val file: File) {
     var playPlacement: PlayPlacement
         @Synchronized get() = PlayPlacement.of(values.getProperty("playPlacement"))
         @Synchronized set(value) { put("playPlacement", value.key) }
+
+    var playlistPlay: PlaylistPlay
+        @Synchronized get() = PlaylistPlay.of(values.getProperty("playlistPlay"))
+        @Synchronized set(value) { put("playlistPlay", value.key) }
 
     @Synchronized fun directoryLayout(page: DirectoryPage): DirectoryLayout = DirectoryLayout(
         DirectoryStyle.entries.find { it.name == values.getProperty("layout${page.name}Style") } ?: DirectoryLayout.Default.style,

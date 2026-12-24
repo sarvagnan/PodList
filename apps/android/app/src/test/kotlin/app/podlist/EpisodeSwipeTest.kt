@@ -36,9 +36,9 @@ class EpisodeSwipeTest {
 
     @Test fun `download swipes describe the existing download action for its phase`() {
         val action = EpisodeSwipeAction.Download
-        assertEquals(R.string.download, action.display(false, false, false, null).label)
-        assertEquals(R.string.cancel_download, action.display(false, false, false, DownloadPhase.Transferring).label)
-        assertEquals(R.string.remove_download, action.display(false, false, false, DownloadPhase.Stored).label)
-        assertEquals(R.string.retry_download, action.display(false, false, false, DownloadPhase.Failed).label)
+        assertEquals(R.string.download, action.display(R.string.play_now, false, false, null).label)
+        assertEquals(R.string.cancel_download, action.display(R.string.play_now, false, false, DownloadPhase.Transferring).label)
+        assertEquals(R.string.remove_download, action.display(R.string.play_now, false, false, DownloadPhase.Stored).label)
+        assertEquals(R.string.retry_download, action.display(R.string.play_now, false, false, DownloadPhase.Failed).label)
     }
 }

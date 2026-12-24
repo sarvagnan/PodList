@@ -115,6 +115,17 @@ class PlaybackFeedbackTest {
         assertEquals(PlayPlacement.Top, place)
     }
 
+    @Test fun changingWhatPlayingFromAPlaylistDoesSaysItAndReverses() = runBlocking {
+        var play = PlaylistPlay.Keep
+        val (message, step) = checkNotNull(context.changeDeviceSetting(SettingKey.PlaylistPlay, play, PlaylistPlay.BeforeCurrent,
+            ::playlistPlayLabel, {}) { play = it })
+        assertEquals("Playing from a Playlist moves the Episode before the current one", context.getString(message.resource))
+        assertEquals(PlaylistPlay.BeforeCurrent, play)
+        assertEquals("Playing from a Playlist keeps the order", context.getString(checkNotNull(step.apply().feedback).resource))
+        assertEquals(PlaylistPlay.Keep, play)
+        assertEquals(listOf(R.string.play_from_here, R.string.play_now, R.string.play_now), PlaylistPlay.entries.map(::entryPlayLabel))
+    }
+
     @Test fun devicePreferencesReverseIndependentlyAndRevealTheirOwnRows() = runBlocking {
         val file = java.io.File(context.cacheDir, "swipes-test.properties")
         val store = DeviceSettingsStore(file)

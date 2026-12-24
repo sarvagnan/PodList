@@ -62,7 +62,8 @@ A secondary click on an Episode opens its action menu. Long press starts
 selection and Ctrl+A selects all rows in that list. The Add sheet identifies
 the Episode or batch and offers New Playlist, Play Next and Play Last with the
 Active Playlist preselected. New Playlist + Add commits atomically to the
-outbox. Entries support Play from here, drag/discrete moves and Switch Playlist;
+outbox. Entries support Play from here (or Play now, when Settings > Playback >
+Playing from a Playlist moves the Episode), drag/discrete moves and Switch Playlist;
 Add and move offer Undo. While dragging, neighbouring Entries move aside to preview
 the order. Dropping saves one move and cancelling restores the previous order.
 Swipe an Entry partway left to reveal Add and Remove. Swipe fully left and

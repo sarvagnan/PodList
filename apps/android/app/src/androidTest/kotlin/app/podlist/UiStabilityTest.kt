@@ -228,6 +228,7 @@ class UiStabilityTest {
             override fun playNow(episode: String) = error("Unexpected playback")
             override fun pauseEntry(playlist: String, episode: String) = error("Unexpected pause")
             override fun playEntry(playlist: String, episode: String) = error("Unexpected playback")
+            override fun playRow(playlist: String, episode: String) = error("Unexpected playback")
             override fun switchPlaylist(playlist: String) = error("Unexpected playback")
             override fun toggle() = error("Unexpected playback")
             override fun seek(seconds: Double, episode: String?) = error("Unexpected playback")

@@ -757,7 +757,15 @@
     <string name="play_placement_top">At the top of the Playlist</string>
     <string name="play_placement_before_set">Play puts an Episode before the current one</string>
     <string name="play_placement_top_set">Play puts an Episode at the top of the Playlist</string>
-    <string name="play_placement_help">Playing from the Playlist itself keeps its order. On this device.</string>
+    <string name="play_placement_help">When you play outside a Playlist. On this device.</string>
+    <string name="playlist_play">Playing from a Playlist</string>
+    <string name="playlist_play_keep">Keeps the order</string>
+    <string name="playlist_play_before">Moves it before the current Episode</string>
+    <string name="playlist_play_top">Moves it to the top</string>
+    <string name="playlist_play_keep_set">Playing from a Playlist keeps the order</string>
+    <string name="playlist_play_before_set">Playing from a Playlist moves the Episode before the current one</string>
+    <string name="playlist_play_top_set">Playing from a Playlist moves the Episode to the top</string>
+    <string name="playlist_play_help">When you play an Entry from its list. On this device.</string>
     <string name="episode_started_in">Started “%1$s” in “%2$s”</string>
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>
