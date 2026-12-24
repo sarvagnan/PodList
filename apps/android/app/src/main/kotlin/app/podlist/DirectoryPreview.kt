@@ -173,7 +173,7 @@ internal fun DirectoryPreview(destination: Destination, data: ScreenData?, sessi
                 Text(stringResource(R.string.find_podcasts), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 Text(stringResource(R.string.empty_library_search_help), Modifier.padding(vertical = 12.dp))
                 Text(stringResource(R.string.import_existing_subscriptions), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                ContentTextButton(onClick = { open("settings") }) { Text(stringResource(R.string.settings)) }
+                ContentTextButton(onClick = { open(app.podlist.domain.SettingsPage.Playlists.route) }) { Text(stringResource(R.string.settings)) }
             }
         }
         return

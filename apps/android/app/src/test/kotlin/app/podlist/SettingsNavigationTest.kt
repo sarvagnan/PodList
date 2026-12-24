@@ -16,6 +16,7 @@ import app.podlist.domain.DefaultPlaylistId
 import app.podlist.domain.PlaybackSettingsOverride
 import app.podlist.domain.SettingsPage
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -121,6 +122,72 @@ class SettingsNavigationTest {
         compose.onNodeWithContentDescription("New View").assertIsDisplayed()
     }
 
+    private fun open(group: String) {
+        settingsList().performScrollToNode(hasText(group) and hasClickAction())
+        compose.onNode(hasText(group) and hasClickAction()).performClick()
+    }
+
+    private fun assertOnPage(vararg labels: String) {
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(SettingsPageTag).fetchSemanticsNodes().isNotEmpty() }
+        for (label in labels) compose.onNodeWithTag(SettingsPageTag).performScrollToNode(hasText(label))
+    }
+
+    @Test fun eachSharedGroupOpensItsOwnPageInOrder() {
+        launch()
+        settings()
+        settingsList()
+        val groups = listOf("Playback", "Playlists and Podcasts", "Appearance", "Server", "Automation", "Help")
+        val tops = groups.map { compose.onNode(hasText(it) and hasClickAction()).getUnclippedBoundsInRoot().top }
+        assertEquals(tops.sorted(), tops)
+        open("Playback")
+        assertOnPage("Play puts an Episode", "Speed", "Skip intro", "Skip outro", "Resume with context", "Sound", "Volume boost", "Trim silence")
+        back()
+        open("Playlists and Podcasts")
+        assertOnPage("Keep deleted Playlists", "Check feeds", "Import OPML", "Export OPML")
+        back()
+        open("Appearance")
+        assertOnPage("Theme", "True black", "Views layout", "Playlists layout", "Episode swipes", "Swipe right", "Swipe left")
+        back()
+        open("Automation")
+        assertOnPage("Launcher shortcuts", "Media controls")
+        back()
+        open("Help")
+        assertOnPage("Getting started", "Listening stats", "Keyboard shortcuts")
+        back()
+        open("Server")
+        compose.onNodeWithText("Server address").assertExists()
+        back()
+        settingsList()
+    }
+
+    @Test fun wherePlayPutsAnEpisodeOffersTwoChoicesWithTheDefaultChosen() {
+        launch(BrowsingContext(settingsPage = SettingsPage.Playback))
+        assertOnPage("Play puts an Episode")
+        compose.onNodeWithText("Before the current Episode").assertIsDisplayed()
+        compose.onNodeWithText("At the top of the Playlist").assertDoesNotExist()
+        compose.onNodeWithText("Play puts an Episode").performClick()
+        compose.onNode(hasText("Before the current Episode") and isSelectable()).assertIsSelected()
+        compose.onNode(hasText("At the top of the Playlist") and isSelectable()).assertIsNotSelected()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-mdpi")
+    fun wideSettingsShowsTheFirstGroupBesideTheListAndMarksTheOpenOne() {
+        launch(BrowsingContext(destination = "Library"))
+        settings()
+        settingsList()
+        assertOnPage("Speed")
+        compose.onNode(hasText("Playback") and hasClickAction()).assertIsSelected()
+        open("Help")
+        assertOnPage("Listening stats")
+        compose.onNode(hasText("Help") and hasClickAction()).assertIsSelected()
+        compose.onNode(hasText("Playback") and hasClickAction()).assertIsNotSelected()
+        back()
+        assertOnPage("Speed")
+        back()
+        compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
+    }
+
     @Test fun nestedSettingsUsesOneBackStepPerPageAndRespectsGestureCancellation() {
         launch(BrowsingContext("Library", mapOf("Library" to listOf("settings", "listening-stats"))))
         compose.onNodeWithText("Listening stats").assertIsDisplayed()
@@ -134,6 +201,8 @@ class SettingsNavigationTest {
         compose.onNodeWithText("Listening stats").assertIsDisplayed()
         swipe()
         back()
+        assertOnPage("Getting started")
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Settings").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
@@ -171,12 +240,16 @@ class SettingsNavigationTest {
     @Test fun nestedPageReturnsToSameSettingsListAndThenOrigin() {
         launch(BrowsingContext(destination = "Library"))
         settings()
-        settingsList().performScrollToNode(hasText("Listening stats"))
+        open("Help")
+        assertOnPage("Listening stats")
         compose.onNodeWithText("Listening stats").performClick()
+        compose.onNodeWithTag(SettingsPageTag).assertDoesNotExist()
         compose.onNodeWithTag(SettingsListTag).assertDoesNotExist()
         assertTabsWithoutSelection()
         back()
-        compose.onNodeWithText("Listening stats").assertIsDisplayed()
+        assertOnPage("Listening stats")
+        back()
+        settingsList()
         back()
         compose.onNodeWithContentDescription("Add podcasts").assertIsDisplayed()
     }
@@ -187,6 +260,8 @@ class SettingsNavigationTest {
         launch(BrowsingContext(destination = "Library", settingsPage = SettingsPage.ListeningStats))
         assertTabsWithoutSelection()
         settingsList()
+        compose.onNodeWithContentDescription("Back").performClick()
+        assertOnPage("Getting started")
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Settings").assertIsDisplayed()
         back()

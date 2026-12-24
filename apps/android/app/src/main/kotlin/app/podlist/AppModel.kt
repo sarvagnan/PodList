@@ -435,7 +435,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         settingReveal.value = SettingReveal(SettingKey.Appearance)
         appearanceStep(before).also {
             val context = getApplication<Application>()
-            it.feedback = AppMessage(R.string.setting_back_to, formatArgs = listOf(context.getString(R.string.appearance), context.getString(appearanceLabel(value))))
+            it.feedback = AppMessage(R.string.setting_back_to, formatArgs = listOf(context.getString(R.string.settings_theme), context.getString(appearanceLabel(value))))
         }
     }
 

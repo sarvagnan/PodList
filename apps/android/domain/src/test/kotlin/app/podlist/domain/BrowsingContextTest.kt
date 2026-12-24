@@ -39,6 +39,16 @@ class BrowsingContextTest {
         assertNull(validate(restored.copy(settingsPage = null)).settingsPage)
     }
 
+    @Test fun `each Settings group is a page under the list and Listening stats is under Help`() {
+        assertEquals(listOf("Playback", "Playlists", "Appearance", "Server", "Automation", "Help"), SettingsPage.groups.map { it.name })
+        for (group in SettingsPage.groups) {
+            assertEquals(SettingsPage.Root, group.parent)
+            assertEquals(group, SettingsPage.fromRoute(group.route))
+        }
+        assertEquals(SettingsPage.Help, SettingsPage.ListeningStats.parent)
+        assertNull(SettingsPage.Root.parent)
+    }
+
     @Test fun `back trims history while switching destinations keeps other stacks`() {
         val context = BrowsingContext(stacks = mapOf("Views" to listOf("view:v", "episode:e"), "Library" to listOf("subscription:s")))
         val back = context.visiting("Views", "view:v")

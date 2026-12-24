@@ -154,25 +154,19 @@ class Tour:
         self.tap("^Settings$")
         self.settings()
 
-    def scroll_settings(self, amount):
-        x, y = (540, 1100) if self.target == "phone" else (1650, 900)
-        self.act("input", "scroll", x, y, amount)
-
     def settings(self):
-        if self.mode == "dark":
-            # PodList restores the scroll position used to change Appearance.
-            self.scroll_settings(35)
-        self.save("50-settings", "^Playback [Ss]ettings$")
+        self.save("50-settings", "^Playlists and Podcasts$")
         self.act("back")
         self.save("51-return", "^New this week$")
 
     def dark(self):
         self.tap("^Settings$")
-        self.find("^Playback [Ss]ettings$")
-        self.scroll_settings(-35)
         self.tap("^Appearance$")
+        self.tap("^Theme$")
         self.tap("^Dark$")
         self.find("^Dark$")
+        self.act("back")
+        self.find("^Playlists and Podcasts$")
         self.act("back")
         self.find("^New this week$")
 

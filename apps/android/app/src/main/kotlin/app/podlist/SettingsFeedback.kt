@@ -28,7 +28,7 @@ private fun SettingKey.title(): Int = when (this) {
     SettingKey.VolumeBoost -> R.string.volume_boost
     SettingKey.TrashRetention -> R.string.m4_keep_deleted
     SettingKey.FeedRefresh -> R.string.check_feeds
-    SettingKey.Appearance -> R.string.appearance
+    SettingKey.Appearance -> R.string.settings_theme
     SettingKey.SwipeRight -> R.string.episode_swipe_right
     SettingKey.SwipeLeft -> R.string.episode_swipe_left
     SettingKey.ResumeContext -> R.string.context_resume

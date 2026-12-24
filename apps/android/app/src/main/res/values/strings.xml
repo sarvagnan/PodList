@@ -14,7 +14,6 @@
     <string name="library">Library</string>
     <string name="settings">Settings</string>
     <string name="server">Server</string>
-    <string name="this_device">This device</string>
     <string name="back">Back</string>
     <string name="connect_title">Connect to a server</string>
     <string name="connect_help">On an administrator device, open Settings → Server and create a pairing link. Scan its QR code, paste the link or enter the address and code below.</string>
@@ -202,7 +201,6 @@
     <string name="retry_download">Try again</string>
     <string name="remove_download">Remove download</string>
     <string name="download_rule">Download Rule on this device</string>
-    <string name="playback_settings">Playback settings</string>
     <string name="volume_boost">Volume boost</string>
     <string name="settings_inheritance">Podcasts use these defaults unless you change their individual settings.</string>
     <string name="skip_number">%1$d</string>
@@ -325,10 +323,8 @@
     <string name="definition_shown">Definition shown</string>
     <string name="definition_hidden">Definition hidden</string>
     <string name="stats_definition">About %1$s</string>
-    <string name="m4_your_listening">Your listening</string>
     <string name="m4_listening_stats">Listening stats</string>
     <string name="m4_stats_hint">Time listened, Episodes finished and your listening streak</string>
-    <string name="m4_your_podcasts">Your podcasts</string>
     <string name="m4_import_opml">Import OPML</string>
     <string name="m4_export_opml">Export OPML</string>
     <string name="m4_import_help">Subscribe to every podcast in a file from another app</string>
@@ -410,7 +406,7 @@
     <string name="bring_over_failed_feed">Couldn’t subscribe to this feed on the server. Check the feed and try again.</string>
     <string name="bring_over_what_happens">What happens</string>
     <string name="bring_over_explanation">Anything already on the server is kept and edits merge as they do after listening offline. Downloads stay on this device as Manual Downloads, so they remain available. Podcasts are matched by feed address and Episodes by feed guid.</string>
-    <string name="bring_over_other_edits">Views and settings come too. Not now connects to the server and keeps the Standalone Library separate. This offer stays in Settings under This device.</string>
+    <string name="bring_over_other_edits">Views and settings come too. Not now connects to the server and keeps the Standalone Library separate. This offer stays in Settings under Server.</string>
     <plurals name="bring_over_subscriptions"><item quantity="one">%1$d Subscription</item><item quantity="other">%1$d Subscriptions</item></plurals>
     <plurals name="bring_over_played"><item quantity="one">%1$d Played mark</item><item quantity="other">%1$d Played marks</item></plurals>
     <plurals name="bring_over_starred"><item quantity="one">%1$d Starred mark</item><item quantity="other">%1$d Starred marks</item></plurals>
@@ -589,7 +585,7 @@
     <string name="switch_and_play_playlist">Switch to “%1$s” and play</string>
     <string name="switch_to_playlist">Switch to “%1$s”</string>
     <string name="appearance">Appearance</string>
-    <string name="appearance_changed">Updated Appearance</string>
+    <string name="appearance_changed">Updated Theme</string>
     <string name="appearance_system">System default</string>
     <string name="appearance_light">Light</string>
     <string name="appearance_dark">Dark</string>
@@ -739,12 +735,29 @@
     <string name="mono_help">Hear both channels in either ear.</string>
     <string name="audio_effects">Audio effects</string>
     <string name="audio_server_update">Update your PodList server to change these settings.</string>
+    <string name="settings_playback">Playback</string>
+    <string name="settings_playback_hint">What Play does, speed, skips and sound</string>
+    <string name="settings_sound">Sound</string>
+    <string name="settings_playlists">Playlists and Podcasts</string>
+    <string name="settings_playlists_hint">Deleted Playlists, checking feeds, OPML</string>
+    <string name="settings_opml">Import and export (OPML)</string>
+    <string name="settings_appearance_hint">Theme, layouts and Episode swipes</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_swipes">Episode swipes</string>
+    <string name="settings_automation">Automation</string>
+    <string name="settings_automation_hint">Launcher shortcuts and media controls</string>
+    <string name="settings_help_hint">Getting started, Listening stats and keyboard shortcuts</string>
+    <string name="automation_shortcuts">Launcher shortcuts</string>
+    <string name="automation_shortcuts_help">Touch and hold the PodList icon to open Views, Playlists or Library.</string>
+    <string name="automation_media">Media controls</string>
+    <string name="automation_media_help">Play and pause from the notification, the lock screen, headset buttons and Android Auto.</string>
+    <string name="automation_nothing_to_switch">There’s nothing to turn on in PodList.</string>
     <string name="play_placement">Play puts an Episode</string>
     <string name="play_placement_before">Before the current Episode</string>
     <string name="play_placement_top">At the top of the Playlist</string>
     <string name="play_placement_before_set">Play puts an Episode before the current one</string>
     <string name="play_placement_top_set">Play puts an Episode at the top of the Playlist</string>
-    <string name="play_placement_help">Playing from the Playlist itself keeps its order. On this Device.</string>
+    <string name="play_placement_help">Playing from the Playlist itself keeps its order. On this device.</string>
     <string name="episode_started_in">Started “%1$s” in “%2$s”</string>
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>

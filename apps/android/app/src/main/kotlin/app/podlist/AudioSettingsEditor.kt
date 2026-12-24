@@ -10,16 +10,16 @@ import androidx.compose.material3.Text
 internal fun SettingsRows.audioSettings(data: ScreenData, session: Session, id: String? = null) {
     val supported = session.source.server == null || data.serverSupportsAudio
     if (!supported) item {
-        Section(stringResource(R.string.audio_effects))
+        if (id != null) Section(stringResource(R.string.audio_effects))
         Hint(stringResource(R.string.audio_server_update))
     }
     fun effect(key: SettingKey) = item(key) { AudioSetting(data, id, key, supported) }
-    effect(SettingKey.TrimSilence)
     if (PcmEffects.available) {
         effect(SettingKey.NormalizeVolume)
         effect(SettingKey.EnhanceSpeech)
-        effect(SettingKey.MonoAudio)
     }
+    effect(SettingKey.TrimSilence)
+    if (PcmEffects.available) effect(SettingKey.MonoAudio)
 }
 
 @Composable

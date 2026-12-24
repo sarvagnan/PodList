@@ -30,7 +30,7 @@ internal fun SettingsFlow(page: SettingsPage, model: AppModel, session: Session,
     val pages = rememberSaveableStateHolder()
     // Reuse the last snapshot on Back while refreshing it off the UI thread.
     val snapshots = remember(session) { mutableStateMapOf<SettingsPage, ScreenData>() }
-    val back = { navigate(if (page == SettingsPage.Root) null else SettingsPage.Root) }
+    val back = { navigate(page.parent) }
     var offset by remember(page) { mutableFloatStateOf(0f) }
     val expanded = LocalPlayerExpanded.current
     PredictiveBackHandler(enabled = !expanded) { events ->
@@ -46,34 +46,41 @@ internal fun SettingsFlow(page: SettingsPage, model: AppModel, session: Session,
     val keyboard = LocalSoftwareKeyboardController.current
     BackHandler(!expanded && keyboard != null && keyboardVisible()) { keyboard?.hide() }
 
-    SettingsPanes(page, Modifier.graphicsLayer { translationX = offset * 24.dp.toPx() }) { visible, active ->
-        val title = when (visible) {
-            SettingsPage.Root -> R.string.settings
-            SettingsPage.Server -> R.string.server
-            SettingsPage.ListeningStats -> R.string.m4_listening_stats
-        }
-        val data = snapshots[visible]
-        if (visible != SettingsPage.Server) {
-            val revision by model.revision.collectAsStateWithLifecycle()
-            LaunchedEffect(session, visible) {
-                snapshotFlow { revision }.collect {
-                    val previous = snapshots[visible]
-                    snapshots[visible] = withContext(Dispatchers.IO) {
-                        ScreenData.read(session.db, visible.route, addFlowOpen = false).reuseIfUnchanged(previous)
+    OpmlDropArea(session, dropped = { navigate(SettingsPage.Playlists) }) {
+        SettingsPanes(page, Modifier.graphicsLayer { translationX = offset * 24.dp.toPx() }) { visible, active, beside ->
+            val data = snapshots[visible]
+            // The other pages show nothing from the Library.
+            val readsLibrary = visible == SettingsPage.Playback || visible == SettingsPage.Playlists ||
+                visible == SettingsPage.Appearance || visible == SettingsPage.ListeningStats
+            if (readsLibrary) {
+                val revision by model.revision.collectAsStateWithLifecycle()
+                LaunchedEffect(session, visible) {
+                    snapshotFlow { revision }.collect {
+                        val previous = snapshots[visible]
+                        snapshots[visible] = withContext(Dispatchers.IO) {
+                            ScreenData.read(session.db, if (visible == SettingsPage.ListeningStats) visible.route else SettingsPage.Root.route, addFlowOpen = false).reuseIfUnchanged(previous)
+                        }
                     }
                 }
             }
-        }
-        CompositionLocalProvider(LocalBrowsingRoute provides "Settings/${visible.route}") {
-            key(visible) {
-                ScreenFrame(stringResource(title), route = visible.route, showUndo = active, back = back.takeIf { active }) {
-                    when {
-                        visible == SettingsPage.Server -> ServerScreen(model, session.source.server?.origin, back)
-                        data == null -> Loading()
-                        // Mount saved list state only once its rows are ready.
-                        else -> pages.SaveableStateProvider(visible.route) {
-                            if (visible == SettingsPage.Root) SettingsScreen(data, session, navigate)
-                            else ListeningStatsScreen(data, session) { model.requestReveal(Reveal("views-root")) }
+            CompositionLocalProvider(LocalBrowsingRoute provides "Settings/${visible.route}") {
+                key(visible) {
+                    ScreenFrame(stringResource(visible.title), route = visible.route, showUndo = active, back = back.takeIf { active }) {
+                        when {
+                            visible == SettingsPage.Server -> ServerScreen(model, session.source.server?.origin, back) { BringOverRow(session) }
+                            readsLibrary && data == null -> Loading()
+                            // Mount saved list state only once its rows are ready.
+                            else -> pages.SaveableStateProvider(visible.route) {
+                                when (visible) {
+                                    SettingsPage.Playback -> PlaybackSettingsPage(checkNotNull(data), session)
+                                    SettingsPage.Playlists -> PlaylistSettingsPage(checkNotNull(data), session)
+                                    SettingsPage.Appearance -> AppearanceSettingsPage(checkNotNull(data))
+                                    SettingsPage.Automation -> AutomationSettingsPage()
+                                    SettingsPage.Help -> HelpSettingsPage(navigate)
+                                    SettingsPage.ListeningStats -> ListeningStatsScreen(checkNotNull(data), session) { model.requestReveal(Reveal("views-root")) }
+                                    else -> SettingsScreen(session, beside, navigate)
+                                }
+                            }
                         }
                     }
                 }
@@ -82,13 +89,14 @@ internal fun SettingsFlow(page: SettingsPage, model: AppModel, session: Session,
     }
 }
 
-// The Settings list is the only directory in this flow. Keep it beside a nested
-// page when space allows, or above it in tabletop posture.
+// The list of groups is the only directory in this flow. Keep it beside a page when
+// space allows, or above it in tabletop posture. Until a group is chosen the first one is
+// open there. The list learns which page is beside it, to mark that group.
 @Composable
 internal fun SettingsPanes(
     page: SettingsPage,
     modifier: Modifier = Modifier,
-    content: @Composable (SettingsPage, active: Boolean) -> Unit
+    content: @Composable (SettingsPage, active: Boolean, beside: SettingsPage?) -> Unit
 ) {
     val fold = currentWindowAdaptiveInfoV2().windowPosture.hingeList.firstOrNull { it.isSeparating }
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -100,7 +108,7 @@ internal fun SettingsPanes(
         val down = hinge?.takeIf { fold.isVertical && it.left > 0 && it.right < constraints.maxWidth }
         val nested = page != SettingsPage.Root
         val split = across != null || down != null ||
-            (nested && maxWidth >= 840.dp && maxHeight >= 480.dp && (density.fontScale < 1.8f || maxWidth >= 960.dp))
+            (maxWidth >= 840.dp && maxHeight >= 480.dp && (density.fontScale < 1.8f || maxWidth >= 960.dp))
         val left = Modifier.align(AbsoluteAlignment.TopLeft)
         val list = when {
             across != null -> Modifier.fillMaxWidth().height(with(density) { across.top.toDp() })
@@ -108,8 +116,9 @@ internal fun SettingsPanes(
             split -> Modifier.fillMaxHeight().fillMaxWidth(.5f)
             else -> Modifier.fillMaxSize()
         }
-        if (!nested || split) Box(list.sheetPane()) { content(SettingsPage.Root, !nested) }
-        if (nested) {
+        val detailPage = if (nested) page else SettingsPage.Playback.takeIf { split }
+        if (!nested || split) Box(list.sheetPane()) { content(SettingsPage.Root, !nested, detailPage) }
+        if (detailPage != null) {
             val detail = when {
                 across != null -> Modifier.padding(top = with(density) { across.bottom.toDp() })
                     .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
@@ -118,7 +127,7 @@ internal fun SettingsPanes(
                 else -> Modifier
             }
             Box(detail.fillMaxSize()) {
-                content(page, true)
+                content(detailPage, nested, null)
                 if (across != null) HorizontalDivider() else if (split) VerticalDivider()
             }
         }
