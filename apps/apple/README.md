@@ -323,16 +323,29 @@ Whenever the shared engine can't be used, the app logs why and opens the Library
 | `<library>.sqlite` | Swift's Library. It stays complete while Rust has the copy, and refuses every write. |
 | `<library>.sqlite.rust` | Rust's copy, with the edits made since. `.rust.unfinished` is one that is still being made. |
 | `<library>.sqlite.handoff-lock` | Empty. Held while a process lends, returns or recovers the Library. |
+| `<library>.sqlite.in-use` | Empty, only on Mac. Shared by every process that has Rust's copy open. |
 | `<library>.sqlite.abandoned-<id>` | A copy that someone gave up. Nothing reads or deletes it. |
 
 - **One owner:** triggers in Swift's file refuse writes from any process, including older builds of the app. Rust checks its own claim before each write. The Share extensions and widgets never open a Library: they send links or read the App Group folder.
 - **Crashes:** every step can be repeated. The next launch takes the Library back before opening it, however the last one ended.
-- **Another copy of the app that is saving:** lending waits up to 10 seconds for its turn, and asks for SQLite's lock every millisecond so that a busy writer can't keep it out. If it still gets no turn it reports the Library as busy and changes nothing. Edits saved before the fence goes up are in the copy, and later ones are refused.
+- **Another copy of the app** can have the option on or off, or be an older build. The table below says what happens. `podlist`, MCP, Shortcuts and the Services menu all work through a running app and never open a Library themselves.
 - **Space:** lending needs twice the size of the Library free, and returning a quarter of it. Both leave 256 MB beyond that. A disk that fills up anyway undoes the step.
 - **Search:** a new copy isn't in Rust's search index yet. Searches find the same Episodes, more slowly, until `CoreLibrary.indexSearch` has finished.
 - **Refusals:** if the copy is missing, or the two files come from different backups, the app doesn't open the Library and deletes nothing. The same goes for a copy that can't be read.
 - **Going on without the copy:** if Swift's own file is readable, the connection screens on Mac, iPhone and iPad then offer **Open Without Latest Changes…**. It names what can be lost and asks first. After that it tries both files once more, and calls `SharedLibraryHandoff.abandonCopy()` only if that fails too. Settings then says where the abandoned file is: **Show Kept Files in Finder** on Mac, **Save Kept Files…** on iPhone and iPad. PodList GPUI and Apple TV only show the error.
 - **Older builds:** launch the current build once before installing an older one. An older build can't edit a Library that is still lent.
+
+Two copies of the Mac app on one Library:
+
+| Running | Started second | What happens |
+| --- | --- | --- |
+| Shared engine | Shared engine | Both use Rust's copy. The Library can go back once both have quit. |
+| Shared engine | Without it | The second one doesn't open the Library: "Another copy of PodList is using this Library. Quit it, then try again." `SharedCopyUse` tells it, and the system releases that lock when a process ends. |
+| Without it, in any build | Shared engine | The second one opens the Library without the shared engine too. Lending needs the file to itself, and SQLite's own lock shows who else has it open. The next launch on its own moves the Library. |
+| Shared engine | An older build that can take a Library back, but doesn't know the lock | The older one takes it back with everything saved until then. Within about a second the first one opens it again, without the shared engine while the older one runs, and says so. What plays goes on, and its Position is saved afterwards. An edit in between fails as unsaved. |
+| Shared engine | An older build without `SharedLibraryHandoff` | The fence refuses its writes. |
+
+iPhone, iPad and Apple TV run one copy of the app, so they take no `.in-use` lock. iOS also ends an app that is suspended while it holds a file lock ([0xdead10cc](https://developer.apple.com/documentation/xcode/sigkill)).
 
 To rehearse the move on a test profile, launch with `-rehearseSharedLibrary YES`. Each launch lends the Library, compares what both clients read, takes it back and only then opens it. A large Library takes minutes. Read the result with:
 

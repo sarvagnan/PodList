@@ -139,7 +139,7 @@ public final class PlaybackController {
     }
     public private(set) var userPlaybackRevision = 0
     @ObservationIgnored private let donate: @MainActor (ActionDonation) -> Void
-    @ObservationIgnored private let db: LocalDatabase
+    @ObservationIgnored private var db: LocalDatabase
     @ObservationIgnored private let audio: any PlayerAudio
     @ObservationIgnored private let clock: PlayerClock
     @ObservationIgnored private let origin: URL?
@@ -155,9 +155,12 @@ public final class PlaybackController {
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
-    @ObservationIgnored private let lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
+    @ObservationIgnored private let looksUpChaptersItself: Bool
+    @ObservationIgnored private var lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
     /// The loaded Episode whose Chapters lookup answered or is running; cleared by a new load.
     @ObservationIgnored private var chaptersLookup: String?
+    /// This Episode ended. The next Entry loads once Played is stored, and plays if this is true.
+    @ObservationIgnored private var followWaits: Bool?
     private struct Report {
         let changes: [Change]
         let ids: [String]
@@ -239,11 +242,25 @@ public final class PlaybackController {
                 syncRequested: @escaping @MainActor () -> Void = {},
                 chapters: (@Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter])? = nil) {
         self.donate = donate; db = database; self.origin = origin; self.downloads = downloads; self.audio = audio; self.clock = clock; self.changed = changed; self.syncRequested = syncRequested
-        lookUpChapters = chapters ?? { id, stored in
-            try await ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: stored)
-        }
+        looksUpChaptersItself = chapters == nil
+        lookUpChapters = chapters ?? Self.chapterLookUp(in: database, origin: origin)
         audio.event = { [weak self] event in self?.heard(event) }
         if systemIntegration { system = SystemPlayback(controller: self) }
+    }
+
+    private static func chapterLookUp(in db: LocalDatabase, origin: URL?) -> @Sendable (String, URL?) async throws -> [Chapter] {
+        { id, stored in try await ChapterResolver.resolve(episodeID: id, origin: origin, database: db, stored: stored) }
+    }
+
+    /// This Library was opened again. What plays goes on, and what couldn't be stored meanwhile is stored now.
+    func move(to database: LocalDatabase) {
+        enqueue {
+            $0.db = database
+            if $0.looksUpChaptersItself { $0.lookUpChapters = Self.chapterLookUp(in: database, origin: $0.origin) }
+            try await $0.send([], urgent: false)
+            $0.publish()
+        }
+        refresh()
     }
 
     private var needsClockTimer: Bool {
@@ -287,7 +304,7 @@ public final class PlaybackController {
             await previous?.value
             guard let self, !self.closed else { return }
             do { try await action(self) }
-            catch { self.halt(error) }
+            catch { await self.failed(error) }
         }
     }
     public func settle() async {
@@ -478,7 +495,7 @@ public final class PlaybackController {
                         try await controller.follow(force: true, play: start || controller.wantsPlayback, using: after)
                     } else { try await controller.refreshState(using: after) }
                 } catch {
-                    controller.halt(error)
+                    await controller.failed(error)
                 }
                 if start { controller.userPlaybackRevision += 1 }
                 continuation.resume()
@@ -513,6 +530,9 @@ public final class PlaybackController {
                 let interval = PerformanceSignposts.begin("PositionReportCommit")
                 defer { PerformanceSignposts.end("PositionReportCommit", interval) }
                 try await db.recordPlaybackReport(report.changes, at: report.at, ids: report.ids, isPlaying: report.isPlaying)
+            } catch {
+                guard await db.isLosingLibrary else { throw error }
+                return
             }
             unstored.removeFirst()
             for change in report.changes {
@@ -553,8 +573,10 @@ public final class PlaybackController {
         if quiet && urgent && hasDeferredSync { triggerImmediateSync() }
         // Played is stored, so the Cursor says what is next. Without an advance the listener had
         // paused or fallen asleep: the next Entry waits for them.
-        if advances { try await follow(force: true, play: true) }
-        else if ended && !hadEnded { try await follow(force: true) }
+        if advances || ended && !hadEnded { followWaits = advances }
+        guard unstored.isEmpty, let play = followWaits else { return }
+        followWaits = nil
+        try await follow(force: true, play: play)
     }
 
     /// Must not suspend: the player has to take the commands of one input before the next is decided.
@@ -628,6 +650,12 @@ public final class PlaybackController {
         case .retry: break
         case .reportPosition, .recordListening, .markPlayed, .advance: break
         }
+    }
+
+    /// While another copy of the app takes the Library back, nothing can be stored or read. What plays goes on
+    /// then, and `move` stores what waits in `unstored` soon.
+    private func failed(_ failure: any Error) async {
+        if await db.isLosingLibrary { publish() } else { halt(failure) }
     }
 
     /// Something couldn't be stored or read. What was decided stays in `unstored` for the next try.

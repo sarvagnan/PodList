@@ -18,6 +18,10 @@ struct SharedLibraryOptInTests {
         func path(_ id: String) -> String { url.appendingPathComponent(id + ".sqlite").path }
         func leftovers() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: url.path).filter { $0.contains(".rust") } }
 
+        func handoff(_ id: String) -> SharedLibraryHandoff {
+            .init(library: path(id), audio: url.appendingPathComponent("Audio/" + id), standalone: id == "standalone")
+        }
+
         /// The app has used this Library before, and has quit.
         func populate(_ id: String) async throws {
             let db = try await ApplicationModel.openDatabase(id, in: url, rehearsing: false, sharing: false)
@@ -90,6 +94,116 @@ struct SharedLibraryOptInTests {
         // What still has the old handle can't change anything.
         #expect(await !editing.setStar(["b"], starred: false))
         #expect(try await next.database?.loadState() == state)
+    }
+
+    // MARK: Another copy of the app
+
+    @Test("A Library that another copy uses says to quit that one")
+    func inUse() {
+        let text = ConnectionValidation.message(for: SharedLibraryHandoff.Refused(.inUse, "Details for the log"))
+        #expect(text == "Another copy of PodList is using this Library. Quit it, then try again.")
+        #expect(ConnectionValidation.message(for: LibraryLent()) == text)
+    }
+
+    /// A take-back in this process skips the lock, as one by an older build does.
+    @Test("The app goes on by itself when an older copy takes the Library back, and the same player with it", arguments: [false, true])
+    func takenBack(olderStaysOpen: Bool) async throws {
+        let folder = Folder(), store = try await Self.paired(folder), id = store.databaseID(for: Self.origin)
+        let app = folder.app(store, sharing: true)
+        await app.start()
+        let old = try #require(app.database), player = try #require(app.playback)
+        #expect(old.isShared)
+        #expect(await app.editing?.setStar(["a"], starred: true) == true)
+
+        try await folder.handoff(id).takeBack()
+        let older = olderStaysOpen ? try SQLite(path: folder.path(id), create: false) : nil
+        _ = try older?.libraryRevision()
+        try await Self.wait { app.database !== old && app.editing?.status != nil }
+        let db = try #require(app.database)
+        // With the older copy there, both go on without the shared engine.
+        #expect(db.isShared == !olderStaysOpen)
+        #expect(app.connectionError == nil && app.origin == Self.origin && app.playback === player)
+        #expect(app.library?.state.episodeStates["a"]?.starred == true)
+        #expect(app.editing?.status?.contains("Another copy of PodList") == true)
+        #expect(await app.editing?.setStar(["b"], starred: false) == true)
+        #expect(app.library?.state.episodeStates["b"]?.starred != true)
+        #expect(try await db.loadState().episodeStates["b"]?.starred != true)
+        withExtendedLifetime(older) {}
+    }
+
+    @Test("A Library that was taken back and can't open again says why, and is still the one that the next launch opens")
+    func takenBackAndLost() async throws {
+        let folder = Folder(), store = try await Self.paired(folder), handoff = folder.handoff(store.databaseID(for: Self.origin))
+        let app = folder.app(store, sharing: true)
+        await app.start()
+        try await handoff.takeBack()
+        try handoff.lend()
+        try SharedLibraryHandoff.remove(handoff.copy)
+        try await Self.wait { app.library == nil }
+        #expect(app.connectionError?.contains("Nothing was deleted") == true && app.libraryRecovery != nil)
+        #expect(store.currentOrigin == Self.origin && app.serverInput == Self.origin)
+        await app.openWithoutLatestChanges()
+        #expect(app.library != nil && app.libraryRecovery == nil)
+    }
+
+    @Test("What plays while an older copy takes the Library back goes on, and its Position arrives")
+    func playingMeanwhile() async throws {
+        let folder = Folder(), store = try await Self.paired(folder), id = store.databaseID(for: Self.origin)
+        // Long enough that it doesn't become Played.
+        try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: false)
+            .upsertLibrary(subscriptions: [], episodes: [episode(duration: 3_000)])
+        let db = try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: true, secrets: NoKeychain())
+        let audio = FakeAudio(), clock = FakePlayerClock(now: 1_000_000)
+        audio.duration = 3_000
+        let player = PlaybackController(database: db, origin: URL(string: Self.origin), audio: audio, clock: clock.clock, systemIntegration: false,
+                                        chapters: { _, _ in [] })
+        player.refresh(); await player.settle()
+        #expect(player.display?.episodeID == "a")
+        player.play(); await player.settle()
+        #expect(audio.isPlaying)
+
+        try await folder.handoff(id).takeBack()
+        for _ in 0..<4 {
+            clock.advance(10); audio.tick(audio.position + 10); await player.settle()
+            // The other copy's window comes to the front, and something asks for the current state.
+            player.flush(); player.refresh(); await player.settle()
+        }
+        let reached = audio.position
+        #expect(player.error == nil && player.wantsPlayback && audio.isPlaying)
+        #expect(await db.releaseIfTakenBack())
+        let next = try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: false)
+        func position() async throws -> Double? { try await next.loadState().playlists[0].entries.first { $0.episodeId == "a" }?.position }
+        let before = try #require(try await position())
+        player.move(to: next); await player.settle()
+        let after = try #require(try await position())
+        #expect(before < reached - 20 && after > before && after >= reached - 20)
+        #expect(player.error == nil && player.wantsPlayback && audio.isPlaying && audio.loads.count == 1)
+        await player.shutdown()
+        #expect(try await position() == reached)
+    }
+
+    @Test("An Episode that ends while an older copy takes the Library back becomes Played, and the next one plays")
+    func endingMeanwhile() async throws {
+        let folder = Folder(), store = try await Self.paired(folder), id = store.databaseID(for: Self.origin)
+        var state = fixtureState()
+        state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0), .init(episodeId: "t1", position: 0, positionAt: 0)]
+        try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: false).saveState(state)
+        let db = try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: true, secrets: NoKeychain())
+        let audio = FakeAudio(), clock = FakePlayerClock(now: 1_000_000)
+        let player = PlaybackController(database: db, origin: URL(string: Self.origin), audio: audio, clock: clock.clock, systemIntegration: false,
+                                        chapters: { _, _ in [] })
+        player.refresh(); await player.settle(); player.play(); await player.settle()
+        #expect(player.display?.episodeID == "a" && audio.isPlaying)
+
+        try await folder.handoff(id).takeBack()
+        clock.advance(100); audio.position = 100; audio.isPlaying = false; audio.event?(.ended); await player.settle()
+        #expect(player.error == nil && audio.loads.count == 1)
+        #expect(await db.releaseIfTakenBack())
+        let next = try await ApplicationModel.openDatabase(id, in: folder.url, rehearsing: false, sharing: false)
+        player.move(to: next); await player.settle()
+        #expect(try await next.loadState().episodeStates["a"]?.played != nil)
+        #expect(player.display?.episodeID == "t1" && player.error == nil && audio.isPlaying && audio.loads.count == 2)
+        await player.shutdown()
     }
 
     @Test("The search index is made in the background after each open, until nothing waits")

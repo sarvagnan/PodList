@@ -1,5 +1,6 @@
 import Foundation
 import PodListCore
+import Synchronization
 
 /// This Library is lent to Rust, or a return didn't finish. Settle it before opening it here.
 package struct LibraryLent: Error, CustomStringConvertible {
@@ -77,6 +78,87 @@ final class HandoffLock {
 
     deinit {
         // Closing isn't enough: a process that is just starting has a copy of this file, and the lock with it.
+        flock(file, LOCK_UN)
+        close(file)
+    }
+}
+
+/// Held by each process that has a Library open in the shared engine, for as long as it does. Another
+/// process then can't take the Library back or give up the copy, which would leave this one with a file
+/// that is no longer the Library. The system lets go of this when a process ends, however it ends.
+///
+/// Any number of processes can use the copy together. One process counts once, whatever it has open, so
+/// it can always take back what it uses itself. Only take this, and ask about it, under a `HandoffLock`.
+///
+/// Builds from before this existed don't ask. `LocalDatabase.releaseIfTakenBack` is for those.
+final class SharedCopyUse: Sendable {
+    #if os(macOS)
+    static let isNeeded = true
+    #else
+    /// The system runs one copy of the app, and ends an app that is suspended with a file locked
+    /// (`0xdead10cc`). Its extensions never open a Library.
+    static let isNeeded = false
+    #endif
+
+    private struct Lock { let file: Int32; var users = 1 }
+    private static let locks = Mutex([String: Lock]())
+    private let path: String
+    private let held: Mutex<Bool>
+
+    init(library: String) throws {
+        path = library + ".in-use"
+        held = Mutex(Self.isNeeded)
+        guard Self.isNeeded else { return }
+        try Self.locks.withLock { locks in
+            guard locks[path] == nil else { return locks[path]!.users += 1 }
+            let file = try Self.open(path)
+            guard flock(file, LOCK_SH | LOCK_NB) == 0 else {
+                defer { close(file) }
+                throw Self.failure()
+            }
+            locks[path] = Lock(file: file)
+        }
+    }
+
+    deinit { release() }
+
+    func release() {
+        guard held.withLock({ held in defer { held = false }; return held }) else { return }
+        Self.locks.withLock { locks in
+            locks[path]!.users -= 1
+            guard let lock = locks[path], lock.users == 0 else { return }
+            locks[path] = nil
+            Self.unlock(lock.file)
+        }
+    }
+
+    /// Nobody can begin to use the copy after this, because that needs the caller's `HandoffLock`.
+    static func requireNoOthers(library: String) throws {
+        guard isNeeded else { return }
+        let path = library + ".in-use"
+        try locks.withLock { locks in
+            let own = locks[path]?.file, file = try own ?? open(path)
+            defer { if own == nil { unlock(file) } }
+            let alone = flock(file, LOCK_EX | LOCK_NB) == 0, refusal = alone ? nil : failure()
+            // Asking for the other kind can lose the one that this process had.
+            if own != nil, flock(file, LOCK_SH | LOCK_NB) != 0 { throw failure() }
+            if let refusal { throw refusal }
+        }
+    }
+
+    private static func open(_ path: String) throws -> Int32 {
+        let file = Darwin.open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return file
+    }
+
+    private static func failure() -> any Error {
+        guard errno == EWOULDBLOCK else { return POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return SharedLibraryHandoff.Refused(.inUse, "Another copy of PodList has this Library open in the shared engine")
+    }
+
+    private static func unlock(_ file: Int32) {
+        // As for `HandoffLock`.
         flock(file, LOCK_UN)
         close(file)
     }

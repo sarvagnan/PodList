@@ -30,6 +30,8 @@ package struct SharedLibraryHandoff: Sendable {
     var freeSpace: @Sendable (URL) throws -> Int64 = Self.freeSpace
     /// How long to wait for a copy of the app that is still saving to this Library.
     var patience: Duration = .seconds(10)
+    /// How long a copy of the app that is quitting can take to close this Library.
+    var closing: Duration = .seconds(1)
     /// See `LockWait.waiting`.
     var waiting: (@Sendable (Int32) -> Void)?
     /// How many Episodes get their notes together, and are then compared with what was read.
@@ -51,6 +53,8 @@ package struct SharedLibraryHandoff: Sendable {
         package enum Reason: Sendable {
             /// Someone else has it open, or something has to finish first. Trying later can work.
             case busy
+            /// Another copy of the app works on Rust's copy. This has to wait until that one quits.
+            case inUse
             case space
             /// Rust's copy is gone. Only the user can decide to go on without its edits.
             case missing
@@ -101,10 +105,14 @@ package struct SharedLibraryHandoff: Sendable {
         }
     }
 
-    /// Swift's own file, past the fence.
-    private func original() throws -> SQLite {
+    /// Swift's own file, past the fence. `alone` fails as busy while anyone else has the file open, and
+    /// keeps everyone else out until this is closed.
+    private func original(alone: Bool = false) throws -> SQLite {
         let storage = try SQLite(path: library, create: false)
-        (storage.lockWait.limit, storage.lockWait.waiting) = (patience, waiting)
+        (storage.lockWait.limit, storage.lockWait.waiting) = (alone ? min(patience, closing) : patience, waiting)
+        // Set before anything is read, this locks the whole file. A connection to a file with a write-ahead
+        // log otherwise shares that lock for as long as it is open, in builds of any age.
+        if alone { try storage.execute("PRAGMA locking_mode = EXCLUSIVE") }
         try storage.passFence()
         try storage.commitDurably()
         return storage
@@ -112,13 +120,16 @@ package struct SharedLibraryHandoff: Sendable {
 
     // MARK: Lending
 
-    /// Repeating this is safe at any point. A copy that Rust may already have edited is kept.
-    package func lend() throws { try lend(reached: { _, _ in }) }
+    /// Repeating this is safe at any point. A copy that Rust may already have edited is kept. No other
+    /// process can take the Library back until the result is released.
+    @discardableResult
+    func lend() throws -> SharedCopyUse { try lend(reached: { _, _ in }) }
 
-    func lend(reached: (LendStep, SQLite) throws -> Void) throws {
+    @discardableResult
+    func lend(reached: (LendStep, SQLite) throws -> Void) throws -> SharedCopyUse {
         let lock = try HandoffLock(library: library)
         defer { withExtendedLifetime(lock) {} }
-        if try resumeLoan() { return }
+        if try resumeLoan() { return try SharedCopyUse(library: library) }
         try Self.remove(unfinished)
         // Brings an older Library up to date, and finds one that is open.
         try Self.refusingContention { _ = try LocalDatabase(path: library, standalone: standalone) }
@@ -129,10 +140,12 @@ package struct SharedLibraryHandoff: Sendable {
         // never by more than the notes that both have.
         try requireSpace(2 * Self.size(library))
 
-        let original = try original()
         var fence = LibraryFence()
-        // An edit that another process saves before this is in the copy. One after it is refused.
-        try Self.refusingContention { try fence.raise(on: original) }
+        // Another copy of the app that has the Library open on Swift's engine would have every edit refused
+        // from here on, and might not know why. So it keeps the Library, and this one can join it there.
+        // One that opens it later finds the fence.
+        try Self.refusingContention { try fence.raise(on: original(alone: SharedCopyUse.isNeeded)) }
+        let original = try original()
         do {
             try reached(.fenced, original)
             // Rust makes its own schema, so none of it is repeated here.
@@ -149,17 +162,19 @@ package struct SharedLibraryHandoff: Sendable {
         try Self.syncDirectory(of: copy)
         fence.lent = true
         try fence.save(in: original)
+        return try SharedCopyUse(library: library)
     }
 
     /// Until the fence is up nothing has changed, so a writer that never lets go only means trying later.
     private static func refusingContention(_ body: () throws -> Void) throws {
         do { try body() } catch let failure as DatabaseFailure where failure.isBusy {
-            throw Refused(.busy, "Another copy of PodList is still saving to this Library")
+            throw Refused(.busy, "Another copy of PodList has this Library open")
         }
     }
 
     /// True if Rust has the Library now. False if there is no copy, once an earlier return is finished.
     private func resumeLoan() throws -> Bool {
+        try removeEmptyCopy()
         guard Self.exists(library) else {
             guard !Self.exists(copy) else { throw Self.strangers }
             return false
@@ -389,6 +404,8 @@ package struct SharedLibraryHandoff: Sendable {
         guard try isUnsettled() else { return }
         let lock = try HandoffLock(library: library)
         defer { withExtendedLifetime(lock) {} }
+        try SharedCopyUse.requireNoOthers(library: library)
+        try removeEmptyCopy()
         guard Self.exists(copy) else {
             try Self.remove(unfinished)
             let original = try original()
@@ -450,6 +467,14 @@ package struct SharedLibraryHandoff: Sendable {
 
     private func isUnsettled() throws -> Bool { try Self.exists(copy) || Self.exists(unfinished) || isFenced() }
 
+    /// Builds from before `SharedCopyUse` can take a Library back while another copy of the app uses it.
+    /// Rust's next connection there then makes an empty file, which would look like a damaged copy.
+    private func removeEmptyCopy() throws {
+        guard Self.exists(copy), try !isFenced(),
+              try SQLite(path: copy, create: false).number("SELECT count(*) FROM sqlite_master") == 0 else { return }
+        try Self.remove(copy)
+    }
+
     /// Gives up on edits that only the copy may have, so that a Library whose copy is lost or damaged
     /// can be opened again. Only for a user who was told so. What is left of the copy is kept beside it.
     package func abandonCopy() throws { try abandonCopy(keeping: true) }
@@ -457,6 +482,7 @@ package struct SharedLibraryHandoff: Sendable {
     func abandonCopy(keeping: Bool) throws {
         let lock = try HandoffLock(library: library)
         defer { withExtendedLifetime(lock) {} }
+        try SharedCopyUse.requireNoOthers(library: library)
         let writer = try LibraryWriter(path: library)
         defer { withExtendedLifetime(writer) {} }
         let original = try Self.exists(library) ? original() : nil
