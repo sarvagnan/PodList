@@ -253,3 +253,27 @@ final class LoopbackAPI: Sendable {
     #expect(api.requests[3].body.count < largeBody.utf8.count / 3)
     #expect(gunzip(api.requests[3].body) == Data(largeBody.utf8))
 }
+
+/// Deleting the app keeps its Keychain item, so a new pairing link reaches a server that already knows this Device.
+@Test(arguments: [("server-1", true), ("server-1", false), ("server-2", false)])
+func pairingAgainKeepsAStoredSessionThatTheServerStillAccepts(answeredBy server: String, known: Bool) async throws {
+    let api = try LoopbackAPI { received in
+        if String(decoding: received.body, as: UTF8.self).contains(#""action":"status""#) {
+            return (200, ["Content-Type": "application/json"], Data(#"{"serverId":"\#(server)","device":\#(known ? #"{"id":"mac"}"# : "null")}"#.utf8))
+        }
+        return (409, ["Content-Type": "application/json"], Data(#"{"message":"Already paired. Use another device."}"#.utf8))
+    }
+    defer { withExtendedLifetime(api) {} }
+    let origin = api.address.origin.absoluteString
+    // Only in memory: this test leaves the Keychain alone.
+    ServerAccess.cache.withLock { $0[origin] = .init(token: "stored", serverId: "server-1") }
+    defer { ServerAccess.cache.withLock { $0[origin] = nil } }
+    var failure: (any Error)?
+    do { try await ServerAccess.pair(api.address, input: "ABCD-EFGH", name: "Mac") } catch { failure = error }
+    switch (server, known) {
+    case ("server-1", true): #expect(failure == nil)
+    case ("server-1", false): #expect((failure as? HttpFailure)?.status == 409)
+    default: #expect(failure as? ServerAccess.Failure == .server)
+    }
+    #expect(api.requests.allSatisfy { $0.header("Authorization") == "Bearer stored" })
+}
