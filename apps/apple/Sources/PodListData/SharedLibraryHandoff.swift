@@ -644,6 +644,11 @@ extension LocalDatabase {
         }
         let changed = "temp.rust_changed c CROSS JOIN rust.episode r ON r.rowid = c.row"
         try merge("subscription", columns.podcasts, from: "rust.subscription r", notes: false)
+        // Episodes can have passed their GUIDs on to each other, which no order of the rows allows for.
+        try storage.execute("""
+            UPDATE main.episode SET guid = 'given up by ' || id WHERE id IN (
+                SELECT r.id FROM \(changed) JOIN main.episode m ON m.id = r.id WHERE m.guid IS NOT r.guid)
+            """)
         try merge("episode", columns.episodes, from: changed, notes: true)
         try storage.execute("""
             INSERT INTO main.episode_notes (episode_id, title_folded, description, description_folded)

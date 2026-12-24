@@ -470,4 +470,23 @@ struct SharedLibraryHandoffTests {
         while try await db.indexPendingEpisodes(limit: 256) > 0 {}
         #expect(try await RustUpgradeTests.swiftIDs(db, .init(text: "bergamot")) == ["episode-2"])
     }
+
+    @Test("Episodes that swapped their GUIDs while Rust had the Library come back")
+    func swappedGuids() async throws {
+        let profile = try await Self.populated()
+        let guids = { (path: String) in
+            try SQLite(path: path).query("SELECT id, guid FROM episode ORDER BY id").map { "\($0)" }
+        }
+        let podcast = "SELECT subscription_id FROM episode WHERE id = 'episode-2'"
+        try profile.handoff.lend()
+        let storage = try SQLite(path: profile.handoff.copy)
+        let pair = try storage.read("SELECT id, guid FROM episode WHERE subscription_id = (\(podcast)) ORDER BY rowid LIMIT 2") { ($0.text(0)!, $0.text(1)!) }
+        #expect(pair.count == 2)
+        for (id, guid) in [(pair[0].0, "neither"), (pair[1].0, pair[0].1), (pair[0].0, pair[1].1)] {
+            try storage.execute("UPDATE episode SET guid = ? WHERE id = ?", [.text(guid), .text(id)])
+        }
+        let expected = try guids(profile.handoff.copy)
+        try await profile.handoff.takeBack()
+        #expect(try guids(profile.path) == expected)
+    }
 }
