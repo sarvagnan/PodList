@@ -22,7 +22,8 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 pub(super) mod native;
 mod search_index;
@@ -293,6 +294,13 @@ impl LocalDatabase {
     /// Return a thread-safe SQLite interrupt handle (`sqlite3_interrupt`) for cancelling reads.
     pub fn interrupt_handle(&self) -> InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// Reads fail soon after `stopped` is set, until this is called again. An interrupt is lost if no
+    /// statement runs yet.
+    pub fn stop_when(&mut self, stopped: Option<Arc<AtomicBool>>) -> Result<(), StorageError> {
+        let look = stopped.map(|stopped| move || stopped.load(Ordering::Acquire));
+        Ok(self.conn.progress_handler(1_000, look)?)
     }
 
     pub fn connection(&self) -> &Connection {

@@ -33,7 +33,7 @@ type Wake = Box<dyn FnOnce() + Send>;
 /// One read or job. Cancelling interrupts SQLite and releases every thread waiting for the network.
 #[derive(Default)]
 pub(crate) struct Cancel {
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
     interrupt: Mutex<Option<InterruptHandleReexport>>,
     /// With a number for each, and the last number given out.
     wakes: Mutex<(u64, Vec<(u64, Wake)>)>,
@@ -61,6 +61,11 @@ impl Cancel {
     pub fn interrupts(&self, db: &LocalDatabase) -> Interrupting<'_> {
         *self.interrupt() = Some(db.interrupt_handle());
         Interrupting(self)
+    }
+
+    /// For what looks at it now and then, and may outlive this.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stopped)
     }
 
     /// Held while SQLite is interrupted.

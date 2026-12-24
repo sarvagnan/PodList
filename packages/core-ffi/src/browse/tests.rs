@@ -1063,7 +1063,7 @@ fn stopping_a_read_never_stops_the_next_one() {
     let phone = large(false);
     let endless =
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT count(*) FROM n";
-    for _ in 0..20 {
+    for turn in 0..40 {
         let cancel = Cancel::default();
         thread::scope(|s| {
             let read = s.spawn(|| {
@@ -1073,17 +1073,18 @@ fn stopping_a_read_never_stops_the_next_one() {
                         .query_row(endless, [], |r| r.get::<_, i64>(0))?)
                 })
             });
-            thread::sleep(Duration::from_millis(3));
+            // Also before its first statement, which an interrupt alone would miss.
+            thread::sleep(Duration::from_millis(turn % 4));
             cancel.stop();
             assert!(read.join().unwrap().unwrap().is_none());
         });
-        assert_eq!(phone.library.readers.count(), 1);
         // Late, and more than once.
         let after = phone.library.long_read(&Cancel::default(), |db| {
             cancel.stop();
             db.catalogue_size()
         });
         assert_eq!(after.unwrap().unwrap().unwrap(), 22_000);
+        assert_eq!(phone.library.readers.count(), 1);
     }
 }
 

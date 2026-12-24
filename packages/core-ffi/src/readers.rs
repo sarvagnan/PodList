@@ -33,7 +33,10 @@ impl CoreLibrary {
                 if cancel.stopped() {
                     return Ok(None);
                 }
-                match read(db) {
+                db.stop_when(Some(cancel.flag()))?;
+                let result = read(db);
+                db.stop_when(None)?;
+                match result {
                     // The connection is as good as before.
                     Err(_) if cancel.stopped() => Ok(None),
                     result => result.map(Some),
