@@ -1,4 +1,5 @@
 import { PlayPlacement } from "@podlist/domain"
+import type { SettingsGroup } from "./settingsGroups.ts"
 import { isSwipeAction, type SwipeAction, type SwipeDirection } from "./swipeActions.ts"
 
 // Small per-Device conveniences kept in browser storage: where you were, and which
@@ -113,9 +114,10 @@ export const searchRefineOpen = disclosure("search-refine")
 export const statsTableOpen = disclosure("stats-table")
 export const statsAboutOpen = disclosure("stats-about")
 
-export const desktopSettingsPane = {
-  get: () => (read("settings-pane") === "automation" ? "automation" : "general"),
-  set: (pane: "general" | "automation") => write("settings-pane", pane)
+/** The Settings group last chosen on a wide screen, where Settings opens on one. */
+export const settingsGroup = {
+  get: () => read("settings-group"),
+  set: (group: SettingsGroup) => write("settings-group", group)
 }
 
 export const resumeContext = {

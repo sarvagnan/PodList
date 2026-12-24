@@ -37,7 +37,7 @@ test("a new Library starts with Views and an introduction; adding a podcast ends
   await expect(welcome).not.toContainText("(done)")
   await sheet.getByRole("button", { name: "Close" }).click()
   await expect(welcome).toBeHidden()
-  await page.goto(`${demo.base}/settings`)
+  await page.goto(`${demo.base}/settings?group=help`)
   await page.getByRole("button", { name: "Show getting started" }).click()
   await expect(welcome).toBeVisible()
   await expect(welcome.locator("svg")).toHaveCount(0)

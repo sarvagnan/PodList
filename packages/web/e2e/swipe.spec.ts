@@ -10,7 +10,7 @@ test("a touch swipe uses the saved action and changes only the Episode swiped", 
 }) => {
   const demo: { base: string; stop: () => void } = await startDemo()
   try {
-    await page.goto(`${demo.base}/settings`)
+    await page.goto(`${demo.base}/settings?group=appearance`)
     const right = page.getByRole("combobox", { name: "Swipe right" })
     const left = page.getByRole("combobox", { name: "Swipe left" })
     await expect(right).toHaveValue("play")

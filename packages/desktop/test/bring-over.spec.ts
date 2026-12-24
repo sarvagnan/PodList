@@ -47,6 +47,7 @@ test("previews Bring Over, keeps the source and copies a Manual Download", async
     await expect(inspector.getByRole("button", { name: "Downloaded", exact: true })).toBeVisible()
 
     await sidebar(source).getByRole("link", { name: "Settings", exact: true }).click()
+    await source.getByRole("tab", { name: "Server", exact: true }).click()
     await source.getByRole("button", { name: "Connect to a Server…" }).click()
     await source.getByRole("textbox", { name: "Server Address" }).fill(demo.base)
     const connecting = app.waitForEvent("window")
@@ -60,6 +61,7 @@ test("previews Bring Over, keeps the source and copies a Manual Download", async
     expect(await (await fetch(`${demo.base}/api/subscriptions`)).json()).toEqual([])
 
     await sidebar(target).getByRole("link", { name: "Settings", exact: true }).click()
+    await target.getByRole("tab", { name: "Server", exact: true }).click()
     await target.getByRole("button", { name: /Bring Library from This (Mac|Computer)/ }).click()
     await preview.getByRole("button", { name: "Bring Over", exact: true }).click()
     await expect(target.getByText(/Library brought over/)).toBeVisible({ timeout: 25_000 })
@@ -67,6 +69,7 @@ test("previews Bring Over, keeps the source and copies a Manual Download", async
     await expect(brought.getByRole("button", { name: "Downloaded", exact: true })).toBeVisible()
 
     await sidebar(target).getByRole("link", { name: "Settings", exact: true }).click()
+    await target.getByRole("tab", { name: "Server", exact: true }).click()
     const newWelcome = app.waitForEvent("window")
     await target.getByRole("button", { name: "Disconnect", exact: true }).click()
     const disconnected = await newWelcome

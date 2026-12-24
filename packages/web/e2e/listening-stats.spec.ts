@@ -21,6 +21,7 @@ test("real playback records a permanent listening total without counting a skip"
   await player.getByRole("button", { name: "Pause", exact: true }).click()
   await expect(player.getByRole("button", { name: "Play", exact: true })).toBeVisible()
   await page.getByRole("link", { name: "Settings", exact: true }).click()
+  await page.getByRole("tab", { name: "Help" }).click()
   await page.getByRole("link", { name: "Listening stats", exact: true }).click()
   await expect(page.getByRole("region", { name: "All time", exact: true })).toContainText(
     "Less than 1 min"

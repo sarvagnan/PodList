@@ -112,7 +112,7 @@ function ListeningStats() {
         <PageHeader
           title="Listening stats"
           backOnDesktop
-          back={{ to: "/settings", label: "Settings" }}
+          back={{ to: "/settings", label: "Settings", search: { group: "help" } }}
         />
         <LoadingRows label="Loading listening stats" />
       </>
@@ -123,7 +123,7 @@ function ListeningStats() {
       <PageHeader
         title="Listening stats"
         backOnDesktop
-        back={{ to: "/settings", label: "Settings" }}
+        back={{ to: "/settings", label: "Settings", search: { group: "help" } }}
       />
       <div className={`max-w-5xl space-y-8 pb-10 ${empty ? "" : "px-5 md:px-8"}`}>
         {/* Empty stats give a next step instead of a meaningless chart (COPY-03). */}

@@ -11,39 +11,32 @@ const buttonClass =
 /** "Checked 12 minutes ago" stops being true, so a result shows briefly. Errors stay. */
 const resultMs = 8_000
 
-/** The Library-wide feed check interval, and Refresh Now on the desktop. */
+/** Rows for the Library-wide feed check interval, and Refresh Now on the desktop. */
 export function FeedRefreshSettings({
-  heading,
   minutes,
   onChange
 }: {
-  readonly heading: string
   readonly minutes: Units.FeedRefreshMinutes
   readonly onChange: (minutes: Units.FeedRefreshMinutes) => void
 }) {
   const refresh = useAtomSet(refreshFeedsAtom)
   const running = useAtomValue(feedRefreshAtom).kind === "running"
   return (
-    <section aria-labelledby="publisher-feeds-title">
-      <h2 id="publisher-feeds-title" className={heading}>
-        Publisher Feeds
-      </h2>
-      <div className="rounded-xl border bg-card">
-        <FeedRefreshInterval minutes={minutes} onChange={onChange} />
-        {desktopBuild && (
-          <div className="border-b p-3 last:border-b-0">
-            <button
-              type="button"
-              className={buttonClass}
-              disabled={running}
-              onClick={() => refresh("start")}
-            >
-              Refresh Now
-            </button>
-          </div>
-        )}
-      </div>
-    </section>
+    <>
+      <FeedRefreshInterval minutes={minutes} onChange={onChange} />
+      {desktopBuild && (
+        <div className="border-b p-3 last:border-b-0">
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={running}
+            onClick={() => refresh("start")}
+          >
+            Refresh Now
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 

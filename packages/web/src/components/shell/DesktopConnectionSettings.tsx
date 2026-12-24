@@ -5,7 +5,7 @@ import { BringOverSettings } from "../library/DesktopBringOver.tsx"
 const buttonClass =
   "rounded-full bg-secondary px-4 py-2 text-row font-medium hover:bg-input disabled:opacity-60"
 
-export function DesktopConnectionSettings({ heading }: { readonly heading: string }) {
+export function DesktopConnectionSettings() {
   const connection = window.podlistApp?.connection
   const [details, setDetails] = useState<{ address: string | null; managed: boolean } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -37,10 +37,7 @@ export function DesktopConnectionSettings({ heading }: { readonly heading: strin
     })
   }
   return (
-    <section aria-labelledby="server-connection-title">
-      <h2 id="server-connection-title" className={heading}>
-        Server Connection
-      </h2>
+    <section aria-label="Server">
       <div className="space-y-3 rounded-xl border bg-card p-4">
         {details?.address && (
           <dl className="space-y-1 text-row">

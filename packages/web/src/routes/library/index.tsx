@@ -312,7 +312,11 @@ function LibraryScreen() {
         ) : subscriptions.length === 0 ? (
           <EmptyState title="No Subscriptions yet">
             Add podcasts by name or by feed address. Import another app’s OPML file in{" "}
-            <Link to="/settings" className="font-medium text-primary underline underline-offset-2">
+            <Link
+              to="/settings"
+              search={{ group: "playlists" }}
+              className="font-medium text-primary underline underline-offset-2"
+            >
               Settings
             </Link>
             . Their Episodes then appear in your Views.

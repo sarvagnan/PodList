@@ -12,17 +12,6 @@ const switches = [
 ] as const
 const fields = [
   [
-    "trimSilence",
-    "Trim silence",
-    "Speed through longer pauses while keeping the original Episode timeline.",
-    [
-      ["off", "Off"],
-      ["gentle", "Gentle"],
-      ["balanced", "Balanced"],
-      ["aggressive", "Aggressive"]
-    ]
-  ],
-  [
     "normalizeVolume",
     "Normalize volume",
     "Even out recordings. Volume boost pauses while this is on.",
@@ -36,6 +25,17 @@ const fields = [
       ["off", "Off"],
       ["light", "Light"],
       ["strong", "Strong"]
+    ]
+  ],
+  [
+    "trimSilence",
+    "Trim silence",
+    "Speed through longer pauses while keeping the original Episode timeline.",
+    [
+      ["off", "Off"],
+      ["gentle", "Gentle"],
+      ["balanced", "Balanced"],
+      ["aggressive", "Aggressive"]
     ]
   ],
   ["monoAudio", "Mono audio", "Hear both channels in either ear.", switches]

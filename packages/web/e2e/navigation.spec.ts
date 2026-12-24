@@ -104,11 +104,11 @@ test("relaunching reopens the last screen and the Next / Last choice", async ({ 
 
 test("single-key shortcuts can be turned off", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`${demo.base}/settings`)
+  await page.goto(`${demo.base}/settings?group=help`)
   await page.getByRole("checkbox", { name: /Single-key shortcuts/ }).uncheck()
   await page.getByRole("heading", { name: "Settings", level: 1 }).click()
   await page.keyboard.press("/")
-  await expect(page).toHaveURL(/\/settings$/)
+  await expect(page).toHaveURL(/\/settings\?group=help$/)
   await page.getByRole("checkbox", { name: /Single-key shortcuts/ }).check()
   await page.getByRole("heading", { name: "Settings", level: 1 }).click()
   await page.keyboard.press("/")
