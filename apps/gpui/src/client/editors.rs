@@ -5,6 +5,7 @@
 //! commands, so the list beside them is a live preview.
 
 use super::Client;
+use super::feeds::note;
 use super::podcast::{self, overrides_json};
 use super::session::{ToolPlaylistRow, ToolPodcastRow, ToolViewRow, ToolsSnapshot, send};
 use gpui::{prelude::*, *};
@@ -982,7 +983,7 @@ impl Client {
                             .text_size(px(16. * p.zoom))
                             .child(c.title.clone()),
                     )
-                    .child(p.sub(c.detail.clone()).whitespace_normal())
+                    .child(note(p, c.detail.clone()))
                     .child(
                         div()
                             .flex()
