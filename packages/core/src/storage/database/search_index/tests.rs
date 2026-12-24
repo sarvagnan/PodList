@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const SMALL: Limits = Limits {
     fewest: 1,
+    threads: usize::MAX,
     run_bytes: 200_000,
+    most_bytes: usize::MAX,
     run_rows: |_| i64::MAX,
     runs: 1,
     wait: |_| Duration::ZERO,
@@ -381,6 +383,150 @@ fn a_build_can_stop_anywhere_and_go_on_later() {
     }
 }
 
+/// The build looks for more each time it reports, so an import saves its pages there.
+#[test]
+fn an_import_is_indexed_while_it_goes_on() {
+    const PAGE: usize = 150;
+    for (limits, changes) in [(SMALL, false), (SPILLED, false), (TINY, true)] {
+        let limits = Limits {
+            fewest: 100,
+            run_rows: |_| 400,
+            ..limits
+        };
+        let library = Library::new(0, 0);
+        let (mut db, other) = (library.open(), library.open());
+        let import = Importing::default();
+        let (mut step, mut saved, mut indexed, mut idle) = (0, 0, 0, 0);
+        let done = db.follow_import(
+            &import,
+            &mut |n| {
+                step += 1;
+                indexed += n;
+                if saved < 3_000 {
+                    add(&other.conn, saved..saved + PAGE, true);
+                    saved += PAGE;
+                } else {
+                    // It gets time to take all that it may.
+                    idle = if n == 0 { idle + 1 } else { 0 };
+                    if idle > 60 {
+                        import.done();
+                    }
+                }
+                if changes && step % 5 == 0 && step < 80 {
+                    disturb(&other, step / 5);
+                }
+                assert!(
+                    other.search_pending().unwrap(),
+                    "native clients take it back"
+                );
+                if n > 0 || step % 40 == 0 {
+                    same_results(&other);
+                }
+                true
+            },
+            limits,
+        );
+        assert!(done.is_ok());
+        if !changes {
+            // All but the end that isn't a whole run.
+            assert_eq!(indexed, 2_800);
+        }
+        assert!(indexed > 0);
+        all(&mut db, limits);
+        check(&db);
+        same_results(&db);
+    }
+}
+
+/// SQLite starts again with an index when another connection wants to write, so nothing may be
+/// written while an import makes its own. There is no reason to stop collecting, though.
+#[test]
+fn an_import_makes_its_indexes_undisturbed() {
+    let limits = Limits {
+        fewest: 100,
+        run_rows: |_| 200,
+        ..SMALL
+    };
+    let library = Library::new(0, 1_000);
+    let (mut db, other) = (library.open(), library.open());
+    // Changes when any other connection has written.
+    let version = || -> i64 {
+        let sql = "PRAGMA data_version";
+        other.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let import = Importing::default();
+    let (mut alone, mut before, mut quiet) = (None, 0, 0);
+    let (mut indexed, mut at_once) = (0, 0);
+    let done = db.follow_import(
+        &import,
+        &mut |n| {
+            indexed += n;
+            if quiet == 0 {
+                // Refused while it writes itself, as it does when it says that it indexed some.
+                alone = import.try_alone().filter(|_| indexed >= 800);
+                if alone.is_some() {
+                    add(&other.conn, 1_000..2_000, true);
+                    before = version();
+                    quiet = 1;
+                }
+            } else if alone.is_some() {
+                quiet += 1;
+                assert_eq!((n, version()), (0, before));
+                if quiet > 100 {
+                    alone = None;
+                }
+            } else {
+                at_once = at_once.max(n);
+                if indexed == 1_800 {
+                    import.done();
+                }
+            }
+            true
+        },
+        limits,
+    );
+    assert!(done.is_ok());
+    // What it collected meanwhile became one segment.
+    assert_eq!((indexed, at_once), (1_800, 1_000));
+    all(&mut db, limits);
+    check(&db);
+    same_results(&db);
+}
+
+/// Killed, stopped or without its server, an import goes on later, and so does its index.
+#[test]
+fn an_import_can_end_anywhere() {
+    let limits = Limits {
+        fewest: 100,
+        run_rows: |_| 200,
+        ..SPILLED
+    };
+    let mut indexed = [0, 0];
+    for after in (1..60).step_by(4) {
+        let library = Library::new(0, 1_500);
+        let mut db = library.open();
+        let mut step = 0;
+        let end = db.follow_import(
+            &Importing::default(),
+            &mut |n| {
+                step += 1;
+                indexed[usize::from(step > after)] += n;
+                step < after
+            },
+            limits,
+        );
+        assert!(matches!(end, Err(End::Stopped)));
+        drop(db);
+        let mut db = library.open();
+        same_results(&db);
+        add(&db.conn, 1_500..1_900, true);
+        all(&mut db, SMALL);
+        check(&db);
+        same_results(&db);
+    }
+    assert!(indexed[0] + indexed[1] > 0);
+}
+
 /// The thread that writes only merges, so what it gets has to be complete and in order.
 #[test]
 fn threads_make_whole_runs() {
@@ -436,6 +582,7 @@ fn a_build_keeps_a_little_soon_and_more_later() {
     let mut kept = Vec::new();
     let limits = Limits {
         run_bytes: usize::MAX,
+        most_bytes: usize::MAX,
         wait: |_| Duration::ZERO,
         ..LIMITS
     };

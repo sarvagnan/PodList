@@ -27,6 +27,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 pub(super) mod native;
 mod search_index;
 use native::{Claim, NativeProfile};
+#[cfg(feature = "sync")]
+pub(crate) use search_index::Importing;
 
 #[derive(Debug)]
 pub enum StorageError {

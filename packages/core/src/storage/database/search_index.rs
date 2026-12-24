@@ -18,6 +18,9 @@
 //!   is dropped and made again.
 //! - **One at a time:** starting takes over `episode_search_build`. Whoever had it before finds out
 //!   in its next transaction and stops.
+//! - **During a first import** the same happens beside it, with what it has saved so far. The text is
+//!   then still in memory, and only the newest Episodes are left for later. While the import makes
+//!   its own indexes, threads still collect, but nothing is written.
 //! - **Runs are merged** at the end if there are too many, since a search has to look in each. The
 //!   same rules apply: until the merged segment takes their place in one transaction, it means nothing.
 
@@ -33,9 +36,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use segment::{Item, Segment, SegmentReader, SegmentWriter, Structure, first_id};
 use spill::{Lists, Part, Spill};
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -60,20 +63,27 @@ const SHAPE: &str = "usingfts5(title_folded,description_folded,content='episode'
 struct Limits {
     /// Below this many waiting Episodes FTS5 itself is quick enough.
     fewest: i64,
+    /// The most threads that collect trigrams. See [`threads`].
+    threads: usize,
     /// Memory for the lists of the runs that are being made, all together.
     run_bytes: usize,
+    /// The most for one of them, also if only one thread makes runs.
+    most_bytes: usize,
     /// The most Episodes in one run, given how many were begun before.
     run_rows: fn(u32) -> i64,
     /// Runs that searches may have to look in.
     runs: usize,
     /// How long runs may wait in a file for others to share a segment with, given the time spent
-    /// so far. A search takes longer the more segments there are, but a kill costs one.
+    /// so far. A search takes longer the more segments there are, but a kill or a change to their
+    /// text costs one.
     wait: fn(Duration) -> Duration,
 }
 
 const LIMITS: Limits = Limits {
     fewest: 2_000,
+    threads: usize::MAX,
     run_bytes: 8 << 20,
+    most_bytes: 4 << 20,
     // Few at first, so that a process that is always killed at once gets on too. Not too many
     // when the lists are short, so that stopping is quick.
     run_rows: |made| 1_024 << made.min(4),
@@ -81,6 +91,56 @@ const LIMITS: Limits = Limits {
     // No more than was spent before, so that a process that is always killed soon gets on too.
     wait: |spent| spent.min(Duration::from_secs(5)),
 };
+
+/// While an import goes on. Fewer and larger segments leave less to merge after it.
+#[cfg(feature = "sync")]
+const WHILE_IMPORTING: Limits = Limits {
+    wait: |spent| spent.min(Duration::from_secs(60)),
+    ..LIMITS
+};
+/// The same through the connection of a phone, which has less memory to spare. One thread keeps up
+/// with what is saved there.
+#[cfg(feature = "sync")]
+const WHILE_SHARING: Limits = Limits {
+    threads: 1,
+    run_bytes: 3 << 20,
+    ..WHILE_IMPORTING
+};
+/// How often to look whether an import has saved enough for another run.
+const POLL: Duration = Duration::from_millis(20);
+
+/// What an import tells the build that follows it.
+#[derive(Default)]
+pub(crate) struct Importing {
+    done: AtomicBool,
+    writes: Mutex<()>,
+}
+
+impl Importing {
+    /// The import needs the build no more. It writes what it has and ends.
+    pub fn done(&self) {
+        self.done.store(true, Ordering::Release);
+    }
+
+    fn is_done(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+
+    /// Until this is dropped, only its holder writes. The import makes its own indexes meanwhile,
+    /// and starts again with one if somebody else wants to write. The build still collects.
+    pub fn alone(&self) -> MutexGuard<'_, ()> {
+        self.writes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The same, if nobody has it.
+    fn try_alone(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.writes.try_lock() {
+            Ok(alone) => Some(alone),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
 
 /// Why a build ends before all is indexed.
 enum End {
@@ -327,6 +387,16 @@ struct Build<'a> {
     limits: Limits,
     stopping: bool,
     orders: Arc<Orders>,
+    /// The import that this follows.
+    import: Option<&'a Importing>,
+}
+
+/// What a build that follows an import can ask for next.
+enum Next {
+    Range(i64),
+    /// Too few wait so far.
+    NotYet,
+    Nothing,
 }
 
 impl LocalDatabase {
@@ -343,26 +413,86 @@ impl LocalDatabase {
         }
     }
 
-    fn index_waiting(&mut self, progress: Progress<'_>, limits: Limits) -> Result<(), End> {
-        if let Some(db) = self.indexable()? {
-            let many = |db: &Self| {
-                db.conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM episode_search_pending LIMIT 1 OFFSET ?)",
-                    [limits.fewest - 1],
-                    |r| r.get::<_, bool>(0),
-                )
-            };
-            if many(self)? || needs_care(&self.conn, limits)? {
-                let mut build = Build::start(db, &mut *progress, limits)?;
-                build.clean()?;
-                while many(self)? {
-                    if let Some(last) = build.add_runs()? {
-                        self.index_small(last, &mut *build.progress)?;
-                    }
-                }
-                build.merge_runs(limits.runs)?;
-                build.settle()?;
+    /// Index what an import saves while it goes on, until that is done. The text was just
+    /// written, so the system still has it in memory. Reading all of it again afterwards takes about
+    /// as long as the import.
+    ///
+    /// `shared` if the import uses the connection of an app that browses and edits with it.
+    ///
+    /// The newest Episodes are left to [`Self::index_search`], so there is always one that waits:
+    /// native clients take a Library back as soon as none does.
+    #[cfg(feature = "sync")]
+    pub(crate) fn index_import(
+        &mut self,
+        import: &Importing,
+        shared: bool,
+        progress: Progress<'_>,
+    ) -> Result<(), StorageError> {
+        let limits = if shared {
+            WHILE_SHARING
+        } else {
+            WHILE_IMPORTING
+        };
+        match self.follow_import(import, progress, limits) {
+            Ok(()) | Err(End::Stopped) => Ok(()),
+            Err(End::Failed(e)) => Err(e),
+        }
+    }
+
+    #[cfg(feature = "sync")]
+    fn follow_import(
+        &mut self,
+        import: &Importing,
+        progress: Progress<'_>,
+        limits: Limits,
+    ) -> Result<(), End> {
+        // This one only counts what waits.
+        self.conn.pragma_update(None, "cache_size", -256)?;
+        while !import.is_done() {
+            if !progress(0) {
+                return Err(End::Stopped);
             }
+            if !self.waits(limits.fewest)? {
+                thread::sleep(POLL);
+                continue;
+            }
+            // The table exists since the Library was made, so this is the same for all of the import.
+            let Some(db) = self.indexable()? else {
+                return Ok(());
+            };
+            let alone = import.alone();
+            let mut build = Build::start(db, &mut *progress, limits)?;
+            build.import = Some(import);
+            build.clean()?;
+            drop(alone);
+            while let Some(last) = build.add_runs()? {
+                let _alone = import.alone();
+                self.index_small(last, &mut *build.progress)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether at least this many Episodes wait.
+    fn waits(&self, fewest: i64) -> rusqlite::Result<bool> {
+        self.conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM episode_search_pending LIMIT 1 OFFSET ?)")?
+            .query_row([fewest - 1], |r| r.get(0))
+    }
+
+    fn index_waiting(&mut self, progress: Progress<'_>, limits: Limits) -> Result<(), End> {
+        if let Some(db) = self.indexable()?
+            && (self.waits(limits.fewest)? || needs_care(&self.conn, limits)?)
+        {
+            let mut build = Build::start(db, &mut *progress, limits)?;
+            build.clean()?;
+            while self.waits(limits.fewest)? {
+                if let Some(last) = build.add_runs()? {
+                    self.index_small(last, &mut *build.progress)?;
+                }
+            }
+            build.merge_runs(limits.runs)?;
+            build.settle()?;
         }
         self.index_small(i64::MAX, progress)
     }
@@ -494,6 +624,7 @@ impl<'a> Build<'a> {
             limits,
             stopping: false,
             orders: Arc::default(),
+            import: None,
         })
     }
 
@@ -591,14 +722,35 @@ impl<'a> Build<'a> {
             .query_row([after, rows], |r| r.get(0))
     }
 
+    /// The end of the next range after this rowid.
+    fn next(&self, after: i64, rows: i64) -> rusqlite::Result<Next> {
+        let Some(import) = self.import else {
+            return Ok(self.range(after, rows)?.map_or(Next::Nothing, Next::Range));
+        };
+        if import.is_done() {
+            return Ok(Next::Nothing);
+        }
+        // Only whole runs, and never the last Episode.
+        let beyond: Option<i64> = self
+            .db
+            .conn
+            .prepare_cached(
+                "SELECT episode_rowid FROM episode_search_pending
+                 WHERE episode_rowid > ? ORDER BY episode_rowid LIMIT 1 OFFSET ?",
+            )?
+            .query_row([after, rows], |r| r.get(0))
+            .optional()?;
+        Ok(beyond.map_or(Next::NotYet, |beyond| Next::Range(beyond - 1)))
+    }
+
     /// Index what waits in runs. Returns early with the last rowid of Episodes that FTS5 has to
     /// index first: their text isn't UTF-8, or keeps changing.
     fn add_runs(&mut self) -> Result<Option<i64>, End> {
         thread::scope(|scope| {
-            let threads = threads();
+            let threads = threads().min(self.limits.threads);
             let collectors: Vec<Collector> = (0..threads)
                 .map(|_| {
-                    let bytes = self.limits.run_bytes / threads;
+                    let bytes = (self.limits.run_bytes / threads).min(self.limits.most_bytes);
                     Collector::start(scope, &self.path, bytes, &self.orders)
                 })
                 .collect::<Result<_, _>>()?;
@@ -615,7 +767,7 @@ impl<'a> Build<'a> {
         // The parts hold what waits after `start`, and more is asked for after `next`.
         let mut start = i64::MIN;
         let mut next = Some(start);
-        let (mut parts, mut began, mut spills) = (Vec::<Part>::new(), Instant::now(), true);
+        let (mut parts, mut began, mut shorter) = (Vec::<Part>::new(), Instant::now(), 1_u32);
         let (mut made, mut dropped) = (0, 0);
         loop {
             while asked.len() < collectors.len() * AHEAD
@@ -623,7 +775,11 @@ impl<'a> Build<'a> {
             {
                 // Smaller after a change, so that the next one is less likely to come in between.
                 let rows = ((self.limits.run_rows)(made) >> (2 * dropped)).max(1);
-                next = self.range(after, rows)?;
+                next = match self.next(after, rows)? {
+                    Next::Range(last) => Some(last),
+                    Next::Nothing => None,
+                    Next::NotYet => break,
+                };
                 if let (Some(last), Some(collector)) = (next, turns.next()) {
                     let round = self.orders.round.load(Ordering::Relaxed);
                     // A collector only ends early if this end hangs up.
@@ -632,16 +788,22 @@ impl<'a> Build<'a> {
                     made += 1;
                 }
             }
-            let Some(collector) = asked.front() else {
-                return Ok(None);
+            let idle = asked.is_empty();
+            let told = match asked.front() {
+                Some(collector) => collector.told.recv(),
+                None if next.is_none() && parts.is_empty() => return Ok(None),
+                None => Ok(Told::Reading),
             };
-            let told = collector.told.recv();
             let mut unusual = None;
             let mut kept = true;
             match told.map_err(|_| unknown("end of a thread"))? {
                 Told::Reading => {
+                    if idle && next.is_some() {
+                        // The import has yet to save enough.
+                        thread::sleep(POLL);
+                    }
                     self.report(0);
-                    if !self.stopping {
+                    if !self.stopping && !idle {
                         continue;
                     }
                 }
@@ -660,10 +822,18 @@ impl<'a> Build<'a> {
                 }
                 Told::Failed(e) => return Err(e.into()),
             }
-            let all = asked.is_empty() && next.is_none();
-            let waited = began.elapsed() >= (self.limits.wait)(began - self.started);
-            let full = !spills || waited || parts.len() >= MOST_PARTS;
-            if kept && !parts.is_empty() && (all || full || self.stopping || unusual.is_some()) {
+            let all = asked.is_empty() && (next.is_none() || self.stopping);
+            let wait = (self.limits.wait)(began - self.started) / shorter;
+            let full = began.elapsed() >= wait || parts.len() >= MOST_PARTS;
+            let must = all || self.stopping || unusual.is_some();
+            // If only the time has come, there is still more to collect until it can write.
+            let alone = match self.import {
+                Some(import) if must => Some(import.alone()),
+                Some(import) => import.try_alone(),
+                None => None,
+            };
+            let can = alone.is_some() || self.import.is_none();
+            if kept && !parts.is_empty() && (must || full && can) {
                 // All of it would take too long when stopping, but nothing would never get done.
                 let few = if self.stopping { 1 } else { parts.len() };
                 let mut added = self.add_segment_of(&parts[..few], start)?;
@@ -695,10 +865,14 @@ impl<'a> Build<'a> {
                 self.clean()?;
                 parts.clear();
                 // Less is lost if there are more changes.
-                spills = false;
+                shorter = shorter.saturating_mul(8);
+                began = Instant::now();
                 (next, dropped) = (Some(start), dropped + 1);
                 if dropped > 3 {
-                    return Ok(self.range(start, CHUNK)?);
+                    return Ok(match self.next(start, CHUNK)? {
+                        Next::Range(last) => Some(last),
+                        Next::NotYet | Next::Nothing => None,
+                    });
                 }
             }
         }

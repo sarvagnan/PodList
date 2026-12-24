@@ -373,8 +373,6 @@ mod headless {
             "byPodcast": rows("SELECT id FROM episode ORDER BY subscription_id, published DESC, id"),
             "totals": rows("SELECT * FROM episode_totals ORDER BY subscription_id"),
             "recount": rows("SELECT subscription_id, count(*) FROM episode GROUP BY 1 ORDER BY 1"),
-            "pending": rows("SELECT e.id FROM episode_search_pending p
-                JOIN episode e ON e.rowid = p.episode_rowid ORDER BY e.id"),
             "meta": rows("SELECT key, value FROM sync_meta
                 WHERE key IN ('libraryCursor', 'librarySyncCompleted', 'deferSearch') ORDER BY key"),
             "schema": rows("SELECT type, name, sql FROM sqlite_schema
@@ -400,6 +398,17 @@ mod headless {
         db.index_search(&mut |_| true).unwrap();
         let state = db.load_state().unwrap();
         let text = serde_json::to_string(&state).unwrap();
+        // How much was indexed during the import depends on the time it had. In the end nothing
+        // waits, and FTS5 finds the text of every Episode in its index.
+        db.connection()
+            .query_row("SELECT count(*) FROM episode_search_pending", [], |r| {
+                r.get(0)
+            })
+            .map(|waiting: i64| assert_eq!(waiting, 0))
+            .unwrap();
+        let check =
+            "INSERT INTO episode_search(episode_search, rank) VALUES ('integrity-check', 1)";
+        db.connection().execute(check, []).unwrap();
         let mut all = vec![("state".into(), hash(text, state.episode_states.len()))];
         let mut lists = vec![EpisodeListQuery::Playlist {
             playlist_id: "default".into(),
