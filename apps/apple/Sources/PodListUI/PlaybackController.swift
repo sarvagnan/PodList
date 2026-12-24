@@ -139,7 +139,7 @@ public final class PlaybackController {
     }
     public private(set) var userPlaybackRevision = 0
     @ObservationIgnored private let donate: @MainActor (ActionDonation) -> Void
-    @ObservationIgnored private let db: LocalDatabase
+    @ObservationIgnored private var db: LocalDatabase
     @ObservationIgnored private let audio: any PlayerAudio
     @ObservationIgnored private let clock: PlayerClock
     @ObservationIgnored private let origin: URL?
@@ -155,7 +155,8 @@ public final class PlaybackController {
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
-    @ObservationIgnored private let lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
+    @ObservationIgnored private let looksUpChaptersItself: Bool
+    @ObservationIgnored private var lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
     /// The loaded Episode whose Chapters lookup answered or is running; cleared by a new load.
     @ObservationIgnored private var chaptersLookup: String?
     private struct Report {
@@ -239,11 +240,27 @@ public final class PlaybackController {
                 syncRequested: @escaping @MainActor () -> Void = {},
                 chapters: (@Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter])? = nil) {
         self.donate = donate; db = database; self.origin = origin; self.downloads = downloads; self.audio = audio; self.clock = clock; self.changed = changed; self.syncRequested = syncRequested
-        lookUpChapters = chapters ?? { id, stored in
-            try await ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: stored)
-        }
+        looksUpChaptersItself = chapters == nil
+        lookUpChapters = chapters ?? Self.chapterLookUp(in: database, origin: origin)
         audio.event = { [weak self] event in self?.heard(event) }
         if systemIntegration { system = SystemPlayback(controller: self) }
+    }
+
+    private static func chapterLookUp(in db: LocalDatabase, origin: URL?) -> @Sendable (String, URL?) async throws -> [Chapter] {
+        { id, stored in try await ChapterResolver.resolve(episodeID: id, origin: origin, database: db, stored: stored) }
+    }
+
+    /// This Library was opened again. What plays goes on, and what couldn't be stored meanwhile is stored now.
+    func move(to database: LocalDatabase) {
+        enqueue {
+            $0.db = database
+            if $0.looksUpChaptersItself { $0.lookUpChapters = Self.chapterLookUp(in: database, origin: $0.origin) }
+            guard !$0.unstored.isEmpty else { return }
+            try await $0.store()
+            if $0.error != nil { $0.error = nil }
+            $0.publish()
+        }
+        refresh()
     }
 
     private var needsClockTimer: Bool {
@@ -513,6 +530,10 @@ public final class PlaybackController {
                 let interval = PerformanceSignposts.begin("PositionReportCommit")
                 defer { PerformanceSignposts.end("PositionReportCommit", interval) }
                 try await db.recordPlaybackReport(report.changes, at: report.at, ids: report.ids, isPlaying: report.isPlaying)
+            } catch {
+                // `move` stores these soon. Until then playing goes on, unless the listener did something.
+                guard await db.isLosingLibrary, !unstored.contains(where: \.urgent) else { throw error }
+                return
             }
             unstored.removeFirst()
             for change in report.changes {

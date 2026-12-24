@@ -12,6 +12,8 @@ package struct SharedLibrary: Sendable {
     package let core: CoreLibrary
     let handoff: SharedLibraryHandoff
     let device: String
+    /// Keeps other copies of the app from taking the Library back.
+    let use: SharedCopyUse
     var standalone: Bool { handoff.standalone }
     /// What Rust's file says while this Library is lent.
     var profile: String { standalone ? "standalone" : "paired" }
@@ -26,12 +28,12 @@ package struct SharedLibrary: Sendable {
         } catch is LibraryLent {
             // Rust has it already, or a crash interrupted a handoff that did the above first.
         }
-        try handoff.lend()
+        let use = try handoff.lend()
         let core = try CoreLibrary.open(dbPath: handoff.copy, secrets: secrets)
         guard let device = try core.getMeta(key: "deviceId") else {
             throw SharedLibraryHandoff.Refused(.changed, "The Library has no Device")
         }
-        return Self(core: core, handoff: handoff, device: device)
+        return Self(core: core, handoff: handoff, device: device, use: use)
     }
 
     package func state() throws -> State { try ProtocolJSON.decode(State.self, from: core.loadStateJson()) }
@@ -98,7 +100,10 @@ package struct SharedLibrary: Sendable {
     }
 
     /// Edits through a handle that is still open are refused from here on.
-    package func giveBack() async throws { try await handoff.takeBack() }
+    package func giveBack() async throws {
+        use.release()
+        try await handoff.takeBack()
+    }
 }
 
 extension SharedLibraryHandoff {

@@ -83,22 +83,19 @@ struct SharedLibraryHandoffTests {
         #expect(try Self.run(sqlite, [profile.path, edit]).status == 0)
     }
 
-    @Test("Each edit that a second copy of the app makes while a Library is lent is either in the copy or refused", .timeLimit(.minutes(2)))
+    @Test("A second copy of the app that has the Library open keeps every edit, and lending waits until it has ended", .timeLimit(.minutes(2)))
     func racingWriter() async throws {
         let profile = try await Self.populated()
-        let log = profile.directory.appendingPathComponent("accepted")
+        let log = profile.directory.appendingPathComponent("accepted"), stop = profile.directory.appendingPathComponent("stop")
         try Data().write(to: log)
         async let writer: Void = {
-            await #expect(processExitsWith: .success) { [path = profile.path as String, log = log.path as String] in
+            await #expect(processExitsWith: .success) { [path = profile.path as String, log = log.path as String, stop = stop.path as String] in
                 let db = try LocalDatabase(path: path)
                 let accepted = try #require(FileHandle(forWritingAtPath: log))
                 for count in 0..<100_000 {
-                    do { try await db.record(.setStar(episodeId: "episode-14", starred: count.isMultiple(of: 2)), at: 1_000, id: "race-\(count)") }
-                    catch {
-                        // Refused for good, not once.
-                        do { try await db.setMeta("late", "write") } catch { exit(0) }
-                        exit(1)
-                    }
+                    if FileManager.default.fileExists(atPath: stop) { return }
+                    // The test fails if this throws.
+                    try await db.record(.setStar(episodeId: "episode-14", starred: count.isMultiple(of: 2)), at: 1_000, id: "race-\(count)")
                     try accepted.write(contentsOf: Data("race-\(count)\n".utf8))
                 }
                 exit(2)
@@ -106,8 +103,13 @@ struct SharedLibraryHandoffTests {
         }()
         func accepted() throws -> [String] { try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init) }
         while try accepted().count < 5 { try await Task.sleep(for: .milliseconds(5)) }
-        try profile.handoff.lend()
+        #expect(await Self.refusal { try profile.handoff.lend() } == .busy)
+        #expect(!Handoff.exists(profile.handoff.copy) && !Handoff.exists(profile.handoff.unfinished))
+        let refused = try accepted().count
+        while try accepted().count < refused + 5 { try await Task.sleep(for: .milliseconds(5)) }
+        try Data().write(to: stop)
         await writer
+        try profile.handoff.lend()
         let ids = try accepted()
         let queue = try #require(try profile.lentContents().tables["outbox"]).compactMap { $0["id"]?.string }.filter { $0.hasPrefix("race-") }
         #expect(queue == ids)
@@ -119,15 +121,21 @@ struct SharedLibraryHandoffTests {
 
     /// A second connection to a Library, which has it locked while an edit waits to be committed.
     private final class Holder: Sendable {
-        private let storage: Mutex<SQLite>
+        private let storage: Mutex<SQLite?>
         init(_ path: String) throws { storage = Mutex(try SQLite(path: path, create: false)) }
         func edit(_ value: String) throws {
             try storage.withLock {
-                try $0.execute("BEGIN IMMEDIATE")
-                try $0.setMeta("heldEdit", value)
+                try $0!.execute("BEGIN IMMEDIATE")
+                try $0!.setMeta("heldEdit", value)
             }
         }
-        func commit() throws { try storage.withLock { try $0.execute("COMMIT") } }
+        /// And closes the Library, as a copy of the app that quits does.
+        func commit() throws {
+            try storage.withLock {
+                try $0!.execute("COMMIT")
+                $0 = nil
+            }
+        }
     }
 
     @Test("Lending gets its turn from a writer that hardly ever lets go, and keeps the writer's edit")

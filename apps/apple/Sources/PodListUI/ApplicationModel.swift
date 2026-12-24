@@ -63,6 +63,7 @@ public enum ConnectionValidation {
         #endif
     }
     fileprivate static let unusableCopyMessage = "This Library can’t open, because a file with its latest changes is missing, damaged or doesn’t match it. Nothing was deleted. Restore both files from the same backup."
+    fileprivate static let usedElsewhereMessage = "Another copy of PodList is using this Library. Quit it, then try again."
     public static func message(for error: any Error) -> String {
         LibraryMessages.log(error, operation: "Open or sync Library")
         if let failure = error as? SyncCompatibilityFailure { return failure.message }
@@ -73,7 +74,7 @@ public enum ConnectionValidation {
         if error is SyncResponseFailure { return "The server response could not be read. Check the server address and try again. If it keeps failing, check for updates." }
         if let refusal = error as? SharedLibraryHandoff.Refused { return refusal.message }
         if error is SharedCopyLost { return unusableCopyMessage }
-        if error is LibraryLent { return "Another copy of PodList is using this Library. Quit it, then try again." }
+        if error is LibraryLent { return usedElsewhereMessage }
         if error is DecodingError { return "The server returned an unreadable response. Check the address and try again." }
         if let failure = error as? URLError {
             switch failure.code {
@@ -90,6 +91,7 @@ private extension SharedLibraryHandoff.Refused {
     var message: String {
         switch reason {
         case .busy: "Another copy of PodList is moving this Library. Try again when it has finished."
+        case .inUse: ConnectionValidation.usedElsewhereMessage
         case .space: "This Library can’t open until there is more free space. \(description)."
         case .missing, .changed: ConnectionValidation.unusableCopyMessage
         }
@@ -358,6 +360,10 @@ public final class ApplicationModel {
     @ObservationIgnored private var client: SyncClient?
     @ObservationIgnored private var deviceID = ""
     @ObservationIgnored private var generation = UUID()
+    /// Changes when another Library is opened. `generation` also changes when this one is opened again,
+    /// and what plays then goes on.
+    @ObservationIgnored private var session = UUID()
+    @ObservationIgnored private var takeBackWatch: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var syncSchedule = SyncSchedule()
@@ -424,6 +430,17 @@ public final class ApplicationModel {
     private func loadDatabase(_ id: String) async throws -> LocalDatabase {
         let open = databaseFactory
         return try await Task.detached { try await open(id) }.value
+    }
+
+    /// Also waits for another copy of the app that is moving this Library.
+    private func loadDatabase(_ id: String, patience: Duration) async throws -> LocalDatabase {
+        let deadline = ContinuousClock.now + patience
+        while true {
+            do { return try await loadDatabase(id) }
+            catch let refusal as SharedLibraryHandoff.Refused where refusal.reason == .busy && .now < deadline {
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     @ObservationIgnored private var launchWaiters: [CheckedContinuation<Void, Never>] = []
@@ -565,7 +582,7 @@ public final class ApplicationModel {
             _ = try await client.health()
             guard generation == token else { return }
             if library != nil {
-                generation = UUID(); token = generation
+                generation = UUID(); token = generation; session = UUID()
                 libraryEditing?.endSession(); syncing = false; syncError = nil; lastSync = nil
                 resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
                 await playback?.shutdown(); await downloads?.suspend()
@@ -588,7 +605,7 @@ public final class ApplicationModel {
         }
     }
 
-    private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil,
+    private func install(db: LocalDatabase, address: ServerAddress?, token: UUID, checkedClient: SyncClient? = nil, reopening: Bool = false,
                          publisher: any PublisherReader = PublisherHTTP()) async throws {
         try await db.ensureStateExists()
         let device = try await db.installation()
@@ -618,7 +635,10 @@ public final class ApplicationModel {
         #endif
         await cleanupTask?.value
         guard generation == token else { return }
-        if automaticSync {
+        let session = session, playing = reopening ? playback : nil
+        if reopening {
+            if db.isShared, let downloads { await receiveDownloadStatuses(downloads.statuses()) }
+        } else if automaticSync {
             let databaseKey = address.map { store.databaseID(for: $0.origin.absoluteString) } ?? "standalone"
             let directory = try Self.audioDirectory(databaseKey)
             let downloads = try DownloadStore(directory: directory, identifier: "app.podlist.audio." + databaseKey,
@@ -628,7 +648,7 @@ public final class ApplicationModel {
                     #endif
                 }) { [weak self] statuses in
                 Task { @MainActor in
-                    guard let self, self.generation == token else { return }
+                    guard let self, self.session == session else { return }
                     guard self.downloadStatuses != statuses else { return }
                     await self.receiveDownloadStatuses(statuses)
                     self.scheduleRules()
@@ -644,13 +664,14 @@ public final class ApplicationModel {
                 sourceFiles: automaticSync ? try AudioFiles(directory: Self.audioDirectory("standalone")) : nil,
                 destinationDownloads: downloads)
         }
-        playback = PlaybackController(database: db, origin: address?.origin, downloads: downloads, systemIntegration: automaticSync, donate: { [weak self] action in
-            guard let self, self.generation == token else { return }; self.donations.record(action)
+        playing?.move(to: db)
+        playback = playing ?? PlaybackController(database: db, origin: address?.origin, downloads: downloads, systemIntegration: automaticSync, donate: { [weak self] action in
+            guard let self, self.session == session else { return }; self.donations.record(action)
         }, changed: { [weak self] in
-            guard let self, self.generation == token else { return }
+            guard let self, self.session == session else { return }
             await self.reloadLocalState()
         }, syncRequested: { [weak self] in
-            guard let self, self.generation == token else { return }
+            guard let self, self.session == session else { return }
             self.requestSync()
         })
         editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: address?.origin.absoluteString ?? "standalone"),
@@ -678,10 +699,63 @@ public final class ApplicationModel {
         playback?.refresh()
         scheduleRules()
         startAutomaticSync(token: token)
+        watchForTakeBack(of: db, token: token)
         let kept = (try? await db.keptSharedCopies()) ?? []
         guard generation == token else { return }
         if keptLibraryFiles != kept { keptLibraryFiles = kept }
         scheduleEpisodeSearchIndexing()
+    }
+
+    /// Only a Mac runs two copies of the app. See `LocalDatabase.releaseIfTakenBack`.
+    private func watchForTakeBack(of db: LocalDatabase, token: UUID) {
+        takeBackWatch?.cancel(); takeBackWatch = nil
+        #if os(macOS)
+        guard db.isShared else { return }
+        takeBackWatch = Task { [weak self, weak db] in
+            while (try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(200))) != nil {
+                guard let db else { return }
+                guard await db.releaseIfTakenBack() else { continue }
+                // Not in this task, which opening the Library again cancels.
+                Task { await self?.reopenLibrary(token: token) }
+                return
+            }
+        }
+        #endif
+    }
+
+    /// Goes on in the Library that an older copy of PodList took back, and that both can use from here on.
+    private func reopenLibrary(token old: UUID) async {
+        guard generation == old, library != nil else { return }
+        var token = old
+        let saved = origin
+        do {
+            let address = try saved.map(ConnectionValidation.address)
+            let id = saved.map { store.databaseID(for: $0) } ?? "standalone"
+            let db = try await loadDatabase(id, patience: .seconds(60))
+            // That may yet open another Library. If it doesn't, it leaves this one as it was.
+            while connecting { try await Task.sleep(for: .milliseconds(100)) }
+            guard generation == old else { return }
+            generation = UUID(); token = generation
+            libraryEditing?.endSession(); syncing = false; syncError = nil
+            resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
+            syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
+            pauseEpisodeSearchIndexing()
+            bringOverPreview = nil; bringOverSource = nil; acceptingBringOver = false
+            await bringOver?.suspend()
+            guard generation == token else { return }
+            try await install(db: db, address: address, token: token, reopening: true)
+            guard generation == token else { return }
+            if isStandalone { libraryEditing?.resumeImport() }
+            requestSync()
+            editing?.showNotice("Another copy of PodList took over this Library, so it was opened again. Repeat your last change if it’s missing.")
+        } catch {
+            guard generation == token else { return }
+            // What this still shows can't be changed or saved.
+            disconnect()
+            store.currentOrigin = saved ?? "standalone"
+            if let saved { serverInput = saved }
+            connectionFailed(error, server: saved)
+        }
     }
 
     public func sync(forceRefresh: Bool = false) async {
@@ -1319,8 +1393,8 @@ public final class ApplicationModel {
         let oldPlayback = playback, oldDownloads = downloads, oldBringOver = bringOver
         cleanupTask = Task { await oldBringOver?.suspend(); await oldPlayback?.shutdown(); await oldDownloads?.suspend() }
         editing = nil; playback = nil; downloads = nil; clearDownloadStatuses(); if downloadError != nil { downloadError = nil }; downloadRetry = nil; ruleTask?.cancel()
-        generation = UUID()
-        syncTask?.cancel(); monitor?.cancel()
+        generation = UUID(); session = UUID()
+        syncTask?.cancel(); monitor?.cancel(); takeBackWatch?.cancel(); takeBackWatch = nil
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil; lastLibraryPageReload = nil
         store.currentOrigin = nil
         database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil

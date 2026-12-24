@@ -61,9 +61,41 @@ extension LocalDatabase {
     /// Whoever still holds this can read what it had, and the path is free for whoever opens it next.
     private func release() async {
         await shared?.close()
+        shared?.library.use.release()
         stopWatchingExternalLibraryChanges()
         storage.writerReservation = nil
         LocalDatabase.forget(self)
+    }
+}
+
+// MARK: Another copy of the app
+
+extension LocalDatabase {
+    /// An older build doesn't know that this one uses the Library, and takes it back while it is open. This
+    /// still shows the file from before, and saves nothing more. True if that has happened, once this has
+    /// let go of the Library, so that it can be opened again. Everything saved until then is in it.
+    package func releaseIfTakenBack() async -> Bool {
+        guard isTakenBack else { return false }
+        await release()
+        return true
+    }
+
+    /// Another copy of the app is taking this Library back, or has.
+    package var isLosingLibrary: Bool { shared.map { $0.isClosed || !isClaimed($0) } ?? false }
+
+    private func isClaimed(_ shared: SharedLibrarySession) -> Bool {
+        // The system can stop a connection whose file was deleted.
+        do { return try storage.meta("nativeProfile") == shared.library.profile } catch {
+            return SharedLibraryHandoff.exists(shared.library.handoff.copy)
+        }
+    }
+
+    /// Rust's claim goes first, and comes back if the return then fails, so this waits until whoever is
+    /// taking the Library back has ended.
+    private var isTakenBack: Bool {
+        guard let shared, !shared.isClosed else { return false }
+        guard !isClaimed(shared), let lock = try? HandoffLock(library: shared.library.handoff.library) else { return false }
+        return withExtendedLifetime(lock) { !isClaimed(shared) }
     }
 }
 

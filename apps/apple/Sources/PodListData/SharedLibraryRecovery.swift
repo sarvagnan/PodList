@@ -44,7 +44,7 @@ extension SharedLibraryHandoff {
         do { _ = try LibraryFence.read(SQLite(path: library, readOnly: true)) } catch { return nil }
         if let refusal = error as? Refused {
             switch refusal.reason {
-            case .busy, .space: return nil
+            case .busy, .inUse, .space: return nil
             case .missing: return .missing
             case .changed: return .mismatched
             }
