@@ -768,6 +768,73 @@ fn a_native_client_gets_its_library_back_with_its_own_indexes() {
     assert_eq!(check, "ok");
 }
 
+/// How SQLite finds the first rows of a list by length.
+fn plan_by_length(db: &LocalDatabase) -> String {
+    // To explain a query doesn't notice an index that another connection made. To run one does.
+    db.catalogue_size().unwrap();
+    db.connection()
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM episode ORDER BY duration ASC NULLS LAST, id LIMIT 50",
+            [],
+            |r| r.get(3),
+        )
+        .unwrap()
+}
+
+#[test]
+fn lists_by_length_get_an_index_after_the_first_import() {
+    let dir = Dir::new();
+    let mut db = importing(&dir.library(), From::New, EPISODES);
+    let expected = answers(&mut db);
+    build(&mut db);
+    db.index_search(&mut |_| true).unwrap();
+    assert!(!plan_by_length(&db).contains("episode_length"));
+
+    db.set_meta("librarySyncCompleted", "true").unwrap();
+    db.index_search(&mut |_| false).unwrap();
+    db.index_search(&mut |_| true).unwrap();
+    assert!(plan_by_length(&db).contains("episode_length"));
+    same(&mut db, &expected, "with an index by length");
+    let schema = names(&db);
+    db.index_search(&mut |_| true).unwrap();
+    assert_eq!(names(&db), schema);
+
+    // A Library that starts over imports without it, and has it again at the end.
+    db.set_meta("librarySyncCompleted", "false").unwrap();
+    let since = db.library_cursor().unwrap();
+    let page = batch((EPISODES..EPISODES + PAGE).map(episode), EPISODES + PAGE);
+    assert!(db.commit_catalogue_page(&page, since, true).unwrap());
+    set_aside(&db);
+    assert!(!names(&db).iter().any(|n| n.starts_with("episode_length")));
+    build(&mut db);
+    assert!(names(&db).iter().any(|n| n.starts_with("episode_length")));
+}
+
+#[test]
+fn a_small_library_or_one_that_has_its_own_gets_no_index_by_length() {
+    let mut small = LocalDatabase::open_in_memory().unwrap();
+    small.upsert_subscriptions(&podcasts()).unwrap();
+    let some: Vec<_> = (0..100).map(episode).collect();
+    small.upsert_episodes(&some).unwrap();
+    small.index_search(&mut |_| true).unwrap();
+    assert!(!plan_by_length(&small).contains("episode_length"));
+
+    // Without a server there is no import to wait for.
+    let more: Vec<_> = (100..900).map(episode).collect();
+    small.upsert_episodes(&more).unwrap();
+    let own =
+        "CREATE INDEX episode_duration_asc ON episode (duration, id, subscription_id, published)";
+    small.connection().execute_batch(own).unwrap();
+    small.index_search(&mut |_| true).unwrap();
+    assert!(plan_by_length(&small).contains("episode_duration_asc"));
+    small
+        .connection()
+        .execute_batch("DROP INDEX episode_duration_asc")
+        .unwrap();
+    small.index_search(&mut |_| true).unwrap();
+    assert!(plan_by_length(&small).contains("episode_length"));
+}
+
 /// Steps of SQLite's virtual machine that `work` takes.
 fn steps(db: &mut LocalDatabase, work: impl FnOnce(&mut LocalDatabase)) -> usize {
     let count = Arc::new(AtomicUsize::new(0));
