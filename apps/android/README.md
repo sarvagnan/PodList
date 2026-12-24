@@ -497,7 +497,9 @@ the engine the desktop client uses. It is off unless a build asks for it with
   Rust checks the host name itself. If this can't be set up, Rust keeps its bundled WebPki roots
   and logs a warning, and a server with any other authority can't sync. Once it is set up, a failed
   check always refuses the server. `CertificateVerifier` says why the `rustls-platform-verifier` AAR
-  isn't used. None of this has run on a device yet (pod-ya2s.28). One known difference: where
+  isn't used. On Android 15 and 17 emulators Rust synced with a server whose authority only the
+  system knows, and refused one the user added, a wrong host name, an expired certificate and a
+  self-signed one, each without sending a request (pod-ya2s.28). One known difference: where
   Android requires Certificate Transparency, Rust accepts only timestamps inside the certificate,
   not ones the server sends in the handshake.
 - **Timeouts** of a sync are Kotlin's: 30 seconds for each wait, however long the whole answer
