@@ -35,6 +35,7 @@ targets:
         excludes: [Info.plist, PodList.entitlements]
       - path: Shared/Assets.xcassets
       - path: Shared/PhoneExchange.swift
+      - path: Shared/SharedLinksReview.swift
       - path: Shared/WidgetLibrary.swift
       - path: ../Sources/PodListMac/AppIntents.swift
       - path: ../Sources/PodListMac/NowPlayingSnippet.swift
@@ -98,7 +99,7 @@ targets:
   PodListPhoneTour:
     type: application
     platform: iOS
-    sources: [PhoneTour, iOS/Assets.xcassets, Shared/Assets.xcassets]
+    sources: [PhoneTour, iOS/Assets.xcassets, Shared/Assets.xcassets, Shared/PhoneExchange.swift, Shared/SharedLinksReview.swift]
     dependencies:
       - package: PodList
         product: PodListUI

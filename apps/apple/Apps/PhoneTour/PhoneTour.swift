@@ -22,6 +22,10 @@ struct PhoneTour: App {
                     .preferredColorScheme(.dark)
             } else {
                 PodListPhoneRoot(app: app, sharedURL: $link)
+                    .modifier(SharedLinksReview(ready: app.library?.snapshot.isReady == true, sharedURL: $link, links: {
+                        guard let url = ProcessInfo.processInfo.environment["PODLIST_TOUR_SHARED"].flatMap(URL.init(string:)) else { return [] }
+                        return [PhoneExchange.Link(id: UUID(), url: url, date: .now)]
+                    }, remove: { _ in }))
             }
         }
     }
