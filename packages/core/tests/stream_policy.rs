@@ -364,9 +364,10 @@ mod loopback {
                 for stream in listener.incoming() {
                     let mut stream = stream.unwrap();
                     let mut request = Request::default();
-                    for line in BufReader::new(&stream).lines() {
-                        let line = line.unwrap();
+                    let mut complete = false;
+                    for line in BufReader::new(&stream).lines().map_while(Result::ok) {
                         if line.is_empty() {
+                            complete = true;
                             break;
                         }
                         let Some((name, value)) = line.split_once(": ") else {
@@ -381,6 +382,10 @@ mod loopback {
                             "accept-encoding" => assert_eq!(value, "identity"),
                             _ => {}
                         }
+                    }
+                    // Going elsewhere can drop a connection before it asked for anything.
+                    if !complete {
+                        continue;
                     }
                     let mut seen = seen.lock().unwrap();
                     let (head, body) = answers.lock().unwrap()(seen.len(), &request);
