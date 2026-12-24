@@ -157,7 +157,7 @@ class Server {
     const paired = await this.call("POST", "/access", { action: "pair", native: true, code })
     this.token = paired.token
     const access = new DatabaseSync(this.db + ".access", { readOnly: true })
-    this.id = Object.values(access.prepare("SELECT value FROM config WHERE id='id'").get())[0]
+    this.id = String(access.prepare("SELECT value FROM config WHERE id='id'").get().value)
     access.close()
     this.subscribed = new Map()
     for (let p = 0; p < podcasts; p++) await this.subscribe(this.feeds.add(episodes, r))
@@ -409,12 +409,15 @@ class Between {
       out.setEncoding("utf8").on("data", (text) => (said += text))
     let hangs
     const hung = new Promise((_, fail) => {
-      hangs = setTimeout(() => {
-        const [waiting, passing] = [this.waiting.map((page) => page.since), [...this.passing]]
-        const what = { ended: child.exitCode ?? child.signalCode, waiting, passing }
-        fail(new Error(`hangs: ${JSON.stringify({ ...what, doing: this.server.doing })} ${said}`))
-        this.kill()
-      }, 120_000 + 500 * Number(options.podcasts))
+      hangs = setTimeout(
+        () => {
+          const [waiting, passing] = [this.waiting.map((page) => page.since), [...this.passing]]
+          const what = { ended: child.exitCode ?? child.signalCode, waiting, passing }
+          fail(new Error(`hangs: ${JSON.stringify({ ...what, doing: this.server.doing })} ${said}`))
+          this.kill()
+        },
+        120_000 + 500 * Number(options.podcasts)
+      )
     })
     const ended = once(child, "close").then(async (how) => {
       await this.busy
@@ -471,10 +474,10 @@ const lists = async (server, library) => {
   const shown = `FROM episode e JOIN subscription s ON s.id=e.subscription_id
     LEFT JOIN episode_state st ON st.episode_id=e.id WHERE (s.unsubscribed_at IS NULL OR st.starred
     OR e.id IN (SELECT episode_id FROM entry_index))`
-  for (const [filter, and] of [
-    [{}, ""],
-    [{ played: "unplayed" }, "AND st.played_at IS NULL"],
-    [{ starred: true }, "AND st.starred"]
+  for (const { filter, and } of [
+    { filter: {}, and: "" },
+    { filter: { played: "unplayed" }, and: "AND st.played_at IS NULL" },
+    { filter: { starred: true }, and: "AND st.starred" }
   ]) {
     const here = db
       .prepare(`SELECT e.id ${shown} ${and} ORDER BY e.published DESC, e.id`)
