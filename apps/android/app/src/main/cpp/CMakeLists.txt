@@ -22,3 +22,8 @@ target_include_directories(podlist_audio PRIVATE
 target_compile_options(podlist_audio PRIVATE -O3 -Wall -Werror)
 target_link_options(podlist_audio PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
 target_link_libraries(podlist_audio ${archive} m dl log)
+
+add_library(podlist_network SHARED LocalNetwork.c)
+target_compile_options(podlist_network PRIVATE -Wall -Werror)
+target_link_options(podlist_network PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_libraries(podlist_network dl)
