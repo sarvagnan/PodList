@@ -51,7 +51,10 @@ if [ "${1:-}" = "--android-abis" ]; then
         ar="$tc/llvm-ar"
         ranlib="$tc/llvm-ranlib"
         mkdir -p "$jni_out/$abi"
-        eval "CC_${lower_key}=\"$cc\" AR_${lower_key}=\"$ar\" RANLIB_${lower_key}=\"$ranlib\" \
+        # libsqlite3-sys keeps temporary data in memory on Android, where SQLite once had no folder for
+        # it. Now TMPDIR is the app's cache folder, and at a million Episodes an index takes 300 MB to sort.
+        eval "LIBSQLITE3_FLAGS=\"-USQLITE_TEMP_STORE -DSQLITE_TEMP_STORE=1\" \
+            CC_${lower_key}=\"$cc\" AR_${lower_key}=\"$ar\" RANLIB_${lower_key}=\"$ranlib\" \
             CARGO_TARGET_${upper_key}_LINKER=\"$cc\" \
             CARGO_TARGET_${upper_key}_RUSTFLAGS=\"-C link-arg=-Wl,-z,max-page-size=16384\" \
             cargo +stable build --release --target \"$target\" --manifest-path packages/core-ffi/Cargo.toml"
