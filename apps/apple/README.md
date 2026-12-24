@@ -661,6 +661,10 @@ This Mac builds the app and the test bundle. The tour runs in a fresh clone of `
 with no window; the clone also runs the demo server from the repository, shared read-only,
 with the image's Node. Nothing connects from this Mac into the VM's network. The clone is deleted afterwards.
 
+`PODLIST_UI_SHARED_LIBRARY=1` runs the same tour, or the system checks below, with `-useSharedLibrary YES`.
+The app falls back to its own engine without saying so, so each launch also checks which engine has the
+Library. `guest-diagnostics/shared-library.log` has the reason if it fell back.
+
 ### App Intents, app links, Spotlight, live MCP and window checks (VM only)
 
 Use the same prepared VM to validate platform integration without touching this Mac's
