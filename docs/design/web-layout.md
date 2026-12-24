@@ -60,7 +60,7 @@ Keep the web saving status in a reserved row above the phone player and above Li
 
 - **Library** groups Subscriptions by their Download Rule on this Device; desktop is a table with bulk rule changes.
 - **Browser Refresh** on a Library row or Subscription page always checks that podcast, even if it was just checked. A pull on a Subscription does the same. A pull on a View or the Library checks all due feeds. Progress, Cancel and the result appear in the existing feedback region above the player.
-- **Add** is one sheet: Search (Podcast Index), Feed address (resolved directly, no index needed). OPML import and export live in Settings.
+- **Add** is one sheet: Search (Podcast Index), Feed address (resolved directly, no index needed). OPML import and export live in Settings › Playlists and Podcasts.
 - **Unsubscribe:** the subscribed check arms an Unsubscribe button for five seconds. A second activation unsubscribes; another interaction, focus leaving, scroll, Escape or leaving the page disarms it. Stay on the Podcast page after success, then offer Undo in the toast and through Cmd/Ctrl+Z; Redo repeats it. Undo re-subscribes to the same feed. The server retains the Subscription and Episode ids, settings (Played threshold and Playback Settings overrides), all Devices’ Download Rules, Played and Starred states, Entries and Positions. Re-subscribing reveals these retained records again. A failed server call keeps the Undo or Redo step available and explains that it can be retried. Downloads stay on their Devices.
 
 ## Selection marker
@@ -80,6 +80,8 @@ Show notes keep safe links. Links open in a new tab with noopener and noreferrer
 ## Not yet designed
 
 Dark theme. Global Playback Settings (a Settings screen, pod-g1v.7).
+
+**Settings** uses the [shared groups](product-behaviour.md#settings-and-listening-stats). At 44rem and wider they are tabs beside each other, and the last one opened is remembered on this Device. Narrower windows list the groups and each opens a page with Back to Settings. `/settings?group=playlists` opens a group directly; the ids are playback, playlists, appearance, server, automation and help. Appearance is hidden in a browser without touch, where it would be empty. Automation is Electron only.
 
 ## Reconciliation with the current product
 

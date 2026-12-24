@@ -22,7 +22,7 @@ This option authorizes first setup only. See [deployment](../../deploy/README.md
 
 ## Device access
 
-Open **Settings → Devices** on an administrator browser. Create a separate link
+Open **Settings → Server → Manage devices and server access** on an administrator browser. Create a separate link
 for each app or browser. Standard access includes reading and changing the entire
 Library. Only administrators manage devices, sharing, server name and recovery.
 Invitations are bound to the intended origin, expire after five minutes and are
