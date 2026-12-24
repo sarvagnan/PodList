@@ -151,6 +151,17 @@ public enum ViewQuery {
     /// Every Episode that waits for the index. A Library that Rust has keeps them in a table of their own.
     static let pendingSearch = "SELECT ep.rowid FROM episode_notes n CROSS JOIN episode ep ON ep.id = n.episode_id WHERE n.search_pending = 1"
 
+    /// Episodes that the index has for a trigram. The index of a Library that Rust has knows them by row.
+    static let notesMatches = """
+        SELECT ep.rowid AS row_id FROM episode_search CROSS JOIN episode_notes n ON n.search_id = episode_search.rowid
+        CROSS JOIN episode ep ON ep.id = n.episode_id WHERE episode_search MATCH ?
+        """
+
+    /// Whether the notes of `e` have a word. Rust keeps them in the Episode's own row.
+    static let notesHaveTerm = """
+        EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id AND (\(foldedNotes)) LIKE terms.column1 ESCAPE '\\')
+        """
+
     static func searchPredicate(_ text: String, useSearchIndex: Bool = true, placeholders: Bool = false) -> CompiledQuery {
         var conditions: [String] = []
         var params: [SQLValue] = []
@@ -161,9 +172,7 @@ public enum ViewQuery {
             let indexed = trigrams.map { _ in
                 """
                 SELECT row_id FROM (
-                    SELECT ep.rowid AS row_id FROM episode_search
-                    CROSS JOIN episode_notes n ON n.search_id = episode_search.rowid
-                    CROSS JOIN episode ep ON ep.id = n.episode_id WHERE episode_search MATCH ?
+                    \(notesMatches)
                     UNION ALL
                     SELECT ep.rowid FROM subscription_search
                     CROSS JOIN subscription sp ON sp.rowid = subscription_search.rowid
@@ -194,8 +203,7 @@ public enum ViewQuery {
             NOT EXISTS (
                 SELECT 1 FROM (VALUES \(values)) AS terms
                 WHERE NOT (COALESCE(e.title_folded, \(fallbackTitle)) LIKE terms.column1 ESCAPE '\\' OR COALESCE(s.title_folded, \(fallbackPodcast)) LIKE terms.column1 ESCAPE '\\'
-                    OR EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id
-                               AND (\(foldedNotes)) LIKE terms.column1 ESCAPE '\\'))
+                    OR \(notesHaveTerm))
             )
             """)
             params += words.map { word in

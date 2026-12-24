@@ -157,7 +157,15 @@ enum SharedLibraryTables {
         (" INDEXED BY episode_played", ""),
         ("FROM entry_index INDEXED BY entry_in_progress", "FROM main.entry_index INDEXED BY entry_in_progress"),
         (ViewQuery.pendingSearch, "SELECT episode_rowid FROM main.episode_search_pending"),
+        // The view would find the Episode again by its id, for every candidate and every word.
+        (ViewQuery.notesMatches, "SELECT rowid AS row_id FROM main.episode_search WHERE episode_search MATCH ?"),
+        // Never null, as for an Entry whose Episode isn't here.
+        (ViewQuery.notesHaveTerm, "coalesce((\(ownNotes)) LIKE terms.column1 ESCAPE '\\', 0)"),
     ]
+    private static let ownNotes = ViewQuery.foldedNotes
+        .replacingOccurrences(of: "n.", with: "e.")
+        .replacingOccurrences(of: "e.search_pending = 1", with: "EXISTS (SELECT 1 FROM main.episode_search_pending p WHERE p.episode_rowid = e.rowid)")
+
     static func translate(_ sql: String) -> String {
         guard sql.contains("INDEXED BY") || sql.contains("search_pending") else { return sql }
         return translations.reduce(sql) { $0.replacingOccurrences(of: $1.0, with: $1.1) }

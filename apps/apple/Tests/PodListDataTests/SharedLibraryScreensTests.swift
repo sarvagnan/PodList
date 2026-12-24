@@ -101,8 +101,9 @@ struct SharedLibraryScreensTests {
         let pair = try await Self.pair()
         let now = Profile.now
         let queries = [ViewQuery.compile(filter: .init(played: .played), sort: .publishedDesc, limit: nil, now: now, mode: .ids),
-                       ViewQuery.compile(filter: .init(played: .inProgress), sort: .publishedDesc, limit: nil, now: now, mode: .ids),
-                       ViewQuery.searchPredicate("marmalade")]
+                       ViewQuery.compile(filter: .init(played: .inProgress), sort: .publishedDesc, limit: nil, now: now, mode: .ids)]
+            + Array(repeating: ViewQuery.searchPredicate("marmalade"), count: 3)
+        #expect(queries.count == SharedLibraryTables.translations.count)
         for (query, translation) in zip(queries, SharedLibraryTables.translations) { #expect(query.sql.contains(translation.0)) }
         let playlist = ViewQuery.playlistIDs(Profile.morning, search: nil)
         let plan = try await pair.shared.query("EXPLAIN QUERY PLAN " + playlist.sql, playlist.params).compactMap { $0["detail"]?.string }
@@ -110,6 +111,7 @@ struct SharedLibraryScreensTests {
         let search = ViewQuery.compile(filter: .init(text: "marmalade"), sort: .publishedDesc, limit: nil, now: now, mode: .ids)
         let steps = try await pair.shared.query("EXPLAIN QUERY PLAN " + search.sql, search.params).compactMap { $0["detail"]?.string }
         #expect(!steps.contains { $0 == "SCAN e" || $0 == "SCAN episode" }, "\(steps)")
+        #expect(!steps.contains { $0.hasPrefix("SEARCH e") && $0.contains("(id=?)") }, "Finds an Episode by its id for each candidate: \(steps)")
     }
 
     // MARK: Editing
