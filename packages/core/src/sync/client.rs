@@ -96,7 +96,7 @@ impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unauthorized => {
-                f.write_str("Device pairing required. Pair this device in Settings → Devices.")
+                f.write_str("Device pairing required. Pair this device in Settings → Server.")
             }
             Self::HttpStatus(code) => write!(f, "Server returned HTTP {code}"),
             Self::Network(msg) => write!(f, "Network error: {msg}"),

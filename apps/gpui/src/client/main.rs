@@ -37,6 +37,7 @@ use panels::PromptState;
 use podlist_core::domain::types::PodcastFilterMode;
 use selection::Selection;
 mod session;
+mod settings;
 mod ui;
 #[cfg(feature = "verify")]
 mod verify;

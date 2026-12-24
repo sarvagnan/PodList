@@ -31,7 +31,7 @@ impl FeedState {
 }
 
 /// Wrapped secondary text (`Palette::sub` truncates to one line).
-fn note(p: Palette, text: impl Into<SharedString>) -> Div {
+pub(super) fn note(p: Palette, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(p.small())
         .text_color(rgb(p.secondary))

@@ -7,6 +7,7 @@
 //! lists the platform checks that remain manual.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::interaction::*;
+use super::settings::SettingsGroup;
 use super::*;
 use core::prelude::v1::test;
 use serde_json::Value;
@@ -412,6 +413,43 @@ fn up_next_and_its_picker_describe_their_state(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(states, vec![("Commute", "True"), ("Later", "False")]);
     assert!(radios.iter().all(|r| role(r) == "RadioButton"));
+}
+
+#[gpui::test]
+fn settings_has_a_tab_for_each_shared_group(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.update(|c| c.panel = session::PanelState::Settings(Default::default()));
+    let tree = Tree::of(&mut ui);
+    let tabs = tree.children("settings-tabs");
+    let names: Vec<&str> = tabs.iter().map(|t| label(t)).collect();
+    assert_eq!(
+        names,
+        [
+            "Playback",
+            "Playlists and Podcasts",
+            "Appearance",
+            "Server",
+            "Automation",
+            "Help"
+        ]
+    );
+    // Where each group's own controls are, and that no other tab shows them.
+    let owned = [
+        (SettingsGroup::Playback, "play-placement"),
+        (SettingsGroup::Playback, "volume-boost"),
+        (SettingsGroup::Playlists, "keep-deleted-playlists"),
+        (SettingsGroup::Playlists, "check-feeds"),
+        (SettingsGroup::Appearance, "appearance"),
+        (SettingsGroup::Automation, "Command-line tool"),
+    ];
+    for group in SettingsGroup::ALL {
+        ui.update(move |c| c.prefs.settings_group = group);
+        let tree = Tree::of(&mut ui);
+        audit(&tree, group.label());
+        for (owner, id) in owned {
+            assert_eq!(tree.has(id), owner == group, "{id} in {}", group.label());
+        }
+    }
 }
 
 #[gpui::test]
