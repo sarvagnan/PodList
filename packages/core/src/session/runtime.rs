@@ -9,9 +9,10 @@ use super::{
 };
 use crate::automation::{AutomationCall, CLI_TOOLS, Endpoint, McpListenerHandle, start_listener};
 use crate::domain::edit_history::{
-    EditHistory, PlayPlacement, Restoring, add_many_changes, can_move_selection, has_finishes,
-    inverse_changes, move_selection_to_boundary, next_free_playlist_name, play_changes,
-    restore_playlist_changes, undo_add_changes, undo_played_changes,
+    EditHistory, PlayPlacement, PlaylistPlay, Restoring, add_many_changes, can_move_selection,
+    has_finishes, inverse_changes, move_selection_to_boundary, next_free_playlist_name,
+    play_changes, restore_playlist_changes, row_play_changes, undo_add_changes,
+    undo_played_changes,
 };
 use crate::domain::id3_chapters;
 use crate::domain::links::{self, PodListLink};
@@ -131,6 +132,17 @@ struct NavLocation {
     scope: String,
     key: String,
     query: String,
+}
+
+/// What starting an Episode does to the order of its Playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayOrder {
+    /// Nothing: Play from Here, Up Next, next and previous.
+    Keep,
+    /// Goes where "Play puts an Episode" says.
+    PlayNow,
+    /// From a row in the Playlist's own list: what "Playing from a Playlist" says.
+    Row,
 }
 
 enum InternalMsg {
@@ -303,6 +315,7 @@ struct SessionActor {
     streams: stream_cache::Streams,
     context: resume_context::ResumeContext,
     play_placement: PlayPlacement,
+    playlist_play: PlaylistPlay,
 
     // Active secondary panel
     active_panel: PanelState,
@@ -404,6 +417,7 @@ impl SessionActor {
             streams: stream_cache::Streams::default(),
             context: resume_context::ResumeContext::default(),
             play_placement: PlayPlacement::default(),
+            playlist_play: PlaylistPlay::default(),
             active_panel: PanelState::None,
             queue: queue_view::QueueViews::default(),
             podcasts: podcasts::PodcastViews::default(),
@@ -1118,6 +1132,9 @@ impl SessionActor {
             // A Playlist row names its Playlist. Play anywhere else names none.
             "play" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
             "play" => self.handle_play(&cmd.id, &cmd.value),
+            // From a list: a Playlist's own row, or a row elsewhere when no Playlist is named.
+            "playRow" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
+            "playRow" => self.start_play(&cmd.id, &cmd.value, PlayOrder::Row),
             "playPlaylist" => self.play_playlist(&cmd.id),
             "toggle" => self.handle_toggle(),
             "stop" => self.handle_stop(),
@@ -1135,6 +1152,9 @@ impl SessionActor {
                 } else {
                     PlayPlacement::BeforeCurrent
                 }
+            }
+            "playlistPlay" => {
+                self.playlist_play = serde_json::from_value(cmd.value.into()).unwrap_or_default()
             }
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
@@ -2321,16 +2341,16 @@ impl SessionActor {
 
     /// Play an Entry where it is in its Playlist.
     fn handle_play(&mut self, episode_id: &str, playlist_id: &str) {
-        self.start_play(episode_id, playlist_id, false);
+        self.start_play(episode_id, playlist_id, PlayOrder::Keep);
     }
 
     /// Play an Episode that isn't started from a Playlist row. It is added to the Playlist,
     /// or moved there, where this computer's setting puts it.
     fn play_now(&mut self, episode_id: &str, playlist_id: &str) {
-        self.start_play(episode_id, playlist_id, true);
+        self.start_play(episode_id, playlist_id, PlayOrder::PlayNow);
     }
 
-    fn start_play(&mut self, episode_id: &str, playlist_id: &str, place: bool) {
+    fn start_play(&mut self, episode_id: &str, playlist_id: &str, order: PlayOrder) {
         self.play_request = self.play_request.wrapping_add(1);
         if episode_id.is_empty() {
             return;
@@ -2351,16 +2371,16 @@ impl SessionActor {
         }
 
         match self.db.as_ref().map(|db| db.episode_detail(episode_id)) {
-            Some(Ok(Some(detail))) => self.play_detail(detail.into(), target_pl, place),
+            Some(Ok(Some(detail))) => self.play_detail(detail.into(), target_pl, order),
             Some(Ok(None)) if self.server.is_some() => {
                 self.remember(episode_id);
-                self.stream_pending(episode_id.to_owned(), target_pl, place);
+                self.stream_pending(episode_id.to_owned(), target_pl, order);
             }
             _ => self.emit_error("Episode not found in Library.".into()),
         }
     }
 
-    fn play_detail(&mut self, detail: PlaybackDetail, target_pl: String, place: bool) {
+    fn play_detail(&mut self, detail: PlaybackDetail, target_pl: String, order: PlayOrder) {
         self.flush_playback_state();
         let episode_id = detail.id.as_str();
         let playlist = self.state.playlists.iter().find(|p| p.id == target_pl);
@@ -2369,9 +2389,13 @@ impl SessionActor {
         // Playing the current Episode of the Active Playlist changes nothing to undo.
         let moves = self.state.active_playlist_id != target_pl
             || playlist.is_none_or(|p| p.cursor.as_deref() != Some(episode_id));
-        let placed = playlist
-            .filter(|_| place)
-            .map(|p| play_changes(p, episode_id, self.play_placement));
+        let placed = playlist.and_then(|p| match order {
+            PlayOrder::Keep => None,
+            PlayOrder::PlayNow => Some(play_changes(p, episode_id, self.play_placement)),
+            // Without a move this is an ordinary Play, which isn't a step to Undo.
+            PlayOrder::Row => Some(row_play_changes(p, episode_id, self.playlist_play))
+                .filter(|c| c.iter().any(|c| matches!(c, Change::MoveEntry { .. }))),
+        });
         let mut changes = Vec::new();
         if self.state.active_playlist_id != target_pl {
             changes.push(Change::SetActivePlaylist {

@@ -1,6 +1,6 @@
 //! A Playlist can arrive before its Episodes. Fetch only the requested track
 //! and leave the mirror and its cursor exclusively to catalogue sync.
-use super::{HttpTransport, SessionActor, SyncTransport};
+use super::{HttpTransport, PlayOrder, SessionActor, SyncTransport};
 use crate::domain::types::{Chapter, PlaybackSettingsOverride};
 use crate::storage::EpisodeDetail;
 use serde::Deserialize;
@@ -98,7 +98,7 @@ impl SessionActor {
         );
     }
 
-    pub(super) fn stream_pending(&self, id: String, playlist: String, place: bool) {
+    pub(super) fn stream_pending(&self, id: String, playlist: String, order: PlayOrder) {
         let request = self.play_request;
         let entry = self.has_entry(&playlist, &id);
         self.ask_detail(id.clone(), move |actor, track| {
@@ -107,7 +107,7 @@ impl SessionActor {
             }
             if let Some(track) = track {
                 actor.browse.detail = Some(track.clone());
-                actor.play_detail(track, playlist, place);
+                actor.play_detail(track, playlist, order);
             } else {
                 actor.emit_error(PENDING.into());
             }

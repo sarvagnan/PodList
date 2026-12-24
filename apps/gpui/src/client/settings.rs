@@ -7,6 +7,7 @@ use super::menus::prompt_export_opml;
 use super::prefs::Appearance;
 use super::session::{self, PanelState, SettingsSnapshot, local_action_label, send};
 use gpui::{prelude::*, *};
+use podlist_core::domain::edit_history::PlaylistPlay;
 use podlist_core::domain::types::{AudioChoices, EnhanceSpeech, PlaybackSettings, TrimSilence};
 use serde::{Deserialize, Serialize};
 
@@ -231,6 +232,7 @@ impl Client {
         let lookahead = self.prefs.lookahead;
         pane()
             .child(self.play_placement_choice(cx))
+            .child(self.playlist_play_choice(cx))
             .child(self.choices("speed", "Speed", speeds))
             .child(self.choices(
                 "skip-intro",
@@ -277,40 +279,80 @@ impl Client {
 
     /// Where Play puts an Episode. This computer's own choice.
     fn play_placement_choice(&self, cx: &mut Context<Self>) -> Div {
+        self.own_choices(
+            "play-placement",
+            "Play puts an Episode",
+            [
+                ("Before the current Episode", false),
+                ("At the top of the Playlist", true),
+            ],
+            self.prefs.play_at_top,
+            |this, top| {
+                this.prefs.play_at_top = top;
+                session::set_play_at_top(top);
+            },
+            "When you play outside a Playlist. On this computer.",
+            cx,
+        )
+    }
+
+    /// What playing from a Playlist row does to the order. This computer's own choice.
+    fn playlist_play_choice(&self, cx: &mut Context<Self>) -> Div {
+        self.own_choices(
+            "playlist-play",
+            "Playing from a Playlist",
+            [
+                ("Keeps the order", PlaylistPlay::Keep),
+                (
+                    "Moves it before the current Episode",
+                    PlaylistPlay::BeforeCurrent,
+                ),
+                ("Moves it to the top", PlaylistPlay::Top),
+            ],
+            self.prefs.playlist_play,
+            |this, play| {
+                this.prefs.playlist_play = play;
+                session::set_playlist_play(play);
+            },
+            "Play from here in Up Next always keeps the order. On this computer.",
+            cx,
+        )
+    }
+
+    /// A choice this computer keeps for itself, as a named radio group with a line of help.
+    #[allow(clippy::too_many_arguments)]
+    fn own_choices<T: Copy + PartialEq + 'static, const N: usize>(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        choices: [(&'static str, T); N],
+        chosen: T,
+        set: fn(&mut Self, T),
+        help: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.colors;
         stack()
-            .child(p.sub("Play puts an Episode"))
+            .child(p.sub(title))
             .child(
                 row()
-                    .id("play-placement")
+                    .id(id)
                     .role(Role::RadioGroup)
-                    .aria_label("Play puts an Episode")
-                    .children(
-                        [
-                            ("Before the current Episode", false),
-                            ("At the top of the Playlist", true),
-                        ]
-                        .into_iter()
-                        .map(|(label, top)| {
-                            let active = self.prefs.play_at_top == top;
-                            p.button(label)
-                                .role(Role::RadioButton)
-                                .aria_toggled(toggled(active))
-                                .when(active, |b| b.border_2().border_color(rgb(p.accent)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.prefs.play_at_top = top;
-                                    this.save_prefs();
-                                    session::set_play_at_top(top);
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
+                    .aria_label(title)
+                    .children(choices.map(|(label, value)| {
+                        let active = chosen == value;
+                        p.button(label)
+                            .role(Role::RadioButton)
+                            .aria_toggled(toggled(active))
+                            .when(active, |b| b.border_2().border_color(rgb(p.accent)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                set(this, value);
+                                this.save_prefs();
+                                cx.notify();
+                            }))
+                    })),
             )
-            .child(
-                self.help_text(
-                    "Playing from the Playlist itself keeps its order. On this computer.",
-                ),
-            )
+            .child(self.help_text(help))
     }
 
     /// The `podlist-audio` processing.

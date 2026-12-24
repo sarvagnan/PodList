@@ -313,7 +313,7 @@ fn play_puts_an_episode_where_this_computer_says_and_undoes_in_one_step() {
 }
 
 #[test]
-fn play_from_a_playlist_row_only_moves_the_cursor() {
+fn playing_an_entry_where_it_is_only_moves_the_cursor() {
     let mut h = Held::at_the_second_of_three();
     let steps = h.actor.history.depth();
     h.actor
@@ -325,6 +325,47 @@ fn play_from_a_playlist_row_only_moves_the_cursor() {
     h.press_play("c", "");
     assert_eq!(h.order(), ("a b [c]".into(), 17.0));
     assert_eq!(h.actor.history.depth(), steps);
+}
+
+#[test]
+fn playing_from_a_row_follows_its_own_setting_and_undoes_a_move_in_one_step() {
+    let rows = [
+        ("keep", "c", "a b [c]", 0),
+        ("beforeCurrent", "c", "a [c] b", 1),
+        ("top", "c", "[c] a b", 1),
+        // Nothing moves, so there is nothing to undo.
+        ("beforeCurrent", "a", "[a] b c", 0),
+        ("top", "a", "[a] b c", 0),
+        ("top", "b", "a [b] c", 0),
+        ("sideways", "c", "a b [c]", 0),
+    ];
+    for (setting, episode, after, steps) in rows {
+        let mut h = Held::at_the_second_of_three();
+        let depth = h.actor.history.depth().0;
+        let mut say = |action, id, value| {
+            h.actor.handle_command(Command::new(action, id, value, 0.0));
+        };
+        say("playlistPlay", "", setting);
+        say("playRow", episode, "q");
+        assert_eq!(h.order(), (after.into(), 17.0), "{setting} {episode}");
+        assert_eq!(h.actor.player.id, episode);
+        assert_eq!(h.actor.history.depth(), (depth + steps, 0));
+        if steps == 1 {
+            h.actor.handle_undo(false);
+            assert_eq!(h.order(), ("a [b] c".into(), 17.0), "{setting} {episode}");
+            h.actor.handle_undo(true);
+            assert_eq!(h.order(), (after.into(), 17.0), "{setting} {episode}");
+        }
+    }
+}
+
+#[test]
+fn play_from_here_keeps_the_order_whatever_rows_do() {
+    let mut h = Held::at_the_second_of_three();
+    h.actor
+        .handle_command(Command::new("playlistPlay", "", "top", 0.0));
+    h.press_play("c", "q");
+    assert_eq!(h.order(), ("a b [c]".into(), 17.0));
 }
 
 #[test]
