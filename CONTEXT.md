@@ -83,7 +83,7 @@ An Episode's membership in one Playlist. An Episode appears at most once per Pla
 _Avoid_: Item, slot, track
 
 **Play Now / Play Next / Play Last**:
-The three ways of adding an Episode to a Playlist (the Active Playlist unless another is chosen): just before the Cursor and start it, just after the Cursor, or at the end. A Device can put Play Now at the top of the Playlist instead. If the Episode is already an Entry there, it is moved instead.
+The three ways of adding an Episode to a Playlist (the Active Playlist unless another is chosen): just before the Cursor and start it, just after the Cursor, or at the end. A Device can put Play Now at the top of the Playlist instead, and has its own choice for Play in a Playlist's own list, which keeps the order unless chosen otherwise. If the Episode is already an Entry there, it is moved instead.
 _Avoid_: Enqueue, insert, append
 
 **Position**:
