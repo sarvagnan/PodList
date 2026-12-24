@@ -876,6 +876,14 @@ public protocol CoreLibraryProtocol: AnyObject, Sendable {
 
     func listMetaByPrefixJson(prefix: String) throws  -> String
 
+    /**
+     * What this Device has of a list, for a host that shows no more than `limit` rows of it.
+     * Without the complete order this takes much less than a [`CoreLibraryBrowser`], whose list
+     * it doesn't change. `None` if only the browser can read this list, or that is as fast, and
+     * if this was cancelled. Blocks: call it off the main thread.
+     */
+    func listStart(list: CoreEpisodeList, limit: UInt64, cancel: CoreCancelToken) throws  -> CoreListStart?
+
     func listSubscriptionsJson(includeUnsubscribed: Bool) throws  -> String
 
     func loadStateJson() throws  -> String
@@ -1156,6 +1164,22 @@ open func listMetaByPrefixJson(prefix: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_list_meta_by_prefix_json(self.uniffiClonePointer(),
         FfiConverterString.lower(prefix),$0
+    )
+})
+}
+
+    /**
+     * What this Device has of a list, for a host that shows no more than `limit` rows of it.
+     * Without the complete order this takes much less than a [`CoreLibraryBrowser`], whose list
+     * it doesn't change. `None` if only the browser can read this list, or that is as fast, and
+     * if this was cancelled. Blocks: call it off the main thread.
+     */
+open func listStart(list: CoreEpisodeList, limit: UInt64, cancel: CoreCancelToken)throws  -> CoreListStart?  {
+    return try  FfiConverterOptionTypeCoreListStart.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_list_start(self.uniffiClonePointer(),
+        FfiConverterTypeCoreEpisodeList_lower(list),
+        FfiConverterUInt64.lower(limit),
+        FfiConverterTypeCoreCancelToken_lower(cancel),$0
     )
 })
 }
@@ -2939,6 +2963,79 @@ public func FfiConverterTypeCoreEpisodeRow_lift(_ buf: RustBuffer) throws -> Cor
 #endif
 public func FfiConverterTypeCoreEpisodeRow_lower(_ value: CoreEpisodeRow) -> RustBuffer {
     return FfiConverterTypeCoreEpisodeRow.lower(value)
+}
+
+
+/**
+ * The first rows of a list and the length of the complete list.
+ */
+public struct CoreListStart {
+    public var episodeIds: [String]
+    public var total: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(episodeIds: [String], total: UInt64) {
+        self.episodeIds = episodeIds
+        self.total = total
+    }
+}
+
+#if compiler(>=6)
+extension CoreListStart: Sendable {}
+#endif
+
+
+extension CoreListStart: Equatable, Hashable {
+    public static func ==(lhs: CoreListStart, rhs: CoreListStart) -> Bool {
+        if lhs.episodeIds != rhs.episodeIds {
+            return false
+        }
+        if lhs.total != rhs.total {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(episodeIds)
+        hasher.combine(total)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreListStart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreListStart {
+        return
+            try CoreListStart(
+                episodeIds: FfiConverterSequenceString.read(from: &buf),
+                total: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CoreListStart, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.episodeIds, into: &buf)
+        FfiConverterUInt64.write(value.total, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreListStart_lift(_ buf: RustBuffer) throws -> CoreListStart {
+    return try FfiConverterTypeCoreListStart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreListStart_lower(_ value: CoreListStart) -> RustBuffer {
+    return FfiConverterTypeCoreListStart.lower(value)
 }
 
 
@@ -6838,6 +6935,30 @@ fileprivate struct FfiConverterOptionTypeCoreBrowserServer: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCoreListStart: FfiConverterRustBuffer {
+    typealias SwiftType = CoreListStart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCoreListStart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCoreListStart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeCorePlaybackStatus: FfiConverterRustBuffer {
     typealias SwiftType = CorePlaybackStatus?
 
@@ -7738,6 +7859,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_meta_by_prefix_json() != 6194) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_start() != 54882) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_list_subscriptions_json() != 9695) {

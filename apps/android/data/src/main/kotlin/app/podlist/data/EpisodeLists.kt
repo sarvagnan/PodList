@@ -11,6 +11,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
+import uniffi.podlist_core_ffi.CoreCancelToken
 import uniffi.podlist_core_ffi.CoreEpisodeList
 import uniffi.podlist_core_ffi.CoreEpisodeRow
 import uniffi.podlist_core_ffi.CoreListAnswer
@@ -25,9 +26,23 @@ import uniffi.podlist_core_ffi.coreListBlockSize
 /** One read of a list. Cancel it from any thread, and it stops waiting for the server at once. */
 class ListRead {
     private val loads = HashSet<ListLoad>()
+    private val tokens = HashSet<CoreCancelToken>()
     private var cancelled = false
 
-    fun cancel() = synchronized(this) { cancelled = true; loads.toList() }.forEach { it.cancel() }
+    fun cancel() = synchronized(this) {
+        cancelled = true
+        // Here, because a token can't be used once its work is done.
+        tokens.forEach { it.cancel() }
+        loads.toList()
+    }.forEach { it.cancel() }
+
+    /** Work that a [cancel] stops by its token. Then this throws, whatever the work returned. */
+    internal fun <T> stoppable(work: (CoreCancelToken) -> T): T {
+        val token = synchronized(this) { check(); CoreCancelToken().also { tokens += it } }
+        try { return work(token).also { check() } }
+        finally { synchronized(this) { tokens -= token; token.destroy() } }
+    }
+
     val isCancelled: Boolean @Synchronized get() = cancelled
     @Synchronized internal fun check() { if (cancelled) throw CancellationException("No longer needed") }
     @Synchronized internal fun add(load: ListLoad) { check(); loads += load }

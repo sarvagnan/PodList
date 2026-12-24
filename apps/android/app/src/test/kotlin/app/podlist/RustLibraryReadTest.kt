@@ -15,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -92,16 +93,21 @@ class RustLibraryReadTest {
             while (db.pendingSearchUpgrade()?.use { it.prepareIndexes { true } && it.indexNextBatch() } == true) {
                 // Finish indexing the fixture before testing the first page.
             }
-            db.record(Change.SaveView(View("v", "All", ViewFilter(), ViewSort.PublishedDesc, null)), 5)
+            db.record(Change.SaveView(View("v", "Found", ViewFilter(text = "episode"), ViewSort.PublishedDesc, null)), 5)
+            db.record(Change.SaveView(View("all", "All", ViewFilter(), ViewSort.PublishedDesc, null)), 6)
             assertNotNull(PortableLibrary.attach(db, null, keep = true))
             val early = mutableListOf<ScreenData>()
             val all = ScreenData.read(db, "view:v", read = ListRead(), early = { early += it })
             val first = early.single()
             assertTrue(first.partial && !all.partial)
-            assertEquals(all.episodes.take(64), first.episodes)
+            assertTrue(first.episodes.isNotEmpty())
+            assertEquals(all.episodes.take(first.episodes.size), first.episodes)
             assertEquals(all.state, first.state)
             assertEquals(listOf(200, 20_500), listOf(all.episodes.size, all.totalEpisodeCount))
             assertFalse(first == all)
+            // Without a search it doesn't wait for the order, so it is complete at once.
+            val plain = ScreenData.read(db, "view:all", read = ListRead(), early = { fail("There is nothing to wait for") })
+            assertEquals(listOf(200, 20_500), listOf(plain.episodes.size, plain.totalEpisodeCount))
         }
     }
 

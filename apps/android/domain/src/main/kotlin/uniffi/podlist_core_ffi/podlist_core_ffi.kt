@@ -1009,6 +1009,8 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1121,6 +1123,8 @@ fun uniffi_podlist_core_ffi_checksum_method_corelibrary_index_search(
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_downloads_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_meta_by_prefix_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_start(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_list_subscriptions_json(
 ): Short
@@ -1333,6 +1337,8 @@ fun uniffi_podlist_core_ffi_fn_method_corelibrary_index_search(`ptr`: Pointer,`c
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_downloads_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_meta_by_prefix_json(`ptr`: Pointer,`prefix`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_start(`ptr`: Pointer,`list`: RustBuffer.ByValue,`limit`: Long,`cancel`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_list_subscriptions_json(`ptr`: Pointer,`includeUnsubscribed`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -1803,6 +1809,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_meta_by_prefix_json() != 6194.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_start() != 54882.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_list_subscriptions_json() != 9695.toShort()) {
@@ -3006,6 +3015,14 @@ public interface CoreLibraryInterface {
 
     fun `listMetaByPrefixJson`(`prefix`: kotlin.String): kotlin.String
 
+    /**
+     * What this Device has of a list, for a host that shows no more than `limit` rows of it.
+     * Without the complete order this takes much less than a [`CoreLibraryBrowser`], whose list
+     * it doesn't change. `None` if only the browser can read this list, or that is as fast, and
+     * if this was cancelled. Blocks: call it off the main thread.
+     */
+    fun `listStart`(`list`: CoreEpisodeList, `limit`: kotlin.ULong, `cancel`: CoreCancelToken): CoreListStart?
+
     fun `listSubscriptionsJson`(`includeUnsubscribed`: kotlin.Boolean): kotlin.String
 
     fun `loadStateJson`(): kotlin.String
@@ -3349,6 +3366,25 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_list_meta_by_prefix_json(
         it, FfiConverterString.lower(`prefix`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * What this Device has of a list, for a host that shows no more than `limit` rows of it.
+     * Without the complete order this takes much less than a [`CoreLibraryBrowser`], whose list
+     * it doesn't change. `None` if only the browser can read this list, or that is as fast, and
+     * if this was cancelled. Blocks: call it off the main thread.
+     */
+    @Throws(CoreFfiException::class)override fun `listStart`(`list`: CoreEpisodeList, `limit`: kotlin.ULong, `cancel`: CoreCancelToken): CoreListStart? {
+            return FfiConverterOptionalTypeCoreListStart.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_list_start(
+        it, FfiConverterTypeCoreEpisodeList.lower(`list`),FfiConverterULong.lower(`limit`),FfiConverterTypeCoreCancelToken.lower(`cancel`),_status)
 }
     }
     )
@@ -5621,6 +5657,41 @@ public object FfiConverterTypeCoreEpisodeRow: FfiConverterRustBuffer<CoreEpisode
             FfiConverterOptionalString.write(value.`artworkUrl`, buf)
             FfiConverterOptionalString.write(value.`websiteUrl`, buf)
             FfiConverterString.write(value.`audioUrl`, buf)
+    }
+}
+
+
+
+/**
+ * The first rows of a list and the length of the complete list.
+ */
+data class CoreListStart (
+    var `episodeIds`: List<kotlin.String>,
+    var `total`: kotlin.ULong
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreListStart: FfiConverterRustBuffer<CoreListStart> {
+    override fun read(buf: ByteBuffer): CoreListStart {
+        return CoreListStart(
+            FfiConverterSequenceString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CoreListStart) = (
+            FfiConverterSequenceString.allocationSize(value.`episodeIds`) +
+            FfiConverterULong.allocationSize(value.`total`)
+    )
+
+    override fun write(value: CoreListStart, buf: ByteBuffer) {
+            FfiConverterSequenceString.write(value.`episodeIds`, buf)
+            FfiConverterULong.write(value.`total`, buf)
     }
 }
 
@@ -8957,6 +9028,38 @@ public object FfiConverterOptionalTypeCoreBrowserServer: FfiConverterRustBuffer<
         } else {
             buf.put(1)
             FfiConverterTypeCoreBrowserServer.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCoreListStart: FfiConverterRustBuffer<CoreListStart?> {
+    override fun read(buf: ByteBuffer): CoreListStart? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCoreListStart.read(buf)
+    }
+
+    override fun allocationSize(value: CoreListStart?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCoreListStart.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CoreListStart?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCoreListStart.write(value, buf)
         }
     }
 }

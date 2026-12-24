@@ -971,6 +971,93 @@ fn entries_that_are_not_here_have_ids_without_the_server() {
     assert_eq!(phone.server.reads(), 0);
 }
 
+/// Everything at once, as a list of `total` rows gives it.
+fn start(phone: &Phone, list: CoreEpisodeList, limit: u64) -> Option<CoreListStart> {
+    let token = CoreCancelToken::new();
+    phone.library.list_start(list, limit, token).unwrap()
+}
+
+#[test]
+fn a_list_starts_as_its_complete_order_does() {
+    let phone = large(false);
+    for list in [search(""), unplayed(), search("marmalade")] {
+        let shown = phone.settle(phone.open(list.clone()));
+        let all = CoreRowRange {
+            start: 0,
+            end: shown.list.total,
+        };
+        let Ok(CoreSelection::Ready { episode_ids }) =
+            phone.browser.select(shown.list.generation, vec![all])
+        else {
+            panic!("no order")
+        };
+        for limit in [0, 3, 200] {
+            let start = start(&phone, list.clone(), limit).unwrap();
+            assert_eq!(start.total, shown.list.total);
+            assert_eq!(
+                start.episode_ids,
+                episode_ids[..episode_ids.len().min(limit as usize)]
+            );
+        }
+        // The browser still has its list.
+        let kept = phone.browser.list().unwrap();
+        assert_eq!(kept.generation, shown.list.generation);
+    }
+    // Too many matches, and lists that aren't a View.
+    assert!(start(&phone, search("episode"), 200).is_none());
+    let history = CoreEpisodeList::History {
+        playlist_id: "default".into(),
+    };
+    assert!(start(&phone, history, 200).is_none());
+    let stopped = CoreCancelToken::new();
+    stopped.cancel();
+    assert!(
+        phone
+            .library
+            .list_start(search(""), 1, stopped)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn long_reads_share_a_connection_that_sees_every_commit_and_holds_no_lock() {
+    let phone = large(false);
+    let total = || start(&phone, unplayed(), 10).unwrap().total;
+    assert_eq!(phone.library.readers.count(), 0);
+    let before = total();
+    for n in 1..4 {
+        phone.play(n as usize);
+        assert_eq!(total(), before - n);
+        // The log could not begin again while a reader is in it.
+        let (busy, left): (i64, i64) = {
+            let db = phone.library.db.lock().unwrap();
+            let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+            db.connection()
+                .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+        };
+        assert_eq!((busy, left), (0, 0));
+    }
+    assert_eq!(phone.library.readers.count(), 1);
+
+    // Reads at the same time don't wait for each other, and only one connection stays.
+    thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| assert_eq!(total(), before - 3));
+        }
+    });
+    assert_eq!(phone.library.readers.count(), 1);
+
+    // A read that fails takes its connection with it.
+    let failed = phone.library.long_read(&Cancel::default(), |db| {
+        db.connection().execute_batch("SELECT * FROM nothing")?;
+        Ok(())
+    });
+    assert!(failed.unwrap().unwrap().is_err());
+    assert_eq!(phone.library.readers.count(), 0);
+}
+
 #[test]
 fn stopping_a_read_never_stops_the_next_one() {
     let phone = large(false);
