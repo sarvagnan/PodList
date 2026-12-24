@@ -10,6 +10,8 @@ import XCTest
         continueAfterFailure = false
         app.launchEnvironment["PODLIST_TOUR"] = mode
         if keepDefaults { app.launchEnvironment["PODLIST_TOUR_KEEP_DEFAULTS"] = "1" }
+        // In portrait the app starts with the sidebar hidden and asks for a list.
+        XCUIDevice.shared.orientation = .landscapeLeft
         app.launch()
         XCTAssertTrue(sidebar("All Episodes").waitForExistence(timeout: 12), app.debugDescription)
     }
@@ -37,12 +39,16 @@ import XCTest
         return item
     }
 
+    /// Labels are on the elements in a cell. The cell itself has none on iPadOS 27.
     private func sidebar(_ text: String) -> XCUIElement {
-        app.collectionViews.firstMatch.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        app.collectionViews.firstMatch.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
     }
 
+    /// The sidebar can be hidden, so the list isn't always the second one.
+    private var list: XCUIElement { app.collectionViews.matching(NSPredicate(format: "label != 'Sidebar'")).firstMatch }
+
     private func row(_ text: String) -> XCUIElement {
-        let item = app.collectionViews.element(boundBy: 1).cells.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        let item = list.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
         return item
     }
@@ -128,7 +134,7 @@ import XCTest
         sidebar("All Episodes").tap()
         row("Episode 3").press(forDuration: 1.0, thenDragTo: sidebar("Walk"))
         sidebar("Walk").tap()
-        XCTAssertEqual(app.collectionViews.element(boundBy: 1).cells.matching(
+        XCTAssertEqual(list.cells.containing(
             NSPredicate(format: "label CONTAINS[c] %@", "Episode 3")).count, 1, "A duplicate drop keeps one Entry")
     }
 
@@ -149,7 +155,8 @@ import XCTest
 
     /// A relaunch returns each window to its place.
     func testRelaunchRestoresPlace() {
-        launch("standalone")
+        // A place belongs to its Device, so the second launch needs the same Library.
+        launch("playback")
         sidebar("All Episodes").tap()
         row("Episode 5").tap()
         XCTAssertTrue(button("Close Details").exists)
@@ -158,7 +165,7 @@ import XCTest
         XCUIDevice.shared.press(.home)
         sleep(1)
         app.terminate()
-        launch("standalone", keepDefaults: true)
+        launch("resume", keepDefaults: true)
         XCTAssertTrue(app.navigationBars["All Episodes"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(button("Close Details").waitForExistence(timeout: 8))
         capture("Relaunch restores the list and Episode")
