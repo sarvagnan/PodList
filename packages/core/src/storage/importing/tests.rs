@@ -144,6 +144,19 @@ fn save(db: &mut LocalDatabase, page: CatalogueBatch) {
     assert!(saved.unwrap().is_some());
 }
 
+/// Saves pages in one transaction, unless a test that runs meanwhile asks for a turn.
+fn save_together(db: &mut LocalDatabase, mut pages: impl Iterator<Item = CatalogueBatch>) {
+    let mut seen = Seen::default();
+    while let Some(first) = pages.next() {
+        let since = db.library_cursor().unwrap();
+        let mut more = |_| pages.next().map_or(More::Nothing, More::Batch);
+        let turn = Duration::from_secs(60);
+        let saved = db.import_catalogue(since, first, turn, &mut more, &mut seen);
+        assert!(saved.unwrap().is_some());
+        check_runs(db);
+    }
+}
+
 fn set_aside(db: &LocalDatabase) {
     while db.set_indexes_aside().unwrap() == Aside::Partly {}
 }
@@ -497,14 +510,19 @@ fn check_runs(db: &LocalDatabase) {
 #[test]
 fn an_episode_that_comes_again_replaces_the_one_that_is_there() {
     let expected = rows(&plain(with_changes()));
-    for from in EACH {
+    for (from, together) in EACH
+        .into_iter()
+        .flat_map(|from| [(from, false), (from, true)])
+    {
         let mut db = LocalDatabase::open_in_memory().unwrap();
-        for (at, page) in with_changes().enumerate() {
+        let mut pages = with_changes().enumerate();
+        for (at, page) in pages.by_ref().take(if together { 2 } else { usize::MAX }) {
             first_pages(&mut db, from, at, page);
             if at > 1 {
                 check_runs(&db);
             }
         }
+        save_together(&mut db, pages.map(|(_, page)| page));
         assert!(rows(&db) == expected);
         build(&mut db);
         assert!(rows(&db) == expected);

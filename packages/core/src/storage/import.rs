@@ -14,7 +14,7 @@
 
 use super::database::native::{Own, mark_own};
 use super::database::{LocalDatabase, StorageError, turns};
-use super::importing::{NewIds, Seen, add_run, copied_to, merge_runs, unfinished, without_keys};
+use super::importing::{NewIds, NewRun, Seen, copied_to, merge_runs, unfinished, without_keys};
 use super::notes::{Derived, NotesColumn};
 use crate::domain::types::{Episode, Subscription};
 use rusqlite::config::DbConfig;
@@ -128,7 +128,7 @@ const REPLACED: [(&str, &str); 2] = [
 /// Whether inserting an Episode sets off those triggers and no others. Otherwise they all run.
 fn known_triggers(conn: &Connection) -> rusqlite::Result<bool> {
     let words = |sql: &str| -> Vec<String> { sql.split_whitespace().map(str::to_owned).collect() };
-    // What `importing.rs` adds is done by `add_run`, once it covers every Podcast.
+    // What `importing.rs` adds is done by `NewRun`, once it covers every Podcast.
     if unfinished(conn)? && copied_to(conn)?.is_some() {
         return Ok(false);
     }
@@ -183,14 +183,15 @@ fn insert_new(
     column: NotesColumn,
     totals: &mut BTreeMap<String, i64>,
     seen: &mut Seen,
+    run: &mut NewRun,
 ) -> Result<usize, StorageError> {
-    let mut ids = NewIds::start(conn, seen)?;
     let _off = WithoutTriggers::new(conn)?;
     let last: i64 = conn.query_row("SELECT coalesce(max(rowid), 0) FROM episode", [], |r| {
         r.get(0)
     })?;
     let mut inserted = 0;
     {
+        let mut ids = NewIds::start(conn, seen, run)?;
         let mut insert = conn.prepare_cached(&format!(
             "INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, {},
                 published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at)
@@ -237,7 +238,7 @@ fn insert_new(
         "INSERT INTO episode_search_pending SELECT rowid FROM episode WHERE rowid > ?",
     )?
     .execute([last])?;
-    add_run(conn, &rows[..inserted], last)?;
+    run.add(conn, &rows[..inserted], last)?;
     Ok(inserted)
 }
 
@@ -281,6 +282,7 @@ impl LocalDatabase {
             let column = NotesColumn::of(conn)?;
             let skip_triggers = known_triggers(conn)?;
             let mut totals = BTreeMap::new();
+            let mut run = NewRun::default();
             let (mut cursor, mut rows) = (None, 0);
             let mut next = Some(first);
             while let Some(batch) = next {
@@ -288,12 +290,13 @@ impl LocalDatabase {
                     Self::write_subscriptions(conn, &batch.subscriptions)?;
                 }
                 let new = if skip_triggers {
-                    insert_new(conn, &batch.rows, column, &mut totals, seen)?
+                    insert_new(conn, &batch.rows, column, &mut totals, seen, &mut run)?
                 } else {
                     0
                 };
                 let known = &batch.rows[new..];
                 if !known.is_empty() {
+                    run.save(conn)?;
                     Self::deferring_search(conn, |conn| Self::write_rows(conn, known))?;
                 }
                 rows += batch.rows.len();
@@ -314,6 +317,7 @@ impl LocalDatabase {
                 }
             }
             add_totals(conn, totals)?;
+            run.save(conn)?;
             merge_runs(conn)?;
             if let Some(cursor) = cursor {
                 Self::save_library_cursor(conn, cursor)?;
