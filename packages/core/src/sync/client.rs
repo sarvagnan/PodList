@@ -879,9 +879,9 @@ impl<T: SyncTransport> SyncClient<T> {
             ));
         }
 
-        // Saving writes the whole State again.
+        // Saving writes the whole State again. The first answer is always saved, as lists rely on it.
         let nothing = sent.is_empty() && page.operations.is_empty() && page.snapshot.is_none();
-        if nothing && page.cursor == since {
+        if nothing && page.cursor == since && since > 0 {
             return Ok(false);
         }
         let mut guard = db
