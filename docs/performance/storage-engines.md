@@ -14,7 +14,7 @@ No single percentage is honest, because no run separates engine, disk, network a
 
 **Is there something lighter, faster or more efficient? Not for the whole store.** No candidate offers our combination of small durable writes, sorted pages, substring search, two processes, phones and a browser. DuckDB is built for analysis, is many times larger, and its own guidance asks for at least 125 MB of memory per thread.
 
-**Recommendation: keep SQLite and use it differently.** Two experiments looked worth running first, and [both have been run since](search-index.md). Collecting the search index while Episodes are imported made the first sync 18–28% shorter, and is in the code. Indexing whole words, so that common searches needn't read the notes, failed: realistic notes have too many different words.
+**Recommendation: keep SQLite and use it differently.** Two experiments looked worth running first, and [both have been run since](search-index.md). Collecting the search index while Episodes are imported made the first sync 18–38% shorter on Linux VMs, and is in the code. Indexing whole words, so that common searches needn't read the notes, failed: realistic notes have too many different words.
 
 ## Where the time went
 
@@ -45,7 +45,7 @@ The full-disk message in pod-ya2s.59 is about wording, not speed.
 
 ### What is still slow
 
-1. **The first sync.** On Boat at 1,000,000, phone path near the server, the catalogue took 72 s and the search index 64 s. From a simulated home connection the whole took 188 s. The Mac saves the same number of Episodes in 21 s when pages come from memory, so the VM's disk and CPU, the server and the network make up much of the rest. Indexing now happens [during the import](search-index.md): 96.7 → 72.5 s for the whole on a similar VM, with more realistic notes.
+1. **The first sync.** On Boat at 1,000,000, phone path near the server, the catalogue took 72 s and the search index 64 s. From a simulated home connection the whole took 188 s. The Mac saves the same number of Episodes in 21 s when pages come from memory, so the VM's disk and CPU, the server and the network make up much of the rest. Indexing now happens [during the import](search-index.md): 125 → 78 s for the whole on a similar VM, with more realistic notes.
 2. **Common-word search**, 1.4 s cold on the Mac and 0.8–2.0 s right after a sync on Boat.
 3. **Edits during index builds.** The longest wait was 652–660 ms on the Mac and 4,960 ms on Boat, with edits arriving without a pause (pod-gwoe.10, pod-gwoe.5).
 4. **Libraries made by Kotlin or Swift** keep their keys during an import: 72 s and 46 GB written, against 21 s and 7 GB (pod-gwoe.10).
