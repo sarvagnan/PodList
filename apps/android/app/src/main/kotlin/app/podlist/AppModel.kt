@@ -52,7 +52,7 @@ internal fun Playlist.entryMove(episode: String, destination: Int): EntryMove? {
     )
 }
 
-enum class ConnectionError { Pair, Address, Offline, Tls, Server, Response }
+enum class ConnectionError { Pair, Address, Offline, LocalNetwork, Tls, Server, Response }
 enum class SyncStatus { Loading, Ready, Offline, Error, UpdateRequired }
 @Stable
 data class Session(val source: LibrarySource, val db: LocalDatabase, val deviceId: String) {
@@ -525,6 +525,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun syncFailed(error: Exception) {
         if (error is SyncCompatibilityFailure) compatibilityFailure = error
         syncFailureResource.value = when {
+            error is LocalNetworkBlocked -> R.string.sync_local_network
             error is SyncCompatibilityFailure -> if (error._tag == "UpdateRequired") R.string.sync_update_required else R.string.sync_server_update_required
             error is HttpFailure && error.status in listOf(401, 403) -> R.string.sync_signed_out
             error is HttpFailure -> R.string.sync_server_error
@@ -655,6 +656,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal fun flushDeferredSync() {
         if (deferredPlaybackSync) requestSync()
     }
+    /** The button beside a sync failure: ask for what is missing, or try again. */
+    internal fun fixSync() {
+        if (syncNeedsLocalNetwork() && localNetwork.restricted()) askForLocalNetwork(settings = true) else retrySync()
+    }
     fun retrySync() {
         val current = session.value ?: return
         val server = current.source as? ServerLibrary ?: return
@@ -672,16 +677,64 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val address = session.value?.source?.server ?: return
         viewModelScope.launch {
             try {
-                open(withContext(Dispatchers.IO) { getApplication<PodListApplication>().pairing.panel(address) })
+                open(reaching(address) { getApplication<PodListApplication>().pairing.panel(address) })
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 connectionError.value = classify(error)
+                if (error is LocalNetworkBlocked) needLocalNetwork { devices(open) }
             }
         }
     }
 
+    internal var localNetwork = LocalNetwork(application)
+    /** Asks through the system dialog. True also lets it open Settings if Android won't ask again. */
+    internal val localNetworkRequest = MutableStateFlow<OneShotEvent<Boolean>?>(null)
+    /** What someone was doing when the local network turned out to be blocked. */
+    private var afterLocalNetwork: (() -> Unit)? = null
+
+    internal fun askForLocalNetwork(settings: Boolean) { localNetworkRequest.value = OneShotEvent(settings) }
+
+    private fun needLocalNetwork(next: () -> Unit) {
+        afterLocalNetwork = next
+        askForLocalNetwork(settings = false)
+    }
+
+    /** Dismissing the first dialog looks the same to Android as refusing for good. Only a refusal in between tells. */
+    internal fun localNetworkRefusedForGood(asksAgain: Boolean): Boolean {
+        if (asksAgain) preferences.edit().putBoolean("localNetworkRefused", true).apply()
+        return !asksAgain && preferences.getBoolean("localNetworkRefused", false)
+    }
+
+    internal fun forgetLocalNetworkStep() { afterLocalNetwork = null }
+
+    /** Someone may have allowed it in the dialog or in Settings. Goes on where it stopped. */
+    internal fun localNetworkMayBeAllowed() {
+        if (localNetwork.restricted()) return
+        val next = afterLocalNetwork
+        afterLocalNetwork = null
+        if (connectionError.value == ConnectionError.LocalNetwork) {
+            connectionError.value = null
+            next?.invoke()
+        }
+        if (syncNeedsLocalNetwork()) retrySync()
+    }
+
+    private fun syncNeedsLocalNetwork() = status.value == SyncStatus.Error && syncFailureResource.value == R.string.sync_local_network
+
+    /** Blocked connections only time out, so [first] asks Android before trying. */
+    private suspend fun <T> reaching(server: ServerAddress, first: Boolean = true, action: suspend () -> T): T = withContext(Dispatchers.IO) {
+        if (first && localNetwork.blocks(server)) throw LocalNetworkBlocked()
+        try { action() } catch (error: Exception) { throw explain(server, error) }
+    }
+
+    private fun explain(server: ServerAddress, error: Exception): Exception =
+        if (classify(error) == ConnectionError.Offline && localNetwork.blocks(server, failed = true)) LocalNetworkBlocked() else error
+
     fun connect(input: String, code: String = "", connected: () -> Unit) {
-        viewModelScope.launch { if (connectChecked(input, code)) connected() }
+        viewModelScope.launch {
+            if (connectChecked(input, code)) connected()
+            else if (connectionError.value == ConnectionError.LocalNetwork) needLocalNetwork { connect(input, code, connected) }
+        }
     }
 
     private suspend fun connectChecked(input: String, code: String): Boolean {
@@ -690,7 +743,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connectionError.value = null
         return try {
             val address = ServerAddress.parse(input, BuildConfig.DEBUG)
-            withContext(Dispatchers.IO) {
+            reaching(address) {
                 if (code.isNotBlank()) getApplication<PodListApplication>().pairing.pair(address, code)
                 checkHealth(flowRunTransport(address))
             }
@@ -737,7 +790,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         val source = if (address == null) DeviceLibrary(db) else ServerLibrary(db, address, http = flowRunTransport(address),
             initialPage = { count -> if (_session.value?.db === db) initialEpisodes.value = count }) { error ->
-            if (_session.value?.db === db) syncFailed(error)
+            if (_session.value?.db === db) syncFailed(explain(address, error))
         }
         Session(source, db, withContext(Dispatchers.IO) { db.installation().id }).also { sessions[key] = it }
     }
@@ -772,7 +825,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun retryBringOver() { retrySync() }
+    fun retryBringOver() { fixSync() }
 
     private suspend fun loadBringOver(next: Session) {
         bringOverVisible.value = false
@@ -867,12 +920,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                             !next.db.hasCompletedLibrarySync() || next.db.getMeta("userCursor") == null
                         })) status.value = SyncStatus.Loading
                     deferredPlaybackSync = false
+                    // Don't make a server that works answer twice every minute.
+                    val first = status.value != SyncStatus.Ready
                     val pendingBringOver = address != null && withContext(Dispatchers.IO) { next.db.bringOverPending() }
                     if (pendingBringOver) {
                         _bringOver.update { it?.copy(running = true, error = false) }
                         val transfer = transfer(next)
-                        withContext(Dispatchers.IO) { transfer.resume(); next.db.setMeta("bringOverError", "false") }
-                    } else withContext(Dispatchers.IO) { next.source.refresh() }
+                        reaching(address, first) { transfer.resume(); next.db.setMeta("bringOverError", "false") }
+                    } else if (address != null) reaching(address, first) { next.source.refresh() }
+                    else withContext(Dispatchers.IO) { next.source.refresh() }
                     lastSyncCompletedAt = android.os.SystemClock.elapsedRealtime()
                     withContext(Dispatchers.IO) { next.db.initializeGettingStarted() }
                     launchSearchUpgradeIfNeeded()
@@ -920,6 +976,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 }
 
 private fun classify(error: Exception): ConnectionError = when (error) {
+    is LocalNetworkBlocked -> ConnectionError.LocalNetwork
     is SSLException -> ConnectionError.Tls
     is HttpFailure -> if (error.status in setOf(401,403,409)) ConnectionError.Pair else ConnectionError.Server
     is SerializationException, is SyncResponseFailure -> ConnectionError.Response

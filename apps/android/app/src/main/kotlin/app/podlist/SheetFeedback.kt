@@ -25,6 +25,9 @@ internal fun syncNoticeResource(status: SyncStatus, failure: Int): Int? = when (
     SyncStatus.Loading, SyncStatus.Ready -> null
 }
 
+internal fun syncActionResource(notice: Int?, retry: Int): Int =
+    if (notice == R.string.sync_local_network) R.string.local_network_allow else retry
+
 private class SyncNotice(override val message: String, override val actionLabel: String) : SnackbarVisuals {
     override val duration = SnackbarDuration.Long
     override val withDismissAction = false
@@ -35,7 +38,7 @@ private class SyncNotice(override val message: String, override val actionLabel:
 @Composable
 internal fun SyncFeedback(feedback: SheetFeedback, resource: Int?, retry: () -> Unit) {
     val text = resource?.let { stringResource(it) }
-    val action = stringResource(R.string.retry)
+    val action = stringResource(syncActionResource(resource, R.string.retry))
     val currentRetry by rememberUpdatedState(retry)
     LaunchedEffect(feedback, text, action) {
         if (text == null) return@LaunchedEffect

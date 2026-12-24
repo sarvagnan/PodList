@@ -95,7 +95,7 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
     val feedback = remember(snackbar, model) { SheetFeedback(snackbar) { model.feedbackSheet = it } }
     val status by model.status.collectAsStateWithLifecycle()
     val syncFailure by model.syncFailureResource.collectAsStateWithLifecycle()
-    SyncFeedback(feedback, syncNoticeResource(status, syncFailure), model::retrySync)
+    SyncFeedback(feedback, syncNoticeResource(status, syncFailure), model::fixSync)
     val resources = androidx.compose.ui.platform.LocalResources.current
     val expanded = sheet.bottomSheetState.currentValue == SheetValue.Expanded || sheet.bottomSheetState.targetValue == SheetValue.Expanded
     var lastCollapse by rememberSaveable { mutableIntStateOf(collapseNavigation) }
