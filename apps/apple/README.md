@@ -345,6 +345,8 @@ Two copies of the Mac app on one Library:
 | Shared engine | An older build that can take a Library back, but doesn't know the lock | The older one takes it back with everything saved until then. Within about a second the first one opens it again, without the shared engine while the older one runs, and says so. What plays goes on, and its Position is saved afterwards. An edit in between fails as unsaved. |
 | Shared engine | An older build without `SharedLibraryHandoff` | The fence refuses its writes. |
 
+On iPhone and iPad, opening a Library holds a background task (`BackgroundTime`), so that a handover can finish when someone leaves the app. If iOS ends that time first, the app is suspended in the middle and goes on later, as at any other step. Sync and the search index have none.
+
 iPhone, iPad and Apple TV run one copy of the app, so they take no `.in-use` lock. iOS also ends an app that is suspended while it holds a file lock ([0xdead10cc](https://developer.apple.com/documentation/xcode/sigkill)).
 
 To rehearse the move on a test profile, launch with `-rehearseSharedLibrary YES`. Each launch lends the Library, compares what both clients read, takes it back and only then opens it. A large Library takes minutes. Read the result with:

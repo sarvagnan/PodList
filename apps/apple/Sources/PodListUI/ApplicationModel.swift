@@ -378,6 +378,7 @@ public final class ApplicationModel {
     @ObservationIgnored private var syncSchedule = SyncSchedule()
     @ObservationIgnored private var monitor: NWPathMonitor?
     @ObservationIgnored private let automaticSync: Bool
+    @ObservationIgnored var backgroundTime = BackgroundTime.system
 
     public init(store: any ConnectionStore = UserDefaultsConnectionStore(),
                 automaticSync: Bool = true,
@@ -433,7 +434,7 @@ public final class ApplicationModel {
 
     private func loadDatabase(_ id: String) async throws -> LocalDatabase {
         let open = databaseFactory
-        return try await Task.detached { try await open(id) }.value
+        return try await backgroundTime.during { try await Task.detached { try await open(id) }.value }
     }
 
     /// Also waits for another copy of the app that is moving this Library.
@@ -522,7 +523,7 @@ public final class ApplicationModel {
         guard !connecting, let recovery = libraryRecovery else { return }
         connecting = true; connectionError = nil
         let token = generation
-        do { try await recovery.lost.openWithoutCopy() }
+        do { try await backgroundTime.during { try await recovery.lost.openWithoutCopy() } }
         catch {
             guard generation == token else { return }
             connecting = false
@@ -1092,7 +1093,10 @@ public final class ApplicationModel {
         syncTask?.cancel(); ruleTask?.cancel(); takeBackWatch?.cancel()
         pauseEpisodeSearchIndexing()
         let reopened = await reopenLibrary(token: generation, keepingOffer: true) { id in
-            do { return try await shared.reopenWithoutSharing(keepingDownloads: downloads != nil) } catch {
+            do {
+                let keepingDownloads = downloads != nil
+                return try await backgroundTime.during { try await shared.reopenWithoutSharing(keepingDownloads: keepingDownloads) }
+            } catch {
                 refusal = error
                 return try await loadDatabase(id, patience: .seconds(10))
             }
