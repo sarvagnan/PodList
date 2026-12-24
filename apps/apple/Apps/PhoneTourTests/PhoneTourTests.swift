@@ -105,6 +105,29 @@ import XCTest
         capture("Listening totals exclude manual Played")
     }
 
+    func testExportedOPMLKeepsItsName() {
+        launch("standalone")
+        app.tabBars.buttons["Library"].tap()
+        button("Settings").tap()
+        button("Import and Export OPML").tap()
+        button("Export OPML").tap()
+        // Files draws both sheets in its own process, which takes a while after the simulator starts.
+        let save = app.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 40), app.debugDescription)
+        save.tap()
+        // Only if an earlier run left one there.
+        let replace = app.buttons["Replace"]
+        if replace.waitForExistence(timeout: 2) { replace.tap() }
+        XCTAssertTrue(save.waitForNonExistence(timeout: 20))
+        // The sheet for saving doesn't show the name, the one for opening does.
+        button("Choose OPML File").tap()
+        // Files says the name and then the extension: PodList.opml.xml would be "PodList.opml, xml".
+        let file = { (kind: String) in self.app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "PodList.opml, " + kind)).firstMatch }
+        XCTAssertTrue(file("opml").waitForExistence(timeout: 40), app.debugDescription)
+        XCTAssertFalse(file("xml").exists)
+        capture("Exported OPML in Files")
+    }
+
     func testOPMLPreviewAndRetryOnlyFailedFeeds() {
         launch("opml")
         app.tabBars.buttons["Library"].tap()

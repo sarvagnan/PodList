@@ -52,27 +52,27 @@ struct PadLibrary: View {
     private var trail: PhoneTrail { navigation[navigation.tab] }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: compactColumn) {
-            PadSidebar(app: app, sections: sections, selection: sidebarSelection, subscribe: subscribe,
-                       settings: settings, newPlaylist: { panel = .create }, newView: { editView(nil, nil) },
-                       playlistPanel: { panel = $0 }, editView: { editView($0, nil) },
-                       openInNewWindow: multipleWindows ? { open($0) } : nil)
-        } content: {
-            PadEpisodes(app: app, tab: navigation.tab, sections: sections, trail: $navigation[navigation.tab],
-                        list: list, selection: $selection, editMode: $editMode, searchPresented: $searchPresented,
-                        subscribe: subscribe, playlistPanel: { panel = $0 }, editView: editView,
-                        findEpisodes: showSearch, perform: perform)
-        } detail: {
-            NavigationStack { details }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
-                if let playback = app.playback, playback.hasDisplay {
-                    PhonePlayerBar(playback: playback, playlist: playlist?.title) { nowPlaying = true }
-                        .padding(.vertical, 4)
-                        .background(.bar)
-                }
+        // Below the split view, not an inset of it: insets don't reach its columns, so the player covered
+        // the bar for selected Episodes.
+        VStack(spacing: 0) {
+            NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: compactColumn) {
+                PadSidebar(app: app, sections: sections, selection: sidebarSelection, subscribe: subscribe,
+                           settings: settings, newPlaylist: { panel = .create }, newView: { editView(nil, nil) },
+                           playlistPanel: { panel = $0 }, editView: { editView($0, nil) },
+                           openInNewWindow: multipleWindows ? { open($0) } : nil)
+            } content: {
+                PadEpisodes(app: app, tab: navigation.tab, sections: sections, trail: $navigation[navigation.tab],
+                            list: list, selection: $selection, editMode: $editMode, searchPresented: $searchPresented,
+                            subscribe: subscribe, playlistPanel: { panel = $0 }, editView: editView,
+                            findEpisodes: showSearch, perform: perform)
+            } detail: {
+                NavigationStack { details }
+            }
+            if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
+            if let playback = app.playback, playback.hasDisplay {
+                PhonePlayerBar(playback: playback, playlist: playlist?.title) { nowPlaying = true }
+                    .padding(.vertical, 4)
+                    .background(.bar)
             }
         }
         .modifier(PhoneUndoBridge(editing: app.editing))

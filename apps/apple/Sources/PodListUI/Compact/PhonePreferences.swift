@@ -114,6 +114,9 @@ struct PhoneStatistics: SwiftUI.View {
 
 private struct PhoneOPMLFile: FileDocument {
     static var readableContentTypes: [UTType] { [.xml, .data] }
+    /// Without this the exporter saves the first readable type, and adds .xml to the name.
+    static var writableContentTypes: [UTType] { [opml] }
+    static let opml = UTType(filenameExtension: "opml") ?? .xml
     let data: Data
     init(_ xml: String) { data = Data(xml.utf8) }
     init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
@@ -199,7 +202,7 @@ struct PhoneOPML: SwiftUI.View {
                 } catch { failure = LibraryMessages.failure(error) }
             }
         }
-        .fileExporter(isPresented: $exporting, document: file, contentType: UTType(filenameExtension: "opml") ?? .xml,
+        .fileExporter(isPresented: $exporting, document: file, contentType: PhoneOPMLFile.opml,
                       defaultFilename: "PodList.opml") { result in
             if case let .failure(error) = result { failure = LibraryMessages.failure(error) }
         }
