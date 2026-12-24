@@ -39,7 +39,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
     val undoLabel = stringResource(R.string.undo)
     val checking by model.connecting.collectAsStateWithLifecycle()
     val error by model.connectionError.collectAsStateWithLifecycle()
-    DisposableEffect(model) { onDispose { model.flushDrafts() } }
+    DisposableEffect(model) { onDispose { model.flushDrafts(); model.forgetLocalNetworkStep() } }
     Column(Modifier.fillMaxSize().imePadding()
         .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Text(stringResource(R.string.connect_help), style = MaterialTheme.typography.bodyLarge)
@@ -69,11 +69,15 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
                 ConnectionError.Address -> if (BuildConfig.DEBUG) R.string.address_error_debug else R.string.address_error
                 ConnectionError.Pair -> R.string.pairing_error
                 ConnectionError.Offline -> R.string.offline_error
+                ConnectionError.LocalNetwork -> R.string.local_network_error
                 ConnectionError.Tls -> R.string.tls_error
                 ConnectionError.Server -> R.string.server_error
                 ConnectionError.Response -> R.string.response_error
             })) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { if (!checking && input.isNotBlank()) checkAddress() }), modifier = Modifier.fillMaxWidth().focusedInput())
+        if (error == ConnectionError.LocalNetwork) ContentTextButton(onClick = { model.askForLocalNetwork(settings = true) }) {
+            Text(stringResource(R.string.local_network_allow))
+        }
         OutlinedSecureTextField(state = pairing, label = { Text(stringResource(R.string.pairing_code)) },
             enabled = !checking, textObfuscationMode = TextObfuscationMode.Hidden,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
@@ -100,7 +104,7 @@ internal fun ServerScreen(model: AppModel, current: String?, connected: (() -> U
             syncNoticeResource(status, failure)?.let { message ->
                 Column {
                     Text(stringResource(message), style = MaterialTheme.typography.bodyMedium)
-                    ContentTextButton(onClick = model::retrySync, enabled = !checking) { Text(stringResource(R.string.retry_sync)) }
+                    ContentTextButton(onClick = model::fixSync, enabled = !checking) { Text(stringResource(syncActionResource(message, R.string.retry_sync))) }
                 }
             }
         }

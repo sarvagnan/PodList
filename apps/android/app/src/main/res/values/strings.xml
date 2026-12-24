@@ -37,6 +37,8 @@
     <string name="address_error">Enter an HTTPS server address without a path, credentials or query.</string>
     <string name="address_error_debug">Enter an HTTPS server address. Debug builds also allow http://10.0.2.2 with an optional port.</string>
     <string name="offline_error">Couldn’t reach the server. Check its address and your private network connection, then try again.</string>
+    <string name="local_network_error">Android blocks PodList from your local network until you allow access to nearby devices.</string>
+    <string name="local_network_allow">Allow access</string>
     <string name="tls_error">Couldn’t make a secure connection. Check the server’s HTTPS certificate.</string>
     <string name="server_error">Couldn’t complete the request. Check the server and try again.</string>
     <string name="response_error">Couldn’t read the server’s response. Check that the address is a PodList server.</string>
@@ -49,6 +51,7 @@
     <string name="initial_sync_waiting">Still waiting for the next update. Check your connection to the server. Saved progress is safe.</string>
     <string name="retry_sync">Retry sync</string>
     <string name="offline">Server unreachable. Showing local data.</string>
+    <string name="sync_local_network">Android blocks PodList from your server until you allow access to nearby devices. Showing local data.</string>
     <string name="sync_server_error">The server couldn’t sync. Showing local data.</string>
     <string name="sync_signed_out">Signed out on the server. Showing local data. Sign in again, then try again.</string>
     <string name="sync_tls_error">Couldn’t verify the server’s secure connection. Showing local data.</string>

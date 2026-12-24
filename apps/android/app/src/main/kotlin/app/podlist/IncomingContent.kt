@@ -3,6 +3,8 @@ package app.podlist
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
@@ -25,6 +27,28 @@ internal fun incomingContent(intent: Intent): IncomingContent? {
     val address = (if (intent.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT) else intent.dataString)?.trim() ?: return null
     val uri = address.toUri()
     return if (uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) IncomingContent.Feed(address) else null
+}
+
+@Composable
+internal fun LocalNetworkPermission(model: AppModel) {
+    val request by model.localNetworkRequest.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current ?: return
+    // Android says this from the first refusal until the last one it asks for.
+    fun refusedOnce() = activity.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val final = !granted && model.localNetworkRefusedForGood(asksAgain = refusedOnce())
+        if (granted) model.localNetworkMayBeAllowed()
+        else if (settings && final) activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", activity.packageName, null)))
+    }
+    LaunchedEffect(request) {
+        val fromButton = request?.take() ?: return@LaunchedEffect
+        model.localNetworkRequest.compareAndSet(request, null)
+        // Someone who refuses in the dialog that opens now doesn't want to see Settings next.
+        settings = fromButton && !refusedOnce()
+        launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    }
 }
 
 @Composable

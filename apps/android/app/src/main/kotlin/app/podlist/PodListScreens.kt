@@ -65,6 +65,7 @@ import java.time.format.FormatStyle
 @Composable
 fun PodListShell(model: AppModel) {
     DownloadNotificationPermission(model)
+    LocalNetworkPermission(model)
     val starting by model.starting.collectAsStateWithLifecycle()
     val session by model.session.collectAsStateWithLifecycle()
     val bringOver by model.bringOver.collectAsStateWithLifecycle()
@@ -516,7 +517,7 @@ internal fun directoryReady(destination: Destination, hasState: Boolean, hasLibr
 private fun InitialSyncStatus(model: AppModel, status: SyncStatus) {
     val count by model.initialEpisodes.collectAsStateWithLifecycle()
     val failure by model.syncFailureResource.collectAsStateWithLifecycle()
-    InitialSyncPanel(status, count, failure, model::retrySync)
+    InitialSyncPanel(status, count, failure, model::fixSync)
 }
 
 @Composable
@@ -536,8 +537,9 @@ internal fun InitialSyncPanel(status: SyncStatus, count: Int, failure: Int, retr
             }
             SyncStatus.Ready -> Text(stringResource(R.string.no_synced_data))
             else -> {
-                Text(stringResource(syncNoticeResource(status, failure) ?: failure))
-                ContentTextButton(onClick = retry) { Text(stringResource(R.string.retry_sync)) }
+                val notice = syncNoticeResource(status, failure) ?: failure
+                Text(stringResource(notice))
+                ContentTextButton(onClick = retry) { Text(stringResource(syncActionResource(notice, R.string.retry_sync))) }
             }
         }
     }

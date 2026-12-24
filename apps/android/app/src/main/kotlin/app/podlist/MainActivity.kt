@@ -154,6 +154,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         (application as PodListApplication).model.resumeSync()
+        (application as PodListApplication).model.localNetworkMayBeAllowed()
     }
 }
 
