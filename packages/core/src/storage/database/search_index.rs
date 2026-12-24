@@ -97,11 +97,9 @@ const LIMITS: Limits = Limits {
     wait: |spent| spent.min(Duration::from_secs(5)),
 };
 
-/// While an import goes on. Fewer and larger segments leave less to merge after it. Four threads
-/// were hardly quicker than two and took 50 MB more.
+/// While an import goes on. Fewer and larger segments leave less to merge after it.
 #[cfg(feature = "sync")]
 const WHILE_IMPORTING: Limits = Limits {
-    threads: 2,
     wait: |spent| spent.min(Duration::from_secs(60)),
     ..LIMITS
 };
@@ -430,14 +428,9 @@ fn connect(path: &str) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// Half the cores, and fewer where a screen must stay smooth on a small battery.
+/// Four were quicker on a desktop, but lists took three times as long to read meanwhile.
 fn threads() -> usize {
-    let most = if cfg!(any(target_os = "ios", target_os = "android")) {
-        2
-    } else {
-        4
-    };
-    thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, most))
+    thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 2))
 }
 
 /// Told how many Episodes were indexed since the last call, often 0. Returns whether to go on.
