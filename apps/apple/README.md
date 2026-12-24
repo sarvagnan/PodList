@@ -855,6 +855,10 @@ one-minute load average to fall below 0.8. The runner logs the load every ten
 seconds and proceeds after at most 12 minutes. A freshly booted clone can
 roughly triple the measured times.
 
+`PODLIST_UI_VM=podlist-ui scripts/ui-tour.sh --drags <empty-outdir>` runs only the
+checks that drag Episodes with the pointer: onto a sidebar Playlist, within Up Next,
+and within a Playlist's page.
+
 For quick performance checks, `PODLIST_UI_VM=podlist-ui scripts/ui-tour.sh --timings <empty-outdir>`
 runs only the Light timing runs and prints `timings.txt` (about 15–20 minutes).
 This pass does three unrecorded warm-up rounds. Use

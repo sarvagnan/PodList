@@ -8,7 +8,7 @@ shared='/Volumes/My Shared Files'
 [ "$run" = /private/tmp/podlist-uitour-run ] && [ -d "$shared/run" ] || {
     echo 'Guest runner requires the disposable Tart staging directory and share' >&2; exit 2;
 }
-case "$mode" in tour|system|timings|electron-timings|electron-tests) ;; *) exit 2;; esac
+case "$mode" in tour|system|timings|drags|electron-timings|electron-tests) ;; *) exit 2;; esac
 rm -rf "$run"
 mkdir -p "$run"
 touch "$run/uitour-vm"
@@ -275,6 +275,13 @@ if [ "$mode" = timings ]; then
     run_tests -xctestrun "$xctestrun" \
         -destination 'platform=macOS' -parallel-testing-enabled NO \
         -only-testing:PodListUITour/PodListUITour/testTimingsLight \
+        -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
+        -maximum-test-execution-time-allowance 900 -resultBundlePath "$run/Tour.xcresult"
+elif [ "$mode" = drags ]; then
+    set_show_borders false
+    run_tests -xctestrun "$xctestrun" \
+        -destination 'platform=macOS' -parallel-testing-enabled NO \
+        -only-testing:PodListUITour/PodListUITour/testDragsLight \
         -test-timeouts-enabled YES -default-test-execution-time-allowance 600 \
         -maximum-test-execution-time-allowance 900 -resultBundlePath "$run/Tour.xcresult"
 elif [ "$mode" = tour ]; then

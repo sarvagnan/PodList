@@ -8,10 +8,11 @@ set -euo pipefail
 mode=tour
 if [ "${1:-}" = --system-checks ]; then mode=system; shift; fi
 if [ "${1:-}" = --timings ]; then mode=timings; shift; fi
+if [ "${1:-}" = --drags ]; then mode=drags; shift; fi
 if [ "${1:-}" = --electron-timings ]; then mode=electron-timings; shift; fi
 if [ "${1:-}" = --electron-tests ]; then mode=electron-tests; shift; fi
 if [ "${1:-}" = --cross-client-sync ]; then mode=cross-sync; shift; fi
-if [ "$#" -ne 1 ]; then echo "Usage: $0 [--system-checks | --timings | --electron-timings | --electron-tests | --cross-client-sync] <outdir>" >&2; exit 2; fi
+if [ "$#" -ne 1 ]; then echo "Usage: $0 [--system-checks | --timings | --drags | --electron-timings | --electron-tests | --cross-client-sync] <outdir>" >&2; exit 2; fi
 if [ -z "${PODLIST_UI_VM:-}" ]; then
     echo "All UI tours require PODLIST_UI_VM (never run on the owner's desktop)" >&2
     exit 2
@@ -20,7 +21,7 @@ electron_mode=false
 case "$mode" in electron-timings|electron-tests) electron_mode=true;; esac
 styles="light dark borders-light borders-dark sidebar-light sidebar-dark"
 if [ "$mode" = system ]; then styles=system; fi
-if [ "$mode" = timings ]; then styles=light; fi
+if [ "$mode" = timings ] || [ "$mode" = drags ]; then styles=light; fi
 if [ "$mode" = cross-sync ]; then styles=cross-sync; fi
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
@@ -326,6 +327,14 @@ for test in json.loads((out / 'attachments/manifest.json').read_text()):
 PYTIMINGS
     [ "$status" = 0 ] && [ -f "$out/timings.txt" ] || { echo "Timing run incomplete; see xcodebuild.log" >&2; exit 1; }
     cat "$out/timings.txt"
+    exit 0
+fi
+
+if [ "$mode" = drags ]; then
+    # The checks that drag Episodes (Light), with their screenshots.
+    xcrun xcresulttool export attachments --path "$out/Tour.xcresult" --output-path "$out/attachments"
+    [ "$status" = 0 ] || { echo "Drag checks failed; see xcodebuild.log and attachments/" >&2; exit 1; }
+    echo "Drag checks passed; screenshots in $out/attachments"
     exit 0
 fi
 

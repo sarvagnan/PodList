@@ -42,8 +42,10 @@ final class PodListUITour: XCTestCase {
     func testBordersDark() throws { try tour("Dark", showBorders: true) }
     /// ui-tour.sh --timings: only the response-timing runs, for quick performance checks.
     func testTimingsLight() throws { try tour("Light", timingsOnly: true) }
+    /// ui-tour.sh --drags: only the checks that drag Episodes, so nothing earlier in the tour can hide them.
+    func testDragsLight() throws { try tour("Light", dragsOnly: true) }
 
-    private func tour(_ style: String, showBorders: Bool = false, timingsOnly: Bool = false) throws {
+    private func tour(_ style: String, showBorders: Bool = false, timingsOnly: Bool = false, dragsOnly: Bool = false) throws {
         continueAfterFailure = false
         appearance = (showBorders ? "borders-" : "") + style.lowercased()
         let env = ProcessInfo.processInfo.environment
@@ -63,7 +65,7 @@ final class PodListUITour: XCTestCase {
         let root = URL(fileURLWithPath: runDirectory, isDirectory: true)
         let fixture = root.appendingPathComponent(appearance, isDirectory: true)
         let origin: String
-        if timingsOnly {
+        if timingsOnly || dragsOnly {
             origin = try XCTUnwrap(env["PODLIST_UI_SERVER_ORIGIN"])
         } else {
             origin = try String(contentsOf: fixture.appendingPathComponent("origin"), encoding: .utf8)
@@ -71,8 +73,8 @@ final class PodListUITour: XCTestCase {
         let data = fixture.appendingPathComponent("data", isDirectory: true)
         let timings = data.appendingPathComponent("response-timings-\(UUID()).tsv")
         try launch(from: root, copy: appearance, style: style, origin: origin, timings: showBorders ? nil : timings,
-                   delayEntryUndo: !showBorders && !timingsOnly,
-                   delayOperations: style == "Light" && !showBorders && !timingsOnly)
+                   delayEntryUndo: !showBorders && !timingsOnly && !dragsOnly,
+                   delayOperations: style == "Light" && !showBorders && !timingsOnly && !dragsOnly)
         defer { app.terminate() }
         try ready(library)
         try ready(library.buttons["Open Market Hours, Subscription"])
@@ -81,6 +83,12 @@ final class PodListUITour: XCTestCase {
         if timingsOnly {
             // A fresh VM and app are cold; the full tour times them about ten minutes in.
             try recordResponseTimings(from: timings, warmUpRuns: 3, includePlayback: true)
+            return
+        }
+        if dragsOnly {
+            try checkEpisodeDrag(count: 1, into: "Commute")
+            try checkEpisodeDrag(count: 2, into: "Commute")
+            try checkReorderDrags()
             return
         }
         if showBorders {
@@ -1440,7 +1448,7 @@ final class PodListUITour: XCTestCase {
 
     /// Drags rows from New this week onto a sidebar Playlist, checks the new Entries
     /// are selected there, then undoes the drop.
-    private func checkEpisodeDrag(count: Int, into playlist: String) throws {
+    private func checkEpisodeDrag(count: Int, into playlist: String, undoing: Bool = true) throws {
         // A drop skips Episodes the Playlist already has, so drag only new ones.
         try navigate(playlist)
         try ready(episodeRows.firstMatch)
@@ -1487,10 +1495,95 @@ final class PodListUITour: XCTestCase {
             XCTAssertTrue(visibleEntries.intersects(row.frame), "\(playlist) must scroll the dropped Entries into view")
         }
 
+        guard undoing else { return }
         // Sidebar focus, so a field editor can't take the Undo.
         try menuCommand("Edit", undo)
         let undone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in selected.count == 0 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [undone], timeout: 10), .completed, "\(undo) must remove the dropped Entries")
+    }
+
+    /// Reorders the active Playlist in Up Next and on its own page.
+    private func checkReorderDrags() throws {
+        // Default has two Entries after the one that plays. Four are enough to drop between others.
+        try checkEpisodeDrag(count: 2, into: "Default", undoing: false)
+        let page = try titles(in: episodeList)
+        try click(playerBar.buttons["Up Next"])
+        try waitForNowPlayingToExpand()
+        let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
+        try ready(episodeRows(in: queue).firstMatch)
+        let start = queueTitles(queue)
+        XCTAssertEqual(start.count, 4, "Up Next must list the four Entries after the one that plays")
+        guard start.count == 4 else { return }
+        let undo = "Undo Move Entries"
+
+        attach("start: \(start)", name: appearance + "--up-next-start.txt")
+        try dragRow(3, before: 0, in: queue)
+        try expect([start[3], start[0], start[1], start[2]], "Dropping the last Entry at the top") { [self] in queueTitles(queue) }
+        attachWindow("up-next-last-to-top")
+        try dragRow(0, before: nil, in: queue)
+        try expect(start, "Dropping the first Entry below the last") { [self] in queueTitles(queue) }
+        try dragRow(1, before: 3, in: queue)
+        try expect([start[0], start[2], start[1], start[3]], "Dropping an Entry between two others") { [self] in queueTitles(queue) }
+        attachWindow("up-next-between")
+        try menuCommand("Edit", undo, waitForEnabled: true)
+        try expect(start, undo) { [self] in queueTitles(queue) }
+        try dragRow(3, before: 0, in: queue)
+        try expect([start[3], start[0], start[1], start[2]], "Dropping at the top after Undo") { [self] in queueTitles(queue) }
+
+        try click(nowPlayingClose)
+        try waitForNowPlayingToClose()
+        try navigate("Default")
+        try ready(episodeRows.firstMatch)
+        // The first two are an earlier Entry and the one that plays, which a drop in Up Next never passes.
+        let moved = [page[0], page[1], page[5], page[2], page[3], page[4]]
+        try expect(moved, "The Playlist after dragging in Up Next") { [self] in (try? titles(in: episodeList)) ?? [] }
+        // The two Entries added above are still selected, and a drag from a selected row takes them all.
+        try firstEpisodePoint().click()
+        try dragRow(2, before: nil, in: episodeList)
+        try expect(page, "Dropping an Entry last on the Playlist's page") { [self] in (try? titles(in: episodeList)) ?? [] }
+        try dragRow(5, before: 1, in: episodeList)
+        try expect([page[0], page[5], page[1], page[2], page[3], page[4]], "Dropping an Entry second on the Playlist's page") { [self] in
+            (try? titles(in: episodeList)) ?? []
+        }
+        attachWindow("playlist-page")
+        try menuCommand("Edit", undo, waitForEnabled: true)
+        try expect(page, undo + " on the Playlist's page") { [self] in (try? titles(in: episodeList)) ?? [] }
+    }
+
+    private func titles(in list: XCUIElement) throws -> [String] {
+        try episodeRows(in: list).allElementsBoundByIndex.compactMap { episodeTitle(try $0.snapshot()) }
+    }
+
+    private func queueTitles(_ queue: XCUIElement) -> [String] {
+        let prefix = "Play from Here: "
+        guard let tree = try? queue.snapshot() else { return [] }
+        return descendants(tree).filter { $0.label.hasPrefix(prefix) }
+            .sorted { $0.frame.minY < $1.frame.minY }.map { String($0.label.dropFirst(prefix.count)) }
+    }
+
+    /// Drops one row on the gap above another, or below the last row.
+    private func dragRow(_ from: Int, before to: Int?, in list: XCUIElement) throws {
+        let rows = episodeRows(in: list).allElementsBoundByIndex
+        XCTAssertTrue(rows.indices.contains(from) && rows.indices.contains(to ?? 0), "Only \(rows.count) rows to drag")
+        guard let last = rows.last, rows.indices.contains(from), rows.indices.contains(to ?? 0) else { return }
+        let grip = rows[from].coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        let gap = (to.map { rows[$0] } ?? last).coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: to == nil ? 0.95 : 0.05))
+        grip.click(forDuration: 0.5, thenDragTo: gap, withVelocity: .slow, thenHoldForDuration: 0.5)
+    }
+
+    private func expect(_ order: [String], _ message: String, file: StaticString = #filePath, line: UInt = #line,
+                        read: @escaping () -> [String]) throws {
+        let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in read() == order }, object: nil)
+        let result = XCTWaiter.wait(for: [reached], timeout: 10)
+        if result != .completed { attachWindow("wrong-order") }
+        XCTAssertEqual(result, .completed, "\(message) must give \(order), not \(read())", file: file, line: line)
+    }
+
+    private func attachWindow(_ name: String) {
+        let screenshot = XCTAttachment(screenshot: library.screenshot())
+        screenshot.name = appearance + "--" + name + ".png"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 
     /// The table's own frame covers every row; this is the part on screen,
