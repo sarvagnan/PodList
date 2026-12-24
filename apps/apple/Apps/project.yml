@@ -99,7 +99,14 @@ targets:
   PodListPhoneTour:
     type: application
     platform: iOS
-    sources: [PhoneTour, iOS/Assets.xcassets, Shared/Assets.xcassets, Shared/PhoneExchange.swift, Shared/SharedLinksReview.swift]
+    sources:
+      [
+        PhoneTour,
+        iOS/Assets.xcassets,
+        Shared/Assets.xcassets,
+        Shared/PhoneExchange.swift,
+        Shared/SharedLinksReview.swift
+      ]
     dependencies:
       - package: PodList
         product: PodListUI
