@@ -1618,20 +1618,33 @@ impl LocalDatabase {
         now: i64,
         use_fts5: bool,
     ) -> Result<i64, StorageError> {
-        let compiled = view_query::compile_local_count(
-            input,
-            now,
-            &CompileOptions {
-                use_fts5,
-                all_subscribed: self.all_subscribed()?,
-            },
-        );
-        let sql_params = to_rusqlite_params(&compiled.params);
         let _snapshot = self.snapshot()?;
+        let options = CompileOptions {
+            use_fts5,
+            all_subscribed: self.all_subscribed()?,
+        };
+        let few = self.few_have_state()?;
+        let compiled = (few.then(|| view_query::compile_unplayed(input, now, &options)))
+            .flatten()
+            .unwrap_or_else(|| view_query::compile_local_count(input, now, &options, few));
+        let sql_params = to_rusqlite_params(&compiled.params);
         let sql = current(&self.conn, &compiled.sql)?;
         Ok(self
             .conn
             .query_row(&sql, params_from_iter(sql_params), |r| r.get(0))?)
+    }
+
+    /// Whether it takes less to look up every Episode that has State or is an Entry than to read all Episodes.
+    fn few_have_state(&self) -> Result<bool, StorageError> {
+        if importing::without_dates(&self.conn)? {
+            return Ok(false);
+        }
+        let some = self.catalogue_size()? / 8;
+        let sql = "SELECT count(*) FROM (
+            SELECT 1 FROM episode_state UNION ALL SELECT 1 FROM entry_index LIMIT ?)";
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let states: i64 = stmt.query_row([some as i64], |r| r.get(0))?;
+        Ok(states < some as i64)
     }
 
     /// One bounded block of a View-like list, read without ordering the rest of it.
