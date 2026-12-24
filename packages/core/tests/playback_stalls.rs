@@ -238,8 +238,11 @@ fn answer(
     let total = audio.len() + serving.padding;
     let mut range = 0..total;
     let mut ranged = false;
-    for line in BufReader::new(stream.try_clone()?).lines() {
-        let line = line?.to_ascii_lowercase();
+    let mut lines = BufReader::new(stream.try_clone()?).lines();
+    loop {
+        // One that was dropped before its request isn't a request for the whole file.
+        let line = lines.next().ok_or(ErrorKind::UnexpectedEof)??;
+        let line = line.to_ascii_lowercase();
         if line.is_empty() {
             break;
         }
