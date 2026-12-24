@@ -528,6 +528,8 @@ public actor LocalDatabase {
     }
 
     package func ensureStateExists() throws {
+        // Even a transaction that writes nothing counts as a new revision.
+        guard try storage.query("SELECT key FROM setting WHERE key = 'activePlaylistId'").isEmpty else { return }
         try storage.transaction { try initializeState(settings: State.initial().playbackSettings) }
     }
 
