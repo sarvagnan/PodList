@@ -295,7 +295,7 @@ private struct PhoneQueueEntries: View {
                         let download = EpisodeDownloadAction.primary(for: app.downloadStatus(for: row.id)?.phase)
                         if download.swipeLabel == action.label { download.perform([row.id], app: app) }
                     } else {
-                        Task { _ = await PhoneEpisodeCommands(editing: app.editing, playback: app.playback).perform(action.id, for: row) }
+                        Task { _ = await PhoneEpisodeCommands(editing: app.editing, playback: app.playback).perform(action.id, for: row, label: action.label) }
                     }
                 }
             }

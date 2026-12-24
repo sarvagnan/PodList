@@ -55,28 +55,42 @@ private func editState() -> State {
 
 private struct PlayCases: Decodable {
     struct Row: Decodable, Equatable { let episodeId: String; let position: Double }
-    struct Order: Decodable { let cursor: String?; let entries: [Row] }
+    struct Order: Decodable { let changes: [Change]?; let cursor: String?; let entries: [Row] }
     struct Case: Decodable { let name: String; let episode: String; let playlist: Order; let expected: [String: Order] }
     let choices: [String]
     let `default`: String
     let cases: [Case]
 }
 
-@Test func playPutsAnEpisodeWhereTheSharedCasesSay() throws {
-    let document = try Fixtures.document("play-placement.json").decode(PlayCases.self)
-    #expect(document.choices == PlayPlacement.allCases.map(\.rawValue))
-    #expect(document.default == PlayPlacement.beforeCurrent.rawValue)
+/// Runs a shared Play rule for every choice in its file.
+private func checkPlay<Choice: CaseIterable & RawRepresentable<String>>(
+    _ file: String, default first: Choice, exact: Bool = false, changes: (String, Playlist, Choice) -> [Change]) throws {
+    let document = try Fixtures.document(file).decode(PlayCases.self)
+    #expect(document.choices == Choice.allCases.map(\.rawValue))
+    #expect(document.default == first.rawValue)
     for test in document.cases {
         var before = State.initial()
         before.playlists[0].entries = test.playlist.entries.map { Entry(episodeId: $0.episodeId, position: $0.position, positionAt: 0) }
         before.playlists[0].cursor = test.playlist.cursor
-        for place in PlayPlacement.allCases {
-            let expected = try #require(test.expected[place.rawValue])
-            let after = applying(before, EpisodeActions.addMany([test.episode], playlist: before.playlists[0], placement: .now, place: place)).playlists[0]
-            #expect(after.cursor == expected.cursor, "\(test.name), \(place)")
-            #expect(after.entries.map { PlayCases.Row(episodeId: $0.episodeId, position: $0.position) } == expected.entries, "\(test.name), \(place)")
+        for choice in Choice.allCases {
+            let expected = try #require(test.expected[choice.rawValue])
+            let made = changes(test.episode, before.playlists[0], choice)
+            let after = applying(before, made).playlists[0]
+            #expect(after.cursor == expected.cursor, "\(test.name), \(choice)")
+            #expect(after.entries.map { PlayCases.Row(episodeId: $0.episodeId, position: $0.position) } == expected.entries, "\(test.name), \(choice)")
+            if exact { #expect(made == expected.changes, "\(test.name), \(choice)") }
         }
     }
+}
+
+@Test func playPutsAnEpisodeWhereTheSharedCasesSay() throws {
+    try checkPlay("play-placement.json", default: PlayPlacement.beforeCurrent) {
+        EpisodeActions.addMany([$0], playlist: $1, placement: .now, place: $2)
+    }
+}
+
+@Test func playingFromAPlaylistFollowsTheSharedCases() throws {
+    try checkPlay("playlist-play.json", default: PlaylistPlay.keep, exact: true) { EpisodeActions.playRow($0, in: $1, play: $2) }
 }
 
 @Test func playingASelectionAtTheTopKeepsItsOrder() {

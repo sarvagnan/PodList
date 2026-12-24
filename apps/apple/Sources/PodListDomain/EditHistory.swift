@@ -72,7 +72,40 @@ public enum PlayPlacement: String, CaseIterable, Sendable {
     case beforeCurrent, top
 }
 
+/// What playing an Episode from its row in a Playlist does to the order. Each Device keeps its
+/// own choice; it isn't synced. Play from Here, Up Next, and next and previous always keep it.
+public enum PlaylistPlay: String, CaseIterable, Sendable {
+    case keep, beforeCurrent, top
+
+    /// Where the Entry goes, or `nil` when it stays.
+    public var place: PlayPlacement? {
+        switch self {
+        case .keep: nil
+        case .beforeCurrent: .beforeCurrent
+        case .top: .top
+        }
+    }
+}
+
 public enum EpisodeActions {
+    /// What playing from a row records, once its Playlist is the Active one: a move if the
+    /// order changes, then the Cursor. The current Episode never moves, and with no current
+    /// Episode there is nothing to go before, so the order stays.
+    public static func playRow(_ id: String, in playlist: Playlist, play: PlaylistPlay) -> [Change] {
+        let order = playlist.entries.map(\.episodeId)
+        guard let from = order.firstIndex(of: id), playlist.cursor != id else { return [] }
+        let to: Int? = switch play {
+        case .keep: nil
+        case .beforeCurrent: playlist.cursor.flatMap(order.firstIndex(of:))
+        case .top: 0
+        }
+        var changes: [Change] = []
+        // Already there: right before the current Episode, or first.
+        if let to, to != from, to != from + 1 {
+            changes.append(.moveEntry(playlistId: playlist.id, episodeId: id, after: to > 0 ? order[to - 1] : nil))
+        }
+        return changes + [.setCursor(playlistId: playlist.id, episodeId: id)]
+    }
     /// Keep a multi-selection in displayed order, including an empty or past-end target.
     /// `place` is for Play Now. Playing just the current Episode again leaves it where it is.
     public static func addMany(_ ids: [String], playlist: Playlist, placement: Placement,

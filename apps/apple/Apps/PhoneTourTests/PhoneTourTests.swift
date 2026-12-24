@@ -80,6 +80,7 @@ import XCTest
             if group == "Playback" {
                 XCTAssertTrue(app.buttons["Before the current Episode"].isSelected)
                 XCTAssertTrue(app.buttons["At the top of the Playlist"].exists)
+                XCTAssertTrue(app.buttons["Keeps the order"].isSelected)
             }
             capture("Settings " + group)
             app.navigationBars[group].buttons["Settings"].tap()

@@ -4,7 +4,7 @@ import PodListDomain
 extension PlayPlacement {
     static let preference = "playPlacement"
     static let setting = "Play puts an Episode"
-    static let help = "Playing from the Playlist itself keeps its order. On this Device."
+    static let help = "When you play outside a Playlist. On this Device."
     static var preferred: Self { preferred(in: .standard) }
 
     static func preferred(in defaults: UserDefaults) -> Self {
@@ -26,6 +26,36 @@ struct PlayPlacementPicker: SwiftUI.View {
     var body: some SwiftUI.View {
         Picker(PlayPlacement.setting, selection: $place) {
             ForEach(PlayPlacement.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+    }
+}
+
+extension PlaylistPlay {
+    static let preference = "playlistPlay"
+    static let setting = "Playing from a Playlist"
+    static let help = "Play from Here and Up Next always keep the order. On this Device."
+    static var preferred: Self { preferred(in: .standard) }
+
+    static func preferred(in defaults: UserDefaults) -> Self {
+        defaults.string(forKey: preference).flatMap(Self.init) ?? .keep
+    }
+
+    var title: String {
+        switch self {
+        case .keep: "Keeps the order"
+        case .beforeCurrent: "Moves it before the current Episode"
+        case .top: "Moves it to the top"
+        }
+    }
+}
+
+/// This Device's choice of what playing from a Playlist row does to the order.
+struct PlaylistPlayPicker: SwiftUI.View {
+    @AppStorage(PlaylistPlay.preference) private var play = PlaylistPlay.keep
+
+    var body: some SwiftUI.View {
+        Picker(PlaylistPlay.setting, selection: $play) {
+            ForEach(PlaylistPlay.allCases, id: \.self) { Text($0.title).tag($0) }
         }
     }
 }

@@ -80,21 +80,17 @@ enum EpisodePlaybackAction {
     }
 }
 
-/// Native row activation uses Play Now in the Active Playlist or the Entries list it came from.
+/// Native row activation outside a Playlist's own list uses Play Now in the Active Playlist.
 struct EpisodeRowActivation: Equatable {
     let ids: [String]
-    let playlistID: String?
 
-    init?(orderedIDs: [String], selection: Set<String>, entriesPlaylistID: String? = nil) {
-        let ids = orderedIDs.filter { selection.contains($0) }
-        guard let first = ids.first else { return nil }
-        self.ids = entriesPlaylistID == nil ? ids : [first]
-        self.playlistID = entriesPlaylistID
+    init?(orderedIDs: [String], selection: Set<String>) {
+        ids = orderedIDs.filter { selection.contains($0) }
+        guard !ids.isEmpty else { return nil }
     }
 
     @MainActor func play(using editing: PlaylistEditingModel) async {
-        // An Entry played from its own list goes before the Cursor, whatever Settings says.
-        await editing.add(ids, to: playlistID, placement: .now, place: playlistID == nil ? nil : .beforeCurrent)
+        await editing.add(ids, placement: .now)
     }
 
     @MainActor func start(using editing: PlaylistEditingModel?, origin: EditOrigin? = nil) {

@@ -49,10 +49,11 @@ struct EpisodeActionItems: SwiftUI.View {
     var commandOrigin: EditOrigin? = nil
     var storedSelection: StoreEpisodeRows.Selection? = nil
     var commandMetadata: EpisodeCommandMetadata? = nil
+    var playRow: EpisodeSwipeCommand? = nil
     var body: some SwiftUI.View {
         EpisodeMenuItems(items: EpisodeMenuActions(ids: ids, library: library, editing: editing, presentation: presentation,
             app: app, keyboardShortcuts: keyboardShortcuts, overrides: overrides, origin: commandOrigin ?? libraryOrigin,
-            storedSelection: storedSelection, commandMetadata: commandMetadata).items)
+            storedSelection: storedSelection, playRow: playRow, commandMetadata: commandMetadata).items)
     }
 }
 
@@ -67,6 +68,8 @@ struct EpisodeActionItems: SwiftUI.View {
     let origin: EditOrigin?
     var storedSelection: StoreEpisodeRows.Selection? = nil
     var lazyChapters = false
+    /// How Play works in a Playlist's own list and in Up Next, and what a swipe calls it.
+    var playRow: EpisodeSwipeCommand? = nil
 
     var items: [EpisodeMenuItem] {
         guard keyboardShortcuts || !ids.isEmpty || overrides != nil else { return [] }
@@ -150,12 +153,11 @@ struct EpisodeActionItems: SwiftUI.View {
         return items
     }
 
-    func swipe(_ choice: EpisodeSwipeAction, playlistPlay: (() -> Void)? = nil) -> EpisodeSwipeCommand? {
+    func swipe(_ choice: EpisodeSwipeAction) -> EpisodeSwipeCommand? {
         guard choice != .none, ids.count == 1, let id = ids.first, let editing, !editing.busy else { return nil }
         switch choice {
         case .play:
-            if let playlistPlay { return .init(label: .playFromHere, perform: playlistPlay) }
-            return .init(label: .playNow, perform: playNow)
+            return playRow ?? .init(label: .playNow, perform: playNow)
         case .addToPlaylist:
             guard presentation != nil else { return nil }
             return .init(label: .add, perform: addToPlaylist)
@@ -181,7 +183,7 @@ struct EpisodeActionItems: SwiftUI.View {
     }
 
     private func playNow() {
-        if let overrides { overrides.play() } else { place(.now) }
+        if let overrides { overrides.play() } else if let playRow { playRow.perform() } else { place(.now) }
     }
 
     private func addToPlaylist() {
@@ -626,7 +628,8 @@ public struct PlaylistEditingCommands: Commands {
                                presentation: nowPlayingEpisode?.presentation ?? context?.presentation, app: app, keyboardShortcuts: true,
                                overrides: remoteEpisode, commandOrigin: selection.visibleQueueSelection?.origin ?? context?.editOrigin,
                                storedSelection: remoteEpisode == nil ? episodeTarget.selection : nil,
-                               commandMetadata: remoteEpisode == nil ? episodeTarget.metadata : nil)
+                               commandMetadata: remoteEpisode == nil ? episodeTarget.metadata : nil,
+                               playRow: playRow)
                 .disabled((selectionUnavailable && remoteEpisode == nil) || app.editing?.busy == true)
             Divider()
             Button("Play from Here") {
@@ -706,6 +709,16 @@ public struct PlaylistEditingCommands: Commands {
     private var playlistUnavailable: Bool { playlistContext == nil || app.editing == nil || app.editing?.busy == true }
     private var canEditPlaylist: Bool { !playlistUnavailable && playlistContext?.playlist.isDefault == false }
     private var playlistSettings: PlaylistSettingsCommandContext? { context?.playlistSettings }
+    /// Return and Play Now on an Entry, in its Playlist's list or in Up Next.
+    private var playRow: EpisodeSwipeCommand? {
+        if let visible = selection.visibleQueueSelection {
+            return .init(label: .playFromHere) { visible.play(app.editing) }
+        }
+        guard let id = entriesPlaylistID, let context, !context.ids.isEmpty else { return nil }
+        return .init(label: PlaylistPlay.preferred.rowLabel) {
+            EditOrigin.start(context.editOrigin) { await app.editing?.playRow(context.ids, playlistID: id) }
+        }
+    }
     private var entriesPlaylistID: String? {
         guard playlistContext?.window.playlistTab == .entries else { return nil }
         return playlistContext?.playlist.id

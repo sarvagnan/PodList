@@ -780,7 +780,7 @@ final class PodListUITour: XCTestCase {
         let settings = try openSettings()
         assertSettingsControlsNamed(in: settings)
         for label in ["Skip intro", "Skip outro"] { try ready(settings.textFields[label].firstMatch) }
-        try ready(settings.popUpButtons["Play puts an Episode"].firstMatch)
+        for label in ["Play puts an Episode", "Playing from a Playlist"] { try ready(settings.popUpButtons[label].firstMatch) }
         try capture("27-settings-playback", in: settings)
         // Settings sizes to its content; scroll only if the pane still scrolls.
         XCTAssertLessThanOrEqual(settings.frame.height, 680 + 120, "A long Settings pane must stop at a height that opens fully on screen, and scroll")

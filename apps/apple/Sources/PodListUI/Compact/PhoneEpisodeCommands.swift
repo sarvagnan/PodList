@@ -17,7 +17,8 @@ struct PhoneEpisodeCommands {
     var canEdit: Bool { editing?.busy == false }
     var canPlay: Bool { canEdit && playback != nil }
 
-    func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode) async -> Outcome {
+    /// `label` is what the control was called. Play from Here keeps the order, whatever Settings says now.
+    func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode, label: EpisodeSwipeLabel? = nil) async -> Outcome {
         guard let editing else { return .unavailable("The Library is unavailable.") }
         // A swipe or context menu may already be open when another edit starts.
         guard !editing.busy else { return .unavailable(Self.busyMessage) }
@@ -26,7 +27,9 @@ struct PhoneEpisodeCommands {
         case .play:
             guard playback != nil else { return .unavailable("Playback is unavailable.") }
             if let playlistID = episode.playlistID {
-                succeeded = await editing.playFromHere(playlistID: playlistID, episodeID: episode.id)
+                succeeded = label == .playFromHere
+                    ? await editing.playFromHere(playlistID: playlistID, episodeID: episode.id)
+                    : await editing.playRow([episode.id], playlistID: playlistID)
             } else {
                 succeeded = await editing.add([episode.id], placement: .now) != nil
             }

@@ -167,26 +167,58 @@ func playNowFollowsTheSettingAsOneUndoStep(place: PlayPlacement) async throws {
     #expect(EpisodeRowActivation(orderedIDs: ["a"], selection: ["failed-slot"]) == nil)
 }
 
-@MainActor @Test func doubleClickFromPlaylistEntriesMovesTheExistingEntryBeforeItsCursor() async throws {
+#endif
+
+@MainActor @Test(arguments: PlaylistPlay.allCases)
+func playingARowFollowsItsOwnSettingAsOneUndoStep(play: PlaylistPlay) async throws {
     let (db, model) = try await editingFixture()
     let playlistID = try #require(await model.create(name: "Commute"))
     _ = await model.add(["b", "a", "t1"], to: playlistID, placement: .last)
     _ = await model.edit([.setCursor(playlistId: playlistID, episodeId: "a")], name: "Set Cursor")
     _ = await model.edit([.reportPosition(playlistId: playlistID, episodeId: "t1", position: 43, listenedAt: 20)], name: "Set Position")
-    model.playPlacement = { .top }
-    let before = try await db.loadState()
+    model.playPlacement = { play == .top ? .beforeCurrent : .top }
+    model.playlistPlay = { play }
+    let order = switch play {
+    case .keep: ["b", "a", "t1"]
+    case .beforeCurrent: ["b", "t1", "a"]
+    case .top: ["t1", "b", "a"]
+    }
+    func playlist() async throws -> Playlist { try #require(try await db.loadState().playlists.first { $0.id == playlistID }) }
+    let before = try await db.loadState(), entries = try await playlist().entries
     #expect(before.activePlaylistId == "default")
-    let activation = try #require(EpisodeRowActivation(orderedIDs: ["b", "a", "t1"], selection: ["t1"], entriesPlaylistID: playlistID))
-    await activation.play(using: model)
-    let after = try await db.loadState()
-    let playlist = try #require(after.playlists.first { $0.id == playlistID })
-    #expect(after.activePlaylistId == playlistID)
-    #expect(after.playlists[0] == before.playlists[0])
-    #expect(playlist.cursor == "t1")
-    #expect(playlist.entries.map(\.episodeId) == ["b", "t1", "a"])
-    #expect(playlist.entries.first { $0.episodeId == "t1" }?.position == 43)
+
+    #expect(await model.playRow(["t1"], playlistID: playlistID))
+    #expect(try await db.loadState().activePlaylistId == playlistID)
+    #expect(try await db.loadState().playlists[0] == before.playlists[0])
+    #expect(try await playlist().cursor == "t1")
+    #expect(try await playlist().entries.map(\.episodeId) == order)
+    #expect(try await playlist().entries.first { $0.episodeId == "t1" }?.position == 43)
+    #expect(model.undoTitle == (play == .keep ? "Undo Play from Here" : "Undo Play Now"))
+    await model.reverse()
+    #expect(try await playlist().entries == entries)
+    #expect(try await playlist().cursor == "a")
+    #expect(try await db.loadState().activePlaylistId == "default")
+    await model.reverse(redo: true)
+    #expect(try await playlist().entries.map(\.episodeId) == order)
+
+    // The current Episode never moves, and an Episode that has left the Playlist isn't put back.
+    #expect(await model.playRow(["t1"], playlistID: playlistID))
+    #expect(try await playlist().entries.map(\.episodeId) == order)
+    #expect(!(await model.playRow(["pending"], playlistID: playlistID)))
+    #expect(try await playlist().entries.map(\.episodeId) == order)
+    // Play from Here keeps the order, whatever the setting.
+    #expect(await model.playFromHere(playlistID: playlistID, episodeID: "a"))
+    #expect(try await playlist().entries.map(\.episodeId) == order)
 }
-#endif
+
+@MainActor @Test func playlistPlayKeepsTheOrderUntilChosen() throws {
+    let defaults = try #require(UserDefaults(suiteName: "PodListPlaylistPlay-" + UUID().uuidString))
+    #expect(PlaylistPlay.preferred(in: defaults) == .keep)
+    defaults.set(PlaylistPlay.top.rawValue, forKey: PlaylistPlay.preference)
+    #expect(PlaylistPlay.preferred(in: defaults) == .top)
+    defaults.set("later", forKey: PlaylistPlay.preference)
+    #expect(PlaylistPlay.preferred(in: defaults) == .keep)
+}
 
 @MainActor @Test func moveRemovePlayFromHereAndTheirReversals() async throws {
     let (db, model) = try await editingFixture()

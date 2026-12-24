@@ -4,11 +4,15 @@ import PodListDomain
 import PodListData
 import UniformTypeIdentifiers
 
-struct PhonePlayPlacement: SwiftUI.View {
+/// What Play does to the order, outside a Playlist and from one.
+struct PhonePlayOrder: SwiftUI.View {
     var body: some SwiftUI.View {
         Section {
             PlayPlacementPicker().pickerStyle(.inline).labelsHidden()
         } header: { Text(PlayPlacement.setting) } footer: { Text(PlayPlacement.help) }
+        Section {
+            PlaylistPlayPicker().pickerStyle(.inline).labelsHidden()
+        } header: { Text(PlaylistPlay.setting) } footer: { Text(PlaylistPlay.help) }
     }
 }
 
@@ -26,7 +30,7 @@ struct PhonePlaybackSettings: SwiftUI.View {
     }
 
     var body: some SwiftUI.View {
-        PhonePlayPlacement()
+        PhonePlayOrder()
         Section {
             Picker("Speed", selection: field(\.speed, "Speed")) {
                 ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { speed in

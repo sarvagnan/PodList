@@ -74,12 +74,12 @@ struct PhoneLibrary: View {
             else if UIDevice.current.userInterfaceIdiom == .phone {
                 PhoneTabs(app: app, sections: sections, linkedDestination: $linkedDestination, settings: { showingSettings = true },
                           subscribe: { feedAddress = ""; addingPodcast = true }) { action, episode in
-                    perform(action.id, for: episode, downloadLabel: action.label)
+                    perform(action.id, for: episode, label: action.label)
                 }
             } else {
                 PadLibrary(app: app, sections: sections, linkedDestination: $linkedDestination, settings: { showingSettings = true },
                            subscribe: { feedAddress = ""; addingPodcast = true }) { action, episode in
-                    perform(action.id, for: episode, downloadLabel: action.label)
+                    perform(action.id, for: episode, label: action.label)
                 }
             }
         }
@@ -137,17 +137,17 @@ struct PhoneLibrary: View {
         return incoming
     }
 
-    private func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode, downloadLabel: EpisodeSwipeLabel? = nil) {
+    private func perform(_ action: EpisodeSwipeAction, for episode: BrowseEpisode, label: EpisodeSwipeLabel) {
         Task {
             let commands = PhoneEpisodeCommands(editing: app.editing, playback: app.playback)
-            switch await commands.perform(action, for: episode) {
+            switch await commands.perform(action, for: episode, label: label) {
             case .handled:
                 break
             case .choosePlaylist:
                 episodeToAdd = episode
             case .download:
                 let download = EpisodeDownloadAction.primary(for: app.downloadStatuses[episode.id]?.phase)
-                guard app.supportsManualDownloads, download.swipeLabel == downloadLabel else { return }
+                guard app.supportsManualDownloads, download.swipeLabel == label else { return }
                 download.perform([episode.id], app: app)
             case .unavailable(let message):
                 episodeActionFailure = message
@@ -182,7 +182,7 @@ struct PhoneSettings: View {
             case .playback:
                 if let library = app.library, let editing = app.editing {
                     PhonePlaybackSettings(library: library, editing: editing).id(library.deviceID)
-                } else { PhonePlayPlacement() }
+                } else { PhonePlayOrder() }
             case .playlists: PhonePlaylistSettings(app: app, alertView: $alertView)
             case .appearance:
                 Section("Episode swipes") { EpisodeSwipePickers(preferences: app.episodeSwipePreferences) }

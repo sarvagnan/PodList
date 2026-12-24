@@ -27,7 +27,7 @@ app icon is unchanged. See [appearance and contrast](../ui-grade/mac-appearance.
 `NavigationSplitView` with two columns plus an Inspector, and a player bar along the bottom of the window.
 
 - **Sidebar:** sections **Views**, **Playlists** and **Library**, each listing its items with a count. The Active Playlist is marked. Library holds Subscriptions and Search; Trash sits under Playlists. + buttons create a View or Playlist, or open Add podcasts.
-- **Content** shows the selected View, Playlist or Library list. Episode tables have resizable columns for title and podcast, Published, Length and State, plus Add and Play buttons on each row. Views use their saved sort, Playlist Entries follow Playlist order, and Library Search shows newest Episodes first. Click, ⇧-click or ⌘-click to select. Return opens and Space plays.
+- **Content** shows the selected View, Playlist or Library list. Episode tables have resizable columns for title and podcast, Published, Length and State, plus Add and Play buttons on each row. Views use their saved sort, Playlist Entries follow Playlist order, and Library Search shows newest Episodes first. Click, ⇧-click or ⌘-click to select. Return plays the selected Episode and Space plays or pauses the current one.
 - **Inspector:** the selected Episode's detail (Artwork, title, podcast, facts, two rows of icon actions, Chapters, show notes and Playlist memberships). Shown or hidden with ⌘⌥I and the toolbar button, and remembered.
 - **Toolbar:** the current list's title and summary, its edit action (Edit View / Playlist settings), Inspector toggle and Search.
 
@@ -187,8 +187,9 @@ It has resizable columns and Add and Play on each row. A subscribed podcast has 
 No Episodes yet offers Refresh. No matches offers Clear Search.
 Episode, Entry and Podcast tables disable alternating row backgrounds, including filler rows.
 
-Return opens Episode detail. Space plays the selected Episode, using Play from Here in a
-Playlist. With no Episode selected, Space toggles playback. Editable text keeps its spaces.
+Return plays the selected Episode, like a double-click. In a Playlist both do what **Playing
+from a Playlist** in Settings says: keep the order, unless chosen otherwise. Play from Here
+and Up Next always keep it. Space plays or pauses. Editable text keeps its spaces.
 Selection, opening detail, changing sections, Undo and Rewind previews never start playback.
 Audio callbacks cannot start a paused player. A late end notification after Pause is ignored.
 Automatic advance continues only while playback is requested.

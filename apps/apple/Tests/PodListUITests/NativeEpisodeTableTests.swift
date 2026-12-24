@@ -86,6 +86,13 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
                  showsPlaybackMark: false, selected: false, isDownloaded: nil)
     #expect(!cell.artwork.isHidden)
     #expect(cell.artwork.image === cached)
+    // Play is only called Play from Here while it keeps the Playlist's order.
+    let play = try #require(cell.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Play from here" })
+    #expect(play.accessibilityLabel() == "Play from Here: \(row.title)")
+    cell.playlistPlay = .top
+    #expect(play.toolTip == "Play now" && play.accessibilityLabel() == "Play Now: \(row.title)")
+    cell.playlistPlay = .keep
+    #expect(play.toolTip == "Play from here")
     cell.prepareForReuse()
     #expect(cell.artwork.image == nil)
     #expect(cell.artwork.requestedURL == nil)
