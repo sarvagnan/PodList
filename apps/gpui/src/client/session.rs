@@ -34,6 +34,7 @@ pub fn open(window: &gpui::Window, cx: &mut gpui::App) -> async_channel::Receive
     send("start", "", "", 0.);
     let prefs = super::prefs::Prefs::load();
     set_resume_with_context(prefs.resume_with_context);
+    set_play_at_top(prefs.play_at_top);
     // The choice first: nothing is fetched ahead until a cost is reported.
     set_lookahead(prefs.lookahead);
     podlist_network_cost::watch(|cost| send("networkCost", "", cost.name(), 0.));
@@ -95,6 +96,11 @@ pub fn set_lookahead(on: bool) {
 /// After a longer pause, play again from a few seconds earlier.
 pub fn set_resume_with_context(on: bool) {
     send("resumeContext", "", "", f64::from(on));
+}
+
+/// Where Play puts an Episode that isn't started from a Playlist row.
+pub fn set_play_at_top(on: bool) {
+    send("playAtTop", "", "", f64::from(on));
 }
 
 pub fn send(action: &str, id: &str, value: &str, number: f64) {

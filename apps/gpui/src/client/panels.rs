@@ -291,6 +291,50 @@ impl Client {
         self.modal_shell(prompt.title.clone(), 460., body, cx)
     }
 
+    /// Where Play puts an Episode. This computer's own choice.
+    fn play_placement_choice(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.colors;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(p.sub("Play puts an Episode"))
+            .child(
+                div()
+                    .id("play-placement")
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .role(Role::RadioGroup)
+                    .aria_label("Play puts an Episode")
+                    .children(
+                        [
+                            ("Before the current Episode", false),
+                            ("At the top of the Playlist", true),
+                        ]
+                        .into_iter()
+                        .map(|(label, top)| {
+                            let active = self.prefs.play_at_top == top;
+                            p.button(label)
+                                .role(Role::RadioButton)
+                                .aria_toggled(if active {
+                                    Toggled::True
+                                } else {
+                                    Toggled::False
+                                })
+                                .when(active, |b| b.border_2().border_color(rgb(p.accent)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.prefs.play_at_top = top;
+                                    this.save_prefs();
+                                    super::session::set_play_at_top(top);
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            )
+            .child(p.sub("Playing from the Playlist itself keeps its order. On this computer."))
+    }
+
     fn render_settings(&self, s: &SettingsSnapshot, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.colors;
 
@@ -468,6 +512,7 @@ impl Client {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .child(self.play_placement_choice(cx))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Playback Speed"))
                     .child(
                         div()

@@ -2,8 +2,8 @@
 use base64::prelude::*;
 use jiff::civil::DateTime;
 use podlist_core::domain::{
-    artwork, downloads, episode_identity, feeds, id3_chapters, listening, opml, playback_session,
-    protocol, reducer, types,
+    artwork, downloads, edit_history, episode_identity, feeds, id3_chapters, listening, opml,
+    playback_session, protocol, reducer, types,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,7 +31,7 @@ struct StateVector {
 }
 
 #[test]
-fn all_24_state_operation_vectors_match_exactly() {
+fn all_25_state_operation_vectors_match_exactly() {
     let dir = protocol_dir().join("vectors");
     let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("read vectors dir")
@@ -39,7 +39,7 @@ fn all_24_state_operation_vectors_match_exactly() {
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
         .collect();
     entries.sort();
-    assert_eq!(entries.len(), 24, "expected all 24 state merge vectors");
+    assert_eq!(entries.len(), 25, "expected all 25 state merge vectors");
 
     for path in entries {
         let raw = fs::read_to_string(&path).unwrap();
@@ -78,6 +78,79 @@ fn audio_settings_resolution_rules() {
     );
     assert_eq!(resolved_other.trim_silence, types::TrimSilence::Gentle);
     assert_eq!(resolved_other.enhance_speech, types::EnhanceSpeech::Light);
+}
+
+#[test]
+fn play_placement_vectors_match() {
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "episodeId")]
+        episode_id: String,
+        position: f64,
+    }
+    #[derive(Deserialize)]
+    struct Before {
+        cursor: Option<String>,
+        entries: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct After {
+        changes: Vec<types::Change>,
+        cursor: Option<String>,
+        entries: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        episode: String,
+        playlist: Before,
+        expected: BTreeMap<String, After>,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        choices: Vec<edit_history::PlayPlacement>,
+        default: edit_history::PlayPlacement,
+        cases: Vec<Case>,
+    }
+    let file: File = read_json("play-placement.json");
+    assert_eq!(file.default, edit_history::PlayPlacement::default());
+    let rows = |rows: &[Row]| -> Vec<(String, f64)> {
+        rows.iter()
+            .map(|r| (r.episode_id.clone(), r.position))
+            .collect()
+    };
+    for case in file.cases {
+        for choice in &file.choices {
+            let key = serde_json::to_value(choice).unwrap();
+            let key = key.as_str().unwrap();
+            let expected = &case.expected[key];
+            let mut state = types::State::initial(Default::default());
+            let playlist = &mut state.playlists[0];
+            let id = playlist.id.clone();
+            playlist.cursor.clone_from(&case.playlist.cursor);
+            playlist.entries = rows(&case.playlist.entries)
+                .into_iter()
+                .map(|(episode_id, position)| types::Entry {
+                    episode_id,
+                    position,
+                    position_at: 0,
+                })
+                .collect();
+            let changes = edit_history::play_changes(playlist, &case.episode, *choice);
+            assert_eq!(changes, expected.changes, "{} {key}", case.name);
+            for change in &changes {
+                state = reducer::apply(&state, change, 1);
+            }
+            let after = state.playlists.iter().find(|p| p.id == id).unwrap();
+            let entries: Vec<_> = after
+                .entries
+                .iter()
+                .map(|e| (e.episode_id.clone(), e.position))
+                .collect();
+            assert_eq!(after.cursor, expected.cursor, "{} {key}", case.name);
+            assert_eq!(entries, rows(&expected.entries), "{} {key}", case.name);
+        }
+    }
 }
 
 #[test]
