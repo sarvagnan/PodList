@@ -107,6 +107,34 @@ class PlaybackServiceTest {
         assertEquals("Not touched", 0.0, playlist().entries.first { it.episodeId == "b" }.position, 0.0)
     }
 
+    @Test fun playPutsAnEpisodeAtTheTopWhenAskedAndUndoesInOneStep() {
+        fun order() = playlist().entries.map { it.episodeId }
+        model.playEntry(DefaultPlaylistId, "b")
+        playing("b")
+        assertEquals(listOf("a", "b", "c"), order())
+        assertNull("A row only moves the Cursor", model.latestUndo.value)
+
+        model.playNow("c")
+        playing("c")
+        assertEquals("c" to listOf("a", "c", "b"), playlist().cursor to order())
+        checkNotNull(model.latestUndo.value)()
+        await("back to b") { playlist().cursor == "b" && loaded() == "b" }
+        assertEquals(listOf("a", "b", "c"), order())
+        assertNull(model.latestUndo.value)
+
+        model.setPlayPlacement(PlayPlacement.Top)
+        await("chosen") { model.playPlacement.value == PlayPlacement.Top && model.latestUndo.value != null }
+        val left = playlist().entries.first { it.episodeId == "b" }.position
+        model.playNow("c")
+        playing("c")
+        assertEquals("c" to listOf("c", "a", "b"), playlist().cursor to order())
+        assertEquals("Keeps its Position", left, playlist().entries.first { it.episodeId == "b" }.position, 0.01)
+        checkNotNull(model.latestUndo.value)()
+        await("back to b again") { playlist().cursor == "b" && loaded() == "b" }
+        assertEquals(listOf("a", "b", "c"), order())
+        assertEquals(PlayPlacement.Top, model.playPlacement.value)
+    }
+
     @Test fun sleepAtTheEndStopsAndMissingAudioIsAnErrorThatPlayRetries() {
         model.playEntry(DefaultPlaylistId, "a")
         playing("a")

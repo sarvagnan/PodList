@@ -1,9 +1,40 @@
 package app.podlist.domain
 
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
 import org.junit.jupiter.api.Test
 import kotlin.test.*
 
+@Serializable private data class PlayCases(val choices: List<String>, val default: String, val cases: List<PlayCase>)
+@Serializable private data class PlayCase(val name: String, val episode: String, val playlist: PlayedOrder, val expected: Map<String, PlayedOrder>)
+@Serializable private data class PlayedOrder(val cursor: String?, val entries: List<PlacedEntry>, val changes: List<Change> = emptyList())
+@Serializable private data class PlacedEntry(val episodeId: String, val position: Double)
+
 class EpisodeActionsTest {
+    @Test fun `Play puts an Episode where the shared rule says and one Undo takes it back`() {
+        val file = Path.of(System.getProperty("podlist.protocol"), "play-placement.json")
+        val shared = ProtocolJson.decodeFromString<PlayCases>(Files.readString(file))
+        assertEquals(PlayPlacement.entries.map { it.key }, shared.choices)
+        assertEquals(PlayPlacement.Default.key, shared.default)
+        assertTrue(shared.cases.isNotEmpty())
+        fun order(state: State) = state.playlists.first().let { playlist ->
+            PlayedOrder(playlist.cursor, playlist.entries.map { PlacedEntry(it.episodeId, it.position) })
+        }
+        for (case in shared.cases) for (place in PlayPlacement.entries) {
+            val name = "${case.name}, ${place.key}"
+            val playlist = p.copy(cursor = case.playlist.cursor, entries = case.playlist.entries.map { Entry(it.episodeId, it.position, 0) })
+            val expected = case.expected.getValue(place.key)
+            val changes = PlayRules.changes(playlist, case.episode, place)
+            assertEquals(expected.changes, changes, name)
+            val before = State.initial().copy(playlists = listOf(playlist))
+            val after = changes.fold(before) { s, op -> StateRules.apply(s, op, 100) }
+            assertEquals(expected.copy(changes = emptyList()), order(after), name)
+            val undone = EpisodeActions.undoAdd(playlist, listOf(case.episode)).fold(after) { s, op -> StateRules.apply(s, op, 200) }
+            assertEquals(case.playlist, order(undone), name)
+        }
+    }
     private val p = State.initial().playlists.first().copy(entries = listOf(Entry("a", 10.0, 0), Entry("b", 20.0, 0), Entry("c", 30.0, 0)), cursor = "a")
     @Test fun `several Next into an empty or past-end Playlist keeps displayed order`() {
         for (playlist in listOf(p.copy(entries = emptyList(), cursor = null), p.copy(cursor = null))) {

@@ -17,7 +17,7 @@
     <string name="this_device">This device</string>
     <string name="back">Back</string>
     <string name="connect_title">Connect to a server</string>
-    <string name="connect_help">On an administrator device, open Settings → Devices and create a pairing link. Scan its QR code, paste the link or enter the address and code below.</string>
+    <string name="connect_help">On an administrator device, open Settings → Server and create a pairing link. Scan its QR code, paste the link or enter the address and code below.</string>
     <string name="scan_pairing">Scan QR code</string>
     <string name="scan_aim">Point the camera at the PodList QR code</string>
     <string name="scan_permission">Allow camera access to scan, or paste the pairing link below.</string>
@@ -739,6 +739,13 @@
     <string name="mono_help">Hear both channels in either ear.</string>
     <string name="audio_effects">Audio effects</string>
     <string name="audio_server_update">Update your PodList server to change these settings.</string>
+    <string name="play_placement">Play puts an Episode</string>
+    <string name="play_placement_before">Before the current Episode</string>
+    <string name="play_placement_top">At the top of the Playlist</string>
+    <string name="play_placement_before_set">Play puts an Episode before the current one</string>
+    <string name="play_placement_top_set">Play puts an Episode at the top of the Playlist</string>
+    <string name="play_placement_help">Playing from the Playlist itself keeps its order. On this Device.</string>
+    <string name="episode_started_in">Started “%1$s” in “%2$s”</string>
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds on this device.</string>
     <plurals name="trimmed_audio">

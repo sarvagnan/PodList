@@ -1,5 +1,6 @@
 package app.podlist.data
 
+import app.podlist.domain.PlayPlacement
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -28,6 +29,16 @@ class DeviceSettingsStoreTest {
         assertEquals(EpisodeSwipeSettings(right = EpisodeSwipeAction.None), restarted.episodeSwipes)
         restarted.setEpisodeSwipe(EpisodeSwipeDirection.Left, EpisodeSwipeAction.Download)
         assertEquals(EpisodeSwipeSettings(EpisodeSwipeAction.None, EpisodeSwipeAction.Download), DeviceSettingsStore(file).episodeSwipes)
+    }
+
+    @Test fun `Play goes before the current Episode until chosen otherwise and the choice survives restart`() {
+        val store = DeviceSettingsStore(file)
+        assertEquals(PlayPlacement.BeforeCurrent, store.playPlacement)
+        assertFalse(file.exists())
+        store.playPlacement = PlayPlacement.Top
+        assertEquals(PlayPlacement.Top, DeviceSettingsStore(file).playPlacement)
+        file.writeText("playPlacement=elsewhere\n")
+        assertEquals(PlayPlacement.BeforeCurrent, DeviceSettingsStore(file).playPlacement)
     }
 
     @Test fun `true black and page layouts survive restart and reset to nothing stored`() {

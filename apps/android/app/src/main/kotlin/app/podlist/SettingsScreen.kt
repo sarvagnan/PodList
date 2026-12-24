@@ -46,6 +46,8 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (SettingsP
     var showAppearance by rememberSaveable { mutableStateOf(false) }
     var layoutPage by rememberSaveable { mutableStateOf<app.podlist.data.DirectoryPage?>(null) }
     var swipeDirection by rememberSaveable { mutableStateOf<EpisodeSwipeDirection?>(null) }
+    var choosePlacement by rememberSaveable { mutableStateOf(false) }
+    val playPlacement by model.playPlacement.collectAsStateWithLifecycle()
     var retention by rememberSaveable { mutableStateOf(false) }
     var feedCheck by rememberSaveable { mutableStateOf(false) }
     val actions = remember(session) { model.opml(session) }
@@ -86,6 +88,9 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (SettingsP
     val rows = SettingsRows().apply {
         item { Section(stringResource(R.string.playback_settings)) }
         item { Hint(stringResource(R.string.settings_inheritance)) }
+        item(key = SettingKey.PlayPlacement) {
+            ValueRow(stringResource(R.string.play_placement), stringResource(playPlacementLabel(playPlacement)), help = stringResource(R.string.play_placement_help)) { choosePlacement = true }
+        }
         playbackKeys.forEach { key -> item(key = key) { PlaybackSettingsEditor(data.state.playbackSettings, key) } }
         audioSettings(data, session)
         item(key = SettingKey.ResumeContext) {
@@ -203,12 +208,28 @@ internal fun SettingsScreen(data: ScreenData, session: Session, open: (SettingsP
             if (it != FeedPolling.minutesOf(data.state)) model.setFeedRefreshInterval(it)
         }
     }
+    if (choosePlacement) EditorSheet(stringResource(R.string.play_placement), { choosePlacement = false }, immediateChoice = true) {
+        ChoiceRows(PlayPlacement.entries.map { it to stringResource(playPlacementLabel(it)) }, playPlacement) {
+            choosePlacement = false
+            model.setPlayPlacement(it)
+        }
+    }
     if (retention) EditorSheet(stringResource(R.string.m4_keep_deleted), { retention = false }, immediateChoice = true) {
         ChoiceRows(listOf(7L, 14L, 30L, 60L, 90L).map { it to pluralStringResource(R.plurals.m4_days, it.toInt(), it) }, data.state.trashDays ?: 30) {
             retention = false
             if (it != (data.state.trashDays ?: 30L)) model.edit(Change.SetTrashDays(it))
         }
     }
+}
+
+internal fun playPlacementLabel(place: PlayPlacement): Int = when (place) {
+    PlayPlacement.BeforeCurrent -> R.string.play_placement_before
+    PlayPlacement.Top -> R.string.play_placement_top
+}
+
+internal fun playPlacementMessage(place: PlayPlacement): Int = when (place) {
+    PlayPlacement.BeforeCurrent -> R.string.play_placement_before_set
+    PlayPlacement.Top -> R.string.play_placement_top_set
 }
 
 private fun swipeDirectionLabel(direction: EpisodeSwipeDirection): Int = when (direction) {

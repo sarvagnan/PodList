@@ -459,6 +459,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _playPlacement = MutableStateFlow(PlayPlacement.Default)
+    internal val playPlacement = _playPlacement.asStateFlow()
+
+    internal fun setPlayPlacement(value: PlayPlacement) {
+        editDevicePreference(SettingKey.PlayPlacement, value, { playPlacement.value }, ::playPlacementLabel) { place ->
+            withContext(Dispatchers.IO) { deviceSettings.playPlacement = place }
+            _playPlacement.value = place
+        }
+    }
+
     private val _directoryLayouts = MutableStateFlow(DirectoryPage.entries.associateWith { DirectoryLayout.Default })
     internal val directoryLayouts = _directoryLayouts.asStateFlow()
 
@@ -564,6 +574,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 showServerDraft(draft)
                 recoverServerDraft()
                 _trueBlack.value = withContext(Dispatchers.IO) { deviceSettings.trueBlack }
+                _playPlacement.value = withContext(Dispatchers.IO) { deviceSettings.playPlacement }
                 _directoryLayouts.value = withContext(Dispatchers.IO) { DirectoryPage.entries.associateWith(deviceSettings::directoryLayout) }
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }
