@@ -10,7 +10,7 @@ public struct DownloadStatus: Codable, Equatable, Sendable {
     public var error: String?
     public var progress: DownloadProgress { DownloadProgress(received: received, total: total) }
 }
-/// downloads.json. Only `DownloadStore` writes it, or a handoff while no store is running.
+/// downloads.json. Only `DownloadStore` writes it, or a handoff while no store is running (`keepingDownloads`).
 struct DownloadManifest: Codable, Equatable {
     var statuses: [String: DownloadStatus] = [:]
     var sources: [String: [URL]] = [:]

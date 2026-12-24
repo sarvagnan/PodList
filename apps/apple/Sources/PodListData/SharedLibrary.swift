@@ -100,9 +100,9 @@ package struct SharedLibrary: Sendable {
     }
 
     /// Edits through a handle that is still open are refused from here on.
-    package func giveBack() async throws {
+    package func giveBack(keepingDownloads: Bool = false) async throws {
         use.release()
-        try await handoff.takeBack()
+        try await handoff.takeBack(keepingDownloads: keepingDownloads)
     }
 }
 

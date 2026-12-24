@@ -277,12 +277,6 @@ struct SharedLibraryLaunchTests {
     }
 }
 
-private final class NoKeychain: CoreSecretsStore {
-    func read(account: String) throws -> String? { nil }
-    func write(account: String, secret: String) throws {}
-    func delete(account: String) throws {}
-}
-
 private struct Unreachable: SyncTransport {
     func request(method: String, path: String, body: String?) async throws -> String { throw URLError(.notConnectedToInternet) }
 }

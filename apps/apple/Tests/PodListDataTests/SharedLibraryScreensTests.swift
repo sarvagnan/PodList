@@ -2,6 +2,7 @@ import Foundation
 import PodListCore
 import PodListDomain
 import struct PodListDomain.Operation
+import ProtocolTestSupport
 import Synchronization
 import Testing
 @testable import PodListData
@@ -690,19 +691,58 @@ struct SharedLibraryScreensTests {
         #expect(files.stored("episode-10", bytes: 48) != nil && files.stored("episode-20", bytes: 48) != nil && files.stored("episode-1", bytes: 64) == nil)
     }
 
-    @Test("A Library stays with Swift while one on this Device can still be brought to it")
+    @Test("A Library stays with Swift only while something is being brought to it, and what a kill left of accepting that is dropped")
     func bringingOver() async throws {
-        let paired = try Profile(), alone = try Profile(standalone: true)
+        let paired = try Profile()
         try await paired.populate()
-        #expect(try !paired.handoff.awaitsBringOver(from: alone.handoff))
-        try await alone.populate()
-        #expect(try paired.handoff.awaitsBringOver(from: alone.handoff))
-        var job = BringOverJob()
-        job.complete = true
-        try await paired.openSwift().saveBringOver(job)
-        #expect(try !paired.handoff.awaitsBringOver(from: alone.handoff))
+        do {
+            let swift = try paired.openSwift()
+            try await swift.saveBringOver(BringOverJob())
+        }
+        let before = try paired.contents()
+        #expect(throws: SharedLibraryHandoff.Refused.self) { try paired.handoff.lend() }
+        #expect(try paired.contents() == before && !SharedLibraryHandoff.exists(paired.handoff.unfinished))
+        do {
+            var job = BringOverJob()
+            job.complete = true
+            try await paired.openSwift().saveBringOver(job)
+        }
         try paired.handoff.lend()
-        #expect(try !paired.handoff.awaitsBringOver(from: alone.handoff))
+        try await paired.handoff.takeBack()
+
+        do {
+            let swift = try paired.openSwift()
+            try await swift.execute("DELETE FROM sync_meta WHERE key = 'bringOver'")
+            try await swift.setMeta("bringOverCapture", "killed")
+        }
+        try paired.handoff.lend()
+        try await paired.handoff.takeBack()
+        let swift = try paired.openSwift()
+        #expect(try await swift.getMeta("bringOverCapture") == nil)
+        #expect(try await swift.query("SELECT 1 FROM bring_over_episodes").isEmpty)
+    }
+
+    @Test("An app that takes its Library back while it runs keeps the Downloads that only it knows")
+    func reopeningKeepsDownloads() async throws {
+        let profile = try Profile()
+        try await profile.populate()
+        let shared = try await Self.open(profile), downloads = try profile.downloads()
+        let audio = profile.directory.appendingPathComponent("again.mp3")
+        try Data(repeating: 9, count: 32).write(to: audio)
+        // Rust heard that this Download is gone, but not yet that it was fetched again.
+        try await downloads.remove("episode-1")
+        try await shared.recordDownloads(downloads.statuses())
+        try await downloads.importStored(audio, id: "episode-1", bytes: 32)
+        try await shared.record(.setStar(episodeId: "episode-15", starred: true), at: 1_000)
+
+        let swift = try await shared.reopenWithoutSharing(keepingDownloads: true)
+        #expect(!swift.isShared && !SharedLibraryHandoff.exists(profile.handoff.copy))
+        #expect(try await swift.loadState().episodeStates["episode-15"]?.starred == true)
+        #expect(await downloads.stored("episode-1") != nil)
+        #expect(try await DownloadManifest(profile.audio).statuses == downloads.statuses())
+        // It is open for a bring-over, and shared again once that is done.
+        try await swift.saveBringOver(BringOverJob())
+        #expect(try await swift.bringOverJob()?.complete == false)
     }
 
     @Test("What was added to a Library on this Device while Rust had it can still be brought to a server")
@@ -711,13 +751,11 @@ struct SharedLibraryScreensTests {
         try await paired.populate()
         try await alone.openSwift().ensureState()
         let source = try await Self.open(alone)
-        #expect(try !paired.handoff.awaitsBringOver(from: alone.handoff))
         feed.publish(Feed.item("one"))
         let server = try LoopbackAPI { _ in (200, ["Content-Type": "application/rss+xml"], feed.data) }
         let podcast = try await PodcastLibrary(database: source, publisher: feed).subscribe(server.address.origin.absoluteString + "/feed")
         let id = try #require(try await source.episodeID(subscriptionID: podcast.id, guid: "one"))
         _ = try await source.record(.setStar(episodeId: id, starred: true), at: 1_000)
-        #expect(try paired.handoff.awaitsBringOver(from: alone.handoff))
 
         #expect(try await source.hasBringOverData(downloads: []))
         let destination = try paired.openSwift(), preview = try await destination.bringOverPreview(from: source, downloads: [])

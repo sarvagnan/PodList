@@ -64,6 +64,15 @@ public enum ConnectionValidation {
     }
     fileprivate static let unusableCopyMessage = "This Library can’t open, because a file with its latest changes is missing, damaged or doesn’t match it. Nothing was deleted. Restore both files from the same backup."
     fileprivate static let usedElsewhereMessage = "Another copy of PodList is using this Library. Quit it, then try again."
+    /// The Library is open, and only bringing another one to it has to wait.
+    static func bringOverMessage(for error: any Error) -> String {
+        guard let refusal = error as? SharedLibraryHandoff.Refused else { return LibraryMessages.failure(error, operation: .bringOver) }
+        return switch refusal.reason {
+        case .busy, .inUse: message(for: refusal)
+        case .space: "Bringing over needs more free space. \(refusal.description)."
+        case .missing, .changed: LibraryMessages.failure(refusal, operation: .bringOver)
+        }
+    }
     public static func message(for error: any Error) -> String {
         LibraryMessages.log(error, operation: "Open or sync Library")
         if let failure = error as? SyncCompatibilityFailure { return failure.message }
@@ -416,13 +425,8 @@ public final class ApplicationModel {
             await rehearse(handoff)
         }
         let log = Logger(subsystem: "app.podlist", category: "SharedLibrary")
-        // A server's Library stays with Swift while the one from this Device can still be brought to it.
-        let other = SharedLibraryHandoff(library: directory.appendingPathComponent("standalone.sqlite").path,
-                                         audio: audioDirectory("standalone", in: directory), standalone: true)
-        let share = sharing && (standalone || (try? handoff.awaitsBringOver(from: other)) == false)
-        if sharing, !share { log.notice("The shared engine isn’t used while a Library on this Device can be brought over") }
         // Without sharing, this brings back what the shared engine changed, however a trial of it ended.
-        return try await LocalDatabase.open(handoff, sharing: share, secrets: secrets) {
+        return try await LocalDatabase.open(handoff, sharing: sharing, secrets: secrets) {
             log.error("The shared engine isn’t used: \(String(describing: $0))")
         }
     }
@@ -724,37 +728,43 @@ public final class ApplicationModel {
     }
 
     /// Goes on in the Library that an older copy of PodList took back, and that both can use from here on.
-    private func reopenLibrary(token old: UUID) async {
-        guard generation == old, library != nil else { return }
+    private func reopenLibrary(token: UUID) async {
+        guard await reopenLibrary(token: token, { try await self.loadDatabase($0, patience: .seconds(60)) }) else { return }
+        requestSync()
+        editing?.showNotice("Another copy of PodList took over this Library, so it was opened again. Repeat your last change if it’s missing.")
+    }
+
+    /// What plays goes on. False if another Library was opened meanwhile, or this one can't open.
+    private func reopenLibrary(token old: UUID, keepingOffer: Bool = false, _ open: (String) async throws -> LocalDatabase) async -> Bool {
+        guard generation == old, library != nil else { return false }
         var token = old
         let saved = origin
         do {
             let address = try saved.map(ConnectionValidation.address)
-            let id = saved.map { store.databaseID(for: $0) } ?? "standalone"
-            let db = try await loadDatabase(id, patience: .seconds(60))
+            let db = try await open(saved.map { store.databaseID(for: $0) } ?? "standalone")
             // That may yet open another Library. If it doesn't, it leaves this one as it was.
             while connecting { try await Task.sleep(for: .milliseconds(100)) }
-            guard generation == old else { return }
+            guard generation == old else { return false }
             generation = UUID(); token = generation
             libraryEditing?.endSession(); syncing = false; syncError = nil
             resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
             syncTask?.cancel(); monitor?.cancel(); ruleTask?.cancel()
             pauseEpisodeSearchIndexing()
-            bringOverPreview = nil; bringOverSource = nil; acceptingBringOver = false
+            if !keepingOffer { bringOverPreview = nil; bringOverSource = nil; acceptingBringOver = false }
             await bringOver?.suspend()
-            guard generation == token else { return }
+            guard generation == token else { return false }
             try await install(db: db, address: address, token: token, reopening: true)
-            guard generation == token else { return }
+            guard generation == token else { return false }
             if isStandalone { libraryEditing?.resumeImport() }
-            requestSync()
-            editing?.showNotice("Another copy of PodList took over this Library, so it was opened again. Repeat your last change if it’s missing.")
+            return true
         } catch {
-            guard generation == token else { return }
+            guard generation == token else { return false }
             // What this still shows can't be changed or saved.
             disconnect()
             store.currentOrigin = saved ?? "standalone"
             if let saved { serverInput = saved }
             connectionFailed(error, server: saved)
+            return false
         }
     }
 
@@ -1049,10 +1059,16 @@ public final class ApplicationModel {
         }
     }
     public func acceptBringOver() async {
-        guard let database, let source = bringOverSource, bringOverPreview != nil, !syncing, !acceptingBringOver else { return }
-        let token = generation
+        guard let source = bringOverSource, bringOverPreview != nil, !syncing, !connecting, !acceptingBringOver else { return }
+        var token = generation
         acceptingBringOver = true
         defer { if generation == token { acceptingBringOver = false } }
+        if database?.isShared == true {
+            guard let ready = await reopenForBringOver() else { return }
+            token = generation
+            guard ready else { return }
+        }
+        guard let database else { return }
         do {
             try await database.beginBringOver(from: source.database, downloads: source.downloads)
             guard token == generation else { return }
@@ -1063,6 +1079,29 @@ public final class ApplicationModel {
             guard token == generation else { return }
             bringOverError = LibraryMessages.failure(error, operation: .bringOver)
         }
+    }
+
+    /// The shared engine gives this Library back, because a bring-over writes to Swift's own file. The
+    /// next launch lends it again once that has finished. A kill in between only leaves the offer open.
+    /// False if that was refused or the offer declined meanwhile, and nil if this Library isn't open any more.
+    private func reopenForBringOver() async -> Bool? {
+        guard let shared = database else { return nil }
+        var refusal: (any Error)?
+        // Nothing else may start on it until it is open again.
+        syncing = true; bringOverError = nil
+        syncTask?.cancel(); ruleTask?.cancel(); takeBackWatch?.cancel()
+        pauseEpisodeSearchIndexing()
+        let reopened = await reopenLibrary(token: generation, keepingOffer: true) { id in
+            do { return try await shared.reopenWithoutSharing(keepingDownloads: downloads != nil) } catch {
+                refusal = error
+                return try await loadDatabase(id, patience: .seconds(10))
+            }
+        }
+        guard reopened else { return nil }
+        guard let refusal else { return bringOverPreview != nil }
+        bringOverError = ConnectionValidation.bringOverMessage(for: refusal)
+        requestSync()
+        return false
     }
 
     public func requestSync() {

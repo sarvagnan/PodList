@@ -190,7 +190,7 @@ private struct BringOverPreviewScreen: SwiftUI.View {
     @Bindable var app: ApplicationModel
     let preview: BringOverPreview
     var body: some SwiftUI.View {
-        PodListSheet(title: "Bring this Mac’s Library over?", width: 560, actionTitle: "Bring Over",
+        PodListSheet(title: "Bring this Mac’s Library over?", width: 560, actionTitle: "Bring Over", actionEnabled: !app.syncing,
                      cancelTitle: "Not Now", cancel: { app.declineBringOver() },
                      action: { Task { await app.acceptBringOver() } }) {
             Text("To \(app.origin ?? "the server")").foregroundStyle(MacReadableSecondaryStyle()).textSelection(.enabled)
@@ -204,6 +204,7 @@ private struct BringOverPreviewScreen: SwiftUI.View {
             Text("Podcasts match by feed address and Episodes by guid. Default Playlist Entries, Positions, Played and Starred marks and the Listening Log merge with the server. Other Playlists and Views are kept with unique names. Saved settings and this Mac’s Download Rules come too; downloads are kept as Manual Downloads.").macContentFont(.callout)
             Text("The original Library stays on this Mac. An interrupted bring-over resumes automatically, or use Retry in Settings. Not Now keeps the Libraries separate; you can return here later.").macContentFont(.callout).foregroundStyle(MacReadableSecondaryStyle())
         } status: {
+            if app.syncing { ProgressView().controlSize(.small) }
             if let error = app.bringOverError { Text(error).foregroundStyle(Color.podListError) }
         }
         .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
