@@ -195,6 +195,16 @@ import XCTest
         XCTAssertTrue(app.buttons["Play"].exists)
     }
 
+    func testSharedLinkCanBeReviewed() {
+        app.launchEnvironment["PODLIST_TOUR_SHARED"] = "podlist://episode/ep215"
+        launch("server")
+        XCTAssertTrue(app.navigationBars["Shared with PodList"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["podlist://episode/ep215"].waitForExistence(timeout: 5), app.debugDescription)
+        capture("Link from the Share sheet")
+        button("Review in This Library").tap()
+        XCTAssertTrue(app.staticTexts["Episode 215"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
     func testEpisodeListAccessibility() throws {
         launch("standalone")
         button("All Episodes").tap()
