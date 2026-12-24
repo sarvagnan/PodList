@@ -167,13 +167,21 @@ class PortableLibrary private constructor(
      * unless it has to be [local]. Otherwise from this Device. Don't call it in a transaction: it
      * can wait for the network, and for another list that needs the connection.
      */
-    internal fun list(list: CoreEpisodeList, limit: Int, read: ListRead, local: Boolean = false, early: ((EpisodePage) -> Unit)? = null): EpisodePage =
-        browsing(read) { browser ->
-            val online = !local && serverMayAnswer() && !db.hasCompletedLibrarySync()
+    internal fun list(list: CoreEpisodeList, limit: Int, read: ListRead, local: Boolean = false, early: ((EpisodePage) -> Unit)? = null): EpisodePage {
+        val online = !local && serverMayAnswer() && !db.hasCompletedLibrarySync()
+        return (if (online) null else start(list, limit, read)) ?: browsing(read) { browser ->
             (if (online) browser.pages(list, CoreListSource.AUTOMATIC, limit, read, early) else null)
                 ?: browser.pages(list, CoreListSource.DEVICE, limit, read, early)
                 ?: throw PortableLibraryFailure("Rust couldn't read this list")
         }
+    }
+
+    /** [list] without its complete order, which nothing here needs. Null if only the browser can read it. */
+    private fun start(list: CoreEpisodeList, limit: Int, read: ListRead): EpisodePage? {
+        check(!Thread.holdsLock(db)) { "A list can't be read in a transaction" }
+        val start = read.stoppable { token -> calling { rust().library.listStart(list, limit.toULong(), token) } } ?: return null
+        return EpisodePage(start.episodeIds, emptyMap(), start.total.toInt(), false, CoreListStage.COMPLETE)
+    }
 
     /** What the server said about Episodes that aren't here. Asked once, not for every page of the import. */
     private val described = ConcurrentHashMap<String, CoreEpisodeRow>()

@@ -10,11 +10,12 @@
 //! [`CoreLibraryBrowser::load`] and brings the answer to [`CoreLibraryBrowser::apply`].
 //! An answer that arrives too late changes nothing, so order never matters.
 //!
-//! `load` holds no lock while the network or a long query runs. The rest takes short
-//! reads on a read-only connection of its own, so an import, an index or a feed refresh
-//! never holds up scrolling. Lock order: `inner`, then `CoreLibrary::view`.
+//! `load` holds no lock while the network or a long query runs. It reads on one of the Library's
+//! [`Readers`](crate::readers::Readers), and the rest takes short reads on another read-only
+//! connection, so an import, an index or a feed refresh never holds up scrolling. Lock order:
+//! `inner`, then `CoreLibrary::view`.
 
-use crate::cancel::Cancel;
+use crate::cancel::{Cancel, CoreCancelToken};
 use crate::server_reads::{ServerReads, Stoppable};
 use crate::{CoreFfiError, CoreLibrary, err_msg};
 use podlist_core::domain::types::{State, View};
@@ -610,23 +611,8 @@ impl CoreLibraryBrowser {
         cancel: &Cancel,
         read: impl FnOnce(&mut LocalDatabase) -> Result<T, StorageError>,
     ) -> Result<Option<Result<T, SyncError>>, CoreFfiError> {
-        let library = self.library()?;
-        if cancel.stopped() {
-            return Ok(None);
-        }
-        let result = match &library.path {
-            Some(path) => LocalDatabase::open_read_only(path).and_then(|mut db| {
-                cancel.interrupts(&db);
-                if cancel.stopped() {
-                    // The check below turns this into a cancellation.
-                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
-                }
-                read(&mut db)
-            }),
-            // Only tests and previews keep a Library in memory.
-            None => read(&mut *library.db.lock().map_err(err_msg)?),
-        };
-        Ok((!cancel.stopped()).then(|| result.map_err(SyncError::from)))
+        let read = self.library()?.long_read(cancel, read)?;
+        Ok(read.map(|result| result.map_err(SyncError::from)))
     }
 
     fn run(
@@ -741,6 +727,37 @@ fn unknown(id: &str) -> EpisodeSummary {
         artwork_url: None,
         website_url: None,
         audio_url: String::new(),
+    }
+}
+
+/// The first rows of a list and the length of the complete list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CoreListStart {
+    pub episode_ids: Vec<String>,
+    pub total: u64,
+}
+
+#[uniffi::export]
+impl CoreLibrary {
+    /// What this Device has of a list, for a host that shows no more than `limit` rows of it.
+    /// Without the complete order this takes much less than a [`CoreLibraryBrowser`], whose list
+    /// it doesn't change. `None` if only the browser can read this list, or that is as fast, and
+    /// if this was cancelled. Blocks: call it off the main thread.
+    pub fn list_start(
+        &self,
+        list: CoreEpisodeList,
+        limit: u64,
+        cancel: Arc<CoreCancelToken>,
+    ) -> Result<Option<CoreListStart>, CoreFfiError> {
+        let query = list.query()?;
+        let start = match self.long_read(&cancel.job, |db| db.list_start(&query, index(limit)))? {
+            Some(start) => start.map_err(err_msg)?,
+            None => None,
+        };
+        Ok(start.map(|start| CoreListStart {
+            episode_ids: start.ids,
+            total: start.total as u64,
+        }))
     }
 }
 

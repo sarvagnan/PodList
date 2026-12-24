@@ -717,7 +717,11 @@ class PortableLibraryTest {
                 assertEquals(done.rows.take(192), first.rows)
                 assertEquals(listOf(200, count), listOf(done.rows.size, done.totalCount))
                 seen.clear()
-                // A View's first rows come with its count.
+                // A View doesn't wait for its order, so it is complete at once.
+                val view = listPaged(View("v", "", ViewFilter(minDuration = 0.0), ViewSort.PublishedAsc, null), Clock, 200) { seen += it }
+                assertEquals(listOf(200, count, false), listOf(view.rows.size, view.totalCount, view.partial))
+                assertTrue(seen.isEmpty())
+                // By length it does until that has an index. Its first rows come with its count.
                 assertEquals(200, listPaged(View("v", "", ViewFilter(minDuration = 0.0), ViewSort.DurationAsc, null), Clock, 200) { seen += it }.rows.size)
                 assertEquals(listOf(64, count, true), seen.single().let { listOf(it.rows.size, it.totalCount, it.partial) })
 

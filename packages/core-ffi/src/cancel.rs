@@ -33,7 +33,7 @@ type Wake = Box<dyn FnOnce() + Send>;
 /// One read or job. Cancelling interrupts SQLite and releases every thread waiting for the network.
 #[derive(Default)]
 pub(crate) struct Cancel {
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
     interrupt: Mutex<Option<InterruptHandleReexport>>,
     /// With a number for each, and the last number given out.
     wakes: Mutex<(u64, Vec<(u64, Wake)>)>,
@@ -46,11 +46,7 @@ impl Cancel {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
-        if let Some(handle) = &*self
-            .interrupt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
+        if let Some(handle) = &*self.interrupt() {
             handle.interrupt();
         }
         let wakes = std::mem::take(&mut self.waiting().1);
@@ -59,12 +55,24 @@ impl Cancel {
         }
     }
 
-    /// `db` belongs to this read alone. Check [`Self::stopped`] after this.
-    pub fn interrupts(&self, db: &LocalDatabase) {
-        *self
-            .interrupt
+    /// Stopping interrupts `db` until what this returns is dropped, and never after: the next
+    /// read on the same connection isn't this one's to stop. Check [`Self::stopped`] after this.
+    #[must_use]
+    pub fn interrupts(&self, db: &LocalDatabase) -> Interrupting<'_> {
+        *self.interrupt() = Some(db.interrupt_handle());
+        Interrupting(self)
+    }
+
+    /// For what looks at it now and then, and may outlive this.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stopped)
+    }
+
+    /// Held while SQLite is interrupted.
+    fn interrupt(&self) -> MutexGuard<'_, Option<InterruptHandleReexport>> {
+        self.interrupt
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(db.interrupt_handle());
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Runs `wake` when this stops, unless what it returns has been dropped by then. Check
@@ -80,6 +88,15 @@ impl Cancel {
 
     fn waiting(&self) -> MutexGuard<'_, (u64, Vec<(u64, Wake)>)> {
         self.wakes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A read on a connection that others use after it.
+pub(crate) struct Interrupting<'a>(&'a Cancel);
+
+impl Drop for Interrupting<'_> {
+    fn drop(&mut self) {
+        *self.0.interrupt() = None;
     }
 }
 

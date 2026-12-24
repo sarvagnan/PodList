@@ -472,10 +472,14 @@ impl LocalDatabase {
         if !self.restore_native_indexes(progress)? {
             return Ok(());
         }
-        match self.index_waiting(progress, LIMITS) {
-            Ok(()) | Err(End::Stopped) => Ok(()),
-            Err(End::Failed(e)) => Err(e),
+        match self.index_waiting(&mut *progress, LIMITS) {
+            Ok(()) => {}
+            Err(End::Stopped) => return Ok(()),
+            Err(End::Failed(e)) => return Err(e),
         }
+        #[cfg(feature = "sync")]
+        self.index_lengths(progress)?;
+        Ok(())
     }
 
     /// Index what an import saves while it goes on, until that is done. The text was just

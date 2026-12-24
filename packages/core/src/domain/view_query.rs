@@ -303,15 +303,20 @@ pub(crate) fn compile_local_count(
     view: &ViewQueryInput,
     now: i64,
     options: &CompileOptions,
+    few_have_state: bool,
 ) -> CompiledQuery {
-    count_podcasts(view, options)
+    count_podcasts(view, options, few_have_state)
         .unwrap_or_else(|| compile_projection(view, now, options, true, Projection::Count))
 }
 
 /// The length of a list of whole Podcasts, from the totals that are kept of each. Counting its
 /// Episodes would read an index of the whole Library.
 #[cfg(feature = "storage")]
-fn count_podcasts(view: &ViewQueryInput, options: &CompileOptions) -> Option<CompiledQuery> {
+fn count_podcasts(
+    view: &ViewQueryInput,
+    options: &CompileOptions,
+    few_have_state: bool,
+) -> Option<CompiledQuery> {
     let f = &view.filter;
     let whole = ViewFilter {
         podcasts: f.podcasts.clone(),
@@ -345,12 +350,24 @@ fn count_podcasts(view: &ViewQueryInput, options: &CompileOptions) -> Option<Com
           WHERE s.unsubscribed_at IS NULL{chosen})"
     );
     if !options.all_subscribed {
-        total.push_str(&format!(
-            " + (SELECT count(*) FROM subscription s
-             JOIN episode e ON e.subscription_id = s.id
-             LEFT JOIN episode_state st ON st.episode_id = e.id
-             WHERE s.unsubscribed_at IS NOT NULL AND (st.starred = 1 OR {IN_ENTRY}){chosen})"
-        ));
+        // What Unsubscribe kept, from what keeps it or from all that those Podcasts had.
+        total.push_str(&if few_have_state {
+            format!(
+                " + (SELECT count(*) FROM (
+                 SELECT st.episode_id FROM episode_state st WHERE st.starred = 1
+                 UNION SELECT x.episode_id FROM entry_index x) kept
+                 CROSS JOIN episode e ON e.id = kept.episode_id
+                 CROSS JOIN subscription s ON s.id = e.subscription_id
+                 WHERE s.unsubscribed_at IS NOT NULL{chosen})"
+            )
+        } else {
+            format!(
+                " + (SELECT count(*) FROM subscription s
+                 JOIN episode e ON e.subscription_id = s.id
+                 LEFT JOIN episode_state st ON st.episode_id = e.id
+                 WHERE s.unsubscribed_at IS NOT NULL AND (st.starred = 1 OR {IN_ENTRY}){chosen})"
+            )
+        });
         params.extend_from_within(..);
     }
     // As in SQL, a negative limit is none.
@@ -360,6 +377,38 @@ fn count_podcasts(view: &ViewQueryInput, options: &CompileOptions) -> Option<Com
     }
     Some(CompiledQuery {
         sql: format!("SELECT {total} AS total"),
+        params,
+    })
+}
+
+/// The length of a list of what is Unplayed in whole Podcasts: all of them without those Played.
+/// Better than [`compile_local_count`] while few have State, which is read one by one. Not for a list
+/// with a limit, where that stops early.
+#[cfg(feature = "storage")]
+pub(crate) fn compile_unplayed(
+    view: &ViewQueryInput,
+    now: i64,
+    options: &CompileOptions,
+) -> Option<CompiledQuery> {
+    // As in SQL, a negative limit is none.
+    if view.filter.played != Some(PlayedFilter::Unplayed) || view.limit.is_some_and(|n| n >= 0) {
+        return None;
+    }
+    let with = |played| ViewQueryInput {
+        filter: ViewFilter {
+            played,
+            ..view.filter.clone()
+        },
+        sort: view.sort,
+        limit: None,
+    };
+    let all = count_podcasts(&with(None), options, true)?;
+    let played = with(Some(PlayedFilter::Played));
+    let played = compile_projection(&played, now, options, true, Projection::Count);
+    let mut params = all.params;
+    params.extend(played.params);
+    Some(CompiledQuery {
+        sql: format!("SELECT ({}) - ({}) AS total", all.sql, played.sql),
         params,
     })
 }

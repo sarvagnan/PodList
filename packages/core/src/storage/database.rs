@@ -12,7 +12,7 @@ use crate::domain::mentions;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
     ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
-    Playlist, State, Subscription, TrashedPlaylist, View,
+    Playlist, PodcastFilterMode, State, Subscription, TrashedPlaylist, View,
 };
 use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use rusqlite::functions::FunctionFlags;
@@ -22,7 +22,8 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 pub(super) mod native;
 mod search_index;
@@ -295,6 +296,13 @@ impl LocalDatabase {
     /// Return a thread-safe SQLite interrupt handle (`sqlite3_interrupt`) for cancelling reads.
     pub fn interrupt_handle(&self) -> InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// Reads fail soon after `stopped` is set, until this is called again. An interrupt is lost if no
+    /// statement runs yet.
+    pub fn stop_when(&mut self, stopped: Option<Arc<AtomicBool>>) -> Result<(), StorageError> {
+        let look = stopped.map(|stopped| move || stopped.load(Ordering::Acquire));
+        Ok(self.conn.progress_handler(1_000, look)?)
     }
 
     pub fn connection(&self) -> &Connection {
@@ -1620,20 +1628,45 @@ impl LocalDatabase {
         now: i64,
         use_fts5: bool,
     ) -> Result<i64, StorageError> {
-        let compiled = view_query::compile_local_count(
-            input,
-            now,
-            &CompileOptions {
-                use_fts5,
-                all_subscribed: self.all_subscribed()?,
-            },
-        );
-        let sql_params = to_rusqlite_params(&compiled.params);
         let _snapshot = self.snapshot()?;
+        let options = CompileOptions {
+            use_fts5,
+            all_subscribed: self.all_subscribed()?,
+        };
+        let few = self.few_have_state(input)?;
+        let compiled = (few.then(|| view_query::compile_unplayed(input, now, &options)))
+            .flatten()
+            .unwrap_or_else(|| view_query::compile_local_count(input, now, &options, few));
+        let sql_params = to_rusqlite_params(&compiled.params);
         let sql = current(&self.conn, &compiled.sql)?;
         Ok(self
             .conn
             .query_row(&sql, params_from_iter(sql_params), |r| r.get(0))?)
+    }
+
+    /// Whether it takes less to look up every Episode that has State or is an Entry than to read all
+    /// Episodes, or all of the Podcasts that a list is limited to.
+    pub(super) fn few_have_state(&self, input: &ViewQueryInput) -> Result<bool, StorageError> {
+        if importing::without_dates(&self.conn)? {
+            return Ok(false);
+        }
+        let podcasts = input.filter.podcasts.as_ref();
+        let all = match podcasts.filter(|p| p.mode == PodcastFilterMode::Include) {
+            Some(only) => {
+                let sql = "SELECT COALESCE(sum(t.episodes), 0) FROM json_each(?) j
+                    CROSS JOIN episode_totals t ON t.subscription_id = j.value";
+                let ids = serde_json::json!(only.subscription_ids).to_string();
+                let n: i64 = self.conn.query_row(sql, [ids], |r| r.get(0))?;
+                n.max(0) as usize
+            }
+            None => self.catalogue_size()?,
+        };
+        let some = all / 8;
+        let sql = "SELECT count(*) FROM (
+            SELECT 1 FROM episode_state UNION ALL SELECT 1 FROM entry_index LIMIT ?)";
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let states: i64 = stmt.query_row([some as i64], |r| r.get(0))?;
+        Ok(states < some as i64)
     }
 
     /// One bounded block of a View-like list, read without ordering the rest of it.

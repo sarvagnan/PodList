@@ -157,7 +157,15 @@ enum SharedLibraryTables {
         (" INDEXED BY episode_played", ""),
         ("FROM entry_index INDEXED BY entry_in_progress", "FROM main.entry_index INDEXED BY entry_in_progress"),
         (ViewQuery.pendingSearch, "SELECT episode_rowid FROM main.episode_search_pending"),
+        // The view would find the Episode again by its id, for every candidate and every word.
+        (ViewQuery.notesMatches, "SELECT rowid AS row_id FROM main.episode_search WHERE episode_search MATCH ?"),
+        // Never null, as for an Entry whose Episode isn't here.
+        (ViewQuery.notesHaveTerm, "coalesce((\(ownNotes)) LIKE terms.column1 ESCAPE '\\', 0)"),
     ]
+    private static let ownNotes = ViewQuery.foldedNotes
+        .replacingOccurrences(of: "n.", with: "e.")
+        .replacingOccurrences(of: "e.search_pending = 1", with: "EXISTS (SELECT 1 FROM main.episode_search_pending p WHERE p.episode_rowid = e.rowid)")
+
     static func translate(_ sql: String) -> String {
         guard sql.contains("INDEXED BY") || sql.contains("search_pending") else { return sql }
         return translations.reduce(sql) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
@@ -186,11 +194,13 @@ enum SharedLibraryTables {
                 try storage.execute("CREATE TABLE main.shared_spotlight_known (kind TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (kind, id))")
                 try storage.execute("INSERT INTO main.shared_spotlight_known \(spotlightState)")
             }
-            // An older build may have made these.
-            for name in try storage.read("SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND (name GLOB 'shared_*' OR name GLOB 'spotlight_*')", map: { $0.text(0)! }) {
-                try storage.execute("DROP TRIGGER main.\"\(name)\"")
+            // An older build may have made others.
+            let there = try storage.read("SELECT name, sql FROM main.sqlite_master WHERE type = 'trigger' AND (name GLOB 'shared_*' OR name GLOB 'spotlight_*')") { ($0.text(0)!, $0.text(1)!) }
+            let wanted = try triggers(storage)
+            if Set(there.map(\.1)) != Set(wanted) {
+                for (name, _) in there { try storage.execute("DROP TRIGGER main.\"\(name)\"") }
+                for trigger in wanted { try storage.execute(trigger) }
             }
-            for trigger in try triggers(storage) { try storage.execute(trigger) }
             if try storage.meta("initialCatalogueComplete") == "true" || library.standalone {
                 try storage.setMeta("spotlightBulkCatalogue", nil)
             }

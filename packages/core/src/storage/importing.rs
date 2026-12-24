@@ -130,6 +130,13 @@ pub(super) fn without_dates(conn: &Connection) -> rusqlite::Result<bool> {
     table_exists(conn, "importing_index")
 }
 
+/// Whether lists have an index by length, which is made after the first import.
+pub(super) fn with_lengths(conn: &Connection) -> rusqlite::Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index'
+        AND name IN ('episode_length', 'episode_duration_asc'))";
+    conn.query_row(sql, [], |r| r.get(0))
+}
+
 /// How to find an Episode by its id: with the key, or in the runs of an import that has none yet.
 /// Ask for this and run the query in one snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -757,15 +764,36 @@ impl LocalDatabase {
             return Ok(true);
         }
         let _building = turns::building();
+        if !self.make_each(next_index, stop)? {
+            return Ok(false);
+        }
+        turns::give_way();
+        self.write(|conn| {
+            if !unfinished(conn)? {
+                return Ok(());
+            }
+            let keys = ById::now(conn)?.key;
+            conn.execute_batch(NO_TABLES)?;
+            if !keys {
+                mark_own(conn, Own::ComputedNotes)?;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// Make indexes until `next` has no more. False if `stop` was set first.
+    fn make_each(&mut self, next: NextIndex, stop: &Arc<AtomicBool>) -> Result<bool, StorageError> {
+        let _building = turns::building();
         let mut tries = 0;
-        while next_index(self.connection())?.is_some() {
+        while next(self.connection())?.is_some() {
             turns::give_way();
             let (stopped, patient) = (Arc::clone(stop), tries < RETRIES);
             let give_up = move || stopped.load(Ordering::Relaxed) || (patient && turns::asked());
             self.connection_mut()
                 .progress_handler(2_000, Some(give_up))?;
             // Another sync may have made one while this waited to write.
-            let built = self.write(|conn| match next_index(conn)? {
+            let built = self.write(|conn| match next(conn)? {
                 Some(sql) => Ok(conn.execute_batch(&sql)?),
                 None => Ok(()),
             });
@@ -784,18 +812,6 @@ impl LocalDatabase {
                 return Ok(false);
             }
         }
-        turns::give_way();
-        self.write(|conn| {
-            if !unfinished(conn)? {
-                return Ok(());
-            }
-            let keys = ById::now(conn)?.key;
-            conn.execute_batch(NO_TABLES)?;
-            if !keys {
-                mark_own(conn, Own::ComputedNotes)?;
-            }
-            Ok(())
-        })?;
         Ok(true)
     }
 
@@ -806,8 +822,13 @@ impl LocalDatabase {
 
     /// The same through this connection, which nobody else waits for, on a thread of its own. It
     /// stops when `go_on` returns false.
-    pub(crate) fn build_apart(
+    pub(crate) fn build_apart(self, go_on: &mut dyn FnMut() -> bool) -> Result<bool, StorageError> {
+        self.apart(Self::build_indexes, go_on)
+    }
+
+    fn apart(
         mut self,
+        build: impl FnOnce(&mut Self, &Arc<AtomicBool>) -> Result<bool, StorageError> + Send,
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<bool, StorageError> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -818,7 +839,7 @@ impl LocalDatabase {
                 self.connection().pragma_update(None, "cache_size", -256)?;
                 // Until the log is copied too, as that also locks others out.
                 let _building = turns::building();
-                let done = self.build_indexes(stopped)?;
+                let done = build(&mut self, stopped)?;
                 // Give back the room that this took in the log. Not if someone reads from it or
                 // writes now: then it is used again from the beginning later.
                 let conn = self.connection();
@@ -854,6 +875,47 @@ impl LocalDatabase {
             None => self.build_indexes(&Arc::default()),
         }
     }
+}
+
+#[cfg(feature = "sync")]
+impl LocalDatabase {
+    /// Once the first import is done, make the index for lists by length. Without it the first rows
+    /// of one take a look at every Episode. Only here, so that no import has to wait for it. The
+    /// clients' own Libraries have others, and don't mind this one if they take a Library back.
+    pub(super) fn index_lengths(
+        &mut self,
+        progress: &mut dyn FnMut(usize) -> bool,
+    ) -> Result<(), StorageError> {
+        if length_index(self.connection())?.is_none()
+            || self.catalogue_size()? < LONG
+            || !(self.catalogue_complete()? || self.get_meta("libraryCursor")?.is_none())
+        {
+            return Ok(());
+        }
+        let build = |db: &mut Self, stop: &Arc<AtomicBool>| db.make_each(length_index, stop);
+        match self.reopen()? {
+            Some(own) => own.apart(build, &mut || progress(0))?,
+            None => build(self, &Arc::default())?,
+        };
+        Ok(())
+    }
+}
+
+/// Episodes that are looked at in a moment.
+#[cfg(all(feature = "sync", not(test)))]
+const LONG: usize = 5_000;
+#[cfg(all(feature = "sync", test))]
+const LONG: usize = 500;
+
+/// What makes the next index, if one is missing.
+#[cfg(feature = "sync")]
+type NextIndex = fn(&Connection) -> Result<Option<String>, StorageError>;
+
+#[cfg(feature = "sync")]
+fn length_index(conn: &Connection) -> Result<Option<String>, StorageError> {
+    Ok((!with_lengths(conn)? && !unfinished(conn)?).then(|| {
+        "CREATE INDEX episode_length ON episode (duration, id, subscription_id, published)".into()
+    }))
 }
 
 /// What makes the first index that is missing.

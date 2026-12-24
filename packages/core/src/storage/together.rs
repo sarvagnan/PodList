@@ -9,6 +9,7 @@
 
 use super::database::{LocalDatabase, StorageError};
 use super::importing;
+use super::order::EpisodeListQuery;
 use super::provisional;
 use crate::domain::mentions;
 use crate::domain::types::{PlayedFilter, PodcastFilterMode, ViewSort};
@@ -982,7 +983,86 @@ fn narrow(input: &ViewQueryInput) -> bool {
         || (f.podcasts.as_ref()).is_some_and(|p| p.mode == PodcastFilterMode::Include)
 }
 
+/// Rows above which the complete order costs no more than the start of it.
+const START: usize = 5_000;
+
+/// The first Episodes of a list, and the length of the complete list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListStart {
+    pub ids: Vec<String>,
+    pub total: usize,
+}
+
 impl LocalDatabase {
+    /// What [`Self::list_episode_ids`] begins with, for a caller that shows no more than `limit`
+    /// rows. `None` if only the complete order can tell, or is as fast to read.
+    pub fn list_start(
+        &self,
+        query: &EpisodeListQuery,
+        limit: usize,
+    ) -> Result<Option<ListStart>, StorageError> {
+        match query.view_input() {
+            Some((input, now)) => self.start_of(&input, now, limit),
+            None => Ok(None),
+        }
+    }
+
+    fn start_of(
+        &self,
+        input: &ViewQueryInput,
+        now: i64,
+        limit: usize,
+    ) -> Result<Option<ListStart>, StorageError> {
+        // As in SQL, a negative limit is none.
+        let own = input.limit.and_then(|limit| usize::try_from(limit).ok());
+        let most = own.map_or(limit, |own| own.min(limit));
+        let _snapshot = self.snapshot()?;
+        // The first import has no indexes to begin with.
+        if most > START || importing::without_dates(self.connection())? {
+            return Ok(None);
+        }
+        let searching = (input.filter.text.as_ref()).is_some_and(|text| !text.trim().is_empty());
+        if searching {
+            let found = self.few_matches(input, now)?;
+            return Ok(found.map(|mut ids| {
+                let total = ids.len();
+                ids.truncate(most);
+                ListStart { ids, total }
+            }));
+        }
+        // Without that index, the first rows cost a read of all Episodes with their notes.
+        let by_length = matches!(input.sort, ViewSort::DurationAsc | ViewSort::DurationDesc);
+        if by_length && !importing::with_lengths(self.connection())? {
+            return Ok(None);
+        }
+        let ids = match most {
+            0 => Vec::new(),
+            _ => self.page_view_ids(input, now, most, 0)?,
+        };
+        let total = if ids.len() < most {
+            ids.len()
+        } else {
+            self.query_view_count(input, now, true)?.max(0) as usize
+        };
+        Ok(Some(ListStart { ids, total }))
+    }
+
+    /// The complete order of a search, if it's quick to read. Call it in a snapshot.
+    fn few_matches(
+        &self,
+        input: &ViewQueryInput,
+        now: i64,
+    ) -> Result<Option<Vec<String>>, StorageError> {
+        let conn = self.connection();
+        if narrow(input) || large(conn)?.is_none() {
+            return Ok(None);
+        }
+        let Some(search) = Search::new(conn, input, now, self.all_subscribed_now()?)? else {
+            return Ok(None);
+        };
+        Ok(search.few(conn)?.map(|found| in_order(found, input)))
+    }
+
     /// The complete order of a large list. `None` if one connection should read it.
     pub(super) fn view_ids_together(
         &self,
@@ -1084,7 +1164,10 @@ mod tests {
                 .unwrap();
             }
         }
-        conn.execute_batch("COMMIT").unwrap();
+        conn.execute_batch(
+            "CREATE INDEX episode_length ON episode (duration, id, subscription_id, published); COMMIT",
+        )
+        .unwrap();
         (dir, db)
     }
 
@@ -1122,7 +1205,21 @@ mod tests {
         assert!(shared.as_ref() == Some(&expected), "{input:?}");
         let count = db.query_view_count(input, NOW, true).unwrap();
         assert_eq!(count, expected.len() as i64, "{input:?}");
+        assert_starts(db, input, &expected);
         expected.len()
+    }
+
+    /// Only a search with many matches has no start.
+    fn assert_starts(db: &LocalDatabase, input: &ViewQueryInput, expected: &[String]) {
+        for limit in [0, 1, 200, START + 1] {
+            let Some(start) = db.start_of(input, NOW, limit).unwrap() else {
+                let text = input.filter.text.as_ref().filter(|t| !t.trim().is_empty());
+                assert!(text.is_some() || limit > START, "{input:?}");
+                continue;
+            };
+            assert_eq!(start.total, expected.len(), "{limit} of {input:?}");
+            assert!(start.ids == expected[..limit.min(expected.len())]);
+        }
     }
 
     #[test]
@@ -1180,27 +1277,64 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let input = list(filter, ViewSort::PublishedDesc, None);
-            assert!(db.view_ids_together(&input, NOW).unwrap().is_none());
+            for sort in SORTS {
+                let input = list(filter.clone(), sort, None);
+                assert!(db.view_ids_together(&input, NOW).unwrap().is_none());
+                assert_starts(&db, &input, &alone(&db, &input));
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_by_length_waits_for_its_index() {
+        let (_dir, db) = library();
+        db.connection()
+            .execute_batch("DROP INDEX episode_length")
+            .unwrap();
+        for sort in SORTS {
+            let input = list(ViewFilter::default(), sort, None);
+            let by_length = matches!(sort, ViewSort::DurationAsc | ViewSort::DurationDesc);
+            let start = db.start_of(&input, NOW, 200).unwrap();
+            assert_eq!(start.is_none(), by_length, "{sort:?}");
         }
     }
 
     #[test]
     fn podcasts_are_counted_from_their_totals() {
         let (_dir, db) = library();
+        // All State is only read if the list has far more Episodes.
+        let few = |mode, id: &str| {
+            let subscription_ids = vec![id.into()];
+            let filter = ViewFilter {
+                podcasts: Some(PodcastFilter {
+                    mode,
+                    subscription_ids,
+                }),
+                ..Default::default()
+            };
+            db.few_have_state(&list(filter, ViewSort::PublishedDesc, None))
+                .unwrap()
+        };
+        assert!(few(PodcastFilterMode::Exclude, "p1"));
+        assert!(!few(PodcastFilterMode::Include, "p1"));
         for mode in [PodcastFilterMode::Include, PodcastFilterMode::Exclude] {
             for limit in [None, Some(-1), Some(0), Some(100), Some(100_000)] {
                 for ids in [vec![], vec!["p1"], vec!["p18"], vec!["p1", "p19", "gone"]] {
-                    let filter = ViewFilter {
-                        podcasts: Some(PodcastFilter {
-                            mode,
-                            subscription_ids: ids.into_iter().map(Into::into).collect(),
-                        }),
-                        ..Default::default()
-                    };
-                    let input = list(filter, ViewSort::PublishedDesc, limit);
-                    let count = db.query_view_count(&input, NOW, true).unwrap();
-                    assert_eq!(count, alone(&db, &input).len() as i64, "{input:?}");
+                    for played in [None, Some(PlayedFilter::Unplayed)] {
+                        let filter = ViewFilter {
+                            podcasts: Some(PodcastFilter {
+                                mode,
+                                subscription_ids: ids.iter().map(|&id| id.into()).collect(),
+                            }),
+                            played,
+                            ..Default::default()
+                        };
+                        let input = list(filter, ViewSort::PublishedDesc, limit);
+                        let count = db.query_view_count(&input, NOW, true).unwrap();
+                        let expected = alone(&db, &input);
+                        assert_eq!(count, expected.len() as i64, "{input:?}");
+                        assert_starts(&db, &input, &expected);
+                    }
                 }
             }
         }
@@ -1325,6 +1459,9 @@ mod tests {
             for _ in 0..40 {
                 assert_eq!((count(&everything) - before.0) % 2, 0);
                 assert_eq!((count(&text("tramlines")) - before.1) % 2, 0);
+                let start = db.start_of(&everything, NOW, 1).unwrap().unwrap();
+                let added = start.total - before.0;
+                assert_eq!((start.ids[0] == "new", added), (added == 2, added / 2 * 2));
             }
             done.store(true, Ordering::Relaxed);
         });
