@@ -111,12 +111,12 @@ private final class LibraryServer: @unchecked Sendable {
         }
     }
 
-    func waitForSearch(_ text: String) -> Bool {
-        let limit = Date(timeIntervalSinceNow: 20)
-        return state.withLock {
-            while !reads.contains(where: { $0.text == text }) { guard state.wait(until: limit) else { return false } }
-            return true
+    func waitForSearch(_ text: String) async throws -> Bool {
+        for _ in 0..<4_000 {
+            if state.withLock({ reads.contains { $0.text == text } }) { return true }
+            try await Task.sleep(for: .milliseconds(5))
         }
+        return false
     }
 }
 
@@ -236,8 +236,8 @@ struct RustBrowserTests {
         phone.server.hold("p")
         let first = try #require(phone.open("p").requests.first)
         let browser = phone.browser
-        let slow = Task.detached { try browser.load(request: first) }
-        #expect(phone.server.waitForSearch("p"))
+        let slow = Task.detached(executorPreference: BlockingThreads.shared) { try browser.load(request: first) }
+        #expect(try await phone.server.waitForSearch("p"))
         try phone.star("ep-2")
         let shown = try #require(phone.settle(phone.open("po")).last)
         #expect(first.isCancelled())
