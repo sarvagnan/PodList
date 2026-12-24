@@ -68,9 +68,11 @@ struct SharedLibraryCopiesTests {
 
     /// Returns when the other process has ended.
     private static func run(_ copy: OtherCopy, on profile: Profile, sharing: Bool, killed: Bool = false) async {
-        await #expect(processExitsWith: killed ? .signal(SIGKILL) : .success) {
-            [folder = copy.folder as URL, library = profile.path as String, audio = profile.audio as URL, sharing = sharing as Bool] in
-            try await OtherCopy.run(folder: folder, library: library, audio: audio, sharing: sharing)
+        _ = await withTaskExecutorPreference(BlockingThreads.shared) {
+            await #expect(processExitsWith: killed ? .signal(SIGKILL) : .success) {
+                [folder = copy.folder as URL, library = profile.path as String, audio = profile.audio as URL, sharing = sharing as Bool] in
+                try await OtherCopy.run(folder: folder, library: library, audio: audio, sharing: sharing)
+            }
         }
     }
 
@@ -196,11 +198,13 @@ struct SharedLibraryCopiesTests {
         _ = try await db.record(.setStar(episodeId: "episode-14", starred: true), at: 1_000)
         #expect(await !db.releaseIfTakenBack())
         #expect(await !db.isLosingLibrary)
-        try await profile.handoff.takeBack { [db] step in
-            guard step == .frozen else { return }
-            // Still under way, and it can still fail.
-            #expect(!SharedLibraryCopiesTests.wait { await db.releaseIfTakenBack() })
-            #expect(SharedLibraryCopiesTests.wait { await db.isLosingLibrary })
+        try await withTaskExecutorPreference(BlockingThreads.shared) {
+            try await profile.handoff.takeBack { [db] step in
+                guard step == .frozen else { return }
+                // Still under way, and it can still fail.
+                #expect(!SharedLibraryCopiesTests.wait { await db.releaseIfTakenBack() })
+                #expect(SharedLibraryCopiesTests.wait { await db.isLosingLibrary })
+            }
         }
         await #expect(throws: (any Error).self) { try await db.record(.setStar(episodeId: "episode-15", starred: true), at: 1_010) }
         #expect(await db.releaseIfTakenBack())
@@ -235,7 +239,7 @@ struct SharedLibraryCopiesTests {
         #expect(db.isShared == sharing && Handoff.exists(profile.handoff.copy) == sharing)
     }
 
-    /// The steps of a return can't wait for an actor themselves.
+    /// The steps of a return can't wait for an actor themselves. For `BlockingThreads` only.
     private static func wait(_ body: @escaping @Sendable () async -> Bool) -> Bool {
         let done = DispatchSemaphore(value: 0), result = Mutex(false)
         Task.detached {

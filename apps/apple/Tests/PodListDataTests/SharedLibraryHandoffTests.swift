@@ -89,16 +89,18 @@ struct SharedLibraryHandoffTests {
         let log = profile.directory.appendingPathComponent("accepted"), stop = profile.directory.appendingPathComponent("stop")
         try Data().write(to: log)
         async let writer: Void = {
-            await #expect(processExitsWith: .success) { [path = profile.path as String, log = log.path as String, stop = stop.path as String] in
-                let db = try LocalDatabase(path: path)
-                let accepted = try #require(FileHandle(forWritingAtPath: log))
-                for count in 0..<100_000 {
-                    if FileManager.default.fileExists(atPath: stop) { return }
-                    // The test fails if this throws.
-                    try await db.record(.setStar(episodeId: "episode-14", starred: count.isMultiple(of: 2)), at: 1_000, id: "race-\(count)")
-                    try accepted.write(contentsOf: Data("race-\(count)\n".utf8))
+            _ = await withTaskExecutorPreference(BlockingThreads.shared) {
+                await #expect(processExitsWith: .success) { [path = profile.path as String, log = log.path as String, stop = stop.path as String] in
+                    let db = try LocalDatabase(path: path)
+                    let accepted = try #require(FileHandle(forWritingAtPath: log))
+                    for count in 0..<100_000 {
+                        if FileManager.default.fileExists(atPath: stop) { return }
+                        // The test fails if this throws.
+                        try await db.record(.setStar(episodeId: "episode-14", starred: count.isMultiple(of: 2)), at: 1_000, id: "race-\(count)")
+                        try accepted.write(contentsOf: Data("race-\(count)\n".utf8))
+                    }
+                    exit(2)
                 }
-                exit(2)
             }
         }()
         func accepted() throws -> [String] { try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init) }
