@@ -57,6 +57,7 @@ mod index;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod library_tests;
 mod playback;
+mod readers;
 mod server_reads;
 mod sync;
 
@@ -784,6 +785,8 @@ pub struct CoreLibrary {
     path: Option<PathBuf>,
     /// A read-only connection for browsing, opened when first needed.
     view: Mutex<Option<LocalDatabase>>,
+    /// The connections for long reads, which don't wait for each other.
+    readers: readers::Readers,
     /// Counts what may have changed a list, after it is saved.
     changes: AtomicU64,
     browser: Mutex<Weak<CoreLibraryBrowser>>,
@@ -804,6 +807,7 @@ impl CoreLibrary {
             access: ServerAccess::new(Arc::new(SecretsBridge { inner: secrets })),
             path,
             view: Mutex::default(),
+            readers: readers::Readers::default(),
             changes: AtomicU64::new(0),
             browser: Mutex::default(),
         })

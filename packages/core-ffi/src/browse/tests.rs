@@ -972,6 +972,35 @@ fn entries_that_are_not_here_have_ids_without_the_server() {
 }
 
 #[test]
+fn stopping_a_read_never_stops_the_next_one() {
+    let phone = large(false);
+    let endless =
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT count(*) FROM n";
+    for _ in 0..20 {
+        let cancel = Cancel::default();
+        thread::scope(|s| {
+            let read = s.spawn(|| {
+                phone.library.long_read(&cancel, |db| {
+                    Ok(db
+                        .connection()
+                        .query_row(endless, [], |r| r.get::<_, i64>(0))?)
+                })
+            });
+            thread::sleep(Duration::from_millis(3));
+            cancel.stop();
+            assert!(read.join().unwrap().unwrap().is_none());
+        });
+        assert_eq!(phone.library.readers.count(), 1);
+        // Late, and more than once.
+        let after = phone.library.long_read(&Cancel::default(), |db| {
+            cancel.stop();
+            db.catalogue_size()
+        });
+        assert_eq!(after.unwrap().unwrap().unwrap(), 22_000);
+    }
+}
+
+#[test]
 fn a_library_has_one_browser_and_closing_it_ends_both() {
     let secrets = || Box::new(NoSecrets);
     let library = CoreLibrary::open_in_memory(secrets()).unwrap();

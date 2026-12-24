@@ -10,9 +10,10 @@
 //! [`CoreLibraryBrowser::load`] and brings the answer to [`CoreLibraryBrowser::apply`].
 //! An answer that arrives too late changes nothing, so order never matters.
 //!
-//! `load` holds no lock while the network or a long query runs. The rest takes short
-//! reads on a read-only connection of its own, so an import, an index or a feed refresh
-//! never holds up scrolling. Lock order: `inner`, then `CoreLibrary::view`.
+//! `load` holds no lock while the network or a long query runs. It reads on one of the Library's
+//! [`Readers`](crate::readers::Readers), and the rest takes short reads on another read-only
+//! connection, so an import, an index or a feed refresh never holds up scrolling. Lock order:
+//! `inner`, then `CoreLibrary::view`.
 
 use crate::cancel::Cancel;
 use crate::server_reads::{ServerReads, Stoppable};
@@ -610,23 +611,8 @@ impl CoreLibraryBrowser {
         cancel: &Cancel,
         read: impl FnOnce(&mut LocalDatabase) -> Result<T, StorageError>,
     ) -> Result<Option<Result<T, SyncError>>, CoreFfiError> {
-        let library = self.library()?;
-        if cancel.stopped() {
-            return Ok(None);
-        }
-        let result = match &library.path {
-            Some(path) => LocalDatabase::open_read_only(path).and_then(|mut db| {
-                cancel.interrupts(&db);
-                if cancel.stopped() {
-                    // The check below turns this into a cancellation.
-                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
-                }
-                read(&mut db)
-            }),
-            // Only tests and previews keep a Library in memory.
-            None => read(&mut *library.db.lock().map_err(err_msg)?),
-        };
-        Ok((!cancel.stopped()).then(|| result.map_err(SyncError::from)))
+        let read = self.library()?.long_read(cancel, read)?;
+        Ok(read.map(|result| result.map_err(SyncError::from)))
     }
 
     fn run(
