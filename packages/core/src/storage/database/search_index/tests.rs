@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const SMALL: Limits = Limits {
     fewest: 1,
     run_bytes: 200_000,
-    run_rows: |_| usize::MAX,
+    run_rows: |_| i64::MAX,
     runs: 1,
     wait: |_| Duration::ZERO,
 };
@@ -379,6 +379,54 @@ fn a_build_can_stop_anywhere_and_go_on_later() {
         }
         assert!(stops > 2 && partly);
     }
+}
+
+/// The thread that writes only merges, so what it gets has to be complete and in order.
+#[test]
+fn threads_make_whole_runs() {
+    const ALL: i64 = 4 * CHUNK + 7;
+    let library = Library::new(0, ALL as usize);
+    let db = library.open();
+    let path = db.conn.path().unwrap();
+    let orders = Arc::<Orders>::default();
+    // Every part of a range: its last Episode, and how many it has.
+    let runs = |collector: &Collector, range: Range| {
+        let round = orders.round.load(Ordering::Relaxed);
+        collector.ask.send((round, range)).unwrap();
+        let mut runs = Vec::new();
+        loop {
+            match collector.told.recv().unwrap() {
+                Told::Reading => {}
+                Told::Part(part) => {
+                    assert_eq!(part.totals[0], part.waiting as u64);
+                    assert!(
+                        Lists::of(std::slice::from_ref(&part))
+                            .unwrap()
+                            .next(|_, _, _| ())
+                            .unwrap()
+                    );
+                    runs.push((part.last, part.waiting as i64));
+                }
+                told => return (runs, matches!(told, Told::Done)),
+            }
+        }
+    };
+    thread::scope(|scope| {
+        let start = |bytes| Collector::start(scope, path, bytes, &orders).unwrap();
+        let (small, large) = (start(1), start(usize::MAX));
+        assert_eq!(runs(&large, (0, ALL)), (vec![(ALL, ALL)], true));
+        let chunks = (1..=4).map(|n| (n * CHUNK, CHUNK));
+        let chunks = chunks.chain([(ALL, 7)]).collect();
+        assert_eq!(runs(&small, (0, ALL)), (chunks, true));
+        assert_eq!(runs(&small, (ALL - 3, ALL)), (vec![(ALL, 3)], true));
+        // What it has when it is told to stop is a run too.
+        orders.stop.store(true, Ordering::Relaxed);
+        assert_eq!(runs(&large, (0, ALL)), (vec![(CHUNK, CHUNK)], true));
+        // Nothing more of a range that isn't wanted any more.
+        orders.round.fetch_add(1, Ordering::Relaxed);
+        large.ask.send((0, (0, ALL))).unwrap();
+        assert!(matches!(large.told.recv(), Ok(Told::Changed)));
+    });
 }
 
 #[test]
