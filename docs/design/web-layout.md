@@ -9,7 +9,7 @@ Prototype (throwaway, not production code): `prototype/ui-mockups/index.html` on
 ## Phone
 
 - Bottom tabs: **Views · Playlists · Library**. Each tab opens on a list; tapping drills in, with a back button.
-- **Episode row** (in a View or Subscription): tap the row → the Episode’s own page. Trailing buttons: **Add (+)** then **Play**. Play = Play Now in the Active Playlist. Add opens a sheet: choose a Playlist (list, Active preselected), then **Play Next** or **Play Last**.
+- **Episode row** (in a View or Subscription): tap the row → the Episode’s own page. Trailing buttons: **Add (+)** then **Play**. Play = Play Now in the Active Playlist, where **Play puts an Episode** in Settings says. Add opens a sheet: choose a Playlist (list, Active preselected), then **Play Next** or **Play Last**.
 - **Episode detail**: Artwork, podcast, title, facts (Published, duration, Played, downloaded on this Device). One action row with Play centred: *Played · Download · **Play** · Add · Star*. Then **In your Playlists** (each Entry's own Position, with Resume), Chapters (with Chapter Artwork), Show notes.
 - **Playlist detail**: Entries with the Cursor marked (NOW on the Active Playlist, even while paused; otherwise RESUME if it has a Position, or HERE), per-Entry progress, reorder handle, "Play this" when not Active; History and Listening Timeline below.
 

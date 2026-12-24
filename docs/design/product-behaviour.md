@@ -20,7 +20,11 @@ Finding (Views over the Library) and listening (Playlists with their own playbac
 
 These target the Active Playlist unless another Playlist is explicitly chosen. An Episode can be an Entry at most once in each Playlist; adding an existing Entry moves it instead of duplicating it.
 
-- **Play Now:** put the Entry just before the Cursor and start it.
+- **Play Now:** put the Entry just before the Cursor and start it. It becomes the Cursor.
+
+  **Play puts an Episode** in Settings can say “At the top of the Playlist” instead of “Before the current Episode”, the default (owner, 24 Dec 2026). With 1 2 [3] 4 5 and 3 paused, Play on 6 gives 1 2 [6] 3 4 5, or [6] 1 2 3 4 5 at the top. 3 keeps its Position either way. This covers Play in a View, a Podcast, Search and Episode detail, and Play from Shortcuts, MCP and the command-line tool. Each Device keeps its own choice.
+
+  Play from a Playlist row only moves the Cursor, and Play on the Episode that is already the Cursor leaves it where it is. Play Now is one step to Undo. `play-placement.json` in the shared fixtures has the cases.
 - **Play Next:** put the Entry just after the Cursor.
 - **Play Last:** put the Entry at the end.
 
