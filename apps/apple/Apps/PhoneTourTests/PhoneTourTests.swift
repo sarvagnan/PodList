@@ -123,7 +123,8 @@ import XCTest
         launch("standalone")
         app.tabBars.buttons["Library"].tap()
         button("Settings").tap()
-        button("Import and Export OPML").tap()
+        button("Playlists and Podcasts").tap()
+        button("Import and export (OPML)").tap()
         button("Export OPML").tap()
         // Files draws both sheets in its own process, which takes a while after the simulator starts.
         let save = app.buttons["Save"]
