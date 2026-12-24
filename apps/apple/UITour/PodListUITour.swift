@@ -4,6 +4,19 @@ import QuartzCore
 import XCTest
 import XCUIAutomation
 
+/// `PODLIST_UI_SHARED_LIBRARY=1 ui-tour.sh` leaves a marker in the guest, and the app then runs on the shared engine.
+private func usesSharedLibrary(in run: URL) -> Bool {
+    FileManager.default.fileExists(atPath: run.appendingPathComponent("shared-library").path)
+}
+func sharedLibraryArguments(in run: URL) -> [String] {
+    usesSharedLibrary(in: run) ? ["-useSharedLibrary", "YES"] : []
+}
+/// The app falls back to its own engine without saying so on screen, and then the run would prove nothing.
+func assertLibraryEngine(in run: URL, data: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+    let lent = try FileManager.default.contentsOfDirectory(atPath: data.path).contains { $0.hasSuffix(".sqlite.rust") }
+    XCTAssertEqual(lent, usesSharedLibrary(in: run), "The Library is on the wrong engine", file: file, line: line)
+}
+
 /// A foreground tour using public UI routes and tour-only operation delays.
 @MainActor
 final class PodListUITour: XCTestCase {
@@ -64,6 +77,7 @@ final class PodListUITour: XCTestCase {
         try ready(library)
         try ready(library.buttons["Open Market Hours, Subscription"])
         try ready(library.buttons["Open Now Playing"])
+        try assertLibraryEngine(in: root, data: data)
         if timingsOnly {
             // A fresh VM and app are cold; the full tour times them about ten minutes in.
             try recordResponseTimings(from: timings, warmUpRuns: 3, includePlayback: true)
@@ -116,7 +130,7 @@ final class PodListUITour: XCTestCase {
         app.launchArguments = ["-PodList.serverOrigin", origin, "-PodList.appearance", style,
                                "-PodList.mcpEnabled", "NO", "-PodList.cliEnabled", "NO",
                                "-AppleKeyboardUIMode", "3",
-                               "-ApplePersistenceIgnoreState", "YES"]
+                               "-ApplePersistenceIgnoreState", "YES"] + sharedLibraryArguments(in: root)
         app.launch()
     }
 

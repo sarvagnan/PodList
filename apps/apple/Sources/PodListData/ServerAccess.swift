@@ -6,7 +6,7 @@ import Synchronization
 /// The pairing secret never enters the connection draft, SQLite or sync.
 public enum ServerAccess {
     struct Session: Codable, Sendable { let token, serverId: String }
-    private static let cache = Mutex<[String: Session]>([:])
+    static let cache = Mutex<[String: Session]>([:])
     private static func query(_ origin: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "app.podlist") + ".server",
@@ -64,7 +64,19 @@ public enum ServerAccess {
         if let previous, let link, previous.serverId != link.id { throw Failure.server }
         struct Pair: Encodable { let action = "pair", native = true; let code, name: String; let serverId: String? }
         let payload = Pair(code: link?.code ?? input, name: name, serverId: previous?.serverId ?? link?.id)
-        let result = try await HttpTransport(address: address).request(method: "POST", path: "/api/access", body: String(decoding: JSONEncoder().encode(payload), as: UTF8.self))
+        let transport = HttpTransport(address: address), result: String
+        do {
+            result = try await transport.request(method: "POST", path: "/api/access", body: String(decoding: JSONEncoder().encode(payload), as: UTF8.self))
+        } catch let failure as HttpFailure where failure.status == 409 && previous != nil {
+            // Deleting the app can keep its Keychain item, and the server refuses to pair a device that it
+            // knows. The stored session is then all that pairing would give.
+            struct Status: Decodable { struct Device: Decodable {}; let serverId: String; let device: Device? }
+            let data = try await transport.request(method: "POST", path: "/api/access", body: #"{"action":"status"}"#)
+            let status = try JSONDecoder().decode(Status.self, from: Data(data.utf8))
+            guard status.serverId == previous?.serverId else { throw Failure.server }
+            guard status.device != nil else { throw failure }
+            return
+        }
         guard let session = try? JSONDecoder().decode(Session.self, from: Data(result.utf8)),
               !session.token.isEmpty, payload.serverId == nil || session.serverId == payload.serverId else { throw Failure.code }
         try save(session, origin)

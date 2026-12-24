@@ -264,6 +264,18 @@ struct SharedLibraryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: profile.directory.path).filter { $0.contains(".rust") || $0.contains(".abandoned") } == [])
     }
 
+    /// A paired app also opens the Standalone Library, to see whether it can be brought over.
+    @Test("A Library that nobody used yet can be rehearsed", arguments: [false, true])
+    func rehearsalOfAnEmptyLibrary(standalone: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let handoff = SharedLibraryHandoff(library: directory.appendingPathComponent("new.sqlite").path, audio: directory.appendingPathComponent("Audio"), standalone: standalone)
+        #expect(try await handoff.rehearse().differences == [])
+        #expect(try await handoff.rehearse().differences == [])
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: directory.path).contains { $0.contains(".rust") || $0.contains(".abandoned") })
+    }
+
     @Test("A rehearsal that can't run leaves the Library open to Swift, and never deletes a copy from a real loan")
     func failedRehearsal() async throws {
         let profile = try await Self.populated()

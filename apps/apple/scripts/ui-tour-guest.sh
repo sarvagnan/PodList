@@ -12,6 +12,11 @@ case "$mode" in tour|system|timings|electron-timings|electron-tests) ;; *) exit 
 rm -rf "$run"
 mkdir -p "$run"
 touch "$run/uitour-vm"
+shared_library=()
+if [ -f "$shared/run/shared-library" ]; then
+    touch "$run/shared-library"
+    shared_library=(-useSharedLibrary YES)
+fi
 for item in light dark borders-light borders-dark sidebar-light sidebar-dark system products checks; do
     if [ -d "$shared/run/$item" ]; then ditto "$shared/run/$item" "$run/$item"; fi
 done
@@ -145,6 +150,8 @@ finish() {
     cp -f ~/Library/Logs/DiagnosticReports/*PodList* "$diagnostics/" 2>/dev/null || true
     log show --last 15m --style compact --predicate 'process CONTAINS "PodList" OR process == "Shortcuts" OR process == "appintentsd" OR process == "lsd" OR process == "testmanagerd" OR process == "corespotlightd" OR process == "mds" OR process == "mds_stores" OR process == "automationmodetool" OR subsystem == "com.apple.dt.xctest"' \
         > "$diagnostics/log.txt" 2>&1 || true
+    log show --last 3h --style compact --predicate 'subsystem == "app.podlist" AND category == "SharedLibrary"' \
+        > "$diagnostics/shared-library.log" 2>&1 || true
     if [ -n "$tour_start" ]; then
         log show --start "$tour_start" --style compact --predicate 'subsystem == "app.podlist" AND category == "TourEditHistory"' \
             > "$diagnostics/edit-history.log" 2>&1 || true
@@ -309,6 +316,7 @@ else
     PODLIST_UI_DATA_DIRECTORY="$run/system/data" "$app/Contents/MacOS/PodListMac" \
         -PodList.serverOrigin "$(cat "$run/origin")" -PodList.mcpEnabled NO \
         -AppleLanguages '(en)' -AppleLocale en_US -ApplePersistenceIgnoreState YES \
+        ${shared_library[@]+"${shared_library[@]}"} \
         > "$run/system/app-warmup.log" 2>&1 &
     warmup=$!
     # Give appintentsd time to ingest the installed app before opening Shortcuts.

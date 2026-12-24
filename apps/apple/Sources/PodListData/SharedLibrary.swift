@@ -150,6 +150,8 @@ extension SharedLibraryHandoff {
     fileprivate static let everything = View(id: "", name: "", filter: .init(), sort: .publishedDesc, limit: nil)
 
     private static func reading(_ db: LocalDatabase, now: Int64) async throws -> Reading {
+        // As `SharedLibrary.open` does: a Library that nobody used yet has none.
+        try await db.ensureStateExists()
         let state = try await db.loadState()
         var views: [String: Int] = [:]
         for view in state.views + [everything] { views[view.id] = try await db.count(view, now: now) }

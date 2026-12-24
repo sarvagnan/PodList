@@ -41,10 +41,11 @@ final class PodListSystemChecks: XCTestCase {
         app.launchEnvironment["PODLIST_UI_SPOTLIGHT_QUERY"] = spotlightPredicate
         app.launchArguments = ["-PodList.serverOrigin", origin, "-PodList.mcpEnabled", mcp ? "YES" : "NO",
                                "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-                               "-ApplePersistenceIgnoreState", "YES"]
+                               "-ApplePersistenceIgnoreState", "YES"] + sharedLibraryArguments(in: run)
         app.launch()
         XCTAssertTrue(library.waitForExistence(timeout: 60))
         XCTAssertTrue(library.buttons["Open Market Hours, Subscription"].waitForExistence(timeout: 60))
+        try assertLibraryEngine(in: run, data: dataDirectory)
     }
 
     private var dataDirectory: URL { run.appendingPathComponent("system/data", isDirectory: true) }
