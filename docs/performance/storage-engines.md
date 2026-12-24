@@ -14,7 +14,7 @@ No single percentage is honest, because no run separates engine, disk, network a
 
 **Is there something lighter, faster or more efficient? Not for the whole store.** No candidate offers our combination of small durable writes, sorted pages, substring search, two processes, phones and a browser. DuckDB is built for analysis, is many times larger, and its own guidance asks for at least 125 MB of memory per thread.
 
-**Recommendation: keep SQLite and use it differently.** Two experiments are worth running first: collect the search index while Episodes are imported, and index whole words so that common searches needn't read the notes. Test Tantivy only if the second fails.
+**Recommendation: keep SQLite and use it differently.** Two experiments looked worth running first, and [both have been run since](search-index.md). Collecting the search index while Episodes are imported made the first sync 18–28% shorter, and is in the code. Indexing whole words, so that common searches needn't read the notes, failed: realistic notes have too many different words.
 
 ## Where the time went
 
@@ -45,7 +45,7 @@ The full-disk message in pod-ya2s.59 is about wording, not speed.
 
 ### What is still slow
 
-1. **The first sync.** On Boat at 1,000,000, phone path near the server, the catalogue took 72 s and the search index 64 s. From a simulated home connection the whole took 188 s. The Mac saves the same number of Episodes in 21 s when pages come from memory, so the VM's disk and CPU, the server and the network make up much of the rest.
+1. **The first sync.** On Boat at 1,000,000, phone path near the server, the catalogue took 72 s and the search index 64 s. From a simulated home connection the whole took 188 s. The Mac saves the same number of Episodes in 21 s when pages come from memory, so the VM's disk and CPU, the server and the network make up much of the rest. Indexing now happens [during the import](search-index.md): 96.7 → 72.5 s for the whole on a similar VM, with more realistic notes.
 2. **Common-word search**, 1.4 s cold on the Mac and 0.8–2.0 s right after a sync on Boat.
 3. **Edits during index builds.** The longest wait was 652–660 ms on the Mac and 4,960 ms on Boat, with edits arriving without a pause (pod-gwoe.10, pod-gwoe.5).
 4. **Libraries made by Kotlin or Swift** keep their keys during an import: 72 s and 46 GB written, against 21 s and 7 GB (pod-gwoe.10).
@@ -135,14 +135,14 @@ We bundle SQLite [3.54.1](https://www.sqlite.org/changes.html). Version 3.55.0 c
 | **Contentless FTS5** | Saves nothing more, as our index already [stores no text](https://www.sqlite.org/fts5.html#external_content_and_contentless_tables) |
 | **`detail=full`** | Would find exact text without reading notes, but the index was 13 times larger on [our 10,000 synthetic rows](../../apps/gpui/README.md) (38.4 against 3.0 MB). SQLite's own [email test](https://www.sqlite.org/fts5.html#the_detail_option): 743 against 134 MiB |
 | **`detail=column`** | Same checking as now, in a larger index |
-| **Another tokenizer** | Promising, see experiment 2 |
+| **Another tokenizer** | Whole words failed, see [experiment 2](search-index.md#stopped-an-index-of-whole-words) |
 | **Session extension** | [Records changes](https://www.sqlite.org/sessionintro.html) for sending elsewhere. We have our own operations and it leaves out virtual tables such as FTS5 |
 
 ## Recommendation
 
 1. **Keep SQLite as the only store on every client and the server.**
 2. **Fix the known misuse first.** It needs no research: keep one or two read connections open per Library and add a length index (pod-ya2s.58), stop counting every Podcast on each change (pod-ya2s.62), and let Rust create new Libraries on Android and Apple so imports get the fast path.
-3. **Run experiments 1 and 2**, then decide on 3.
+3. **Experiments 1 and 2 are done**, see [their results](search-index.md). Common words are still slow, so experiment 3 or a smaller word index is the next decision.
 4. **Measure one real, inexpensive Android phone and one older iPhone** before any further engine decision. The largest gap in this page is there.
 
 ## The smallest experiments that could prove this wrong
@@ -151,8 +151,8 @@ Use the existing harnesses and synthetic Libraries with realistic notes. Give ev
 
 | | Build | Compare with | Changes the decision if |
 |---|---|---|---|
-| **1. Index while importing** | Collect the trigrams of each page while its text is in memory, and write segments as `search_index.rs` does, instead of reading 4 GB again afterwards | Boat 1M, phone path near: 72 + 64 = 136 s, 84 MB peak, 13.5 GB written | Total falls by 25% or more with at most 10 MB more memory: build it. Otherwise drop it |
-| **2. Index whole words** | An FTS5 table of words split at spaces, `detail=none`, plus a search over its list of words. A prototype used half the CPU and 277 instead of 620 bytes an Episode (pod-gwoe.3), on 20,000 synthetic rows | Mac 1M: common word 1,370 ms cold and 188 ms warm; rare word about 30 ms | Common word under 400 ms cold and rare word no slower: build it. If real notes make the word list too long to search in 50 ms, go to 3 |
+| **1. Index while importing** ([done, kept](search-index.md)) | Collect the trigrams of each page while its text is in memory, and write segments as `search_index.rs` does, instead of reading 4 GB again afterwards | Boat 1M, phone path near: 72 + 64 = 136 s, 84 MB peak, 13.5 GB written | Total falls by 25% or more with at most 10 MB more memory: build it. Otherwise drop it |
+| **2. Index whole words** ([done, dropped](search-index.md#stopped-an-index-of-whole-words)) | An FTS5 table of words split at spaces, `detail=none`, plus a search over its list of words. A prototype used half the CPU and 277 instead of 620 bytes an Episode (pod-gwoe.3), on 20,000 synthetic rows | Mac 1M: common word 1,370 ms cold and 188 ms warm; rare word about 30 ms | Common word under 400 ms cold and rare word no slower: build it. If real notes make the word list too long to search in 50 ms, go to 3 |
 | **3. Tantivy for search** | A command-line program that indexes the same rows by three letters and by whole words, and checks its matches against SQLite's | Index 3.7 s warm and 10 s cold, 24 MB peak; searches as in 2; app size on Android arm64 | At least 3 times faster than the best of 1 and 2, within 1.5 times the memory. It must also recover from a kill between the two commits |
 | **4. BEGIN CONCURRENT** | Compile the branch in place of the bundled SQLite and let edits run during index builds | Longest edit wait 652–660 ms at 1M on the Mac | Longest wait under 50 ms with no failed builds. It may fail at once: building an index changes the schema, which every transaction reads. Shipping a branch would still need the owner's decision |
 | **5. redb as the store** | Import 1M Episodes with two sorted indexes, star one, read the first 50 rows. No search | 21 s and 7 GB for four indexes, 0.9 ms an edit, 42 ms first rows, 2.4 GB file | At least 3 times faster to import and a file at most 1.3 times as large. Less can't repay a new query layer |
@@ -168,4 +168,4 @@ Turso needs no experiment yet: our schema can't be created there, because it has
 - **The WebAssembly size for DuckDB** is from npm's default version, 1.33.1-dev57.0. Its documents call 2.0.1 the current client.
 - **Turso's documents disagree.** Its manual says there are no triggers or savepoints, while its compatibility list says triggers work. This page follows the compatibility list.
 - **redb's benchmark settings for SQLite.** We didn't check them, so treat its SQLite column as the author's.
-- **Real show notes.** Ours are synthetic, with a small vocabulary. That matters most for experiment 2.
+- **Real show notes.** Ours are synthetic, with a small vocabulary. Experiments 1 and 2 used richer ones, but those are synthetic too.
