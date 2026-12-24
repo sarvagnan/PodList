@@ -1210,11 +1210,12 @@ internal fun PlaylistAddSheet(ids: List<String>, state: State, model: AppModel, 
                         else rejected = error
                     }
                 }
-                // Appending keeps the upcoming order intact. Inserting next is the alternate action.
+                // Neither place is the usual one, so both buttons look the same.
                 val canSubmit = !submitting && problem == null
                 PodListFilledTonalButton(onClick = { submit(Placement.Next) }, modifier = Modifier.heightIn(min = 48.dp),
                     enabled = canSubmit) { Text(stringResource(R.string.play_next)) }
-                CommitButton(onClick = { submit(Placement.Last) }, enabled = canSubmit) { Text(stringResource(R.string.play_last)) }
+                PodListFilledTonalButton(onClick = { submit(Placement.Last) }, modifier = Modifier.heightIn(min = 48.dp),
+                    enabled = canSubmit) { Text(stringResource(R.string.play_last)) }
             }
         }
     }
