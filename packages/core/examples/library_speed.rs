@@ -694,7 +694,7 @@ mod phases {
         println!("{times} times");
     }
 
-    /// Every kind of list, with its count and a few of its blocks.
+    /// Every kind of list, with its count and a few of its blocks. How it starts has to agree.
     fn lists(path: &Path, size: usize) {
         let mut db = LocalDatabase::open_read_only(path).unwrap();
         let ids = |feeds: &[usize]| feeds.iter().map(|&f| podcast_id(f)).collect::<Vec<_>>();
@@ -772,6 +772,16 @@ mod phases {
                             of(&p.rows.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>()),
                         )
                     });
+                    let view = json!({"id": "v", "name": "v", "filter": filter, "sort": sort, "limit": limit});
+                    let query = EpisodeListQuery::View {
+                        view: serde_json::from_value(view).unwrap(),
+                        now: NOW,
+                        search: None,
+                    };
+                    if let Some(start) = db.list_start(&query, 200).unwrap() {
+                        assert_eq!(start.total, all.len(), "{filter} {sort} {limit:?}");
+                        assert!(start.ids == all[..all.len().min(200)], "{filter} {sort}");
+                    }
                     println!(
                         "{filter} {sort} {limit:?}: {} count {count} pages {} first {first:?}",
                         of(&all),
