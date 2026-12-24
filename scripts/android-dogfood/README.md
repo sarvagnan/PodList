@@ -12,7 +12,7 @@ Already have an older **PodList Test** build? Read **queue step 6** in the field
 
 ## Pair with your server
 
-1. Connect the phone to the server’s private network. In an administrator browser on your computer, open **Settings → Devices → Create pairing link**.
+1. Connect the phone to the server’s private network. In an administrator browser on your computer, open **Settings → Server → Manage devices and server access → Create pairing link**.
 2. In PodList Test, choose **Connect to a server** on first launch or **Settings → Server** later. Tap **Scan QR code** and allow camera access when prompted.
 3. Scan the QR on the computer. Verify the address before tapping **Connect**. A link works once and expires after five minutes. Create a fresh link for each device.
 4. If camera access is unavailable, paste the link or enter the address and code. Scanning with the regular Camera app opens a browser.
