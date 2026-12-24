@@ -65,6 +65,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 26
+          # It needs no packages, and caching them would need pnpm.
+          package-manager-cache: false
       - name: Install Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal
