@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const SMALL: Limits = Limits {
     fewest: 1,
+    threads: usize::MAX,
     run_bytes: 200_000,
-    run_rows: |_| usize::MAX,
+    run_rows: |_| i64::MAX,
     runs: 1,
+    log: MOST_LOG,
     wait: |_| Duration::ZERO,
 };
 /// A run for every chunk, and none are merged at the end.
@@ -379,6 +381,288 @@ fn a_build_can_stop_anywhere_and_go_on_later() {
         }
         assert!(stops > 2 && partly);
     }
+}
+
+/// The build looks for more each time it reports, so an import saves its pages there.
+#[test]
+fn an_import_is_indexed_while_it_goes_on() {
+    const PAGE: usize = 150;
+    for (limits, changes) in [(SMALL, false), (SPILLED, false), (TINY, true)] {
+        let limits = Limits {
+            fewest: 100,
+            run_rows: |_| 400,
+            ..limits
+        };
+        let library = Library::new(0, 0);
+        let (mut db, other) = (library.open(), library.open());
+        let import = Importing::default();
+        let (mut step, mut saved, mut indexed, mut idle) = (0, 0, 0, 0);
+        let done = db.follow_import(
+            &import,
+            &mut |n| {
+                step += 1;
+                indexed += n;
+                if saved < 3_000 {
+                    add(&other.conn, saved..saved + PAGE, true);
+                    saved += PAGE;
+                } else {
+                    // It gets time to take all that it may.
+                    idle = if n == 0 { idle + 1 } else { 0 };
+                    if idle > 60 {
+                        import.done();
+                    }
+                }
+                if changes && step % 5 == 0 && step < 80 {
+                    disturb(&other, step / 5);
+                }
+                assert!(
+                    other.search_pending().unwrap(),
+                    "native clients take it back"
+                );
+                if n > 0 || step % 40 == 0 {
+                    same_results(&other);
+                }
+                true
+            },
+            limits,
+        );
+        assert!(done.is_ok());
+        if !changes {
+            // All but the end that isn't a whole run.
+            assert_eq!(indexed, 2_800);
+        }
+        assert!(indexed > 0);
+        all(&mut db, limits);
+        check(&db);
+        same_results(&db);
+    }
+}
+
+/// SQLite starts again with an index when another connection wants to write, so nothing may be
+/// written while an import makes its own. There is no reason to stop collecting, though.
+#[test]
+fn an_import_makes_its_indexes_undisturbed() {
+    let limits = Limits {
+        fewest: 100,
+        run_rows: |_| 200,
+        ..SMALL
+    };
+    let library = Library::new(0, 1_000);
+    let (mut db, other) = (library.open(), library.open());
+    // Changes when any other connection has written.
+    let version = || -> i64 {
+        let sql = "PRAGMA data_version";
+        other.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let import = Importing::default();
+    let (mut alone, mut before, mut quiet) = (None, 0, 0);
+    let (mut indexed, mut at_once) = (0, 0);
+    let done = db.follow_import(
+        &import,
+        &mut |n| {
+            indexed += n;
+            if quiet == 0 {
+                // Refused while it writes itself, as it does when it says that it indexed some.
+                alone = import.try_alone().filter(|_| indexed >= 800);
+                if alone.is_some() {
+                    add(&other.conn, 1_000..2_000, true);
+                    before = version();
+                    quiet = 1;
+                }
+            } else if alone.is_some() {
+                quiet += 1;
+                assert_eq!((n, version()), (0, before));
+                if quiet > 100 {
+                    alone = None;
+                }
+            } else {
+                at_once = at_once.max(n);
+                if indexed == 1_800 {
+                    import.done();
+                }
+            }
+            true
+        },
+        limits,
+    );
+    assert!(done.is_ok());
+    // What it collected meanwhile became one segment.
+    assert_eq!((indexed, at_once), (1_800, 1_000));
+    all(&mut db, limits);
+    check(&db);
+    same_results(&db);
+}
+
+/// A thread that is behind reads one part after another, and an app may be reading too. SQLite
+/// would then add to its log for as long as the import goes on.
+#[test]
+fn the_log_does_not_grow_with_an_import() {
+    const LOG: i64 = 1 << 20;
+    let limits = Limits {
+        fewest: 100,
+        run_rows: |_| 200,
+        log: LOG,
+        ..SMALL
+    };
+    let library = Library::new(0, 0);
+    let (mut db, other) = (library.open(), library.open());
+    let import = Importing::default();
+    let done = AtomicBool::new(false);
+    let log = thread::scope(|scope| {
+        // Whoever starts to read does so before the last one ends.
+        scope.spawn(|| {
+            let [one, next] = [(); 2].map(|()| library.open());
+            let (mut one, mut next) = (&one.conn, &next.conn);
+            let read = "BEGIN; SELECT count(*) FROM sync_meta;";
+            one.execute_batch(read).unwrap();
+            while !done.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+                next.execute_batch(read).unwrap();
+                one.execute_batch("COMMIT").unwrap();
+                std::mem::swap(&mut one, &mut next);
+            }
+        });
+        let mut saved = 0;
+        let end = db.follow_import(
+            &import,
+            &mut |_| {
+                if saved < 15_000 {
+                    add(&other.conn, saved..saved + 150, true);
+                    saved += 150;
+                } else {
+                    import.done();
+                }
+                true
+            },
+            limits,
+        );
+        done.store(true, Ordering::Release);
+        assert!(end.is_ok());
+        std::fs::metadata(library.0.join("library.sqlite-wal"))
+            .unwrap()
+            .len()
+    });
+    // It only grows. What is written while it starts again comes on top.
+    assert!(log < 6 * LOG as u64, "{log} bytes");
+    all(&mut db, limits);
+    check(&db);
+    same_results(&db);
+}
+
+/// It stops every thread for a moment, so once has to be enough.
+#[test]
+fn the_log_starts_again_once() {
+    const LOG: i64 = 1 << 20;
+    let library = Library::new(0, 0);
+    let db = library.open();
+    db.conn
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    let mut log = Log::open(&db.conn, db.conn.path().unwrap(), LOG).unwrap();
+    let mut keep = || log.keep_short(&RwLock::default()).unwrap();
+    let mut at = 0;
+    let mut save = |count| {
+        add(&db.conn, at..at + count, true);
+        at += count;
+    };
+    for _ in 0..2 {
+        assert!(!keep());
+        save(2_000);
+        assert!(keep());
+        assert!(!keep(), "nothing was written since");
+        save(1);
+        assert!(!keep(), "it is short again");
+    }
+    // While somebody else reads it can't, so it waits for more before it holds anyone up again.
+    let other = library.open();
+    let read = "BEGIN; SELECT count(*) FROM episode;";
+    other.conn.execute_batch(read).unwrap();
+    save(2_000);
+    assert!(keep());
+    save(1);
+    assert!(!keep());
+}
+
+/// Killed, stopped or without its server, an import goes on later, and so does its index.
+#[test]
+fn an_import_can_end_anywhere() {
+    let limits = Limits {
+        fewest: 100,
+        run_rows: |_| 200,
+        ..SPILLED
+    };
+    let mut indexed = [0, 0];
+    for after in (1..60).step_by(4) {
+        let library = Library::new(0, 1_500);
+        let mut db = library.open();
+        let mut step = 0;
+        let end = db.follow_import(
+            &Importing::default(),
+            &mut |n| {
+                step += 1;
+                indexed[usize::from(step > after)] += n;
+                step < after
+            },
+            limits,
+        );
+        assert!(matches!(end, Err(End::Stopped)));
+        drop(db);
+        let mut db = library.open();
+        same_results(&db);
+        add(&db.conn, 1_500..1_900, true);
+        all(&mut db, SMALL);
+        check(&db);
+        same_results(&db);
+    }
+    assert!(indexed[0] + indexed[1] > 0);
+}
+
+/// The thread that writes only merges, so what it gets has to be complete and in order.
+#[test]
+fn threads_make_whole_runs() {
+    const ALL: i64 = 4 * CHUNK + 7;
+    let library = Library::new(0, ALL as usize);
+    let db = library.open();
+    let path = db.conn.path().unwrap();
+    let orders = Arc::<Orders>::default();
+    // Every part of a range: its last Episode, and how many it has.
+    let runs = |collector: &Collector, range: Range| {
+        let round = orders.round.load(Ordering::Relaxed);
+        collector.ask.send((round, range)).unwrap();
+        let mut runs = Vec::new();
+        loop {
+            match collector.told.recv().unwrap() {
+                Told::Reading => {}
+                Told::Part(part) => {
+                    assert_eq!(part.totals[0], part.waiting as u64);
+                    assert!(
+                        Lists::of(std::slice::from_ref(&part))
+                            .unwrap()
+                            .next(|_, _, _| ())
+                            .unwrap()
+                    );
+                    runs.push((part.last, part.waiting as i64));
+                }
+                told => return (runs, matches!(told, Told::Done)),
+            }
+        }
+    };
+    thread::scope(|scope| {
+        let start = |bytes| Collector::start(scope, path, bytes, &orders).unwrap();
+        let (small, large) = (start(1), start(usize::MAX));
+        assert_eq!(runs(&large, (0, ALL)), (vec![(ALL, ALL)], true));
+        let chunks = (1..=4).map(|n| (n * CHUNK, CHUNK));
+        let chunks = chunks.chain([(ALL, 7)]).collect();
+        assert_eq!(runs(&small, (0, ALL)), (chunks, true));
+        assert_eq!(runs(&small, (ALL - 3, ALL)), (vec![(ALL, 3)], true));
+        // What it has when it is told to stop is a run too.
+        orders.stop.store(true, Ordering::Relaxed);
+        assert_eq!(runs(&large, (0, ALL)), (vec![(CHUNK, CHUNK)], true));
+        // Nothing more of a range that isn't wanted any more.
+        orders.round.fetch_add(1, Ordering::Relaxed);
+        large.ask.send((0, (0, ALL))).unwrap();
+        assert!(matches!(large.told.recv(), Ok(Told::Changed)));
+    });
 }
 
 #[test]

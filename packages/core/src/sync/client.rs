@@ -12,7 +12,7 @@ use crate::domain::types::{Change, Device, DeviceKind, Episode, Operation, State
 use crate::storage::import::{CatalogueBatch, CatalogueRow, Imported, More};
 use crate::storage::importing::{Aside, Seen};
 use crate::storage::log_keeper::LogKeeper;
-use crate::storage::{EditState, LocalDatabase, StorageError};
+use crate::storage::{EditState, Importing, LocalDatabase, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -664,58 +664,68 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut first = true;
 
         thread::scope(|scope| {
-            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, OWN_AHEAD);
-            let mut log = match defer && catalogue.first_import {
-                true => LogKeeper::start(scope, db)?,
-                false => None,
-            };
-            let mut import = || loop {
-                // A first import can take many minutes. Send edits and listening
-                // between pages rather than holding them until it ends. A failure
-                // here leaves the outbox alone for the next sync.
-                if let Some(hooks) = hooks.as_mut()
-                    && !std::mem::take(&mut first)
-                    && push
-                    && (hooks.state_due.swap(false, Ordering::AcqRel) || db.has_outbox()?)
-                {
-                    push = self.sync_state(db).is_ok();
-                    if push {
-                        (hooks.progress)(ImportStep::State);
-                    }
-                }
-                let page = pages.next()?;
-                let Some(rows) = catalogue.save(db, page, &mut pages, defer.then_some(TURN))?
-                else {
-                    continue;
+            let index = (defer && catalogue.first_import)
+                .then(|| Indexing::start(scope, db, false, &self.transport))
+                .transpose()?;
+            thread::scope(|scope| {
+                let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, OWN_AHEAD);
+                let mut log = match defer && catalogue.first_import {
+                    true => LogKeeper::start(scope, db)?,
+                    false => None,
                 };
-                if let Some(log) = log.as_mut() {
-                    log.committed()?;
-                }
-                received += rows;
-                if let Some(hooks) = hooks.as_mut()
-                    && catalogue.more
-                    && received >= next_preview
-                {
-                    (hooks.progress)(ImportStep::Catalogue);
-                    // Bound the cumulative cost of rebuilding the visible order.
-                    next_preview = received.saturating_mul(4);
-                }
-                if !catalogue.more {
-                    return Ok::<_, SyncError>(());
-                }
-                while defer && catalogue.set_aside(db)? {}
-            };
-            let done = import();
-            let stopped = log.map_or(Ok(()), |log| log.stop(db));
-            done.and(stopped.map_err(Into::into))
-        })?;
-        catalogue.complete()?;
-        db.release_memory()?;
-        built(match db.reopen()? {
-            Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
-            None => db.build_indexes(&Arc::default())?,
-        })?;
-        Ok(db.set_meta("librarySyncCompleted", "true")?)
+                let mut import = || loop {
+                    // A first import can take many minutes. Send edits and listening
+                    // between pages rather than holding them until it ends. A failure
+                    // here leaves the outbox alone for the next sync.
+                    if let Some(hooks) = hooks.as_mut()
+                        && !std::mem::take(&mut first)
+                        && push
+                        && (hooks.state_due.swap(false, Ordering::AcqRel) || db.has_outbox()?)
+                    {
+                        push = self.sync_state(db).is_ok();
+                        if push {
+                            (hooks.progress)(ImportStep::State);
+                        }
+                    }
+                    let page = pages.next()?;
+                    let Some(rows) = catalogue.save(db, page, &mut pages, defer.then_some(TURN))?
+                    else {
+                        continue;
+                    };
+                    if let Some(log) = log.as_mut() {
+                        log.committed()?;
+                    }
+                    received += rows;
+                    if let Some(hooks) = hooks.as_mut()
+                        && catalogue.more
+                        && received >= next_preview
+                    {
+                        (hooks.progress)(ImportStep::Catalogue);
+                        // Bound the cumulative cost of rebuilding the visible order.
+                        next_preview = received.saturating_mul(4);
+                    }
+                    if !catalogue.more {
+                        return Ok::<_, SyncError>(());
+                    }
+                    while defer && catalogue.set_aside(db)? {}
+                };
+                let done = import();
+                let stopped = log.map_or(Ok(()), |log| log.stop(db));
+                done.and(stopped.map_err(Into::into))
+            })?;
+            catalogue.complete()?;
+            db.release_memory()?;
+            let alone = index.as_ref().map(Indexing::alone);
+            built(match db.reopen()? {
+                Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
+                None => db.build_indexes(&Arc::default())?,
+            })?;
+            drop(alone);
+            if let Some(index) = index {
+                index.end();
+            }
+            Ok(db.set_meta("librarySyncCompleted", "true")?)
+        })
     }
 
     /// Non-blocking sync variant that locks `db` only for short SQLite reads/writes,
@@ -918,52 +928,112 @@ impl<T: SyncTransport> SyncClient<T> {
         let mut pulled = Instant::now();
 
         thread::scope(|scope| {
-            let mut pages = ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED_AHEAD);
-            loop {
-                let page = pages.next()?;
-                let turn = progress.is_some().then_some(SHARED_TURN);
-                let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, turn)?;
-                let Some(rows) = saved else {
-                    continue;
-                };
-                received += rows;
-                if let Some(progress) = progress.as_mut() {
-                    progress(ImportStep::Catalogue, received);
-                }
-                if !catalogue.more {
-                    return Ok::<_, SyncError>(());
-                }
-                thread::sleep(SHARED_GAP);
-                while turn.is_some() && catalogue.set_aside(&*lock(db)?)? {
-                    thread::sleep(SHARED_GAP);
-                }
-                // As in `import_pages`: a failure leaves the outbox to the next sync. Nobody
-                // tells this one when something changes elsewhere, so it asks.
-                if let Some(progress) = progress.as_mut()
-                    && push
-                    && (pulled.elapsed() >= SHARED_PULL || lock(db)?.has_outbox()?)
-                {
-                    let exchanged = self.exchange_state(db);
-                    push = exchanged.is_ok();
-                    if exchanged.is_ok_and(|new| new) {
-                        progress(ImportStep::State, received);
+            let index = (progress.is_some() && catalogue.first_import)
+                .then(|| Indexing::start(scope, &*lock(db)?, true, &self.transport))
+                .transpose()?;
+            thread::scope(|scope| {
+                let mut pages =
+                    ReadAhead::new(scope, &self.transport, catalogue.saved, SHARED_AHEAD);
+                let mut import = || loop {
+                    let page = pages.next()?;
+                    let turn = progress.is_some().then_some(SHARED_TURN);
+                    let saved = catalogue.save(&mut *lock(db)?, page, &mut pages, turn)?;
+                    let Some(rows) = saved else {
+                        continue;
+                    };
+                    received += rows;
+                    if let Some(progress) = progress.as_mut() {
+                        progress(ImportStep::Catalogue, received);
                     }
-                    pulled = Instant::now();
-                }
+                    if !catalogue.more {
+                        return Ok::<_, SyncError>(());
+                    }
+                    thread::sleep(SHARED_GAP);
+                    while turn.is_some() && catalogue.set_aside(&*lock(db)?)? {
+                        thread::sleep(SHARED_GAP);
+                    }
+                    // As in `import_pages`: a failure leaves the outbox to the next sync. Nobody
+                    // tells this one when something changes elsewhere, so it asks.
+                    if let Some(progress) = progress.as_mut()
+                        && push
+                        && (pulled.elapsed() >= SHARED_PULL || lock(db)?.has_outbox()?)
+                    {
+                        let exchanged = self.exchange_state(db);
+                        push = exchanged.is_ok();
+                        if exchanged.is_ok_and(|new| new) {
+                            progress(ImportStep::State, received);
+                        }
+                        pulled = Instant::now();
+                    }
+                };
+                import()
+            })?;
+            catalogue.complete()?;
+            // An edit waits for that lock where a build can't see it.
+            let own = {
+                let db = lock(db)?;
+                db.release_memory()?;
+                db.reopen()?
+            };
+            let alone = index.as_ref().map(Indexing::alone);
+            built(match own {
+                Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
+                None => lock(db)?.build_indexes(&Arc::default())?,
+            })?;
+            drop(alone);
+            if let Some(index) = index {
+                index.end();
             }
-        })?;
-        catalogue.complete()?;
-        // An edit waits for that lock where a build can't see it.
-        let own = {
-            let db = lock(db)?;
-            db.release_memory()?;
-            db.reopen()?
-        };
-        built(match own {
-            Some(own) => own.build_apart(&mut || !self.transport.stopped())?,
-            None => lock(db)?.build_indexes(&Arc::default())?,
-        })?;
-        Ok(lock(db)?.set_meta("librarySyncCompleted", "true")?)
+            Ok(lock(db)?.set_meta("librarySyncCompleted", "true")?)
+        })
+    }
+}
+
+/// Indexes what a first import saves, beside it. If it can't, all of that is left for later.
+struct Indexing<'scope> {
+    import: Arc<Importing>,
+    thread: Option<thread::ScopedJoinHandle<'scope, ()>>,
+}
+
+impl<'scope> Indexing<'scope> {
+    fn start<'env, T: SyncTransport>(
+        scope: &'scope thread::Scope<'scope, 'env>,
+        db: &LocalDatabase,
+        shared: bool,
+        transport: &'env T,
+    ) -> Result<Self, SyncError> {
+        let import = Arc::<Importing>::default();
+        let follows = Arc::clone(&import);
+        let thread = db.reopen()?.map(|mut own| {
+            scope.spawn(move || {
+                let mut go_on = |_| !transport.stopped();
+                if let Err(e) = own.index_import(&follows, shared, &mut go_on) {
+                    eprintln!("Search indexing paused: {e}");
+                }
+            })
+        });
+        Ok(Self { import, thread })
+    }
+
+    /// Until this is dropped it only collects, so that the import can make its own indexes.
+    fn alone(&self) -> MutexGuard<'_, ()> {
+        self.import.alone()
+    }
+
+    /// Wait until what it has begun is in the index. That takes a few seconds at most, or a moment
+    /// if the import was told to stop.
+    fn end(mut self) {
+        self.import.done();
+        if let Some(Err(panic)) = self.thread.take().map(|thread| thread.join()) {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// The scope waits for the thread even if the import fails or panics.
+impl Drop for Indexing<'_> {
+    fn drop(&mut self) {
+        self.import.done();
     }
 }
 

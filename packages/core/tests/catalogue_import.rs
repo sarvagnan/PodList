@@ -103,7 +103,7 @@ const BOTH: [Through; 2] = [Through::Shared, Through::Own];
 
 fn import(
     db: &Mutex<LocalDatabase>,
-    server: &Server,
+    server: impl SyncTransport,
     through: Through,
 ) -> Result<usize, SyncError> {
     if through == Through::Own {
@@ -294,5 +294,75 @@ fn a_small_sync_asks_only_for_the_pages_there_are() {
             check(&db, &server);
             assert_eq!(server.0.lock().unwrap().asked, [next]);
         }
+    }
+}
+
+/// Answers the last pages only once some Episodes of earlier ones are in the search index.
+struct Patient<'a> {
+    server: &'a Server,
+    library: std::path::PathBuf,
+}
+
+impl SyncTransport for &Patient<'_> {
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
+        if path == "/api/library/changes?since=6000" {
+            let db = LocalDatabase::open_read_only(&self.library).unwrap();
+            let started = std::time::Instant::now();
+            while let (waiting, all) = waiting(&db)
+                && waiting == all
+            {
+                let waited = started.elapsed();
+                assert!(waited < Duration::from_secs(30), "none of {all} indexed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        (&self.server).request(method, path, body)
+    }
+}
+
+/// Episodes that wait for the search index, and all.
+fn waiting(db: &LocalDatabase) -> (i64, i64) {
+    let both =
+        "SELECT (SELECT count(*) FROM episode_search_pending), (SELECT count(*) FROM episode)";
+    let both = db
+        .connection()
+        .query_row(both, [], |r| Ok((r.get(0)?, r.get(1)?)));
+    both.unwrap()
+}
+
+#[test]
+fn episodes_are_indexed_while_others_arrive() {
+    for through in BOTH {
+        let dir = std::env::temp_dir().join(format!(
+            "podlist-import-index-{}-{}",
+            std::process::id(),
+            through == Through::Own
+        ));
+        let library = dir.join("library.sqlite");
+        let db = Mutex::new(LocalDatabase::open(&library).unwrap());
+        let server = Server::new(6_300);
+        let patient = Patient {
+            server: &server,
+            library,
+        };
+        import(&db, &patient, through).unwrap();
+        {
+            let db = db.lock().unwrap();
+            let titles = "SELECT count(*) FROM episode WHERE title = 'Episode ' || substr(id, 4)";
+            let titles: i64 = db.connection().query_row(titles, [], |r| r.get(0)).unwrap();
+            assert_eq!(titles, 6_300);
+        }
+        let mut db = db.into_inner().unwrap();
+        // Native clients take a Library back once nothing waits, so that is left to the end.
+        assert!((1..6_300).contains(&waiting(&db).0));
+        db.index_search(&mut |_| true).unwrap();
+        assert_eq!(waiting(&db), (0, 6_300));
+        db.connection()
+            .execute_batch(
+                "INSERT INTO episode_search(episode_search,rank) VALUES ('integrity-check',1)",
+            )
+            .unwrap();
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

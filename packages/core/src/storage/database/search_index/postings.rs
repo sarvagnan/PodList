@@ -316,7 +316,7 @@ impl Trigrams {
         self.ends.clear();
         self.rowids.clear();
         // Scripts with many characters have far too many trigrams to remember them all.
-        if self.other_keys.len() > DIRECT / 4 {
+        if self.other_keys.len() > DIRECT / 16 {
             self.slots.truncate(DIRECT);
             self.other_keys.clear();
             self.others.clear();
