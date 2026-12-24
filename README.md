@@ -60,7 +60,7 @@ A few things are worth knowing before you read the code:
 - **SQLite everywhere.** The server and every offline-capable client keep the same schema, so a View is the same query on each of them.
 - **One set of rules, checked in every language.** The rules live in `packages/domain`. The Kotlin and Swift apps reimplement them, and all three must pass the same JSON test vectors in `packages/domain/protocol`. Those vectors, not any one implementation, define correct behaviour. See the [protocol docs](docs/protocol/README.md).
 - **Playback uses the publisher’s audio or a downloaded copy.** Android, Mac, web and Electron share the [Rust audio processor](packages/audio/src/lib.rs). Browser playback can use the server proxy for cross-origin audio processing and fall back to the direct URL. See [Playback Settings and audio verification](docs/performance/playback-effects.md) for client support and limitations.
-- **Pair each device.** Keep the server on a private network such as Tailscale. Open Settings → Devices in an administrator browser and create a separate link for each client. See [device pairing](docs/adr/0016-device-pairing.md).
+- **Pair each device.** Keep the server on a private network such as Tailscale. Open Settings → Server → Manage devices and server access in an administrator browser and create a separate link for each client. See [device pairing](docs/adr/0016-device-pairing.md).
 
 ## Running it
 

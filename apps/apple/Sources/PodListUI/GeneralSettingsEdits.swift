@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import PodListDomain
 
+/// How long Trash keeps a deleted Playlist. `edit` names the saved draft and the Undo step.
+enum TrashSetting {
+    static let title = "Keep deleted Playlists"
+    static let edit = "Keep Playlists in Trash"
+}
+
 /// Settings owns its drafts and feedback even when the Library window is closed.
 @MainActor @Observable
 final class GeneralSettingsEdits {
@@ -107,7 +113,7 @@ final class GeneralSettingsEdits {
 }
 
 extension GeneralSettingsEdits {
-    /// Settings' "Check Feeds" field, starting from the Library's synced value.
+    /// Settings' "Check feeds" field, starting from the Library's synced value.
     static func feedCheck(_ library: LibraryModel, drafts: PlaylistDrafts) -> GeneralSettingsEdits {
         GeneralSettingsEdits(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30,
                              feedRefreshMinutes: library.feedRefreshMinutes, drafts: drafts)

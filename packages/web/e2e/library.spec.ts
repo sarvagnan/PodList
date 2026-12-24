@@ -149,12 +149,15 @@ test("Settings keep the default speed and how long the Trash keeps Playlists", a
     .getByRole("link", { name: "Settings" })
     .click()
   await page.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5")
+  await page.getByRole("tab", { name: "Playlists and Podcasts" }).click()
   await page.getByRole("combobox", { name: "Keep deleted Playlists" }).selectOption("14")
   await onServer("/sync/pull?since=0", '"trashDays":14')
   await onServer("/sync/pull?since=0", '"speed":1.5')
+  // The address keeps the group.
   await page.reload()
-  await expect(page.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
   await expect(page.getByRole("combobox", { name: "Keep deleted Playlists" })).toHaveValue("14")
+  await page.getByRole("tab", { name: "Playback" }).click()
+  await expect(page.getByRole("combobox", { name: "Speed", exact: true })).toHaveValue("1.5")
 })
 
 test("Unsubscribe that fails keeps the Podcast page and can be retried", async ({ page }) => {
@@ -259,7 +262,7 @@ test("an OPML file can be dropped in Settings, and a stray drop is refused", asy
     return drop.defaultPrevented
   })
   expect(strayRefused).toBe(true)
-  await page.goto(`${demo.base}/settings`)
+  await page.goto(`${demo.base}/settings?group=playlists`)
   const sheet = page.getByRole("region", { name: "OPML import and export" })
   await expect(sheet.locator('input[type="file"]')).toBeEnabled()
   await page.evaluate(() => {
@@ -325,7 +328,7 @@ test("OPML confirmation, progress after leaving Settings, retry and duplicate sk
     if (feed === bad.feedUrl && fail) await route.abort()
     else await route.continue()
   })
-  await page.goto(`${demo.base}/settings`)
+  await page.goto(`${demo.base}/settings?group=playlists`)
   const sheet = page.getByRole("region", { name: "OPML import and export" })
   const select = async () => {
     const input = sheet.locator('input[type="file"]')
@@ -372,6 +375,7 @@ test("OPML confirmation, progress after leaving Settings, retry and duplicate sk
       .getByRole("navigation", { name: "Library and lists" })
       .getByRole("link", { name: "Settings" })
       .click()
+    await page.getByRole("tab", { name: "Playlists and Podcasts" }).click()
     await page.getByRole("button", { name: "Retry failed imports" }).click()
     await expect(
       page.getByRole("region", { name: "OPML import progress" }).getByText(/Failed:/)
@@ -393,7 +397,7 @@ test("OPML confirmation, progress after leaving Settings, retry and duplicate sk
 })
 
 test("unreadable OPML has a reason and no Import button", async ({ page }) => {
-  await page.goto(`${demo.base}/settings`)
+  await page.goto(`${demo.base}/settings?group=playlists`)
   const file = page.locator('input[type="file"]')
   await expect(file).toBeEnabled()
   await file.setInputFiles({
@@ -424,7 +428,7 @@ test("Add podcasts has only Search and Feed address; Settings exports current Su
   await expect(sheet.getByRole("button", { name: "OPML file" })).toHaveCount(0)
   await expect(sheet.locator('input[type="file"]')).toHaveCount(0)
   await sheet.getByRole("button", { name: "Close", exact: true }).click()
-  await page.goto(`${demo.base}/settings`)
+  await page.goto(`${demo.base}/settings?group=playlists`)
   await expect(page.getByRole("heading", { name: "Import and export (OPML)" })).toBeVisible()
   const download = page.waitForEvent("download")
   await page.getByRole("button", { name: "Export OPML", exact: true }).click()

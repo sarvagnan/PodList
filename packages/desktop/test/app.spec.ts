@@ -30,6 +30,7 @@ test("runs its own copy of the web app, with a local database, and opens offline
     // Exercise MCP in this existing launch; no extra Electron windows.
     expect(existsSync(join(profile, "mcp.sock"))).toBe(false)
     await sidebar.getByRole("link", { name: "Settings", exact: true }).click()
+    await page.getByRole("tab", { name: "Appearance" }).click()
     const appearance = page.getByRole("combobox", { name: "Appearance" })
     const themeSource = () => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)
     await expect(appearance).toHaveValue("system")

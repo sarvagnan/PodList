@@ -20,7 +20,11 @@ Finding (Views over the Library) and listening (Playlists with their own playbac
 
 These target the Active Playlist unless another Playlist is explicitly chosen. An Episode can be an Entry at most once in each Playlist; adding an existing Entry moves it instead of duplicating it.
 
-- **Play Now:** put the Entry just before the Cursor and start it.
+- **Play Now:** put the Entry just before the Cursor and start it. It becomes the Cursor.
+
+  **Play puts an Episode** in Settings can say “At the top of the Playlist” instead of “Before the current Episode”, the default (owner, 24 Dec 2026). With 1 2 [3] 4 5 and 3 paused, Play on 6 gives 1 2 [6] 3 4 5, or [6] 1 2 3 4 5 at the top. 3 keeps its Position either way. This covers Play in a View, a Podcast, Search and Episode detail, and Play from Shortcuts, MCP and the command-line tool. Each Device keeps its own choice.
+
+  Play from a Playlist row only moves the Cursor, and Play on the Episode that is already the Cursor leaves it where it is. Play Now is one step to Undo. `play-placement.json` in the shared fixtures has the cases.
 - **Play Next:** put the Entry just after the Cursor.
 - **Play Last:** put the Entry at the end.
 
@@ -92,7 +96,24 @@ The introduction goes away by itself once the Library has a Subscription, but no
 
 ## Settings and Listening stats
 
-Global Playback Settings include Speed, Skip intro, Skip outro and Volume boost, inherited by each Subscription unless overridden. Settings also controls Trash retention, opens Listening stats and can reopen Getting started.
+Every client groups Settings the same way, with the same names in the same order (owner, 24 Dec 2026):
+
+| Group | Settings |
+| --- | --- |
+| **Playback** | Play puts an Episode, Speed, Skip intro, Skip outro, Resume with context, Load next Episode early. Then **Sound**: Volume boost, Normalize volume, Enhance speech, Trim silence, Mono audio |
+| **Playlists and Podcasts** | Keep deleted Playlists, Check feeds, OPML import and export |
+| **Appearance** | Theme, True black, contrast, motion and text size, Episode swipes |
+| **Server** | The server connection, Devices, bringing a Library over |
+| **Automation** | What can control PodList from outside it on this client, and the switches for it |
+| **Help** | Getting started, Listening stats, keyboard shortcuts |
+
+A client shows only the settings it has, and leaves out a group with nothing in it. The Mac has one tab per group. The GPUI desktop client and wide web windows have one pane per group. Phones and narrow web windows list the groups, and each opens its own page. A link or command that is about one setting opens its group.
+
+Automation says only what is true on that client. The Mac has the MCP server, the command-line tool, Shortcuts and Siri. GPUI has the MCP server and the command-line tool. iPhone and iPad have Shortcuts, Siri, widgets and controls. Android has launcher shortcuts and media controls. The browser has none, so it has no Automation group ([ADR 0011](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md)).
+
+The setting is **Keep deleted Playlists**. Trash is the place they go.
+
+Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Resume with context, Load next Episode early and everything in Appearance belong to one Device and aren't synced.
 
 Listening stats shows time listened, Episodes finished, top podcasts, daily listening and the current Listening streak, including this week, this month and all-time totals. Time listened comes from the permanent Listening log, including partial listening. Episodes finished counts playback-source Played facts; manual marks do not count, and Rewind or marking Unplayed can reduce that count. See client duties for date boundaries and retained Episode rows. An empty Listening log explains how to begin.
 

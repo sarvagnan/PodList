@@ -98,7 +98,7 @@ impl SessionActor {
         );
     }
 
-    pub(super) fn stream_pending(&self, id: String, playlist: String) {
+    pub(super) fn stream_pending(&self, id: String, playlist: String, place: bool) {
         let request = self.play_request;
         let entry = self.has_entry(&playlist, &id);
         self.ask_detail(id.clone(), move |actor, track| {
@@ -107,7 +107,7 @@ impl SessionActor {
             }
             if let Some(track) = track {
                 actor.browse.detail = Some(track.clone());
-                actor.play_detail(track, playlist);
+                actor.play_detail(track, playlist, place);
             } else {
                 actor.emit_error(PENDING.into());
             }

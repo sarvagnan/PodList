@@ -39,6 +39,9 @@ import Testing
 /// while attaching, before `willBeginSheetNotification` is posted. Then it records every visible window
 /// with alpha above zero whenever AppKit reports a window starting a sheet, changing occlusion or screen,
 /// or becoming key or main.
+///
+/// On macOS 27 an alert draws its glass behind itself in a child window with an alpha of its own, so a
+/// child of a transparent window is made transparent too, just before AppKit orders it in.
 @MainActor private enum ScreenGuard {
     private static var installed = false
     private static var violations: [String] = []
@@ -47,6 +50,7 @@ import Testing
         guard !installed else { return }
         installed = true
         hideSheetsOfHiddenWindows()
+        hideChildrenOfHiddenWindows()
         let center = NotificationCenter.default
         // A nil queue runs each block synchronously where AppKit posts it, which is the main thread.
         for name in [NSWindow.willBeginSheetNotification, NSWindow.didChangeOcclusionStateNotification,
@@ -86,6 +90,23 @@ import Testing
                 }
             }
             original(parent, selector, sheet, handler)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
+    }
+
+    private static func hideChildrenOfHiddenWindows() {
+        let selector = #selector(NSWindow.order(_:relativeTo:))
+        guard let method = class_getInstanceMethod(NSWindow.self, selector) else { return }
+        typealias Order = @convention(c) (NSWindow, Selector, Int, Int) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Order.self)
+        let replacement: @convention(block) (NSWindow, Int, Int) -> Void = { window, place, other in
+            MainActor.assumeIsolated {
+                if window.parent?.alphaValue == 0 {
+                    window.alphaValue = 0
+                    window.ignoresMouseEvents = true
+                }
+            }
+            original(window, selector, place, other)
         }
         method_setImplementation(method, imp_implementationWithBlock(replacement))
     }

@@ -18,8 +18,8 @@ test("refreshes publisher feeds from Settings and the Podcast menu", async ({
       .getByRole("navigation", { name: "Library and lists" })
       .getByRole("link", { name: "Settings", exact: true })
       .click()
-    const feeds = page.getByRole("region", { name: "Publisher Feeds" })
-    await feeds.getByRole("button", { name: "Refresh Now" }).click()
+    await page.getByRole("tab", { name: "Playlists and Podcasts" }).click()
+    await page.getByRole("button", { name: "Refresh Now" }).click()
     // The demo server checked every feed when it started, so none is due yet.
     await expect(page.getByText(/^All feeds were checked within the last /)).toBeVisible()
     const menuState = () =>

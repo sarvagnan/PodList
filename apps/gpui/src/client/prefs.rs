@@ -1,8 +1,9 @@
 //! Window presentation preferences kept on this computer, outside Library
 //! State and sync, like Electron's app config: appearance, text size and the
-//! two side panes. Also whether this computer may load audio ahead, and whether it
-//! resumes with context.
+//! two side panes. Also whether this computer may load audio ahead, whether it
+//! resumes with context, and where Play puts an Episode.
 
+use super::settings::SettingsGroup;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,10 @@ pub struct Prefs {
     pub lookahead: bool,
     /// Play again from a few seconds earlier after a longer pause.
     pub resume_with_context: bool,
+    /// Play puts an Episode at the top of the Playlist, not before the current one.
+    pub play_at_top: bool,
+    /// The Settings tab opened last.
+    pub settings_group: SettingsGroup,
 }
 
 impl Default for Prefs {
@@ -46,6 +51,8 @@ impl Default for Prefs {
             guide_dismissed: false,
             lookahead: true,
             resume_with_context: false,
+            play_at_top: false,
+            settings_group: SettingsGroup::Playback,
         }
     }
 }
@@ -133,12 +140,34 @@ mod tests {
         assert_eq!(relaunched(&on), on);
     }
 
+    #[test]
+    fn play_puts_an_episode_before_the_current_one_until_told_otherwise() {
+        assert!(!Prefs::parse(r#"{"lookahead":false}"#).play_at_top);
+        let top = Prefs {
+            play_at_top: true,
+            ..Default::default()
+        };
+        assert_eq!(relaunched(&top), top);
+    }
+
+    #[test]
+    fn settings_open_at_the_tab_left_last() {
+        assert_eq!(Prefs::parse("").settings_group, SettingsGroup::Playback);
+        let help = Prefs {
+            settings_group: SettingsGroup::Help,
+            ..Default::default()
+        };
+        assert_eq!(relaunched(&help), help);
+    }
+
     /// Saved to a file of its own and read back, as the next launch does.
     fn relaunched(prefs: &Prefs) -> Prefs {
         let name = format!(
-            "podlist-prefs-{}-{}",
+            "podlist-prefs-{}-{}-{}-{:?}",
             std::process::id(),
-            prefs.resume_with_context
+            prefs.resume_with_context,
+            prefs.play_at_top,
+            prefs.settings_group
         );
         let dir = std::env::temp_dir().join(name);
         let file = dir.join("gpui-window.json");

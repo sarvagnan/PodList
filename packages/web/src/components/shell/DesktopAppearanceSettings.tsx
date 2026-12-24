@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import type { DesktopAppearance } from "../../lib/share.ts"
 import { fieldControl, SettingsRow } from "../lists/SettingsRow.tsx"
 
-export function DesktopAppearanceSettings({ heading }: { readonly heading: string }) {
+export function DesktopAppearanceSettings() {
   const connection = window.podlistApp?.appearance
   const [appearance, setAppearance] = useState<DesktopAppearance>("system")
   const [pending, setPending] = useState(true)
@@ -31,10 +31,7 @@ export function DesktopAppearanceSettings({ heading }: { readonly heading: strin
   if (!connection) return null
 
   return (
-    <section aria-labelledby="appearance-title">
-      <h2 id="appearance-title" className={heading}>
-        Appearance
-      </h2>
+    <section aria-label="Appearance">
       <div className="rounded-xl border bg-card">
         <SettingsRow label="Appearance" htmlFor="desktop-appearance">
           <select

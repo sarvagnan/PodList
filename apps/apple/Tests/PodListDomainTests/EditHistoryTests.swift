@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import PodListDomain
+import ProtocolTestSupport
 
 private func applying(_ state: State, _ changes: [Change], at: Int64 = 100) -> State {
     changes.reduce(state) { StateRules.apply($0, change: $1, at: at) }
@@ -49,6 +50,43 @@ private func editState() -> State {
         var empty = editState(); empty.playlists[0].entries = []; empty.playlists[0].cursor = nil
         let after = applying(empty, EpisodeActions.addMany(["x", "y", "z"], playlist: empty.playlists[0], placement: placement))
         #expect(after.playlists[0].entries.map(\.episodeId) == ["x", "y", "z"])
+    }
+}
+
+private struct PlayCases: Decodable {
+    struct Row: Decodable, Equatable { let episodeId: String; let position: Double }
+    struct Order: Decodable { let cursor: String?; let entries: [Row] }
+    struct Case: Decodable { let name: String; let episode: String; let playlist: Order; let expected: [String: Order] }
+    let choices: [String]
+    let `default`: String
+    let cases: [Case]
+}
+
+@Test func playPutsAnEpisodeWhereTheSharedCasesSay() throws {
+    let document = try Fixtures.document("play-placement.json").decode(PlayCases.self)
+    #expect(document.choices == PlayPlacement.allCases.map(\.rawValue))
+    #expect(document.default == PlayPlacement.beforeCurrent.rawValue)
+    for test in document.cases {
+        var before = State.initial()
+        before.playlists[0].entries = test.playlist.entries.map { Entry(episodeId: $0.episodeId, position: $0.position, positionAt: 0) }
+        before.playlists[0].cursor = test.playlist.cursor
+        for place in PlayPlacement.allCases {
+            let expected = try #require(test.expected[place.rawValue])
+            let after = applying(before, EpisodeActions.addMany([test.episode], playlist: before.playlists[0], placement: .now, place: place)).playlists[0]
+            #expect(after.cursor == expected.cursor, "\(test.name), \(place)")
+            #expect(after.entries.map { PlayCases.Row(episodeId: $0.episodeId, position: $0.position) } == expected.entries, "\(test.name), \(place)")
+        }
+    }
+}
+
+@Test func playingASelectionAtTheTopKeepsItsOrder() {
+    for ids in [["x", "y", "z"], ["d", "b"], ["b", "d"], ["a", "b"]] {
+        let before = editState()
+        let after = applying(before, EpisodeActions.addMany(ids, playlist: before.playlists[0], placement: .now, place: .top))
+        #expect(after.playlists[0].entries.prefix(ids.count).map(\.episodeId) == ids)
+        #expect(after.playlists[0].cursor == ids.first)
+        let reversed = applying(after, EpisodeActions.undoAdd(before.playlists[0], ids: ids))
+        #expect(reversed.playlists[0].entries == before.playlists[0].entries)
     }
 }
 

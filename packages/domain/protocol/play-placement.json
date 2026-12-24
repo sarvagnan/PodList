@@ -1,0 +1,786 @@
+{
+  "choices": [
+    "beforeCurrent",
+    "top"
+  ],
+  "default": "beforeCurrent",
+  "cases": [
+    {
+      "name": "New Episode while the third is current",
+      "episode": "6",
+      "playlist": {
+        "cursor": "3",
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "6",
+              "position": 0
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            },
+            {
+              "_tag": "MoveEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "after": null
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "6",
+              "position": 0
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Entry after the Cursor",
+      "episode": "5",
+      "playlist": {
+        "cursor": "3",
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "5",
+              "placement": "now"
+            }
+          ],
+          "cursor": "5",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "5",
+              "placement": "now"
+            },
+            {
+              "_tag": "MoveEntry",
+              "playlistId": "default",
+              "episodeId": "5",
+              "after": null
+            }
+          ],
+          "cursor": "5",
+          "entries": [
+            {
+              "episodeId": "5",
+              "position": 300
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Entry before the Cursor",
+      "episode": "2",
+      "playlist": {
+        "cursor": "3",
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "2",
+              "placement": "now"
+            }
+          ],
+          "cursor": "2",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "2",
+              "placement": "now"
+            },
+            {
+              "_tag": "MoveEntry",
+              "playlistId": "default",
+              "episodeId": "2",
+              "after": null
+            }
+          ],
+          "cursor": "2",
+          "entries": [
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "First Entry",
+      "episode": "1",
+      "playlist": {
+        "cursor": "3",
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "1",
+              "placement": "now"
+            }
+          ],
+          "cursor": "1",
+          "entries": [
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "1",
+              "placement": "now"
+            },
+            {
+              "_tag": "MoveEntry",
+              "playlistId": "default",
+              "episodeId": "1",
+              "after": null
+            }
+          ],
+          "cursor": "1",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "The current Entry stays where it is",
+      "episode": "3",
+      "playlist": {
+        "cursor": "3",
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "3",
+              "placement": "now"
+            }
+          ],
+          "cursor": "3",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "3",
+              "placement": "now"
+            }
+          ],
+          "cursor": "3",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "The first Entry is current",
+      "episode": "6",
+      "playlist": {
+        "cursor": "1",
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "6",
+              "position": 0
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "6",
+              "position": 0
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Past the end",
+      "episode": "6",
+      "playlist": {
+        "cursor": null,
+        "entries": [
+          {
+            "episodeId": "1",
+            "position": 60
+          },
+          {
+            "episodeId": "2",
+            "position": 120
+          },
+          {
+            "episodeId": "3",
+            "position": 180
+          },
+          {
+            "episodeId": "4",
+            "position": 240
+          },
+          {
+            "episodeId": "5",
+            "position": 300
+          }
+        ]
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            },
+            {
+              "episodeId": "6",
+              "position": 0
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            },
+            {
+              "_tag": "MoveEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "after": null
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "6",
+              "position": 0
+            },
+            {
+              "episodeId": "1",
+              "position": 60
+            },
+            {
+              "episodeId": "2",
+              "position": 120
+            },
+            {
+              "episodeId": "3",
+              "position": 180
+            },
+            {
+              "episodeId": "4",
+              "position": 240
+            },
+            {
+              "episodeId": "5",
+              "position": 300
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Empty Playlist",
+      "episode": "6",
+      "playlist": {
+        "cursor": null,
+        "entries": []
+      },
+      "expected": {
+        "beforeCurrent": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "6",
+              "position": 0
+            }
+          ]
+        },
+        "top": {
+          "changes": [
+            {
+              "_tag": "AddEntry",
+              "playlistId": "default",
+              "episodeId": "6",
+              "placement": "now"
+            }
+          ],
+          "cursor": "6",
+          "entries": [
+            {
+              "episodeId": "6",
+              "position": 0
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

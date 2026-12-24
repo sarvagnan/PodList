@@ -435,7 +435,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         settingReveal.value = SettingReveal(SettingKey.Appearance)
         appearanceStep(before).also {
             val context = getApplication<Application>()
-            it.feedback = AppMessage(R.string.setting_back_to, formatArgs = listOf(context.getString(R.string.appearance), context.getString(appearanceLabel(value))))
+            it.feedback = AppMessage(R.string.setting_back_to, formatArgs = listOf(context.getString(R.string.settings_theme), context.getString(appearanceLabel(value))))
         }
     }
 
@@ -456,6 +456,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         editDevicePreference(SettingKey.TrueBlack, enabled, { trueBlack.value }, { if (it) R.string.m4_on else R.string.m4_off }) { value ->
             withContext(Dispatchers.IO) { deviceSettings.trueBlack = value }
             _trueBlack.value = value
+        }
+    }
+
+    private val _playPlacement = MutableStateFlow(PlayPlacement.Default)
+    internal val playPlacement = _playPlacement.asStateFlow()
+
+    internal fun setPlayPlacement(value: PlayPlacement) {
+        editDevicePreference(SettingKey.PlayPlacement, value, { playPlacement.value }, ::playPlacementLabel) { place ->
+            withContext(Dispatchers.IO) { deviceSettings.playPlacement = place }
+            _playPlacement.value = place
         }
     }
 
@@ -564,6 +574,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 showServerDraft(draft)
                 recoverServerDraft()
                 _trueBlack.value = withContext(Dispatchers.IO) { deviceSettings.trueBlack }
+                _playPlacement.value = withContext(Dispatchers.IO) { deviceSettings.playPlacement }
                 _directoryLayouts.value = withContext(Dispatchers.IO) { DirectoryPage.entries.associateWith(deviceSettings::directoryLayout) }
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }

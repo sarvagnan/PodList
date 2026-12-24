@@ -4,7 +4,15 @@ import PodListDomain
 import PodListData
 import UniformTypeIdentifiers
 
-struct PhonePreferences: SwiftUI.View {
+struct PhonePlayPlacement: SwiftUI.View {
+    var body: some SwiftUI.View {
+        Section {
+            PlayPlacementPicker().pickerStyle(.inline).labelsHidden()
+        } header: { Text(PlayPlacement.setting) } footer: { Text(PlayPlacement.help) }
+    }
+}
+
+struct PhonePlaybackSettings: SwiftUI.View {
     let library: LibraryModel
     let editing: PlaylistEditingModel
     @StateObject private var state: SheetState<GeneralSettingsEdits>
@@ -18,42 +26,33 @@ struct PhonePreferences: SwiftUI.View {
     }
 
     var body: some SwiftUI.View {
-        Section("Playback Defaults") {
+        PhonePlayPlacement()
+        Section {
             Picker("Speed", selection: field(\.speed, "Speed")) {
                 ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { speed in
                     Text("\(speed.formatted())×").tag(speed)
                 }
             }
-            seconds("Skip Intro", field(\.skipIntro, "Skip Intro"))
-            seconds("Skip Outro", field(\.skipOutro, "Skip Outro"))
-            Toggle("Volume Boost", isOn: field(\.volumeBoost, "Volume Boost"))
-            ForEach(["Speed", "Skip Intro", "Skip Outro", "Volume Boost"], id: \.self) { key in
-                if let message = draft.failures[key] {
-                    Text(message).foregroundStyle(.red)
-                    Button("Retry \(key)") { draft.save(.setPlaybackSettings(settings: draft.playback), setting: key, using: editing) }
-                }
-            }
+            seconds("Skip intro", field(\.skipIntro, "Skip Intro"))
+            seconds("Skip outro", field(\.skipOutro, "Skip Outro"))
+            failures(["Speed", "Skip Intro", "Skip Outro"])
         }
-        .onChange(of: library.state.playbackSettings) { reconcile() }
-        Section("Deleted Playlists") {
-            Picker("Keep in Trash", selection: Binding(get: { draft.trashDays }, set: saveTrash)) {
-                ForEach([Int64(1), 7, 14, 30, 60, 90, 365], id: \.self) { days in
-                    Text(CountText.format(days, .day)).tag(days)
-                }
-            }
-            if let message = draft.failures["Keep Playlists in Trash"] {
-                Text(message).foregroundStyle(.red)
-                Button("Retry") { saveTrash(draft.trashDays) }
-            }
+        .onChange(of: library.state.playbackSettings) { _, value in
+            draft.reconcile(playback: value, trashDays: library.state.trashDays ?? 30)
         }
-        .onChange(of: library.state.trashDays) { reconcile() }
+        Section("Sound") {
+            Toggle("Volume boost", isOn: field(\.volumeBoost, "Volume Boost"))
+            failures(["Volume Boost"])
+        }
     }
 
-    private func reconcile() { draft.reconcile(playback: library.state.playbackSettings, trashDays: library.state.trashDays ?? 30) }
-
-    private func saveTrash(_ days: Int64) {
-        draft.trashDays = days
-        draft.save(.setTrashDays(days: days), setting: "Keep Playlists in Trash", using: editing)
+    private func failures(_ keys: [String]) -> some SwiftUI.View {
+        ForEach(keys, id: \.self) { key in
+            if let message = draft.failures[key] {
+                Text(message).foregroundStyle(.red)
+                Button("Retry \(key)") { draft.save(.setPlaybackSettings(settings: draft.playback), setting: key, using: editing) }
+            }
+        }
     }
 
     private func seconds(_ title: String, _ value: Binding<Double>) -> some SwiftUI.View {
@@ -72,6 +71,40 @@ struct PhonePreferences: SwiftUI.View {
             draft.playback[keyPath: path] = value
             draft.save(.setPlaybackSettings(settings: draft.playback), setting: key, using: editing)
         })
+    }
+}
+
+struct PhoneDeletedPlaylists: SwiftUI.View {
+    let library: LibraryModel
+    let editing: PlaylistEditingModel
+    @StateObject private var state: SheetState<GeneralSettingsEdits>
+    private var draft: GeneralSettingsEdits { state.value }
+
+    init(library: LibraryModel, editing: PlaylistEditingModel) {
+        self.library = library
+        self.editing = editing
+        _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(playback: library.state.playbackSettings,
+            trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
+    }
+
+    var body: some SwiftUI.View {
+        Picker(TrashSetting.title, selection: Binding(get: { draft.trashDays }, set: save)) {
+            ForEach([Int64(1), 7, 14, 30, 60, 90, 365], id: \.self) { days in
+                Text(CountText.format(days, .day)).tag(days)
+            }
+        }
+        .onChange(of: library.state.trashDays) { _, days in
+            draft.reconcile(playback: library.state.playbackSettings, trashDays: days ?? 30)
+        }
+        if let message = draft.failures[TrashSetting.edit] {
+            Text(message).foregroundStyle(.red)
+            Button("Retry") { save(draft.trashDays) }
+        }
+    }
+
+    private func save(_ days: Int64) {
+        draft.trashDays = days
+        draft.save(.setTrashDays(days: days), setting: TrashSetting.edit, using: editing)
     }
 }
 
@@ -105,7 +138,7 @@ struct PhoneStatistics: SwiftUI.View {
                 }
             } else { ProgressView() }
         }
-        .navigationTitle("Listening Stats")
+        .navigationTitle("Listening stats")
         .task {
             if let database = app.database { await observeListeningStats(in: database) { stats = $0 } }
         }
@@ -188,7 +221,7 @@ struct PhoneOPML: SwiftUI.View {
                 }
             }
         }
-        .navigationTitle("Import and Export")
+        .navigationTitle("Import and export")
         .fileImporter(isPresented: $selecting, allowedContentTypes: [.data]) { result in
             reading = true
             failure = nil

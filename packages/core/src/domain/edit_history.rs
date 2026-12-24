@@ -6,6 +6,7 @@ use super::types::{
     Change, DEFAULT_TRASH_DAYS, DownloadMode, DownloadRule, HistoryItem, Placement, PlayedSource,
     Playlist, PlaylistEditKind, State,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -188,6 +189,39 @@ pub fn restore_playlist_changes(state: &State, id: &str, at: i64) -> Vec<Change>
             },
         ]
     }
+}
+
+/// Where Play puts an Episode. Each computer keeps its own choice; it isn't synced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayPlacement {
+    #[default]
+    BeforeCurrent,
+    Top,
+}
+
+/// What Play records for an Episode that isn't started from a Playlist row. The Episode
+/// becomes the Cursor either way. Playing the current Episode again leaves it where it is.
+///
+/// Record these together, as one step to Undo.
+pub fn play_changes(playlist: &Playlist, episode_id: &str, place: PlayPlacement) -> Vec<Change> {
+    let mut changes = vec![Change::AddEntry {
+        playlist_id: playlist.id.clone(),
+        episode_id: episode_id.to_owned(),
+        placement: Placement::Now,
+    }];
+    if place == PlayPlacement::Top && playlist.cursor.as_deref() != Some(episode_id) {
+        let added = playlist::add_entry(playlist, episode_id, Placement::Now, 0).0;
+        // Moving an Entry that is first already would only add a line to the Listening Timeline.
+        if added.entries.first().map(|e| e.episode_id.as_str()) != Some(episode_id) {
+            changes.push(Change::MoveEntry {
+                playlist_id: playlist.id.clone(),
+                episode_id: episode_id.to_owned(),
+                after: None,
+            });
+        }
+    }
+    changes
 }
 
 pub fn add_many_changes(ids: &[String], playlist: &Playlist, placement: Placement) -> Vec<Change> {

@@ -190,7 +190,7 @@ class AdaptiveLayoutTest {
     @Test fun settingsKeepsItsOwnListAndDetailClearOfBothHinges() {
         compose.setContent {
             Window(DpSize(880.dp, 840.dp)) {
-                SettingsPanes(SettingsPage.Server) { page, active ->
+                SettingsPanes(SettingsPage.Server) { page, active, _ ->
                     Box(Modifier.fillMaxSize().track(if (active) "active" else "list")) { Text(page.route) }
                 }
             }

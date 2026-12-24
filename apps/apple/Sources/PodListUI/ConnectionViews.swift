@@ -12,7 +12,7 @@ struct WelcomeView: SwiftUI.View {
                 Text("Welcome to PodList").macContentFont(.largeTitle).bold()
                 Text("Your Library, Views and Playlists, together on this Mac.").foregroundStyle(MacReadableSecondaryStyle())
                 Text("Connect to a Server").macContentFont(.title2).bold().padding(.top, 12)
-                Text("Paste a pairing link in Server Address, or enter an address and code from Settings → Devices.")
+                Text("Paste a pairing link in Server Address, or enter an address and code from Settings → Server.")
                 Form {
                     LabeledContent("Server Address") {
                         TextField("", text: Binding(get: { app.serverInput }, set: { app.acceptAddress($0) }), prompt: Text("https://podlist.example.ts.net"))
@@ -57,37 +57,45 @@ struct WelcomeView: SwiftUI.View {
 
 public struct PodListSettings: SwiftUI.View {
     @Bindable private var app: ApplicationModel
-    @AppStorage("PodList.settingsPane") private var pane = "general"
+    @AppStorage("PodList.settingsPane") private var pane = SettingsGroup.playback
     @State private var heights: [String: CGFloat] = [:]
-    @State private var openedPanes = Set<String>()
+    @State private var openedPanes = Set<SettingsGroup>()
     public init(app: ApplicationModel) { self.app = app }
     public var body: some SwiftUI.View {
         TabView(selection: $pane) {
-            Tab(value: "general") {
-                VStack {
-                    if pane == "general" || openedPanes.contains("general") { LibrarySettingsScreen(app: app) }
-                }
-            } label: {
-                Label("General", systemImage: "gearshape").accessibilityIdentifier("General")
-            }
-            Tab(value: "automation") {
-                VStack {
-                    if pane == "automation" || openedPanes.contains("automation") {
-                        AutomationSettingsScreen(settings: app.automation)
+            ForEach(SettingsGroup.allCases) { group in
+                Tab(value: group) {
+                    VStack {
+                        if pane == group || openedPanes.contains(group) { content(group) }
                     }
+                } label: {
+                    Label(group.title, systemImage: group.symbol).accessibilityIdentifier(group.title)
                 }
-            } label: {
-                Label("Automation", systemImage: "terminal").accessibilityIdentifier("Automation")
             }
         }
-        .frame(width: SettingsPaneHeights.width, height: heights[pane] ?? 440)
+        .frame(width: SettingsPaneHeights.width, height: heights[pane.rawValue] ?? 440)
         .onChange(of: pane, initial: true) { _, current in openedPanes.insert(current) }
         .onPreferenceChange(SettingsPaneHeights.self) { measured in
             for (pane, height) in measured where height > 0 { heights[pane] = height }
         }
+        .sheet(isPresented: Binding(get: { app.bringOverPreview != nil }, set: { if !$0 { app.declineBringOver() } })) {
+            if let preview = app.bringOverPreview { BringOverPreviewScreen(app: app, preview: preview) }
+        }
+        .focusedSceneValue(\.podListSettingsActions, MenuActionContext(actions: app.serverMenuActions))
         #if DEBUG || PODLIST_UI_TOUR
         .tourWindowResponse(.settings)
         #endif
+    }
+
+    @ViewBuilder private func content(_ group: SettingsGroup) -> some SwiftUI.View {
+        switch group {
+        case .playback: PlaybackSettingsScreen(app: app)
+        case .playlists: PlaylistSettingsScreen(app: app)
+        case .appearance: AppearanceSettingsScreen(app: app)
+        case .server: ServerSettingsScreen(app: app)
+        case .automation: AutomationSettingsScreen(settings: app.automation)
+        case .help: HelpSettingsScreen(app: app)
+        }
     }
 }
 
@@ -100,7 +108,7 @@ public struct PodListHelp: SwiftUI.View {
                 Text("Views find Episodes in your Library. Playlists hold Entries in order, each with its own Position.")
                 Text("Connect to your server on Welcome. Choose a View, Playlist or Subscriptions in the sidebar. Select an Episode to read its Inspector (⌥⌘I). Press ⌘F to open Library Search. Click the search field in the toolbar to type a Library query or filter the list you’re viewing.")
                 Text("Use the player or Controls menu to play the Active Playlist. Click the bar or its Artwork to pull up Now Playing. Use its Chapters, Details or Up Next controls. Press Escape to collapse it. Download Episodes in the Inspector; choose Podcast › Edit Download Rules… to change a Subscription’s Download Rule. Playback continues when windows close.")
-                Text("To change servers, disconnect in Settings (⌘,). Each server’s local Library is kept separately.")
+                Text("To change servers, disconnect in Settings › Server (⌘,). Each server’s local Library is kept separately.")
                 Text("Use Copy PodList Link in Episode, Playlist or Saved Views, or an item’s context menu, to reopen that item in Library. Links never start playback. Spotlight finds Library Episodes, Subscriptions and Playlists in release builds. Select a feed address in another app and choose Services › Add to PodList to stage it in Add Podcasts; subscribing still requires Subscribe.")
                 Text("Read Show Notes in the Episode Inspector. Drag its divider to adjust the reading width.")
                 Divider()

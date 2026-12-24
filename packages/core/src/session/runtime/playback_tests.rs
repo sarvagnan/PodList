@@ -217,6 +217,116 @@ fn batch_removal_restores_order_cursor_and_progress_on_each_undo() {
     assert_eq!(queue(actor), before);
 }
 
+impl Held {
+    /// Playlist "q" holds "a", "b" and "c", active and paused at "b", 17 seconds in. "d" is
+    /// in the Library only.
+    fn at_the_second_of_three() -> Self {
+        let mut h = Self::new(None);
+        let episodes = ["c", "d"].map(|id| Episode {
+            id: id.into(),
+            subscription_id: "pod".into(),
+            guid: id.into(),
+            title: id.into(),
+            description: String::new(),
+            published: 0,
+            duration: None,
+            audio_url: format!("http://127.0.0.1:9/{id}.wav"),
+            website_url: None,
+            artwork: None,
+            chapters: Vec::new(),
+            audio_updated_at: None,
+        });
+        let db = h.actor.db.as_mut().unwrap();
+        db.upsert_episodes(&episodes).unwrap();
+        h.actor.record_changes(vec![
+            Change::SetActivePlaylist {
+                playlist_id: "q".into(),
+            },
+            Change::AddEntry {
+                playlist_id: "q".into(),
+                episode_id: "c".into(),
+                placement: Placement::Last,
+            },
+            Change::SetCursor {
+                playlist_id: "q".into(),
+                episode_id: Some("b".into()),
+            },
+            Change::ReportPosition {
+                playlist_id: "q".into(),
+                episode_id: "b".into(),
+                position: 17.0,
+                listened_at: now_millis(),
+                listening: None,
+            },
+        ]);
+        h
+    }
+
+    /// The Entries in order with the Cursor in brackets, and the Position of "b".
+    fn order(&self) -> (String, f64) {
+        let playlists = &self.actor.state.playlists;
+        let q = playlists.iter().find(|p| p.id == "q").unwrap();
+        let names: Vec<_> = q
+            .entries
+            .iter()
+            .map(|e| match q.cursor.as_deref() == Some(&e.episode_id) {
+                true => format!("[{}]", e.episode_id),
+                false => e.episode_id.clone(),
+            })
+            .collect();
+        let b = q.entries.iter().find(|e| e.episode_id == "b").unwrap();
+        (names.join(" "), b.position)
+    }
+
+    fn press_play(&mut self, episode: &str, playlist: &str) {
+        self.actor
+            .handle_command(Command::new("play", episode, playlist, 0.0));
+    }
+}
+
+#[test]
+fn play_puts_an_episode_where_this_computer_says_and_undoes_in_one_step() {
+    let places = [
+        (0.0, "d", "a [d] b c"),
+        (1.0, "d", "[d] a b c"),
+        // An Entry is moved, not added twice.
+        (0.0, "c", "a [c] b"),
+        (1.0, "c", "[c] a b"),
+        (1.0, "a", "[a] b c"),
+    ];
+    for (top, episode, after) in places {
+        let mut h = Held::at_the_second_of_three();
+        let steps = h.actor.history.depth();
+        h.actor
+            .handle_command(Command::new("playAtTop", "", "", top));
+        h.press_play(episode, "");
+        assert_eq!(h.order(), (after.into(), 17.0), "{episode} {top}");
+        assert_eq!(h.actor.player.id, episode);
+        assert_eq!(h.actor.player.key, "q");
+        assert_eq!(h.actor.history.depth(), (steps.0 + 1, 0));
+
+        h.actor.handle_undo(false);
+        assert_eq!(h.order(), ("a [b] c".into(), 17.0), "{episode} {top}");
+        h.actor.handle_undo(true);
+        assert_eq!(h.order(), (after.into(), 17.0), "{episode} {top}");
+    }
+}
+
+#[test]
+fn play_from_a_playlist_row_only_moves_the_cursor() {
+    let mut h = Held::at_the_second_of_three();
+    let steps = h.actor.history.depth();
+    h.actor
+        .handle_command(Command::new("playAtTop", "", "", 1.0));
+    h.press_play("c", "q");
+    assert_eq!(h.order(), ("a b [c]".into(), 17.0));
+    // The current Episode stays where it is from anywhere.
+    h.actor.handle_stop();
+    h.press_play("c", "");
+    assert_eq!(h.order(), ("a b [c]".into(), 17.0));
+    assert_eq!(h.actor.history.depth(), steps);
+}
+
 #[test]
 fn an_unheard_end_of_the_same_episode_does_not_finish_the_next_load() {
     let mut h = Held::new(Some(1));

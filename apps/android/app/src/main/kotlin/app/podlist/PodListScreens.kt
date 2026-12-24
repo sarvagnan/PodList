@@ -120,7 +120,7 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
             }
             is IncomingContent.Opml -> {
                 model.opml(session).read(request.uri)
-                settingsPage = SettingsPage.Root
+                settingsPage = SettingsPage.Playlists
             }
         }
         collapseNavigation++
@@ -173,7 +173,7 @@ private fun ConnectedNavigation(model: AppModel, session: Session, browsing: Bro
                 } else tabs.SaveableStateProvider(destination.name) {
                     DestinationStack(
                         destination, model, session, cache,
-                        openSettings = { settingsPage = SettingsPage.Root },
+                        openSettings = { settingsPage = it },
                         incomingRoute = incomingRoute.takeIf { destination == Destination.Library },
                         incomingConsumed = { incomingRoute = null },
                         pendingReveal = revealRoute?.let { Reveal(it, revealEpisode, revealToken) },
@@ -196,7 +196,7 @@ private fun DestinationStack(
     model: AppModel,
     session: Session,
     cache: MutableMap<String, ScreenData>,
-    openSettings: () -> Unit,
+    openSettings: (SettingsPage) -> Unit,
     incomingRoute: String?,
     incomingConsumed: () -> Unit,
     pendingReveal: Reveal?,
@@ -285,7 +285,7 @@ private fun DestinationStack(
         when (next) {
             route -> Unit
             "new-view" -> scope.launch { showDetail("new-view:${drafts.pendingNewViewId()}") }
-            "settings" -> openSettings()
+            SettingsPage.Playlists.route -> openSettings(SettingsPage.Playlists)
             "directory" -> scope.launch { showRoot() }
             else -> scope.launch { showDetail(next) }
         }
@@ -322,7 +322,7 @@ private fun DestinationStack(
                             if (inputMode.inputMode == InputMode.Keyboard) addFocus.requestFocus()
                             focusNewPlaylist = false
                         }
-                        ScreenFrame(stringResource(destination.title), addFocus = addFocus, showUndo = historyInList, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = openSettings, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
+                        ScreenFrame(stringResource(destination.title), addFocus = addFocus, showUndo = historyInList, addLabel = when (destination) { Destination.Views -> R.string.m4_new_view; Destination.Playlists -> R.string.new_playlist; Destination.Library -> R.string.add_podcasts }, settings = { openSettings(SettingsPage.Root) }, search = if (destination == Destination.Views || destination == Destination.Library) ({ open("search") }) else null, add = ({ when (destination) {
                             Destination.Library -> open("add-podcasts")
                             Destination.Playlists -> open("new-playlist")
                             Destination.Views -> open("new-view")
@@ -605,7 +605,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
             }
             Destination.Library -> {
                 opml.progress?.let { progress -> item(key = "opml-progress", contentType = "opml") {
-                    ValueRow(stringResource(if (opml.busy) R.string.opml_library_progress else R.string.opml_library_finished, progress.processed, progress.total), stringResource(R.string.opml_lifecycle)) { open("settings") }
+                    ValueRow(stringResource(if (opml.busy) R.string.opml_library_progress else R.string.opml_library_finished, progress.processed, progress.total), stringResource(R.string.opml_lifecycle)) { open(SettingsPage.Playlists.route) }
                 } }
                 if (showHeader) item(key = "subscriptions", contentType = "header") {
                     Text(stringResource(R.string.subscriptions), Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },

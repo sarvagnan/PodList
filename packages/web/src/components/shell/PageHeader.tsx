@@ -16,7 +16,11 @@ export function PageHeader({
   stableActions = false
 }: {
   readonly title: string
-  readonly back?: { readonly to: string; readonly label: string }
+  readonly back?: {
+    readonly to: string
+    readonly label: string
+    readonly search?: Record<string, string>
+  }
   readonly subtitle?: string
   readonly actions?: ReactNode
   readonly search?: ReactNode
@@ -44,6 +48,7 @@ export function PageHeader({
         {back && (
           <Link
             to={back.to}
+            search={back.search ?? {}}
             activeOptions={{ exact: true }}
             // Phone only: on desktop the way back is the title line's breadcrumb, below.
             className="-ml-2 mb-1 inline-flex h-11 items-center gap-0.5 pr-3 text-row font-medium text-primary md:hidden"
@@ -65,6 +70,7 @@ export function PageHeader({
             {back && backOnDesktop && (
               <Link
                 to={back.to}
+                search={back.search ?? {}}
                 activeOptions={{ exact: true }}
                 className="hidden items-baseline gap-2 rounded font-heading text-3xl leading-tight font-semibold text-muted-foreground hover:text-foreground md:inline-flex"
               >

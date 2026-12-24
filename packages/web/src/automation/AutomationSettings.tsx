@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react"
+import { useEffect, useState } from "react"
 
 export interface AutomationStatus {
   enabled: boolean
@@ -8,7 +8,6 @@ export interface AutomationStatus {
 }
 export function AutomationSettings() {
   const api = window.podlistApp?.automation
-  const id = useId()
   const [status, setStatus] = useState<AutomationStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -20,13 +19,7 @@ export function AutomationSettings() {
   }, [api])
   if (!api) return null
   return (
-    <section aria-labelledby={id}>
-      <h2
-        id={id}
-        className="pb-1.5 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
-      >
-        Automation
-      </h2>
+    <section aria-label="Automation">
       <div className="space-y-3 rounded-xl border bg-card p-4">
         <label className="flex items-center gap-3 font-medium">
           <input

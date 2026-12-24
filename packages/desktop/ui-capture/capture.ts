@@ -172,13 +172,12 @@ const desktopScreens = async (rec: Recorder) => {
     add.getByRole("button", { name: "Feed address", exact: true }).click()
   )
   await add.getByRole("button", { name: "Close", exact: true }).click()
-  await rec.step("Desktop Settings", async (p) => {
-    await goto(p, "/settings")
-    await p.getByRole("checkbox", { name: "Enable MCP server" }).waitFor()
+  await rec.step("Desktop Settings", (p) => goto(p, "/settings?group=playback"))
+  await rec.step("Settings import and export controls", async (p) => {
+    await goto(p, "/settings?group=playlists")
+    await p.getByRole("region", { name: "OPML import and export" }).scrollIntoViewIfNeeded()
   })
-  await rec.step("Settings import and export controls", (p) =>
-    p.getByRole("region", { name: "OPML import and export" }).scrollIntoViewIfNeeded()
-  )
+  await goto(page, "/settings?group=automation")
   const automation = page.getByRole("region", { name: "Automation", exact: true })
   await rec.step("Automation MCP disabled", () => automation.scrollIntoViewIfNeeded())
   await rec.step("Automation MCP enabled", async (p) => {

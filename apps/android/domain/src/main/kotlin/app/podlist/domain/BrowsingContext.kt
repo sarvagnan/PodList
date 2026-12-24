@@ -8,13 +8,25 @@ data class ScrollAnchor(val key: String? = null, val index: Int = 0, val offset:
 @Serializable
 data class PodcastBrowsing(val query: String = "", val expanded: Boolean = false)
 
-// Global Settings has a root and one level of pages. A null page shows the
-// main destination, whose stack stays untouched for the entire visit.
+// Global Settings has a root, a page for each group every client shares, in order
+// (docs/design/product-behaviour.md), and Listening stats under Help. A null page shows
+// the main destination, whose stack stays untouched for the entire visit.
 @Serializable
 enum class SettingsPage(val route: String) {
-    Root("settings"), Server("server"), ListeningStats("listening-stats");
+    Root("settings"), Playback("settings-playback"), Playlists("settings-playlists"),
+    Appearance("settings-appearance"), Server("server"), Automation("settings-automation"),
+    Help("settings-help"), ListeningStats("listening-stats");
+
+    /** Where Back goes. Null leaves Settings. */
+    val parent: SettingsPage? get() = when (this) {
+        Root -> null
+        ListeningStats -> Help
+        else -> Root
+    }
 
     companion object {
+        val groups = listOf(Playback, Playlists, Appearance, Server, Automation, Help)
+
         fun fromRoute(route: String?): SettingsPage? = when (route) {
             "appearance", "getting-started" -> Root // old snapshots
             else -> entries.firstOrNull { it.route == route }

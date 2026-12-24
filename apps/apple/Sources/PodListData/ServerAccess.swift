@@ -40,7 +40,7 @@ public enum ServerAccess {
             case .link: "Use the pairing link from this server."
             case .storage: "Could not save this device to Keychain. Check access and create a new link."
             case .server: "This address now belongs to another server. Your Library has not been sent."
-            case .code: "Pairing failed. Create a new code under Settings → Devices."
+            case .code: "Pairing failed. Create a new code under Settings → Server."
             }
         }
     }

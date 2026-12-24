@@ -60,7 +60,7 @@ REFERENCES = [
         "settings",
         "light/50-settings",
         "light/50-settings",
-        ["Playback settings", "Skip intro"],
+        ["Playlists and Podcasts", "Automation"],
     ),
     (
         "playlist",
@@ -85,7 +85,7 @@ REFERENCES = [
         "settings",
         "dark/50-settings",
         "dark/33-settings",
-        ["Playback settings", "Skip intro"],
+        ["Playlists and Podcasts", "Automation"],
     ),
 ]
 
@@ -167,7 +167,7 @@ def compare(target, sim, emulator, report):
                     name = "Play now" if "Play now" in actual else "Play Now"
                 elif name == "Minutes":
                     name = "Custom duration (minutes)" if "Custom duration (minutes)" in actual else "Duration (minutes)"
-                elif name in {"Play now", "Play next", "Play last", "Playback settings"}:
+                elif name in {"Play now", "Play next", "Play last"}:
                     name = name.title()
             delta = None
             if name in actual and name in expected:

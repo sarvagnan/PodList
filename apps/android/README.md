@@ -100,11 +100,13 @@ alone. Existing shared Rewind vectors still exercise the reducer.
 
 The gear opens Settings with the mini player and navigation bar or rail still available.
 No tab is highlighted. Choosing a tab leaves Settings and restores that tab's page.
-Back from Server or Listening stats returns
-to Settings, then Back restores the page that opened Settings.
+Back from a group returns to Settings, Back from Listening stats returns to Help, then
+Back restores the page that opened Settings.
 
-Settings contains Playback, Your listening, Your podcasts, Playlists, This Device and
-Help. Listening stats shows all three periods, the current Listening streak, 30 daily
+Settings lists Playback, Playlists and Podcasts, Appearance, Server, Automation and Help,
+the groups every client shares. Each opens a page. On a wide window the list stays beside
+it. An OPML file dropped anywhere in Settings opens under Playlists and Podcasts.
+Listening stats shows all three periods, the current Listening streak, 30 daily
 bars, a table and top podcasts. All 30 bars fit in one overview; tap a day or use
 the 48dp previous/next day controls for details, with the table as an alternative. Period tiles
 stack at large font scales. OPML uses Android OpenDocument/CreateDocument and LibrarySource's server
@@ -349,8 +351,8 @@ end-of-sample timezone behavior are preserved.
 
 ## Connection and sync
 
-To pair, generate a link in **Settings → Devices** on an administrator browser.
-Choose **Connect to a server → Scan QR code** or use **Settings → This device →
+To pair, generate a link in **Settings → Server** on an administrator browser.
+Choose **Connect to a server → Scan QR code** or use **Settings →
 Server**. Verify the displayed HTTPS origin and tap **Connect**. CameraX and
 ZXing decode QR codes locally. Only a confirmed invitation reaches the server.
 The camera is optional. Pasting the link or entering the address and code works
@@ -381,10 +383,10 @@ the existing HTTP/sync behavior; `DeviceLibrary` does that work locally. The
 Standalone Library uses a separate hashed database/file namespace (`standalone`)
 from every normalized server origin. Existing server database filenames, download
 paths/tags, preferences, cursors and pending outbox operations are preserved.
-Settings → This Device → Server says “None. This device keeps everything itself.”
+Settings → Server says “None. This device keeps everything itself.”
 and opens the server connection screen with Back. Connecting offers **Bring it over**
 or **Not now**. Declining connects without uploading Standalone edits, keeps the two
-Libraries separate, and leaves the offer in Settings → This Device.
+Libraries separate, and leaves the offer in Settings → Server.
 
 A paired Library remembers the last protocol version confirmed by a successful
 server health check. Once a server has advertised version 8 or newer, changing
@@ -537,7 +539,7 @@ After a successful connection from a Standalone Device, the agreed round-2 offer
 lists active Subscriptions, Playlists (including Trash), Entries, Played and Starred
 marks separately, and Listening log hours from the stored State. An untouched fresh
 Standalone Library does not trigger the offer. **Not now** connects to the server
-without moving anything; Settings → This Device → Bring your Library over keeps the
+without moving anything; Settings → Server → Bring your Library over keeps the
 offer available, including after relaunch. Closing progress leaves the transfer
 running through the existing session scheduler. A completed transfer keeps using
 the server session. The original Standalone database and audio files are retained.
@@ -624,7 +626,7 @@ transports; a live-server/emulator end-to-end run remains for the main session.
 2. Connect to a server that already has a Subscription from the same feed, a Default
    Playlist with an Entry, the three starter Views and some listening. Check the
    offer counts, scope/explanation and hours. Choose Not now: inspect server State
-   for no Standalone edits, relaunch and reopen the offer from Settings → This Device.
+   for no Standalone edits, relaunch and reopen the offer from Settings → Server.
 3. Choose Bring it over. Check one Default Playlist, one set of equivalent starter
    Views, preserved existing server Entries/Views/listening, mapped Entries and
    Positions, History, Listening Timeline, Playback/Download settings and additive

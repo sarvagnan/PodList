@@ -28,10 +28,11 @@ private fun SettingKey.title(): Int = when (this) {
     SettingKey.VolumeBoost -> R.string.volume_boost
     SettingKey.TrashRetention -> R.string.m4_keep_deleted
     SettingKey.FeedRefresh -> R.string.check_feeds
-    SettingKey.Appearance -> R.string.appearance
+    SettingKey.Appearance -> R.string.settings_theme
     SettingKey.SwipeRight -> R.string.episode_swipe_right
     SettingKey.SwipeLeft -> R.string.episode_swipe_left
     SettingKey.ResumeContext -> R.string.context_resume
+    SettingKey.PlayPlacement -> R.string.play_placement
     SettingKey.TrueBlack -> R.string.true_black
     SettingKey.ViewsLayout -> R.string.views_layout
     SettingKey.PlaylistsLayout -> R.string.playlists_layout
@@ -181,8 +182,9 @@ internal suspend fun <T> Context.changeDeviceSetting(
     reveal: (SettingReveal) -> Unit, save: suspend (T) -> Unit
 ): Pair<AppMessage, ReversibleEdit>? {
     if (before == after) return null
-    fun message(resource: Int, value: T) = AppMessage(resource,
-        formatArgs = listOf(getString(key.title()), getString(label(value))))
+    // "Changed Play puts an Episode to…" doesn't read, so that setting says what it does now.
+    fun message(resource: Int, value: T) = if (value is PlayPlacement) AppMessage(playPlacementMessage(value))
+        else AppMessage(resource, formatArgs = listOf(getString(key.title()), getString(label(value))))
     fun restore(value: T, inverse: T): ReversibleEdit = ReversibleEdit {
         save(value)
         reveal(SettingReveal(key))

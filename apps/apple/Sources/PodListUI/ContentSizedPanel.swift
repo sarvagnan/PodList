@@ -88,7 +88,7 @@ struct PanelHeightReader: NSViewRepresentable {
 }
 
 struct SettingsPaneHeights: PreferenceKey {
-    static let width: CGFloat = 580
+    static let width: CGFloat = 640
     static let defaultValue: [String: CGFloat] = [:]
     static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
         value.merge(nextValue(), uniquingKeysWith: { _, height in height })
@@ -98,7 +98,7 @@ struct SettingsPaneHeights: PreferenceKey {
 /// A grouped Form owns a scroll view, so its ideal size is the viewport rather
 /// than the rows. Measure the scroll content before applying the screen cap.
 private struct ContentSizedSettingsForm: ViewModifier {
-    let pane: String
+    let pane: SettingsGroup
     @State private var contentHeight: CGFloat = 440
     @State private var availableHeight: CGFloat = 680
     // Short panes fit their rows; long ones stop at a height that opens fully on
@@ -115,13 +115,13 @@ private struct ContentSizedSettingsForm: ViewModifier {
                 if measured > 0 { contentHeight = measured }
             }
             .frame(width: SettingsPaneHeights.width, height: height)
-            .preference(key: SettingsPaneHeights.self, value: [pane: height])
+            .preference(key: SettingsPaneHeights.self, value: [pane.rawValue: height])
             .background(PanelHeightReader(settings: true) { availableHeight = $0 })
     }
 }
 
 extension SwiftUI.View {
-    func contentSizedSettingsForm(pane: String) -> some SwiftUI.View {
+    func contentSizedSettingsForm(pane: SettingsGroup) -> some SwiftUI.View {
         modifier(ContentSizedSettingsForm(pane: pane))
     }
 }

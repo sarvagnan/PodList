@@ -753,7 +753,7 @@ fn whole_library_is_usable_before_the_replica_exists_and_hands_over_in_place() {
 
     // The edit reaches the server while the import is still held up.
     s.send("star", &id(4_000), "", 1.0);
-    s.list("star shown", |l| l.undo_title.is_some());
+    s.list("star shown", |l| l.undo_title.as_deref() == Some("Star"));
     assert!(s.row(4_000).starred);
     let revision = s.library.revision;
 

@@ -9,9 +9,9 @@ use super::{
 };
 use crate::automation::{AutomationCall, CLI_TOOLS, Endpoint, McpListenerHandle, start_listener};
 use crate::domain::edit_history::{
-    EditHistory, Restoring, add_many_changes, can_move_selection, has_finishes, inverse_changes,
-    move_selection_to_boundary, next_free_playlist_name, restore_playlist_changes,
-    undo_add_changes, undo_played_changes,
+    EditHistory, PlayPlacement, Restoring, add_many_changes, can_move_selection, has_finishes,
+    inverse_changes, move_selection_to_boundary, next_free_playlist_name, play_changes,
+    restore_playlist_changes, undo_add_changes, undo_played_changes,
 };
 use crate::domain::id3_chapters;
 use crate::domain::links::{self, PodListLink};
@@ -302,6 +302,7 @@ struct SessionActor {
     last_reported_position: f64,
     streams: stream_cache::Streams,
     context: resume_context::ResumeContext,
+    play_placement: PlayPlacement,
 
     // Active secondary panel
     active_panel: PanelState,
@@ -402,6 +403,7 @@ impl SessionActor {
             last_reported_position: 0.0,
             streams: stream_cache::Streams::default(),
             context: resume_context::ResumeContext::default(),
+            play_placement: PlayPlacement::default(),
             active_panel: PanelState::None,
             queue: queue_view::QueueViews::default(),
             podcasts: podcasts::PodcastViews::default(),
@@ -1113,6 +1115,8 @@ impl SessionActor {
             "range" => self.handle_range(&cmd.id, cmd.number as usize),
             "cancelRange" => self.handle_cancel_range(&cmd.id, cmd.number as usize),
             "cover" => self.handle_cover(&cmd.id),
+            // A Playlist row names its Playlist. Play anywhere else names none.
+            "play" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
             "play" => self.handle_play(&cmd.id, &cmd.value),
             "playPlaylist" => self.play_playlist(&cmd.id),
             "toggle" => self.handle_toggle(),
@@ -1125,6 +1129,13 @@ impl SessionActor {
             "networkCost" => self.set_network_cost(&cmd.value),
             "lookahead" => self.set_lookahead(cmd.number != 0.0),
             "resumeContext" => self.context.set(cmd.number != 0.0),
+            "playAtTop" => {
+                self.play_placement = if cmd.number != 0.0 {
+                    PlayPlacement::Top
+                } else {
+                    PlayPlacement::BeforeCurrent
+                }
+            }
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -2308,7 +2319,18 @@ impl SessionActor {
         }
     }
 
+    /// Play an Entry where it is in its Playlist.
     fn handle_play(&mut self, episode_id: &str, playlist_id: &str) {
+        self.start_play(episode_id, playlist_id, false);
+    }
+
+    /// Play an Episode that isn't started from a Playlist row. It is added to the Playlist,
+    /// or moved there, where this computer's setting puts it.
+    fn play_now(&mut self, episode_id: &str, playlist_id: &str) {
+        self.start_play(episode_id, playlist_id, true);
+    }
+
+    fn start_play(&mut self, episode_id: &str, playlist_id: &str, place: bool) {
         self.play_request = self.play_request.wrapping_add(1);
         if episode_id.is_empty() {
             return;
@@ -2329,43 +2351,55 @@ impl SessionActor {
         }
 
         match self.db.as_ref().map(|db| db.episode_detail(episode_id)) {
-            Some(Ok(Some(detail))) => self.play_detail(detail.into(), target_pl),
+            Some(Ok(Some(detail))) => self.play_detail(detail.into(), target_pl, place),
             Some(Ok(None)) if self.server.is_some() => {
                 self.remember(episode_id);
-                self.stream_pending(episode_id.to_owned(), target_pl);
+                self.stream_pending(episode_id.to_owned(), target_pl, place);
             }
             _ => self.emit_error("Episode not found in Library.".into()),
         }
     }
 
-    fn play_detail(&mut self, detail: PlaybackDetail, target_pl: String) {
+    fn play_detail(&mut self, detail: PlaybackDetail, target_pl: String, place: bool) {
         self.flush_playback_state();
         let episode_id = detail.id.as_str();
-        let in_playlist = self
-            .state
-            .playlists
-            .iter()
-            .find(|p| p.id == target_pl)
-            .is_some_and(|p| p.entries.iter().any(|e| e.episode_id == episode_id));
+        let playlist = self.state.playlists.iter().find(|p| p.id == target_pl);
+        let in_playlist =
+            playlist.is_some_and(|p| p.entries.iter().any(|e| e.episode_id == episode_id));
+        // Playing the current Episode of the Active Playlist changes nothing to undo.
+        let moves = self.state.active_playlist_id != target_pl
+            || playlist.is_none_or(|p| p.cursor.as_deref() != Some(episode_id));
+        let placed = playlist
+            .filter(|_| place)
+            .map(|p| play_changes(p, episode_id, self.play_placement));
         let mut changes = Vec::new();
         if self.state.active_playlist_id != target_pl {
             changes.push(Change::SetActivePlaylist {
                 playlist_id: target_pl.clone(),
             });
         }
-        changes.push(if in_playlist {
-            Change::SetCursor {
-                playlist_id: target_pl.clone(),
-                episode_id: Some(episode_id.to_owned()),
+        if let Some(placed) = placed {
+            changes.extend(placed);
+            let undo = self.batch_inverse(&changes, now_millis());
+            self.record_changes(changes);
+            if moves {
+                self.record_step("Play Now".into(), undo);
             }
         } else {
-            Change::AddEntry {
-                playlist_id: target_pl.clone(),
-                episode_id: episode_id.to_owned(),
-                placement: Placement::Now,
-            }
-        });
-        self.record_changes(changes);
+            changes.push(if in_playlist {
+                Change::SetCursor {
+                    playlist_id: target_pl.clone(),
+                    episode_id: Some(episode_id.to_owned()),
+                }
+            } else {
+                Change::AddEntry {
+                    playlist_id: target_pl.clone(),
+                    episode_id: episode_id.to_owned(),
+                    placement: Placement::Now,
+                }
+            });
+            self.record_changes(changes);
+        }
 
         let speed = detail
             .playback_settings
@@ -3757,7 +3791,7 @@ impl SessionActor {
                 };
 
                 if tool == "play_episode" {
-                    self.handle_play(&ids[0], &target_pl);
+                    self.play_now(&ids[0], &target_pl);
                 } else {
                     let placement = if args.get("placement").and_then(Value::as_str) == Some("next")
                     {
@@ -3775,7 +3809,7 @@ impl SessionActor {
                 Ok(json!({
                     "playlist_id": target_pl,
                     "episode_ids": ids,
-                    "undo": "Add Episodes"
+                    "undo": if tool == "play_episode" { "Play Now" } else { "Add Episodes" }
                 }))
             }
             "set_starred" | "set_played" => {

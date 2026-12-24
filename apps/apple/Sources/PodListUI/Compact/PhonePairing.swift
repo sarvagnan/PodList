@@ -21,7 +21,7 @@ struct PhonePairingFields: View {
         HStack {
             PasteButton(payloadType: String.self) { values in
                 guard let value = values.first(where: { ServerAccess.link($0) != nil }) else {
-                    pasteIssue = "The copied text isn’t a PodList pairing link. Copy the link from Settings → Devices on your server."
+                    pasteIssue = "The copied text isn’t a PodList pairing link. Copy the link from Settings → Server on your server."
                     return
                 }
                 pasteIssue = nil

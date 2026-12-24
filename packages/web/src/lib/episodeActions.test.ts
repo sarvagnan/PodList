@@ -108,6 +108,41 @@ describe("Episode actions and their undo", () => {
     expect(shape(undone)).toEqual(shape(start))
   })
 
+  it("Play puts an Episode before the current one, or at the top when the setting says so", () => {
+    const order = (s: State.State) => s.playlists[0]?.entries.map((e) => e.episodeId)
+    const heard = apply(start, [
+      change({
+        _tag: "ReportPosition",
+        playlistId: "default",
+        episodeId: "e2",
+        position: 300,
+        listenedAt: ++clock
+      })
+    ])
+    for (const [episodeId, place, expected] of [
+      ["e9", undefined, ["e1", "e9", "e2", "e3"]],
+      ["e9", "beforeCurrent", ["e1", "e9", "e2", "e3"]],
+      ["e9", "top", ["e9", "e1", "e2", "e3"]],
+      // An Entry moves, and the current one keeps its place.
+      ["e3", "top", ["e3", "e1", "e2"]],
+      ["e2", "top", ["e1", "e2", "e3"]]
+    ] as const) {
+      const action = { _tag: "PlayNow", episodeId } as const
+      const after = apply(heard, changesFor(action, heard, place))
+      expect(order(after)).toEqual(expected)
+      expect(after.playlists[0]?.cursor).toBe(episodeId)
+      expect(after.playlists[0]?.entries.find((e) => e.episodeId === "e2")?.position).toBe(300)
+      expect(shape(apply(after, undoFor(action, heard, after, ++clock)))).toEqual(shape(heard))
+    }
+  })
+
+  it("Play next and Play last ignore the Play setting", () => {
+    for (const placement of ["next", "last"] as const) {
+      const action = { _tag: "Add", episodeId: "e9", playlistId: "default", placement } as const
+      expect(changesFor(action, start, "top")).toEqual(changesFor(action, start))
+    }
+  })
+
   it("takes back a Star", () => {
     const { after, undone } = roundTrip({ _tag: "Star", episodeId: "e1", starred: true })
     expect(after.episodeStates.e1?.starred).toBe(true)

@@ -93,7 +93,8 @@ struct EpisodeRowActivation: Equatable {
     }
 
     @MainActor func play(using editing: PlaylistEditingModel) async {
-        await editing.add(ids, to: playlistID, placement: .now)
+        // An Entry played from its own list goes before the Cursor, whatever Settings says.
+        await editing.add(ids, to: playlistID, placement: .now, place: playlistID == nil ? nil : .beforeCurrent)
     }
 
     @MainActor func start(using editing: PlaylistEditingModel?, origin: EditOrigin? = nil) {

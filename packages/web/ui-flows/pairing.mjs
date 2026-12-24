@@ -52,7 +52,7 @@ try {
   await owner.click("#submit")
   await owner.waitForURL(origin + "/")
   assert.equal(await permissions(owner), 200)
-  await owner.goto(origin + "/settings")
+  await owner.goto(origin + "/settings?group=server")
   await owner.getByText("Manage devices and server access").click()
   await owner.click("#invite button")
   await owner.waitForSelector("#share")

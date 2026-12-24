@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // Compiled only into the disposable application. Exercise the same event path,
 // database, decoder and Metal scene as an interactive launch.
+use super::settings::SettingsGroup;
 use super::*;
 use std::time::Duration;
 thread_local! {
@@ -792,11 +793,14 @@ async fn render_states(h: WindowHandle<Client>, cx: &AsyncApp) {
             c.sidebar_sheet = true;
         })
         .await;
-        step(h, cx, &format!("{w} 15 settings"), |c, _| {
-            c.sidebar_sheet = false;
-            c.panel = PanelState::Settings(Default::default());
-        })
-        .await;
+        for group in SettingsGroup::ALL {
+            step(h, cx, &format!("{w} 15 settings {group:?}"), |c, _| {
+                c.sidebar_sheet = false;
+                c.prefs.settings_group = group;
+                c.panel = PanelState::Settings(Default::default());
+            })
+            .await;
+        }
         step(h, cx, &format!("{w} 16 stats"), |c, _| {
             c.panel = PanelState::Stats(Default::default())
         })

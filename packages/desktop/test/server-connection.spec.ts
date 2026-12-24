@@ -31,7 +31,8 @@ test("checks a server, switches Libraries and reconnects to the saved profile", 
     await expect(sidebar().getByRole("link", { name: /^Commute/ })).toBeVisible()
 
     await sidebar().getByRole("link", { name: "Settings", exact: true }).click()
-    const settings = () => page.getByRole("region", { name: "Server Connection" })
+    await page.getByRole("tab", { name: "Server", exact: true }).click()
+    const settings = () => page.getByRole("region", { name: "Server", exact: true })
     await expect(settings().getByText(a.base, { exact: true })).toBeVisible()
     await settings().getByRole("button", { name: "Change Server…" }).click()
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible()
@@ -39,6 +40,7 @@ test("checks a server, switches Libraries and reconnects to the saved profile", 
     await expect(sidebar().getByRole("link", { name: /^Commute/ })).toHaveCount(0)
 
     await sidebar().getByRole("link", { name: "Settings", exact: true }).click()
+    await page.getByRole("tab", { name: "Server", exact: true }).click()
     await expect(settings().getByText(b.base, { exact: true })).toBeVisible()
     const welcome = app.waitForEvent("window")
     await settings().getByRole("button", { name: "Disconnect" }).click()

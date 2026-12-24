@@ -29,6 +29,7 @@ import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import uniffi.podlist_core_ffi.CorePlaybackContract
 import uniffi.podlist_core_ffi.CorePlaybackInput
 import uniffi.podlist_core_ffi.CorePrefetchDecision
@@ -428,12 +429,35 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         coordinator.send(CorePlaybackInput.Pause)
         publish()
     }
+    /** Adds or moves the Episode where this Device's Play setting says, as one step to Undo.
+     * Returns the Active Playlist. */
+    private suspend fun placeNow(session: Session, episode: String): String = model.editLock.withLock {
+        lateinit var before: Playlist
+        lateinit var after: Playlist
+        writes.submit {
+            session.db.transaction {
+                fun active() = loadState().let { state -> state.playlists.first { it.id == state.activePlaylistId } }
+                before = active()
+                recordAll(PlayRules.changes(before, episode, model.playPlacement.value), System.currentTimeMillis())
+                after = active()
+            }
+        }.await()
+        // Starting the current Episode again changes nothing that Undo could restore.
+        fun Playlist.order() = cursor to entries.map { it.episodeId }
+        if (before.order() != after.order()) {
+            val title = withContext(Dispatchers.IO) {
+                session.db.query("SELECT title FROM episode WHERE id = ?", listOf(episode)).firstOrNull()?.get("title") as? String
+            } ?: getString(R.string.episode)
+            model.recordHistory(session, AppMessage(R.string.episode_started_in, formatArgs = listOf(title, after.name)),
+                model.changesStep(session, EpisodeActions.undoAdd(before, listOf(episode)), after.id), notify = false)
+        }
+        after.id
+    }
     override fun playNow(episode: String) = enqueue {
         coordinator.flush()
         loadedSession = model.session.value
-        val state = withContext(Dispatchers.IO) { loadedSession!!.db.loadState() }
-        edit(Change.AddEntry(state.activePlaylistId, episode, Placement.Now))
-        if (info?.episodeId == episode && playlistId == state.activePlaylistId &&
+        val playlist = placeNow(loadedSession!!, episode)
+        if (info?.episodeId == episode && playlistId == playlist &&
             coordinator.status?.ended == false && !error) resume()
         else follow(force = true, play = true)
     }
@@ -786,11 +810,11 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                             edits(listOf(Change.SetActivePlaylist(node.playlist), Change.SetCursor(node.playlist, node.episode)))
                         }
                         is CarBrowse.Node.Episode -> {
-                            val active = withContext(Dispatchers.IO) {
+                            withContext(Dispatchers.IO) {
                                 require(car.episode(node.episode) != null)
                                 checkNotNull(car.activePlaylist())
                             }
-                            edit(Change.AddEntry(active, node.episode, Placement.Now))
+                            placeNow(loadedSession!!, node.episode)
                         }
                         else -> Unit
                     }

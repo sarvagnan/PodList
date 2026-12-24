@@ -95,6 +95,39 @@ import PodListDomain
     #expect(PlaylistDrafts(scope: "server-two", defaults: defaults)["new/name"].isEmpty)
 }
 
+@MainActor @Test(arguments: [PlayPlacement.beforeCurrent, .top])
+func playNowFollowsTheSettingAsOneUndoStep(place: PlayPlacement) async throws {
+    let (db, model) = try await editingFixture()
+    model.playPlacement = { place }
+    let before = try await db.loadState().playlists[0]
+    #expect(before.entries.map(\.episodeId) == ["b", "a", "pending"] && before.cursor == "a")
+    let placed = place == .top ? ["x", "b", "a", "pending"] : ["b", "x", "a", "pending"]
+    #expect(await model.add(["x"], placement: .now) != nil)
+    var after = try await db.loadState().playlists[0]
+    #expect(after.entries.map(\.episodeId) == placed && after.cursor == "x")
+    #expect(after.entries.filter { $0.episodeId != "x" } == before.entries)
+    #expect(model.undoTitle == "Undo Play Now")
+    await model.reverse()
+    after = try await db.loadState().playlists[0]
+    #expect(after.entries == before.entries && after.cursor == "a")
+    await model.reverse(redo: true)
+    after = try await db.loadState().playlists[0]
+    #expect(after.entries.map(\.episodeId) == placed && after.cursor == "x")
+    // Play Next and Play Last don't follow it.
+    await model.reverse()
+    #expect(await model.add(["y"], placement: .next) != nil)
+    #expect(try await db.loadState().playlists[0].entries.map(\.episodeId) == ["b", "a", "y", "pending"])
+}
+
+@MainActor @Test func playPlacementIsBeforeTheCurrentEpisodeUntilChosen() throws {
+    let defaults = try #require(UserDefaults(suiteName: "PodListPlacement-" + UUID().uuidString))
+    #expect(PlayPlacement.preferred(in: defaults) == .beforeCurrent)
+    defaults.set(PlayPlacement.top.rawValue, forKey: PlayPlacement.preference)
+    #expect(PlayPlacement.preferred(in: defaults) == .top)
+    defaults.set("later", forKey: PlayPlacement.preference)
+    #expect(PlayPlacement.preferred(in: defaults) == .beforeCurrent)
+}
+
 @MainActor @Test func nextLastNowAndCreateWithAddAreOneUndoStep() async throws {
     let (db, model) = try await editingFixture()
     let before = try await db.loadState()
@@ -138,7 +171,9 @@ import PodListDomain
     let (db, model) = try await editingFixture()
     let playlistID = try #require(await model.create(name: "Commute"))
     _ = await model.add(["b", "a", "t1"], to: playlistID, placement: .last)
+    _ = await model.edit([.setCursor(playlistId: playlistID, episodeId: "a")], name: "Set Cursor")
     _ = await model.edit([.reportPosition(playlistId: playlistID, episodeId: "t1", position: 43, listenedAt: 20)], name: "Set Position")
+    model.playPlacement = { .top }
     let before = try await db.loadState()
     #expect(before.activePlaylistId == "default")
     let activation = try #require(EpisodeRowActivation(orderedIDs: ["b", "a", "t1"], selection: ["t1"], entriesPlaylistID: playlistID))
@@ -148,8 +183,8 @@ import PodListDomain
     #expect(after.activePlaylistId == playlistID)
     #expect(after.playlists[0] == before.playlists[0])
     #expect(playlist.cursor == "t1")
-    #expect(playlist.entries.map(\.episodeId) == ["t1", "b", "a"])
-    #expect(playlist.entries.first?.position == 43)
+    #expect(playlist.entries.map(\.episodeId) == ["b", "t1", "a"])
+    #expect(playlist.entries.first { $0.episodeId == "t1" }?.position == 43)
 }
 #endif
 

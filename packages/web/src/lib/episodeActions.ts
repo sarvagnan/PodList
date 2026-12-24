@@ -1,4 +1,4 @@
-import { Operation, type State } from "@podlist/domain"
+import { Ids, Operation, PlayPlacement, type State } from "@podlist/domain"
 import { Schema } from "effect"
 import type { RestoredEntries } from "../app/restoredEntries.ts"
 
@@ -142,7 +142,12 @@ export const confirmation = (action: EpisodeAction, state: State.State) => {
   }
 }
 
-export const changesFor = (action: EpisodeAction, state: State.State) => {
+/** Play Now goes where this Device's Play setting says; the other actions ignore it. */
+export const changesFor = (
+  action: EpisodeAction,
+  state: State.State,
+  place: PlayPlacement.PlayPlacement = PlayPlacement.defaultChoice
+): ReadonlyArray<Operation.Change> => {
   switch (action._tag) {
     case "Add":
       return [
@@ -153,15 +158,12 @@ export const changesFor = (action: EpisodeAction, state: State.State) => {
           placement: action.placement
         })
       ]
-    case "PlayNow":
-      return [
-        change({
-          _tag: "AddEntry",
-          playlistId: state.activePlaylistId,
-          episodeId: action.episodeId,
-          placement: "now"
-        })
-      ]
+    case "PlayNow": {
+      const active = state.playlists.find((p) => p.id === state.activePlaylistId)
+      return active
+        ? PlayPlacement.playChanges(active, Ids.EpisodeId.make(action.episodeId), place)
+        : []
+    }
     case "Star":
       return [change({ _tag: "SetStar", episodeId: action.episodeId, starred: action.starred })]
     case "Played":
