@@ -20,6 +20,7 @@ test("a wide screen shows one pane per group and opens the last one again", asyn
   await expect(page.getByRole("heading", { name: "Sound" })).toBeVisible()
   expect(await labels(page)).toEqual([
     "Play puts an Episode",
+    "Playing from a Playlist",
     "Speed",
     "Skip intro",
     "Skip outro",
@@ -51,19 +52,20 @@ test("a phone lists the groups and opens a page for each", async ({ page }) => {
   await expect(list).toBeVisible()
 })
 
+const active = async () => {
+  const { snapshot } = (await (await fetch(`${demo.base}/api/sync/pull?since=0`)).json()) as {
+    snapshot: {
+      activePlaylistId: string
+      playlists: Array<{ id: string; cursor: string; entries: Array<{ episodeId: string }> }>
+    }
+  }
+  const playlist = snapshot.playlists.find((p) => p.id === snapshot.activePlaylistId)
+  if (!playlist) throw new Error("Expected an Active Playlist")
+  return { cursor: playlist.cursor, order: playlist.entries.map((e) => e.episodeId) }
+}
+
 test("Play puts an Episode at the top of the Playlist when Settings says so", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  const active = async () => {
-    const { snapshot } = (await (await fetch(`${demo.base}/api/sync/pull?since=0`)).json()) as {
-      snapshot: {
-        activePlaylistId: string
-        playlists: Array<{ id: string; cursor: string; entries: Array<{ episodeId: string }> }>
-      }
-    }
-    const playlist = snapshot.playlists.find((p) => p.id === snapshot.activePlaylistId)
-    if (!playlist) throw new Error("Expected an Active Playlist")
-    return { cursor: playlist.cursor, order: playlist.entries.map((e) => e.episodeId) }
-  }
   const before = await active()
   await page.goto(`${demo.base}/settings?group=playback`)
   await page.getByRole("combobox", { name: "Play puts an Episode" }).selectOption("top")
@@ -78,6 +80,30 @@ test("Play puts an Episode at the top of the Playlist when Settings says so", as
   const played = await active()
   expect(played.order[0]).toBe(played.cursor)
   expect(played.order.slice(1)).toEqual(before.order.filter((id) => id !== played.cursor))
+  // One Undo puts everything back.
+  await page.locator("body").click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press("ControlOrMeta+z")
+  await expect.poll(active).toEqual(before)
+})
+
+test("Playing from a Playlist row moves the Entry when Settings says so", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${demo.base}/settings?group=playback`)
+  const setting = page.getByRole("combobox", { name: "Playing from a Playlist" })
+  await expect(setting).toHaveValue("keep")
+  await setting.selectOption("top")
+  const before = await active()
+  const played = before.order.at(-1)
+  await page.goto(`${demo.base}/playlists/default`)
+  const row = page.locator("main [role=row]").last()
+  // Playing without a move keeps a name and a place of its own.
+  await row.click({ button: "right" })
+  await expect(page.getByRole("menuitem", { name: "Play from here" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await row.getByRole("button", { name: /^Play / }).click()
+  await expect
+    .poll(active)
+    .toEqual({ cursor: played, order: [played, ...before.order.filter((id) => id !== played)] })
   // One Undo puts everything back.
   await page.locator("body").click({ position: { x: 5, y: 5 } })
   await page.keyboard.press("ControlOrMeta+z")

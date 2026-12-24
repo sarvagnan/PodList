@@ -1,4 +1,4 @@
-import { PlayPlacement } from "@podlist/domain"
+import { PlaylistPlay, PlayPlacement } from "@podlist/domain"
 import type { SettingsGroup } from "./settingsGroups.ts"
 import { isSwipeAction, type SwipeAction, type SwipeDirection } from "./swipeActions.ts"
 
@@ -125,7 +125,7 @@ export const resumeContext = {
   set: (on: boolean) => write("resume-context", on ? "on" : null)
 }
 
-/** Where Play puts an Episode that isn’t started from the Playlist itself. */
+/** Where Play puts an Episode that isn’t started from a Playlist’s own list. */
 export const playPlacement = {
   get: (): PlayPlacement.PlayPlacement => {
     const value = read("play-placement")
@@ -133,6 +133,16 @@ export const playPlacement = {
   },
   set: (place: PlayPlacement.PlayPlacement) =>
     write("play-placement", place === PlayPlacement.defaultChoice ? null : place)
+}
+
+/** What playing from a row of a Playlist does to its order. */
+export const playlistPlay = {
+  get: (): PlaylistPlay.PlaylistPlay => {
+    const value = read("playlist-play")
+    return PlaylistPlay.isPlaylistPlay(value) ? value : PlaylistPlay.defaultChoice
+  },
+  set: (play: PlaylistPlay.PlaylistPlay) =>
+    write("playlist-play", play === PlaylistPlay.defaultChoice ? null : play)
 }
 
 /** The experimental WebAssembly player (docs/performance/browser-renderer.md). No setting shows it. */

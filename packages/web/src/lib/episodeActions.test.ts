@@ -136,10 +136,46 @@ describe("Episode actions and their undo", () => {
     }
   })
 
-  it("Play next and Play last ignore the Play setting", () => {
+  it("Playing from a Playlist row follows its own setting and takes a move back", () => {
+    const order = (s: State.State) => s.playlists[0]?.entries.map((e) => e.episodeId)
+    for (const [episodeId, row, expected, steps] of [
+      ["e3", undefined, ["e1", "e2", "e3"], 0],
+      ["e3", "keep", ["e1", "e2", "e3"], 0],
+      ["e3", "beforeCurrent", ["e1", "e3", "e2"], 2],
+      ["e3", "top", ["e3", "e1", "e2"], 2],
+      // Already just before the current one, already first, and the current one itself.
+      ["e1", "beforeCurrent", ["e1", "e2", "e3"], 0],
+      ["e1", "top", ["e1", "e2", "e3"], 0],
+      ["e2", "top", ["e1", "e2", "e3"], 0]
+    ] as const) {
+      const action = { _tag: "PlayEntry", episodeId, playlistId: "default" } as const
+      // The other setting doesn't matter here.
+      const after = apply(start, changesFor(action, start, "top", row))
+      expect(order(after)).toEqual(expected)
+      expect(after.playlists[0]?.cursor).toBe(episodeId)
+      const undo = undoFor(action, start, after, ++clock)
+      expect(undo).toHaveLength(steps)
+      if (steps) expect(shape(apply(after, undo))).toEqual(shape(start))
+    }
+  })
+
+  it("Playing from another Playlist's row makes it the Active one, and Undo goes back", () => {
+    const action = { _tag: "PlayEntry", episodeId: "e9", playlistId: "commute" } as const
+    const two = apply(start, [
+      change({ _tag: "AddEntry", playlistId: "commute", episodeId: "e9", placement: "last" })
+    ])
+    const after = apply(two, changesFor(action, two, undefined, "top"))
+    expect(after.activePlaylistId).toBe("commute")
+    expect(after.playlists[1]?.entries[0]?.episodeId).toBe("e9")
+    const undone = apply(after, undoFor(action, two, after, ++clock))
+    expect(undone.activePlaylistId).toBe(two.activePlaylistId)
+    expect(shape(undone)).toEqual(shape(two))
+  })
+
+  it("Play next and Play last ignore the Play settings", () => {
     for (const placement of ["next", "last"] as const) {
       const action = { _tag: "Add", episodeId: "e9", playlistId: "default", placement } as const
-      expect(changesFor(action, start, "top")).toEqual(changesFor(action, start))
+      expect(changesFor(action, start, "top", "top")).toEqual(changesFor(action, start))
     }
   })
 
