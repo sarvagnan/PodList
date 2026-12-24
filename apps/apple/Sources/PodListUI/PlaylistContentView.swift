@@ -151,7 +151,7 @@ struct PlaylistContentView: SwiftUI.View {
 
     private func activateEntries(_ ids: [String]) {
         guard !isTrashed, !editing.busy, let id = ids.first else { return }
-        EditOrigin.start(origin) { await editing.add([id], to: playlist.id, placement: .now) }
+        EditOrigin.start(origin) { await editing.add([id], to: playlist.id, placement: .now, place: .beforeCurrent) }
     }
 
     private func playFromHere(_ ids: [String]) {

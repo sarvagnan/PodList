@@ -98,6 +98,7 @@ public final class PlaylistEditingModel {
     public private(set) var history = EditHistory<NamedEdit>()
     public private(set) var busy = false
     @ObservationIgnored let announcements = FeedbackAnnouncements()
+    @ObservationIgnored var playPlacement: () -> PlayPlacement = { .preferred }
     private(set) var feedbackNotice: EditingNotice?
     public private(set) var status: String? {
         get { feedbackNotice?.message }
@@ -407,8 +408,9 @@ public final class PlaylistEditingModel {
     func settleIntentUndo() async { await intentUndoTask?.value }
     @discardableResult
     public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil,
-                    preserveActiveCursor: Bool = false, preserveTargetCursor: Bool = false) async -> String? {
+                    preserveActiveCursor: Bool = false, preserveTargetCursor: Bool = false, place: PlayPlacement? = nil) async -> String? {
         guard !ids.isEmpty else { return nil }
+        let place = place ?? playPlacement()
         let newID = UUID().uuidString
         let targetScope: LocalDatabase.PlaylistEditTarget? = newName == nil ? target.map { .id($0) } ?? .active : nil
         let succeeded = await performEdit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last",
@@ -428,7 +430,7 @@ public final class PlaylistEditingModel {
             // Resolve against the committed Cursor, even if it changed while the picker was open.
             let preservesCursor = placement != .now && (preserveTargetCursor || (preserveActiveCursor && id == state.activePlaylistId))
             let additions = preservesCursor ? ids.filter { $0 != playlist.cursor } : ids
-            changes += EpisodeActions.addMany(additions, playlist: playlist, placement: placement)
+            changes += EpisodeActions.addMany(additions, playlist: playlist, placement: placement, place: place)
             if placement == .now { changes.append(.setActivePlaylist(playlistId: id)) }
             return changes
         }

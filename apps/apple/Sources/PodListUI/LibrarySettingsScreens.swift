@@ -227,6 +227,9 @@ private struct GeneralLibrarySettingsFields: SwiftUI.View {
     var body: some SwiftUI.View {
         Group {
             Section("Playback Settings") {
+                PlayPlacementPicker()
+                Text(PlayPlacement.help)
+                    .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                 Picker("Speed", selection: field(\.speed, setting: "Speed")) {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { Text("\($0.formatted())×").tag($0) }
                     if ![0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3].contains(draft.playback.speed) { Text("\(draft.playback.speed.formatted())×").tag(draft.playback.speed) }

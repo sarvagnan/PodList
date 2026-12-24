@@ -18,6 +18,11 @@ struct PhonePreferences: SwiftUI.View {
     }
 
     var body: some SwiftUI.View {
+        Section {
+            PlayPlacementPicker()
+        } footer: {
+            Text(PlayPlacement.help)
+        }
         Section("Playback Defaults") {
             Picker("Speed", selection: field(\.speed, "Speed")) {
                 ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { speed in

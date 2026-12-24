@@ -66,9 +66,17 @@ public enum PlaylistNames {
     }
 }
 
+/// Where Play puts an Episode that isn't started from a Playlist row. Each Device keeps its
+/// own choice; it isn't synced.
+public enum PlayPlacement: String, CaseIterable, Sendable {
+    case beforeCurrent, top
+}
+
 public enum EpisodeActions {
     /// Keep a multi-selection in displayed order, including an empty or past-end target.
-    public static func addMany(_ ids: [String], playlist: Playlist, placement: Placement) -> [Change] {
+    /// `place` is for Play Now. Playing just the current Episode again leaves it where it is.
+    public static func addMany(_ ids: [String], playlist: Playlist, placement: Placement,
+                               place: PlayPlacement = .beforeCurrent) -> [Change] {
         var seen = Set<String>()
         let unique = ids.filter { seen.insert($0).inserted }
         let hasCursor = playlist.entries.contains { $0.episodeId == playlist.cursor }
@@ -76,7 +84,12 @@ public enum EpisodeActions {
         var changes = order.map { Change.addEntry(playlistId: playlist.id, episodeId: $0, placement: placement) }
         var result = playlist
         for id in order { result = PlaylistRules.addEntry(result, episodeId: id, placement: placement, at: 0) }
-        if result.entries.filter({ unique.contains($0.episodeId) }).map(\.episodeId) != unique,
+        if placement == .now, place == .top, unique != [playlist.cursor] {
+            if result.entries.prefix(unique.count).map(\.episodeId) != unique {
+                var anchor: String?
+                for id in unique { changes.append(.moveEntry(playlistId: playlist.id, episodeId: id, after: anchor)); anchor = id }
+            }
+        } else if result.entries.filter({ unique.contains($0.episodeId) }).map(\.episodeId) != unique,
            let first = result.entries.firstIndex(where: { unique.contains($0.episodeId) }) {
             var anchor = first > 0 ? result.entries[first - 1].episodeId : nil
             for id in unique { changes.append(.moveEntry(playlistId: playlist.id, episodeId: id, after: anchor)); anchor = id }

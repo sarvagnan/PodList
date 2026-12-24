@@ -215,6 +215,7 @@ public final class PlaybackController {
     private var finished: Bool { externallyPlayed || status?.finished == true }
     @ObservationIgnored private var duration: Double?
     @ObservationIgnored var resumeWithContext: () -> Bool = { ContextReplay.enabled }
+    @ObservationIgnored var playPlacement: () -> PlayPlacement = { .preferred }
     @ObservationIgnored private var replay = ContextReplay()
     @ObservationIgnored private var settings = PlaybackSettings(speed: 1, skipIntro: 0, skipOutro: 0, volumeBoost: false)
     @ObservationIgnored private var sleep: SleepTimer? {
@@ -438,8 +439,13 @@ public final class PlaybackController {
     public func playNow(_ id: String) {
         enqueue {
             try await $0.report()
-            let activeID = try await $0.db.activePlaylistID()
-            try await $0.edit([.addEntry(playlistId: activeID, episodeId: id, placement: .now)])
+            let activeID = try await $0.db.activePlaylistID(), place = $0.playPlacement(), at = $0.clock.now()
+            _ = try await $0.db.reversibleEditWithRevision(at: at, playlistTarget: .id(activeID)) { state in
+                guard let playlist = state.playlists.first(where: { $0.id == activeID }) else { return [] }
+                return EpisodeActions.addMany([id], playlist: playlist, placement: .now, place: place)
+            }
+            await $0.changed()
+            $0.triggerImmediateSync(at: at)
             if $0.episodeID == id && $0.playlistID == activeID && !$0.ended && $0.error == nil { try await $0.start() }
             else { try await $0.follow(force: true, play: true) }
             if $0.error == nil { $0.donate(.playEpisode(id, playlist: activeID)) }
