@@ -312,7 +312,7 @@ The app then lends the Library to `CoreLibrary` and stays on Rust's copy, also a
 - **Screens** read Rust's file through `LocalDatabase`, with views under Swift's table names (`SharedLibraryTables`). The queries, lists and change journal are the same code.
 - **Edits, Undo, sync, feed checks, Chapters and finished Downloads** go through `CoreLibrary`. Triggers on Swift's connection refuse any other write, so a feature that was missed fails instead of changing a file that Rust owns.
 - **Search** is indexed in the background after each open. Until that ends, searches find the same Episodes more slowly.
-- **A server's Library stays in Swift** while the one on this Device can still be brought to it.
+- **Bringing a Library over** writes to Swift's own file: the staged Episodes, how far it is, and edits under the other Library's Device. So accepting it takes the server's Library back, opens it again without the shared engine, and goes on there. What plays goes on. The Undo history starts anew, and edits made in that moment fail as unsaved. The Library stays with Swift until everything has arrived, also across launches, and the first launch after that lends it again. If it can't be taken back, for example because another copy of the app uses it, it stays with Rust and the offer stays open. The Library on this Device is only read.
 
 Whenever the shared engine can't be used, the app logs why and opens the Library as before.
 
@@ -344,6 +344,8 @@ Two copies of the Mac app on one Library:
 | Without it, in any build | Shared engine | The second one opens the Library without the shared engine too. Lending needs the file to itself, and SQLite's own lock shows who else has it open. The next launch on its own moves the Library. |
 | Shared engine | An older build that can take a Library back, but doesn't know the lock | The older one takes it back with everything saved until then. Within about a second the first one opens it again, without the shared engine while the older one runs, and says so. What plays goes on, and its Position is saved afterwards. An edit in between fails as unsaved. |
 | Shared engine | An older build without `SharedLibraryHandoff` | The fence refuses its writes. |
+
+On iPhone and iPad, opening a Library holds a background task (`BackgroundTime`), so that a handover can finish when someone leaves the app. If iOS ends that time first, the app is suspended in the middle and goes on later, as at any other step. Sync and the search index have none.
 
 iPhone, iPad and Apple TV run one copy of the app, so they take no `.in-use` lock. iOS also ends an app that is suspended while it holds a file lock ([0xdead10cc](https://developer.apple.com/documentation/xcode/sigkill)).
 

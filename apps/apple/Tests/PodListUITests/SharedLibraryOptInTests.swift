@@ -118,7 +118,8 @@ struct SharedLibraryOptInTests {
         try await folder.handoff(id).takeBack()
         let older = olderStaysOpen ? try SQLite(path: folder.path(id), create: false) : nil
         _ = try older?.libraryRevision()
-        try await Self.wait { app.database !== old && app.editing?.status != nil }
+        // The database is there before the editor that shows the notice; until then the last star's status stays.
+        try await Self.wait { app.database !== old && app.editing?.status?.contains("Another copy of PodList") == true }
         let db = try #require(app.database)
         // With the older copy there, both go on without the shared engine.
         #expect(db.isShared == !olderStaysOpen)
@@ -249,21 +250,9 @@ struct SharedLibraryOptInTests {
             #expect(try folder.leftovers() == [])
         }
     }
-
-    @Test("A server’s Library stays with Swift while the one on this Device can be brought to it")
-    func bringOver() async throws {
-        let folder = Folder(), store = try await Self.paired(folder)
-        try await folder.populate("standalone")
-        let app = folder.app(store, sharing: true)
-        await app.start()
-        #expect(app.connectionError == nil && app.library != nil && app.database?.isShared == false)
-        // Only the other one is lent, to look at what could be brought over.
-        #expect(try folder.leftovers().allSatisfy { $0.hasPrefix("standalone") })
-        #expect(app.bringOverAvailable && app.bringOverError == nil)
-    }
 }
 
-private final class NoKeychain: CoreSecretsStore {
+final class NoKeychain: CoreSecretsStore {
     func read(account: String) throws -> String? { nil }
     func write(account: String, secret: String) throws {}
     func delete(account: String) throws {}

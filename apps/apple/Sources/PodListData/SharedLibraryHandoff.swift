@@ -135,6 +135,8 @@ package struct SharedLibraryHandoff: Sendable {
         try Self.refusingContention { _ = try LocalDatabase(path: library, standalone: standalone) }
         let writer = try LibraryWriter(path: library)
         defer { withExtendedLifetime(writer) {} }
+        // Before the fence, so that each launch until it ends costs nothing.
+        if try Self.isBringingOver(SQLite(path: library, readOnly: true), "main") { throw Self.bringingOver }
         try requireOneEngine()
         // Folded notes are packed in Swift's file and plain in Rust's, so the copy can be larger, but
         // never by more than the notes that both have.
@@ -144,7 +146,14 @@ package struct SharedLibraryHandoff: Sendable {
         // Another copy of the app that has the Library open on Swift's engine would have every edit refused
         // from here on, and might not know why. So it keeps the Library, and this one can join it there.
         // One that opens it later finds the fence.
-        try Self.refusingContention { try fence.raise(on: original(alone: SharedCopyUse.isNeeded)) }
+        try Self.refusingContention {
+            let original = try original(alone: SharedCopyUse.isNeeded)
+            // A kill can leave a bring-over that was only half accepted. Nobody is still at it.
+            if try original.meta("bringOverCapture") != nil {
+                try original.transaction { try LocalDatabase.discardBringOverCapture(in: original) }
+            }
+            try fence.raise(on: original)
+        }
         let original = try original()
         do {
             try reached(.fenced, original)
@@ -202,6 +211,7 @@ package struct SharedLibraryHandoff: Sendable {
     }
 
     private static let missing = Refused(.missing, "The shared engine's copy of this Library is missing, and may have held edits that nothing else has")
+    private static let bringingOver = Refused(.busy, "A bring-over is still running")
     private static let strangers = Refused(.changed, "This Library and the shared engine's copy of it don't belong together. One may be from a backup. Both were kept")
 
     /// Two copies of SQLite in a process drop each other's file locks, and both files are open in both
@@ -372,11 +382,13 @@ package struct SharedLibraryHandoff: Sendable {
         let paired = try storage.meta("registered", in: "swift") == "true" || position.userCursor != nil ||
             storage.number("SELECT count(*) FROM swift.outbox") > 0
         if standalone, paired { throw Refused(.changed, "This Library is both standalone and paired") }
-        let job = try storage.meta("bringOver", in: "swift").map { try ProtocolJSON.decode(BringOverJob.self, from: $0) }
-        if try storage.meta("bringOverCapture", in: "swift") != nil || job?.complete == false {
-            throw Refused(.busy, "A bring-over is still running")
-        }
+        if try storage.meta("bringOverCapture", in: "swift") != nil || Self.isBringingOver(storage, "swift") { throw Self.bringingOver }
         try Self.requireUnusedSequence(position.sequence, storage, "swift")
+    }
+
+    /// A bring-over writes to Swift's file: what it staged, how far it is, and edits under the other Library's Device.
+    private static func isBringingOver(_ storage: SQLite, _ schema: String) throws -> Bool {
+        try storage.meta("bringOver", in: schema).map { try ProtocolJSON.decode(BringOverJob.self, from: $0) }?.complete == false
     }
 
     static func requireUnusedSequence(_ next: Int64, _ storage: SQLite, _ schema: String) throws {
@@ -398,9 +410,10 @@ package struct SharedLibraryHandoff: Sendable {
 
     /// Merges Rust's changes into Swift's file in one transaction, then deletes the copy. If that is
     /// refused, both files stay and Rust can go on. Repeating this is safe at any point.
-    package func takeBack() async throws { try await takeBack(reached: { _ in }) }
+    /// `keepingDownloads` leaves them to a `DownloadStore` that still runs, and knows more than Rust does.
+    package func takeBack(keepingDownloads: Bool = false) async throws { try await takeBack(keepingDownloads: keepingDownloads, reached: { _ in }) }
 
-    func takeBack(reached: @escaping @Sendable (ReturnStep) throws -> Void) async throws {
+    func takeBack(keepingDownloads: Bool = false, reached: @escaping @Sendable (ReturnStep) throws -> Void) async throws {
         guard try isUnsettled() else { return }
         let lock = try HandoffLock(library: library)
         defer { withExtendedLifetime(lock) {} }
@@ -418,7 +431,7 @@ package struct SharedLibraryHandoff: Sendable {
             let original = try original()
             let fence = try LibraryFence.read(original), returned = try original.meta(Self.returnedKey) == loan.id
             guard fence?.id == loan.id || (fence == nil && returned) else { throw Self.strangers }
-            if returned { return try finishReturn(loan, in: original, reached: reached) }
+            if returned { return try finishReturn(loan, in: original, keepingDownloads: keepingDownloads, reached: reached) }
         }
         // The merge is one transaction, so its log holds every page it changes. A quarter of the Library
         // is an estimate. If it's too little, the transaction is rolled back.
@@ -436,14 +449,15 @@ package struct SharedLibraryHandoff: Sendable {
             }
         }
         try reached(.committed)
-        try finishReturn(loan, in: original(), reached: reached)
+        try finishReturn(loan, in: original(), keepingDownloads: keepingDownloads, reached: reached)
     }
 
     /// The merge has committed, and nothing here can open the Library until its Downloads are back too.
-    private func finishReturn(_ loan: Loan, in original: SQLite, reached: (ReturnStep) throws -> Void = { _ in }) throws {
+    private func finishReturn(_ loan: Loan, in original: SQLite, keepingDownloads: Bool = false,
+                              reached: (ReturnStep) throws -> Void = { _ in }) throws {
         // Without the fence this was already done, and Swift may have changed its Downloads since.
         if try LibraryFence.read(original) != nil {
-            try returnDownloads(loan)
+            if !keepingDownloads { try returnDownloads(loan) }
             try reached(.downloads)
             try LibraryFence.lower(on: original)
             try reached(.released)

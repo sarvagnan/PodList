@@ -52,10 +52,20 @@ extension LocalDatabase {
     /// Stops the work on a Library that Rust has, waits until it has stopped, and takes the Library back.
     /// Through this handle it can't be changed afterwards. If the return fails, both files stay, and the
     /// next launch tries again.
-    package func handBack() async throws {
+    package func handBack() async throws { try await handBack(keepingDownloads: false) }
+
+    private func handBack(keepingDownloads: Bool) async throws {
         guard let shared else { return }
         await release()
-        try await shared.library.giveBack()
+        try await shared.library.giveBack(keepingDownloads: keepingDownloads)
+    }
+
+    /// `handBack`, and then opens Swift's own file, for a bring-over, which only that one can hold.
+    /// See `SharedLibraryHandoff.takeBack` for `keepingDownloads`.
+    package func reopenWithoutSharing(keepingDownloads: Bool) async throws -> LocalDatabase {
+        guard let handoff = shared?.library.handoff else { return self }
+        try await handBack(keepingDownloads: keepingDownloads)
+        return try LocalDatabase.open(path: handoff.library, standalone: handoff.standalone)
     }
 
     /// Whoever still holds this can read what it had, and the path is free for whoever opens it next.
@@ -249,20 +259,5 @@ extension LocalDatabase {
 
     func bringSharedEpisode(_ feed: String, guid: String) async throws -> String {
         try await ask { core, _ in try core.bringStandaloneEpisode(feedUrl: feed, guid: guid) }
-    }
-}
-
-// MARK: Whether a Library can be shared
-
-extension SharedLibraryHandoff {
-    /// A bring-over writes to Swift's file, so a Library that one can still go to stays with Swift.
-    package func awaitsBringOver(from standalone: SharedLibraryHandoff) throws -> Bool {
-        if Self.exists(library), try SQLite(path: library, readOnly: true).meta("bringOver") != nil { return false }
-        if try !DownloadManifest(standalone.audio).statuses.isEmpty { return true }
-        // While Rust has it, Swift's own file lacks what was added since.
-        let current = Self.exists(standalone.copy) ? standalone.copy : standalone.library
-        guard Self.exists(current) else { return false }
-        return try SQLite(path: current, readOnly: true)
-            .number("SELECT EXISTS(SELECT 1 FROM subscription) OR EXISTS(SELECT 1 FROM local_operation)") == 1
     }
 }

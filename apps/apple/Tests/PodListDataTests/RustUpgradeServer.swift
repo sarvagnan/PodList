@@ -1,6 +1,7 @@
 import Foundation
 import PodListDomain
 import struct PodListDomain.Operation
+import ProtocolTestSupport
 import Synchronization
 @testable import PodListData
 

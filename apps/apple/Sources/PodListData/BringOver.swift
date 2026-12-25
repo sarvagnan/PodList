@@ -142,7 +142,9 @@ extension LocalDatabase {
         guard try getMeta("bringOverCapture") == capture else { throw CancellationError() }
     }
 
-    private func discardBringOverCapture() throws {
+    private func discardBringOverCapture() throws { try Self.discardBringOverCapture(in: storage) }
+
+    static func discardBringOverCapture(in storage: SQLite) throws {
         try storage.execute("DELETE FROM bring_over_episodes")
         try storage.execute("DELETE FROM sync_meta WHERE key = 'bringOverCapture'")
     }

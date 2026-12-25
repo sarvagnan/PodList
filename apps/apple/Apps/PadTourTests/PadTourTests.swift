@@ -53,6 +53,11 @@ import XCTest
         return item
     }
 
+    /// XCTest attaches a keyboard for each key and presses the key 1 ms later. After an app start without a keyboard,
+    /// iPadOS learns the app's shortcuts only about 100 ms after one is attached, so a first Command-Z goes to the
+    /// Home Screen instead. Shift attaches a keyboard and does nothing else.
+    private func attachKeyboard() { app.typeKey(.shift, modifierFlags: []) }
+
     override func tearDown() {
         // XCTest tears down on the main thread.
         MainActor.assumeIsolated {
@@ -105,6 +110,7 @@ import XCTest
     /// Select adds checkmarks; the bar acts on the whole selection with one Undo step.
     func testTouchSelectionBatchAndUndo() {
         launch("standalone")
+        attachKeyboard()
         sidebar("All Episodes").tap()
         button("Select").tap()
         row("The ice telescope").tap()
