@@ -44,12 +44,16 @@ export const makeLiveRoute = (
         Reads.livePath,
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest
-          // No credentials or forwarded host are trusted. Browser upgrades must be same-origin.
+          // No forwarded host is trusted. Browser upgrades must be same-origin. An app has no
+          // origin, and was let in by its device token instead of a cookie.
+          const app =
+            request.headers.origin === undefined &&
+            request.headers.authorization?.startsWith("Bearer ") === true
           const protocol =
             request.protocol ??
             request.headers["x-forwarded-proto"] ??
             (request.originalUrl.startsWith("https:") ? "https" : "http")
-          if (!sameOrigin(request.headers.origin, request.headers.host, protocol)) {
+          if (!app && !sameOrigin(request.headers.origin, request.headers.host, protocol)) {
             return HttpServerResponse.empty({ status: 403 })
           }
           const url = new URL(request.url, "http://localhost")

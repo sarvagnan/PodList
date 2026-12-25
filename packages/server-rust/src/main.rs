@@ -9,6 +9,7 @@ mod library;
 mod live;
 mod maintenance;
 mod media;
+mod playing;
 mod reads;
 mod sync;
 mod web;
@@ -269,6 +270,10 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         .route("/api/artwork", get(media::artwork))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .merge(reads)
+        .route(
+            "/api/playing",
+            post(playing::act).layer(DefaultBodyLimit::max(playing::BODY_BYTES)),
+        )
         .fallback(web::serve)
         .layer(axum::middleware::from_fn(web::conditional))
         .layer(tower_http::compression::CompressionLayer::new().compress_when(web::compress))

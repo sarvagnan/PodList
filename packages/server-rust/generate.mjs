@@ -7,7 +7,7 @@ import * as Library from "../server/src/Library.ts"
 import * as Catalogue from "../server/src/Catalogue.ts"
 import * as Database from "../server/src/Database.ts"
 import { openApiDocument } from "../api/src/OpenApi.ts"
-import { Sql, Operation, Device } from "../domain/src/index.ts"
+import { Sql, Operation, Device, Playing } from "../domain/src/index.ts"
 import { Reads, Subscriptions } from "../api/src/index.ts"
 const require = createRequire(new URL("../server/package.json", import.meta.url))
 const { Effect, Schema } = await import(require.resolve("effect"))
@@ -46,6 +46,7 @@ const schemas = {}
 for (const [key, type] of Object.entries({
   operation: Operation.Operation,
   device: Device.Device,
+  playing: Playing.Request,
   filter: Reads.FilterRequest,
   search: Reads.SearchRequest,
   summaries: Reads.SummaryRequest,

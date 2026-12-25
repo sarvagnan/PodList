@@ -124,6 +124,27 @@ describe("WebSocket notifications", () => {
     }).pipe(Effect.provide(running))
   )
 
+  it.live("lets in an app that has a device token and no Origin", () =>
+    Effect.gen(function* () {
+      const server = yield* HttpServer.HttpServer
+      const url = HttpServer.formatAddress(server.address).replace("http:", "ws:")
+      const socket = new NodeWS.WebSocket(
+        `${url}/api/live?deviceId=phone&instance=one&protocol=13`,
+        { headers: { authorization: "Bearer token" } }
+      )
+      const first = yield* Effect.promise(
+        () =>
+          new Promise<string>((resolve, reject) => {
+            socket.once("message", (data) => resolve(String(data)))
+            socket.once("error", reject)
+          })
+      )
+      // Only cursors: this server never says who plays, so clients hide the feature.
+      expect(Object.keys(JSON.parse(first)).sort()).toEqual(["library", "reset", "state"])
+      socket.terminate()
+    }).pipe(Effect.provide(running))
+  )
+
   it.live("rejects cross-origin and missing Origin upgrades and malformed cursors", () =>
     Effect.gen(function* () {
       const server = yield* HttpServer.HttpServer

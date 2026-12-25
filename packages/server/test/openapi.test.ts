@@ -581,3 +581,23 @@ it("refuses unreadable pulls and unknown pushes without partial progress", async
     await dispose()
   }
 })
+
+it("answers that it can't say which Device plays", async () => {
+  const { handler, dispose } = createAPI()
+  try {
+    const request = (body: unknown) =>
+      handler(
+        new Request("http://podlist.test/api/playing", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body)
+        })
+      )
+    const claim = await request({ _tag: "Claim", deviceId: "phone", instance: "one" })
+    assert.strictEqual(claim.status, 501)
+    assert.deepStrictEqual(await claim.json(), { _tag: "PlayingNotAvailable" })
+    assert.strictEqual((await request({ _tag: "Claim" })).status, 400)
+  } finally {
+    await dispose()
+  }
+})

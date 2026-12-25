@@ -8,6 +8,7 @@ import {
   forwardedRequestHeaders,
   forwardedResponseHeaders
 } from "./Media.ts"
+import { PlayingMessage } from "./Playing.ts"
 import { livePath, Notification } from "./Reads.ts"
 
 // Raw streaming and WebSocket routes use HttpRouter, rather than JSON handlers. Keep their
@@ -80,19 +81,24 @@ const live = HttpApiGroup.make("live").add(
       ),
       deviceId: Schema.optionalKey(
         Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(128)))
-      )
+      ),
+      instance: Schema.optionalKey(
+        Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(64)))
+      ),
+      protocol: Schema.optionalKey(Schema.NumberFromString.pipe(Schema.check(Schema.isInt())))
     },
     success: Schema.Void.pipe(HttpApiSchema.status(101)),
     error: [400, 403, 426, 429].map((status) => Schema.Void.pipe(HttpApiSchema.status(status)))
   }).annotate(OpenApi.Transform, (operation) => ({
     ...operation,
     description:
-      "Same-origin WebSocket. Origin is required and must equal the request origin (the HTTPS proxy preserves Host and sets X-Forwarded-Proto). State and Library query cursors are nonnegative safe integers, default 0. On connect, sends current cursors immediately, coalescing all changes since the client's last cursors. Sends changed cursors within 500ms and a heartbeat every 15s. Notifications invalidate reads; pull State and refetch reads, rather than replaying messages. reset=true means a cursor moved backwards: pull since=0. Always refresh on reconnect and tab return. If the socket cannot connect, poll GET /api/live/cursors and compare both cursors. Limits: 64 concurrent sockets total, 8 per profile (optional deviceId, 1-128 characters; absent ids share a peer bucket), 32 per direct peer IP regardless of deviceId. Device ids are self-reported; forwarded IP headers are ignored. Admission exhaustion returns 429 before upgrade. Transport inbound messages, including fragmented messages, are limited to 1024 bytes (close 1009); any application message closes with 1008 and a 1s forced-close grace. Outbound queued bytes plus each frame are bounded to 16384 bytes; overflow or a write outstanding for 5s terminates the socket. Notifications coalesce at each cursor check without an application queue. Transport ping every 15s requires pong by the next tick (at most 30s). Browsers answer control frames automatically. Always recover through durable cursor catch-up or polling after a disconnect. Requires a paired device (ADR 0016).",
+      'WebSocket. An Origin header must equal the request origin (the HTTPS proxy preserves Host and sets X-Forwarded-Proto). It is required, except from an app that authorizes with its device bearer token and sends none (v13). A connection with protocol=13, deviceId and instance also gets {"_tag":"Playing", ...} messages about the Playing Device: one after connecting, then at each change. They describe the connected Device, so `here`, `offer` and `commands` are its own. A server that can\'t offer this never sends one. Requests go to POST /api/playing; nothing is accepted on the socket. State and Library query cursors are nonnegative safe integers, default 0. On connect, sends current cursors immediately, coalescing all changes since the client\'s last cursors. Sends changed cursors within 500ms and a heartbeat every 15s. Notifications invalidate reads; pull State and refetch reads, rather than replaying messages. reset=true means a cursor moved backwards: pull since=0. Always refresh on reconnect and tab return. If the socket cannot connect, poll GET /api/live/cursors and compare both cursors. Limits: 64 concurrent sockets total, 8 per profile (optional deviceId, 1-128 characters; absent ids share a peer bucket), 32 per direct peer IP regardless of deviceId. Device ids are self-reported; forwarded IP headers are ignored. Admission exhaustion returns 429 before upgrade. Transport inbound messages, including fragmented messages, are limited to 1024 bytes (close 1009); any application message closes with 1008 and a 1s forced-close grace. Outbound queued bytes plus each frame are bounded to 16384 bytes; overflow or a write outstanding for 5s terminates the socket. Notifications coalesce at each cursor check without an application queue. Transport ping every 15s requires pong by the next tick (at most 30s). Browsers answer control frames automatically. Always recover through durable cursor catch-up or polling after a disconnect. Requires a paired device (ADR 0016).',
     parameters: [
       ...(operation.parameters ?? []),
-      { name: "Origin", in: "header", required: true, schema: { type: "string" } }
+      { name: "Origin", in: "header", required: false, schema: { type: "string" } }
     ],
-    "x-websocket-message": Schema.toJsonSchemaDocument(Notification).schema
+    "x-websocket-message": Schema.toJsonSchemaDocument(Schema.Union([Notification, PlayingMessage]))
+      .schema
   }))
 )
 

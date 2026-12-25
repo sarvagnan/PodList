@@ -888,6 +888,717 @@
       }
     }
   },
+  "playing": {
+    "anyOf": [
+      {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["Announce"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "takeover": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "playlistId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "position": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "duration": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "speed": {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 10
+                  },
+                  "sleep": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["After"]
+                          },
+                          "remainingSeconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": ["_tag", "remainingSeconds"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["ChapterEnd"]
+                          }
+                        },
+                        "required": ["_tag"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["EpisodeEnd"]
+                          }
+                        },
+                        "required": ["_tag"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["episodeId", "playlistId", "position", "duration", "speed", "sleep"],
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "playing": {
+            "type": "boolean"
+          },
+          "pressedAgoMillis": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["needsClick", "cannotPlay"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "handled": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "_tag",
+          "deviceId",
+          "instance",
+          "takeover",
+          "item",
+          "playing",
+          "pressedAgoMillis",
+          "problem",
+          "handled"
+        ],
+        "additionalProperties": true
+      },
+      {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["Take"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "item": {
+            "type": "object",
+            "properties": {
+              "episodeId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "playlistId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "position": {
+                "type": "number",
+                "minimum": 0
+              },
+              "duration": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "speed": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 10
+              },
+              "sleep": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["After"]
+                      },
+                      "remainingSeconds": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    },
+                    "required": ["_tag", "remainingSeconds"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["ChapterEnd"]
+                      }
+                    },
+                    "required": ["_tag"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["EpisodeEnd"]
+                      }
+                    },
+                    "required": ["_tag"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["episodeId", "playlistId", "position", "duration", "speed", "sleep"],
+            "additionalProperties": true
+          },
+          "playing": {
+            "type": "boolean"
+          },
+          "continues": {
+            "type": "boolean"
+          }
+        },
+        "required": ["_tag", "deviceId", "instance", "item", "playing", "continues"],
+        "additionalProperties": true
+      },
+      {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["Yield"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "takeover": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "item": {
+            "type": "object",
+            "properties": {
+              "episodeId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "playlistId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "position": {
+                "type": "number",
+                "minimum": 0
+              },
+              "duration": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "speed": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 10
+              },
+              "sleep": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["After"]
+                      },
+                      "remainingSeconds": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    },
+                    "required": ["_tag", "remainingSeconds"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["ChapterEnd"]
+                      }
+                    },
+                    "required": ["_tag"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": ["EpisodeEnd"]
+                      }
+                    },
+                    "required": ["_tag"],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["episodeId", "playlistId", "position", "duration", "speed", "sleep"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["_tag", "deviceId", "instance", "takeover", "item"],
+        "additionalProperties": true
+      },
+      {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["Command"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "takeover": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "episodeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "button": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Play"]
+                  }
+                },
+                "required": ["_tag"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Pause"]
+                  }
+                },
+                "required": ["_tag"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Seek"]
+                  },
+                  "position": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": ["_tag", "position"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Skip"]
+                  },
+                  "seconds": {
+                    "type": "number"
+                  }
+                },
+                "required": ["_tag", "seconds"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Next"]
+                  }
+                },
+                "required": ["_tag"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["Previous"]
+                  }
+                },
+                "required": ["_tag"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetSpeed"]
+                  },
+                  "speed": {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 10
+                  }
+                },
+                "required": ["_tag", "speed"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetSleep"]
+                  },
+                  "sleep": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["After"]
+                          },
+                          "remainingSeconds": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": ["_tag", "remainingSeconds"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["ChapterEnd"]
+                          }
+                        },
+                        "required": ["_tag"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "_tag": {
+                            "type": "string",
+                            "enum": ["EpisodeEnd"]
+                          }
+                        },
+                        "required": ["_tag"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["_tag", "sleep"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["PlayEntry"]
+                  },
+                  "item": {
+                    "type": "object",
+                    "properties": {
+                      "episodeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "playlistId": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "position": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "duration": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "speed": {
+                        "type": "number",
+                        "minimum": 0.1,
+                        "maximum": 10
+                      },
+                      "sleep": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": ["After"]
+                              },
+                              "remainingSeconds": {
+                                "type": "number",
+                                "minimum": 0
+                              }
+                            },
+                            "required": ["_tag", "remainingSeconds"],
+                            "additionalProperties": true
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": ["ChapterEnd"]
+                              }
+                            },
+                            "required": ["_tag"],
+                            "additionalProperties": true
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": ["EpisodeEnd"]
+                              }
+                            },
+                            "required": ["_tag"],
+                            "additionalProperties": true
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "episodeId",
+                      "playlistId",
+                      "position",
+                      "duration",
+                      "speed",
+                      "sleep"
+                    ],
+                    "additionalProperties": true
+                  }
+                },
+                "required": ["_tag", "item"],
+                "additionalProperties": true
+              }
+            ]
+          }
+        },
+        "required": ["_tag", "deviceId", "instance", "takeover", "episodeId", "id", "button"],
+        "additionalProperties": true
+      },
+      {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["Claim"]
+          },
+          "deviceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": ["_tag", "deviceId", "instance"],
+        "additionalProperties": true
+      }
+    ],
+    "$defs": {}
+  },
   "filter": {
     "$ref": "#/$defs/@podlist~1api~1FilterRequestEncoded",
     "$defs": {

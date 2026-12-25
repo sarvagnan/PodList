@@ -7,6 +7,7 @@ use axum::{
     },
     response::IntoResponse,
 };
+use podlist_core::domain::{playing::hub::Who, protocol::PLAYING_VERSION};
 use tokio::time::{interval, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -90,9 +91,13 @@ pub async fn socket(
         _ => return Ok(StatusCode::FORBIDDEN.into_response()),
     };
     let origin = header(&headers, "origin");
-    if origin != format!("{proto}://{}", header(&headers, "host"))
-        || reqwest::Url::parse(origin)
-            .map_or(true, |url| url.origin().ascii_serialization() != origin)
+    // An app has no origin, and was let in by its device token instead of a cookie.
+    let app_token =
+        !headers.contains_key("origin") && header(&headers, "authorization").starts_with("Bearer ");
+    if !app_token
+        && (origin != format!("{proto}://{}", header(&headers, "host"))
+            || reqwest::Url::parse(origin)
+                .map_or(true, |url| url.origin().ascii_serialization() != origin))
     {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
@@ -119,6 +124,20 @@ pub async fn socket(
         Some(_) => return Err(bad()),
         None => format!("peer:{peer}"),
     };
+    let who = match (q.get("deviceId"), q.get("instance"), q.get("protocol")) {
+        (Some(device), Some(instance), Some(protocol))
+            if protocol.parse::<i64>().is_ok_and(|v| v >= PLAYING_VERSION) =>
+        {
+            if !(1..=64).contains(&instance.encode_utf16().count()) {
+                return Err(bad());
+            }
+            Some(Who {
+                device_id: device.clone(),
+                instance: instance.clone(),
+            })
+        }
+        _ => None,
+    };
     let mut slots = SLOTS.lock().map_err(internal)?;
     if slots.len() >= 64
         || slots.iter().filter(|x| x.0 == peer).count() >= 32
@@ -135,7 +154,7 @@ pub async fn socket(
         .max_write_buffer_size(16384)
         .on_upgrade(move |ws| async move {
             let _slot = slot;
-            tokio::select! {_=cancel.cancelled()=>{},_=session(app,ws,last)=>{}}
+            tokio::select! {_=cancel.cancelled()=>{},_=session(app,ws,last,who)=>{}}
         }))
 }
 async fn send(ws: &mut WebSocket, m: Message) -> bool {
@@ -144,7 +163,24 @@ async fn send(ws: &mut WebSocket, m: Message) -> bool {
         Ok(Ok(()))
     )
 }
-async fn session(app: Shared, mut ws: WebSocket, mut last: Cursors) {
+async fn tell(ws: &mut WebSocket, playing: &mut Option<playing::Listener>) -> bool {
+    let Some(listener) = playing else {
+        return true;
+    };
+    match listener.message() {
+        Ok(Some(message)) => send(ws, Message::Text(message.into())).await,
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+async fn session(app: Shared, mut ws: WebSocket, mut last: Cursors, who: Option<Who>) {
+    let mut playing = match who {
+        Some(who) => match playing::Listener::new(&app, who).await {
+            Ok(listener) => Some(listener),
+            Err(_) => return,
+        },
+        None => None,
+    };
     let mut updates = CHANGED.subscribe();
     let mut tick = interval(Duration::from_secs(15));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -154,9 +190,26 @@ async fn session(app: Shared, mut ws: WebSocket, mut last: Cursors) {
         let heartbeat = tokio::select! {
             _ = tick.tick() => true,
             _ = updates.changed() => false,
+            // The cursors come first on a new connection.
+            _ = async {
+                match playing.as_mut() {
+                    Some(p) if !initial => p.wait().await,
+                    _ => std::future::pending().await,
+                }
+            } => {
+                if !tell(&mut ws, &mut playing).await {
+                    break;
+                }
+                continue
+            },
             message = ws.recv() => {
                 match message {
-                    Some(Ok(Message::Pong(_))) => pong = true,
+                    Some(Ok(Message::Pong(_))) => {
+                        pong = true;
+                        if let Some(p) = &playing {
+                            p.heard();
+                        }
+                    }
                     Some(Ok(Message::Ping(_))) => {},
                     Some(Ok(Message::Text(_) | Message::Binary(_))) | Some(Err(_)) => {
                         let code = if matches!(message, Some(Err(_))) { 1009 } else { 1008 };
@@ -194,6 +247,9 @@ async fn session(app: Shared, mut ws: WebSocket, mut last: Cursors) {
                 break;
             }
             last = next;
+            if initial && !tell(&mut ws, &mut playing).await {
+                break;
+            }
             initial = false;
         }
     }

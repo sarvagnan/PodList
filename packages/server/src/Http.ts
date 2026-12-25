@@ -1,6 +1,7 @@
 import {
   Directory as DirectoryApi,
   Library as LibraryApi,
+  Playing as PlayingApi,
   PodListApi,
   Reads as ReadsApi,
   Subscriptions as SubscriptionsApi,
@@ -245,6 +246,11 @@ export const DirectoryHandlers = HttpApiBuilder.group(
   })
 )
 
+/** Only the Rust server knows which Device plays. Clients hide the feature here. */
+export const PlayingHandlers = HttpApiBuilder.group(PodListApi, "playing", (handlers) =>
+  handlers.handleAll({ playing: () => Effect.fail(new PlayingApi.PlayingNotAvailable({})) })
+)
+
 export const ReadHandlers = HttpApiBuilder.group(
   PodListApi,
   "reads",
@@ -319,6 +325,7 @@ export const ApiRoutes = HttpApiBuilder.layer(
     LibraryHandlers,
     SubscriptionsHandlers,
     DirectoryHandlers,
+    PlayingHandlers,
     ReadHandlers
   ]),
   Layer.provide(ReadBodyLimit.layer)

@@ -105,6 +105,7 @@ pub async fn register(State(app): State<Shared>, Json(body): Json<Value>) -> Res
         let sql = "INSERT INTO device(id, name, kind, registered_at) VALUES(?, ?, ?, ?) ON CONFLICT(id) DO
             UPDATE SET name=excluded.name, kind=excluded.kind";
         s.db.execute(sql, params![d.id, d.name, serde_json::to_value(d.kind)?.as_str(), d.registered_at])?;
+        playing::renamed(&s.db, &d.id)?;
         Ok(Json(d).into_response())
     })
     .await
@@ -254,6 +255,27 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
             state.episode_states = std::mem::take(&mut s.state.episode_states);
         }
         s.state = state;
+        // The last one of a batch is the latest listen.
+        if let Some((device, change)) = ops.iter().rev().find_map(|o| match &o.change {
+            change @ Change::ReportPosition { .. } => Some((&o.device_id, change)),
+            _ => None,
+        }) && let Change::ReportPosition {
+            playlist_id,
+            episode_id,
+            position,
+            listened_at,
+            ..
+        } = change
+        {
+            playing::reported(
+                &s.db,
+                device,
+                episode_id,
+                playlist_id,
+                *position,
+                *listened_at,
+            )?;
+        }
         if ops
             .iter()
             .any(|o| matches!(o.change, Change::AddEntry { .. }))

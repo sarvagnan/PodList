@@ -23,6 +23,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub type Gate = Arc<Mutex<Access>>;
+/// The pairing a request came in with.
+#[derive(Clone)]
+pub struct Paired(pub String);
 struct Panel {
     id: String,
     origin: String,
@@ -204,6 +207,7 @@ impl Access {
             t.cancel()
         }
         self.panels.retain(|_, p| p.id != id);
+        playing::revoked(Some(id));
     }
     fn action(&mut self, b: Value, c: &Context) -> Result<Response> {
         let now = now_ms();
@@ -341,6 +345,7 @@ impl Access {
                 for (_, t) in self.streams.drain() {
                     t.cancel()
                 }
+                playing::revoked(None);
             }
             if !claimed {
                 let _ = fs::remove_file(&self.setup);
@@ -662,14 +667,16 @@ pub async fn check(
         && !path.starts_with("/api/")
         && !h.contains_key("upgrade")
         && header(h, "accept").contains("text/html");
-    let active = tokio::task::spawn_blocking(move || -> Result<Option<CancellationToken>> {
-        let mut g = gate.lock().map_err(internal)?;
-        let d = g.auth(&c.token)?;
-        Ok(d["id"]
-            .as_str()
-            .map(|id| g.streams.entry(id.into()).or_default().clone()))
-    })
-    .await;
+    let active =
+        tokio::task::spawn_blocking(move || -> Result<Option<(Paired, CancellationToken)>> {
+            let mut g = gate.lock().map_err(internal)?;
+            let d = g.auth(&c.token)?;
+            Ok(d["id"].as_str().map(|id| {
+                let cancel = g.streams.entry(id.into()).or_default().clone();
+                (Paired(id.into()), cancel)
+            }))
+        })
+        .await;
     let Ok(Ok(active)) = active else {
         return deny(internal("access unavailable"));
     };
@@ -689,13 +696,14 @@ pub async fn check(
             .insert("cache-control", "no-store".parse().unwrap());
         return r;
     }
-    let Some(cancel) = active else {
+    let Some((paired, cancel)) = active else {
         if redirect {
             return private(axum::response::Redirect::to("/devices").into_response());
         }
         return deny(error(401, "Pair this device at /devices."));
     };
     let api = path.starts_with("/api/");
+    req.extensions_mut().insert(paired);
     req.extensions_mut().insert(cancel);
     let mut r = next.run(req).await;
     if api {
