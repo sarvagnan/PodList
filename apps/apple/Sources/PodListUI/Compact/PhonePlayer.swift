@@ -13,6 +13,8 @@ struct PhonePlayerBar: View {
     var body: some View {
         if let metadata = playback.metadata {
             let status = playback.playing?.status
+            // The offer of a jump has its own place above the bar.
+            let playedElsewhere = status?.dismiss == nil ? status?.title : nil
             let elsewhere = status != nil && playback.playing.map { $0.shownOnly || $0.view.moving } == true
             HStack(spacing: 4) {
                 Button(action: open) {
@@ -40,7 +42,7 @@ struct PhonePlayerBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Now Playing, \(metadata.title)")
-                .accessibilityValue("\(status?.title ?? playlist ?? metadata.podcast), \(playback.positionText.elapsed)")
+                .accessibilityValue("\(playedElsewhere ?? playlist ?? metadata.podcast), \(playback.positionText.elapsed)")
                 if elsewhere, let playing = playback.playing, let status {
                     // The buttons that would do nothing here make room for the ones that count.
                     ViewThatFits(in: .horizontal) {
@@ -128,18 +130,48 @@ private struct PhonePlayingActions: View {
     }
 }
 
-/// "Pixel was at 34:10", above the bar, until it is taken or put away.
+/// "Pixel was at 34:10", above the bar, until it is taken or put away. It floats over the Library.
 struct PhoneJumpOffer: View {
     let playback: PlaybackController?
 
     var body: some View {
-        if let playing = playback?.playing, let status = playing.status, status.dismiss != nil {
-            PhonePlayingStatus(playing: playing, status: status).padding(.vertical, 6)
+        if let playing = playback?.playing, let status = playing.status, let dismiss = status.dismiss {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { title(status); Spacer(minLength: 0); buttons(status, dismiss, playing.choose) }
+                VStack(alignment: .leading, spacing: 0) {
+                    title(status)
+                    HStack { buttons(status, dismiss, playing.choose, spread: true) }
+                }
+            }
+            .padding(.leading, 18).padding(.trailing, 6).padding(.vertical, 2)
+            .frame(maxWidth: 560)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 20).padding(.vertical, 6)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("player.jump")
         }
+    }
+
+    private func title(_ status: PlayingStatus) -> some View {
+        Text(status.title).font(.subheadline.weight(.medium)).lineLimit(1).frame(minHeight: 44)
+    }
+
+    @ViewBuilder private func buttons(_ status: PlayingStatus, _ dismiss: CorePlayingChoice, _ choose: @escaping (CorePlayingChoice) -> Void,
+                                      spread: Bool = false) -> some View {
+        ForEach(status.actions) { action in
+            Button { choose(action.choice) } label: {
+                Text(action.title).font(.subheadline.weight(.semibold)).lineLimit(1).frame(minHeight: 44).contentShape(Rectangle())
+            }
+        }
+        if spread { Spacer(minLength: 0) }
+        Button { choose(dismiss) } label: {
+            Image(systemName: "xmark").font(.subheadline).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Dismiss")
     }
 }
 
-/// The same in Now Playing, and for the jump that the bar has no room for.
+/// The same in Now Playing.
 struct PhonePlayingStatus: View {
     let playing: PlayingDevice
     let status: PlayingStatus
