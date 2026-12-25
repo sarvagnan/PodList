@@ -1950,7 +1950,9 @@ describe("Playing across Devices", () => {
           Effect.sync(() => server.asked.find((a) => a._tag === "Yield")),
           (found) => found !== undefined
         )
-        expect(sent).toMatchObject({ item: { episodeId: "e2", position: 25 } })
+        expect(sent).toMatchObject({
+          item: { episodeId: "e2", position: 25, sleep: { _tag: "EpisodeEnd" } }
+        })
         yield* eventually(state, (s) => entry(s, "default", "e2")?.position === 25)
       })
     )

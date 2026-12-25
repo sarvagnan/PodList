@@ -1167,9 +1167,12 @@ export class Playback extends Context.Service<
         const yieldPlayback = Effect.gen(function* () {
           const last = opening
           stops += 1
+          // The sleep timer goes along, so say what it was.
+          const sleep = itemNow(yield* Clock.currentTimeMillis)?.sleep ?? null
           yield* give({ _tag: "Pause" })
           yield* setSleepTo(null)
-          const item = last ?? itemNow(yield* Clock.currentTimeMillis)
+          const here = itemNow(yield* Clock.currentTimeMillis)
+          const item = last ?? (here && { ...here, sleep })
           if (item !== null) client.send({ _tag: "Yielded", item })
         })
 
