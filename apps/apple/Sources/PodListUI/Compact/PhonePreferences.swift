@@ -47,6 +47,9 @@ struct PhonePlaybackSettings: SwiftUI.View {
         .onChange(of: library.state.playbackSettings) { _, value in
             draft.reconcile(playback: value, trashDays: library.state.trashDays ?? 30)
         }
+        Section {
+            Toggle("Resume with context", isOn: Binding(get: { app.playChoices.resumeContext }, set: { app.choose(PlayChoices(resumeContext: $0)) }))
+        } footer: { Text(app.playChoices.help("Replay a few seconds after a longer pause.")) }
         Section("Sound") {
             Toggle("Volume boost", isOn: field(\.volumeBoost, "Volume Boost"))
             failures(["Volume Boost"])
