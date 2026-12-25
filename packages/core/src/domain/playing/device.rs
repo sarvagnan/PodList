@@ -258,6 +258,26 @@ pub struct PlayingOutput {
     pub requests: Vec<PlayingRequestOut>,
 }
 
+/// For [`PlayingRules::step`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant, reason = "one at a time")]
+pub enum PlayingInput {
+    Event(PlayingEvent),
+    News(PlayingNews),
+}
+
+/// Everything to know after a step.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayingStep {
+    #[serde(flatten)]
+    pub output: PlayingOutput,
+    pub view: PlayingView,
+    pub wants_connection: bool,
+    pub wake_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
     Preparing,
@@ -464,6 +484,19 @@ impl PlayingRules {
             PlayingNews::Failed { id, unavailable } => self.failed(at, id, unavailable),
         }
         self.finish(at)
+    }
+
+    /// An event or news with all that follows from it, for a host that brings its own network.
+    pub fn step(&mut self, at: i64, input: PlayingInput) -> PlayingStep {
+        PlayingStep {
+            output: match input {
+                PlayingInput::Event(event) => self.event(at, event),
+                PlayingInput::News(news) => self.news(at, news),
+            },
+            view: self.view(at),
+            wants_connection: self.wants_connection(at),
+            wake_at: self.wake_at(at),
+        }
     }
 
     /// The connection is wanted: on screen, playing, or shortly after a pause.

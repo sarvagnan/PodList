@@ -251,6 +251,27 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureStr
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_PLAYING_HOST_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_PLAYING_HOST_METHOD0
+typedef void (*UniffiCallbackInterfaceCorePlayingHostMethod0)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_PLAYING_HOST_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_PLAYING_HOST_METHOD1
+typedef void (*UniffiCallbackInterfaceCorePlayingHostMethod1)(uint64_t, RustBuffer, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_PLAYING_HOST_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_PLAYING_HOST_METHOD2
+typedef void (*UniffiCallbackInterfaceCorePlayingHostMethod2)(uint64_t, void* _Nonnull,
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_SEARCH_INDEX_LISTENER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CORE_SEARCH_INDEX_LISTENER_METHOD0
 typedef void (*UniffiCallbackInterfaceCoreSearchIndexListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
@@ -284,6 +305,16 @@ typedef void (*UniffiCallbackInterfaceCoreSecretsStoreMethod2)(uint64_t, RustBuf
 typedef void (*UniffiCallbackInterfaceCoreSyncListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull,
         RustCallStatus *_Nonnull uniffiCallStatus
     );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CORE_PLAYING_HOST
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CORE_PLAYING_HOST
+typedef struct UniffiVTableCallbackInterfaceCorePlayingHost {
+    UniffiCallbackInterfaceCorePlayingHostMethod0 _Nonnull perform;
+    UniffiCallbackInterfaceCorePlayingHostMethod1 _Nonnull show;
+    UniffiCallbackInterfaceCorePlayingHostMethod2 _Nonnull syncWanted;
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+} UniffiVTableCallbackInterfaceCorePlayingHost;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CORE_SEARCH_INDEX_LISTENER
@@ -446,6 +477,11 @@ RustBuffer uniffi_podlist_core_ffi_fn_method_corelibrary_pair_server(void*_Nonnu
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORELIBRARY_PAIRING_PANEL_URL
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORELIBRARY_PAIRING_PANEL_URL
 RustBuffer uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(void*_Nonnull ptr, RustBuffer origin, int8_t allow_insecure_localhost, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORELIBRARY_PLAYING
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORELIBRARY_PLAYING
+void*_Nonnull uniffi_podlist_core_ffi_fn_method_corelibrary_playing(void*_Nonnull ptr, RustBuffer server, RustBuffer device_id, uint64_t host, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORELIBRARY_QUERY_VIEW_COUNT
@@ -669,6 +705,51 @@ RustBuffer uniffi_podlist_core_ffi_fn_method_coreplaybackcontract_prefetch(void*
 RustBuffer uniffi_podlist_core_ffi_fn_method_coreplaybackcontract_status(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CLONE_COREPLAYING
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CLONE_COREPLAYING
+void*_Nonnull uniffi_podlist_core_ffi_fn_clone_coreplaying(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_FREE_COREPLAYING
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_FREE_COREPLAYING
+void uniffi_podlist_core_ffi_fn_free_coreplaying(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_SEND
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_SEND
+void uniffi_podlist_core_ffi_fn_method_coreplaying_send(void*_Nonnull ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_STOP
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_STOP
+void uniffi_podlist_core_ffi_fn_method_coreplaying_stop(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_VIEW
+RustBuffer uniffi_podlist_core_ffi_fn_method_coreplaying_view(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CLONE_COREPLAYINGRULES
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CLONE_COREPLAYINGRULES
+void*_Nonnull uniffi_podlist_core_ffi_fn_clone_coreplayingrules(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_FREE_COREPLAYINGRULES
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_FREE_COREPLAYINGRULES
+void uniffi_podlist_core_ffi_fn_free_coreplayingrules(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CONSTRUCTOR_COREPLAYINGRULES_NEW
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CONSTRUCTOR_COREPLAYINGRULES_NEW
+void*_Nonnull uniffi_podlist_core_ffi_fn_constructor_coreplayingrules_new(RustBuffer device_id, RustBuffer instance, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYINGRULES_STEP_JSON
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYINGRULES_STEP_JSON
+RustBuffer uniffi_podlist_core_ffi_fn_method_coreplayingrules_step_json(void*_Nonnull ptr, int64_t at, RustBuffer input, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CLONE_CORESQLITEDB
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_CLONE_CORESQLITEDB
 void*_Nonnull uniffi_podlist_core_ffi_fn_clone_coresqlitedb(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
@@ -728,6 +809,11 @@ RustBuffer uniffi_podlist_core_ffi_fn_method_coresqlitedb_query(void*_Nonnull pt
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORESQLITEDB_WAL_CHECKPOINT_PASSIVE
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_CORESQLITEDB_WAL_CHECKPOINT_PASSIVE
 RustBuffer uniffi_podlist_core_ffi_fn_method_coresqlitedb_wal_checkpoint_passive(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_INIT_CALLBACK_VTABLE_COREPLAYINGHOST
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_INIT_CALLBACK_VTABLE_COREPLAYINGHOST
+void uniffi_podlist_core_ffi_fn_init_callback_vtable_coreplayinghost(const UniffiVTableCallbackInterfaceCorePlayingHost* _Nonnull vtable
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_INIT_CALLBACK_VTABLE_CORESEARCHINDEXLISTENER
@@ -1543,6 +1629,12 @@ uint16_t uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url(v
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_CORELIBRARY_PLAYING
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_CORELIBRARY_PLAYING
+uint16_t uniffi_podlist_core_ffi_checksum_method_corelibrary_playing(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_CORELIBRARY_QUERY_VIEW_COUNT
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_CORELIBRARY_QUERY_VIEW_COUNT
 uint16_t uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count(void
@@ -1753,6 +1845,30 @@ uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status(voi
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_SEND
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_SEND
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaying_send(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_STOP
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_STOP
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaying_stop(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_VIEW
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaying_view(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGRULES_STEP_JSON
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGRULES_STEP_JSON
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplayingrules_step_json(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_CORESQLITEDB_CANCEL_HANDLE
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_CORESQLITEDB_CANCEL_HANDLE
 uint16_t uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle(void
@@ -1825,6 +1941,12 @@ uint16_t uniffi_podlist_core_ffi_checksum_constructor_coreplaybackcontract_new(v
 
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_CONSTRUCTOR_COREPLAYINGRULES_NEW
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_CONSTRUCTOR_COREPLAYINGRULES_NEW
+uint16_t uniffi_podlist_core_ffi_checksum_constructor_coreplayingrules_new(void
+
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_CONSTRUCTOR_CORESQLITEDB_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_CONSTRUCTOR_CORESQLITEDB_OPEN
 uint16_t uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open(void
@@ -1834,6 +1956,24 @@ uint16_t uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_CONSTRUCTOR_CORESQLITEDB_OPEN_IN_MEMORY
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_CONSTRUCTOR_CORESQLITEDB_OPEN_IN_MEMORY
 uint16_t uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGHOST_PERFORM
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGHOST_PERFORM
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplayinghost_perform(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGHOST_SHOW
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGHOST_SHOW
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplayinghost_show(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGHOST_SYNC_WANTED
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYINGHOST_SYNC_WANTED
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplayinghost_sync_wanted(void
 
 );
 #endif

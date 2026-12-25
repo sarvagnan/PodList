@@ -654,6 +654,15 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceCorePlayingHostMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`effect`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCorePlayingHostMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`view`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCorePlayingHostMethod2 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceCoreSearchIndexListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`progress`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -668,6 +677,28 @@ internal interface UniffiCallbackInterfaceCoreSecretsStoreMethod2 : com.sun.jna.
 }
 internal interface UniffiCallbackInterfaceCoreSyncListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`progress`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("perform", "show", "syncWanted", "uniffiFree")
+internal open class UniffiVTableCallbackInterfaceCorePlayingHost(
+    @JvmField internal var `perform`: UniffiCallbackInterfaceCorePlayingHostMethod0? = null,
+    @JvmField internal var `show`: UniffiCallbackInterfaceCorePlayingHostMethod1? = null,
+    @JvmField internal var `syncWanted`: UniffiCallbackInterfaceCorePlayingHostMethod2? = null,
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+) : Structure() {
+    class UniffiByValue(
+        `perform`: UniffiCallbackInterfaceCorePlayingHostMethod0? = null,
+        `show`: UniffiCallbackInterfaceCorePlayingHostMethod1? = null,
+        `syncWanted`: UniffiCallbackInterfaceCorePlayingHostMethod2? = null,
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    ): UniffiVTableCallbackInterfaceCorePlayingHost(`perform`,`show`,`syncWanted`,`uniffiFree`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCorePlayingHost) {
+        `perform` = other.`perform`
+        `show` = other.`show`
+        `syncWanted` = other.`syncWanted`
+        `uniffiFree` = other.`uniffiFree`
+    }
+
 }
 @Structure.FieldOrder("progressed", "uniffiFree")
 internal open class UniffiVTableCallbackInterfaceCoreSearchIndexListener(
@@ -723,6 +754,26 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
     }
 
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -1138,6 +1189,8 @@ fun uniffi_podlist_core_ffi_checksum_method_corelibrary_pair_server(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_method_corelibrary_playing(
+): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_ids(
@@ -1208,6 +1261,14 @@ fun uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_prefetch(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplaying_send(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplaying_stop(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplaying_view(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplayingrules_step_json(
+): Short
 fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_coresqlitedb_drain_update_log(
@@ -1232,9 +1293,17 @@ fun uniffi_podlist_core_ffi_checksum_constructor_corelibrary_open_in_memory(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_constructor_coreplaybackcontract_new(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_constructor_coreplayingrules_new(
+): Short
 fun uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplayinghost_perform(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplayinghost_show(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplayinghost_sync_wanted(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_coresearchindexlistener_progressed(
 ): Short
@@ -1284,6 +1353,7 @@ internal interface UniffiLib : Library {
             val lib = loadIndirect<UniffiLib>(componentName)
             // No need to check the contract version and checksums, since
             // we already did that with `IntegrityCheckingUniffiLib` above.
+            uniffiCallbackInterfaceCorePlayingHost.register(lib)
             uniffiCallbackInterfaceCoreSearchIndexListener.register(lib)
             uniffiCallbackInterfaceCoreSecretsStore.register(lib)
             uniffiCallbackInterfaceCoreSyncListener.register(lib)
@@ -1352,6 +1422,8 @@ fun uniffi_podlist_core_ffi_fn_method_corelibrary_pair_server(`ptr`: Pointer,`or
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(`ptr`: Pointer,`origin`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_playing(`ptr`: Pointer,`server`: RustBuffer.ByValue,`deviceId`: RustBuffer.ByValue,`host`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_query_view_count(`ptr`: Pointer,`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_query_view_ids(`ptr`: Pointer,`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,uniffi_out_err: UniffiRustCallStatus,
@@ -1440,6 +1512,24 @@ fun uniffi_podlist_core_ffi_fn_method_coreplaybackcontract_prefetch(`ptr`: Point
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_coreplaybackcontract_status(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_clone_coreplaying(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
+fun uniffi_podlist_core_ffi_fn_free_coreplaying(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_coreplaying_send(`ptr`: Pointer,`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_coreplaying_stop(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_coreplaying_view(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_clone_coreplayingrules(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
+fun uniffi_podlist_core_ffi_fn_free_coreplayingrules(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_podlist_core_ffi_fn_constructor_coreplayingrules_new(`deviceId`: RustBuffer.ByValue,`instance`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Pointer
+fun uniffi_podlist_core_ffi_fn_method_coreplayingrules_step_json(`ptr`: Pointer,`at`: Long,`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_clone_coresqlitedb(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): Pointer
 fun uniffi_podlist_core_ffi_fn_free_coresqlitedb(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
@@ -1464,6 +1554,8 @@ fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_query(`ptr`: Pointer,`sql`: R
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_method_coresqlitedb_wal_checkpoint_passive(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_init_callback_vtable_coreplayinghost(`vtable`: UniffiVTableCallbackInterfaceCorePlayingHost,
+): Unit
 fun uniffi_podlist_core_ffi_fn_init_callback_vtable_coresearchindexlistener(`vtable`: UniffiVTableCallbackInterfaceCoreSearchIndexListener,
 ): Unit
 fun uniffi_podlist_core_ffi_fn_init_callback_vtable_coresecretsstore(`vtable`: UniffiVTableCallbackInterfaceCoreSecretsStore,
@@ -1835,6 +1927,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url() != 57376.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_playing() != 50561.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count() != 65307.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1940,6 +2035,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status() != 14623.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_send() != 1697.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_stop() != 3640.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_view() != 43749.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplayingrules_step_json() != 5681.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle() != 14557.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1976,10 +2083,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_constructor_coreplaybackcontract_new() != 33575.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_constructor_coreplayingrules_new() != 25970.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open() != 4424.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory() != 62957.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplayinghost_perform() != 19111.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplayinghost_show() != 62477.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplayinghost_sync_wanted() != 31851.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_coresearchindexlistener_progressed() != 52938.toShort()) {
@@ -3040,6 +3159,14 @@ public interface CoreLibraryInterface {
 
     fun `pairingPanelUrl`(`origin`: kotlin.String, `allowInsecureLocalhost`: kotlin.Boolean): kotlin.String
 
+    /**
+     * `server` is None for a Standalone Device: then every press just plays here, so the app
+     * needs only one way of playing. `device_id` is the one its edits are recorded with.
+     *
+     * Connects only while the app is on screen or plays.
+     */
+    fun `playing`(`server`: CoreBrowserServer?, `deviceId`: kotlin.String, `host`: CorePlayingHost): CorePlaying
+
     fun `queryViewCount`(`inputJson`: kotlin.String, `now`: kotlin.Long, `useFts5`: kotlin.Boolean): kotlin.Long
 
     fun `queryViewIds`(`inputJson`: kotlin.String, `now`: kotlin.Long, `useFts5`: kotlin.Boolean): List<kotlin.String>
@@ -3446,6 +3573,25 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(
         it, FfiConverterString.lower(`origin`),FfiConverterBoolean.lower(`allowInsecureLocalhost`),_status)
+}
+    }
+    )
+    }
+
+
+
+    /**
+     * `server` is None for a Standalone Device: then every press just plays here, so the app
+     * needs only one way of playing. `device_id` is the one its edits are recorded with.
+     *
+     * Connects only while the app is on screen or plays.
+     */
+    @Throws(CoreFfiException::class)override fun `playing`(`server`: CoreBrowserServer?, `deviceId`: kotlin.String, `host`: CorePlayingHost): CorePlaying {
+            return FfiConverterTypeCorePlaying.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_playing(
+        it, FfiConverterOptionalTypeCoreBrowserServer.lower(`server`),FfiConverterString.lower(`deviceId`),FfiConverterTypeCorePlayingHost.lower(`host`),_status)
 }
     }
     )
@@ -5161,6 +5307,554 @@ public object FfiConverterTypeCorePlaybackContract: FfiConverter<CorePlaybackCon
 //
 
 
+/**
+ * This Device among the others of its Library. One for each running app, kept until the
+ * server or the profile changes.
+ */
+public interface CorePlayingInterface {
+
+    /**
+     * Something happened in the app. Never blocks. What follows from it comes to the host.
+     */
+    fun `send`(`event`: CorePlayingEvent)
+
+    /**
+     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     */
+    fun `stop`()
+
+    /**
+     * The last view that was shown.
+     */
+    fun `view`(): CorePlayingView
+
+    companion object
+}
+
+/**
+ * This Device among the others of its Library. One for each running app, kept until the
+ * server or the profile changes.
+ */
+open class CorePlaying: Disposable, AutoCloseable, CorePlayingInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_free_coreplaying(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_clone_coreplaying(pointer!!, status)
+        }
+    }
+
+
+    /**
+     * Something happened in the app. Never blocks. What follows from it comes to the host.
+     */override fun `send`(`event`: CorePlayingEvent)
+        =
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coreplaying_send(
+        it, FfiConverterTypeCorePlayingEvent.lower(`event`),_status)
+}
+    }
+
+
+
+
+    /**
+     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     */override fun `stop`()
+        =
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coreplaying_stop(
+        it, _status)
+}
+    }
+
+
+
+
+    /**
+     * The last view that was shown.
+     */override fun `view`(): CorePlayingView {
+            return FfiConverterTypeCorePlayingView.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coreplaying_view(
+        it, _status)
+}
+    }
+    )
+    }
+
+
+
+
+
+
+    companion object
+
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlaying: FfiConverter<CorePlaying, Pointer> {
+
+    override fun lower(value: CorePlaying): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): CorePlaying {
+        return CorePlaying(value)
+    }
+
+    override fun read(buf: ByteBuffer): CorePlaying {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: CorePlaying) = 8UL
+
+    override fun write(value: CorePlaying, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
+ * The rules without a network, to run packages/domain/protocol/playing-device.json through the
+ * bindings. An app uses [`CorePlaying`].
+ */
+public interface CorePlayingRulesInterface {
+
+    /**
+     * `input` is `{"event": …}` or `{"news": …}`. The answer has `effects`, `requests`, `view`,
+     * `wantsConnection` and `wakeAt`.
+     */
+    fun `stepJson`(`at`: kotlin.Long, `input`: kotlin.String): kotlin.String
+
+    companion object
+}
+
+/**
+ * The rules without a network, to run packages/domain/protocol/playing-device.json through the
+ * bindings. An app uses [`CorePlaying`].
+ */
+open class CorePlayingRules: Disposable, AutoCloseable, CorePlayingRulesInterface
+{
+
+    constructor(pointer: Pointer) {
+        this.pointer = pointer
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+
+    /**
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noPointer: NoPointer) {
+        this.pointer = null
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    }
+    constructor(`deviceId`: kotlin.String, `instance`: kotlin.String) :
+        this(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_constructor_coreplayingrules_new(
+        FfiConverterString.lower(`deviceId`),FfiConverterString.lower(`instance`),_status)
+}
+    )
+
+    protected val pointer: Pointer?
+    protected val cleanable: UniffiCleaner.Cleanable
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the pointer being freed concurrently.
+        try {
+            return block(this.uniffiClonePointer())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+        override fun run() {
+            pointer?.let { ptr ->
+                uniffiRustCall { status ->
+                    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_free_coreplayingrules(ptr, status)
+                }
+            }
+        }
+    }
+
+    fun uniffiClonePointer(): Pointer {
+        return uniffiRustCall() { status ->
+            UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_clone_coreplayingrules(pointer!!, status)
+        }
+    }
+
+
+    /**
+     * `input` is `{"event": …}` or `{"news": …}`. The answer has `effects`, `requests`, `view`,
+     * `wantsConnection` and `wakeAt`.
+     */
+    @Throws(CoreFfiException::class)override fun `stepJson`(`at`: kotlin.Long, `input`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coreplayingrules_step_json(
+        it, FfiConverterLong.lower(`at`),FfiConverterString.lower(`input`),_status)
+}
+    }
+    )
+    }
+
+
+
+
+
+
+    companion object
+
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingRules: FfiConverter<CorePlayingRules, Pointer> {
+
+    override fun lower(value: CorePlayingRules): Pointer {
+        return value.uniffiClonePointer()
+    }
+
+    override fun lift(value: Pointer): CorePlayingRules {
+        return CorePlayingRules(value)
+    }
+
+    override fun read(buf: ByteBuffer): CorePlayingRules {
+        // The Rust code always writes pointers as 8 bytes, and will
+        // fail to compile if they don't fit.
+        return lift(Pointer(buf.getLong()))
+    }
+
+    override fun allocationSize(value: CorePlayingRules) = 8UL
+
+    override fun write(value: CorePlayingRules, buf: ByteBuffer) {
+        // The Rust code always expects pointers written as 8 bytes,
+        // and will fail to compile if they don't fit.
+        buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// to the live Rust struct on the other side of the FFI.
+//
+// Each instance implements core operations for working with the Rust `Arc<T>` and the
+// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque pointer to the underlying Rust struct.
+//     Method calls need to read this pointer from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its pointer should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
+//      before it can pass the pointer over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 public interface CoreSqliteDbInterface {
 
     fun `cancelHandle`(): CoreCancelHandle
@@ -6019,6 +6713,260 @@ public object FfiConverterTypeCorePlaybackStatus: FfiConverterRustBuffer<CorePla
 
 
 /**
+ * What a Device has loaded: everything another one needs to go on from there.
+ */
+data class CorePlayingItem (
+    var `episodeId`: kotlin.String,
+    /**
+     * The Playlist it plays from. None for an Episode outside any Playlist.
+     */
+    var `playlistId`: kotlin.String?,
+    /**
+     * Seconds.
+     */
+    var `position`: kotlin.Double,
+    var `duration`: kotlin.Double?,
+    /**
+     * The speed it plays at, wherever that was chosen.
+     */
+    var `speed`: kotlin.Double,
+    var `sleep`: CorePlayingSleep?
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingItem: FfiConverterRustBuffer<CorePlayingItem> {
+    override fun read(buf: ByteBuffer): CorePlayingItem {
+        return CorePlayingItem(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterOptionalTypeCorePlayingSleep.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CorePlayingItem) = (
+            FfiConverterString.allocationSize(value.`episodeId`) +
+            FfiConverterOptionalString.allocationSize(value.`playlistId`) +
+            FfiConverterDouble.allocationSize(value.`position`) +
+            FfiConverterOptionalDouble.allocationSize(value.`duration`) +
+            FfiConverterDouble.allocationSize(value.`speed`) +
+            FfiConverterOptionalTypeCorePlayingSleep.allocationSize(value.`sleep`)
+    )
+
+    override fun write(value: CorePlayingItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`episodeId`, buf)
+            FfiConverterOptionalString.write(value.`playlistId`, buf)
+            FfiConverterDouble.write(value.`position`, buf)
+            FfiConverterOptionalDouble.write(value.`duration`, buf)
+            FfiConverterDouble.write(value.`speed`, buf)
+            FfiConverterOptionalTypeCorePlayingSleep.write(value.`sleep`, buf)
+    }
+}
+
+
+
+data class CorePlayingOffer (
+    var `id`: kotlin.Long,
+    var `name`: kotlin.String,
+    var `episodeId`: kotlin.String,
+    var `position`: kotlin.Double
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer<CorePlayingOffer> {
+    override fun read(buf: ByteBuffer): CorePlayingOffer {
+        return CorePlayingOffer(
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CorePlayingOffer) = (
+            FfiConverterLong.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`episodeId`) +
+            FfiConverterDouble.allocationSize(value.`position`)
+    )
+
+    override fun write(value: CorePlayingOffer, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`episodeId`, buf)
+            FfiConverterDouble.write(value.`position`, buf)
+    }
+}
+
+
+
+/**
+ * Another Device. While it plays, its Position is `item.position` plus `item.speed` for each
+ * second since `as_of`.
+ */
+data class CorePlayingOther (
+    var `id`: kotlin.String,
+    var `name`: kotlin.String,
+    var `kind`: CoreDeviceKind,
+    var `item`: CorePlayingItem,
+    /**
+     * Milliseconds since the epoch.
+     */
+    var `asOf`: kotlin.Long,
+    /**
+     * Milliseconds since the epoch.
+     */
+    var `heardAt`: kotlin.Long
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingOther: FfiConverterRustBuffer<CorePlayingOther> {
+    override fun read(buf: ByteBuffer): CorePlayingOther {
+        return CorePlayingOther(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeCoreDeviceKind.read(buf),
+            FfiConverterTypeCorePlayingItem.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CorePlayingOther) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterTypeCoreDeviceKind.allocationSize(value.`kind`) +
+            FfiConverterTypeCorePlayingItem.allocationSize(value.`item`) +
+            FfiConverterLong.allocationSize(value.`asOf`) +
+            FfiConverterLong.allocationSize(value.`heardAt`)
+    )
+
+    override fun write(value: CorePlayingOther, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterTypeCoreDeviceKind.write(value.`kind`, buf)
+            FfiConverterTypeCorePlayingItem.write(value.`item`, buf)
+            FfiConverterLong.write(value.`asOf`, buf)
+            FfiConverterLong.write(value.`heardAt`, buf)
+    }
+}
+
+
+
+data class CorePlayingQuestion (
+    var `name`: kotlin.String,
+    /**
+     * True: Move here or Control. False: play it here or there.
+     */
+    var `sameEpisode`: kotlin.Boolean,
+    var `here`: CorePlayingItem,
+    var `there`: CorePlayingItem
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingQuestion: FfiConverterRustBuffer<CorePlayingQuestion> {
+    override fun read(buf: ByteBuffer): CorePlayingQuestion {
+        return CorePlayingQuestion(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeCorePlayingItem.read(buf),
+            FfiConverterTypeCorePlayingItem.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CorePlayingQuestion) = (
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`sameEpisode`) +
+            FfiConverterTypeCorePlayingItem.allocationSize(value.`here`) +
+            FfiConverterTypeCorePlayingItem.allocationSize(value.`there`)
+    )
+
+    override fun write(value: CorePlayingQuestion, buf: ByteBuffer) {
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`sameEpisode`, buf)
+            FfiConverterTypeCorePlayingItem.write(value.`here`, buf)
+            FfiConverterTypeCorePlayingItem.write(value.`there`, buf)
+    }
+}
+
+
+
+data class CorePlayingView (
+    /**
+     * False on an older server, without one, and offline: hide everything about it.
+     */
+    var `available`: kotlin.Boolean,
+    var `bar`: CorePlayingBar,
+    var `question`: CorePlayingQuestion?,
+    /**
+     * Playback is on its way to this Device.
+     */
+    var `moving`: kotlin.Boolean,
+    /**
+     * Another Device was further along: "Jump to 34:10, from Pixel".
+     */
+    var `offer`: CorePlayingOffer?
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingView: FfiConverterRustBuffer<CorePlayingView> {
+    override fun read(buf: ByteBuffer): CorePlayingView {
+        return CorePlayingView(
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeCorePlayingBar.read(buf),
+            FfiConverterOptionalTypeCorePlayingQuestion.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeCorePlayingOffer.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CorePlayingView) = (
+            FfiConverterBoolean.allocationSize(value.`available`) +
+            FfiConverterTypeCorePlayingBar.allocationSize(value.`bar`) +
+            FfiConverterOptionalTypeCorePlayingQuestion.allocationSize(value.`question`) +
+            FfiConverterBoolean.allocationSize(value.`moving`) +
+            FfiConverterOptionalTypeCorePlayingOffer.allocationSize(value.`offer`)
+    )
+
+    override fun write(value: CorePlayingView, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`available`, buf)
+            FfiConverterTypeCorePlayingBar.write(value.`bar`, buf)
+            FfiConverterOptionalTypeCorePlayingQuestion.write(value.`question`, buf)
+            FfiConverterBoolean.write(value.`moving`, buf)
+            FfiConverterOptionalTypeCorePlayingOffer.write(value.`offer`, buf)
+    }
+}
+
+
+
+/**
  * What only the adapter knows about fetching the next Entry ahead.
  */
 data class CorePrefetchInput (
@@ -6280,6 +7228,38 @@ public object FfiConverterTypeCoreWalCheckpoint: FfiConverterRustBuffer<CoreWalC
             FfiConverterInt.write(value.`checkpointedFrames`, buf)
     }
 }
+
+
+
+
+enum class CoreDeviceKind {
+
+    PWA,
+    DESKTOP,
+    ANDROID,
+    WEB;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreDeviceKind: FfiConverterRustBuffer<CoreDeviceKind> {
+    override fun read(buf: ByteBuffer) = try {
+        CoreDeviceKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: CoreDeviceKind) = 4UL
+
+    override fun write(value: CoreDeviceKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 
@@ -7515,6 +8495,1144 @@ public object FfiConverterTypeCorePlaybackInput : FfiConverterRustBuffer<CorePla
 
 
 
+sealed class CorePlayingBar {
+
+    /**
+     * Show this Device's own player.
+     */
+    object Nothing : CorePlayingBar()
+
+
+    /**
+     * "Playing on Pixel", with Control and Move here.
+     */
+    data class PlayingOn(
+        val `device`: CorePlayingOther,
+        /**
+         * False while it is paused, which shows only when controlling it.
+         */
+        val `playing`: kotlin.Boolean,
+        val `controlling`: kotlin.Boolean,
+        /**
+         * It can be reached.
+         */
+        val `canControl`: kotlin.Boolean,
+        /**
+         * A button was pressed and it hasn't said that it did it.
+         */
+        val `waiting`: kotlin.Boolean) : CorePlayingBar() {
+        companion object
+    }
+
+    /**
+     * It stopped answering. Offer Continue here, and say when it was last heard.
+     */
+    data class Lost(
+        val `device`: CorePlayingOther) : CorePlayingBar() {
+        companion object
+    }
+
+    /**
+     * "Played on Pixel 2 minutes ago".
+     */
+    data class RecentlyPlayed(
+        val `name`: kotlin.String,
+        val `episodeId`: kotlin.String,
+        val `position`: kotlin.Double,
+        /**
+         * Milliseconds since the epoch.
+         */
+        val `at`: kotlin.Long) : CorePlayingBar() {
+        companion object
+    }
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingBar : FfiConverterRustBuffer<CorePlayingBar>{
+    override fun read(buf: ByteBuffer): CorePlayingBar {
+        return when(buf.getInt()) {
+            1 -> CorePlayingBar.Nothing
+            2 -> CorePlayingBar.PlayingOn(
+                FfiConverterTypeCorePlayingOther.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> CorePlayingBar.Lost(
+                FfiConverterTypeCorePlayingOther.read(buf),
+                )
+            4 -> CorePlayingBar.RecentlyPlayed(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterDouble.read(buf),
+                FfiConverterLong.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CorePlayingBar) = when(value) {
+        is CorePlayingBar.Nothing -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingBar.PlayingOn -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingOther.allocationSize(value.`device`)
+                + FfiConverterBoolean.allocationSize(value.`playing`)
+                + FfiConverterBoolean.allocationSize(value.`controlling`)
+                + FfiConverterBoolean.allocationSize(value.`canControl`)
+                + FfiConverterBoolean.allocationSize(value.`waiting`)
+            )
+        }
+        is CorePlayingBar.Lost -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingOther.allocationSize(value.`device`)
+            )
+        }
+        is CorePlayingBar.RecentlyPlayed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+                + FfiConverterString.allocationSize(value.`episodeId`)
+                + FfiConverterDouble.allocationSize(value.`position`)
+                + FfiConverterLong.allocationSize(value.`at`)
+            )
+        }
+    }
+
+    override fun write(value: CorePlayingBar, buf: ByteBuffer) {
+        when(value) {
+            is CorePlayingBar.Nothing -> {
+                buf.putInt(1)
+                Unit
+            }
+            is CorePlayingBar.PlayingOn -> {
+                buf.putInt(2)
+                FfiConverterTypeCorePlayingOther.write(value.`device`, buf)
+                FfiConverterBoolean.write(value.`playing`, buf)
+                FfiConverterBoolean.write(value.`controlling`, buf)
+                FfiConverterBoolean.write(value.`canControl`, buf)
+                FfiConverterBoolean.write(value.`waiting`, buf)
+                Unit
+            }
+            is CorePlayingBar.Lost -> {
+                buf.putInt(3)
+                FfiConverterTypeCorePlayingOther.write(value.`device`, buf)
+                Unit
+            }
+            is CorePlayingBar.RecentlyPlayed -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`name`, buf)
+                FfiConverterString.write(value.`episodeId`, buf)
+                FfiConverterDouble.write(value.`position`, buf)
+                FfiConverterLong.write(value.`at`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+sealed class CorePlayingButton {
+
+    object Play : CorePlayingButton()
+
+
+    object Pause : CorePlayingButton()
+
+
+    /**
+     * Seconds from the start.
+     */
+    data class Seek(
+        val `position`: kotlin.Double) : CorePlayingButton() {
+        companion object
+    }
+
+    /**
+     * Forwards, or backwards when negative.
+     */
+    data class Skip(
+        val `seconds`: kotlin.Double) : CorePlayingButton() {
+        companion object
+    }
+
+    object Next : CorePlayingButton()
+
+
+    object Previous : CorePlayingButton()
+
+
+    data class SetSpeed(
+        val `speed`: kotlin.Double) : CorePlayingButton() {
+        companion object
+    }
+
+    data class SetSleep(
+        val `sleep`: CorePlayingSleep?) : CorePlayingButton() {
+        companion object
+    }
+
+    /**
+     * Play this one instead of what is loaded.
+     */
+    data class PlayEntry(
+        val `item`: CorePlayingItem) : CorePlayingButton() {
+        companion object
+    }
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingButton : FfiConverterRustBuffer<CorePlayingButton>{
+    override fun read(buf: ByteBuffer): CorePlayingButton {
+        return when(buf.getInt()) {
+            1 -> CorePlayingButton.Play
+            2 -> CorePlayingButton.Pause
+            3 -> CorePlayingButton.Seek(
+                FfiConverterDouble.read(buf),
+                )
+            4 -> CorePlayingButton.Skip(
+                FfiConverterDouble.read(buf),
+                )
+            5 -> CorePlayingButton.Next
+            6 -> CorePlayingButton.Previous
+            7 -> CorePlayingButton.SetSpeed(
+                FfiConverterDouble.read(buf),
+                )
+            8 -> CorePlayingButton.SetSleep(
+                FfiConverterOptionalTypeCorePlayingSleep.read(buf),
+                )
+            9 -> CorePlayingButton.PlayEntry(
+                FfiConverterTypeCorePlayingItem.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CorePlayingButton) = when(value) {
+        is CorePlayingButton.Play -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingButton.Pause -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingButton.Seek -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`position`)
+            )
+        }
+        is CorePlayingButton.Skip -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`seconds`)
+            )
+        }
+        is CorePlayingButton.Next -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingButton.Previous -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingButton.SetSpeed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`speed`)
+            )
+        }
+        is CorePlayingButton.SetSleep -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalTypeCorePlayingSleep.allocationSize(value.`sleep`)
+            )
+        }
+        is CorePlayingButton.PlayEntry -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingItem.allocationSize(value.`item`)
+            )
+        }
+    }
+
+    override fun write(value: CorePlayingButton, buf: ByteBuffer) {
+        when(value) {
+            is CorePlayingButton.Play -> {
+                buf.putInt(1)
+                Unit
+            }
+            is CorePlayingButton.Pause -> {
+                buf.putInt(2)
+                Unit
+            }
+            is CorePlayingButton.Seek -> {
+                buf.putInt(3)
+                FfiConverterDouble.write(value.`position`, buf)
+                Unit
+            }
+            is CorePlayingButton.Skip -> {
+                buf.putInt(4)
+                FfiConverterDouble.write(value.`seconds`, buf)
+                Unit
+            }
+            is CorePlayingButton.Next -> {
+                buf.putInt(5)
+                Unit
+            }
+            is CorePlayingButton.Previous -> {
+                buf.putInt(6)
+                Unit
+            }
+            is CorePlayingButton.SetSpeed -> {
+                buf.putInt(7)
+                FfiConverterDouble.write(value.`speed`, buf)
+                Unit
+            }
+            is CorePlayingButton.SetSleep -> {
+                buf.putInt(8)
+                FfiConverterOptionalTypeCorePlayingSleep.write(value.`sleep`, buf)
+                Unit
+            }
+            is CorePlayingButton.PlayEntry -> {
+                buf.putInt(9)
+                FfiConverterTypeCorePlayingItem.write(value.`item`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+enum class CorePlayingChoice {
+
+    /**
+     * The same Episode goes on here.
+     */
+    MOVE_HERE,
+    /**
+     * Another Episode plays here and the other Device pauses.
+     */
+    PLAY_HERE,
+    /**
+     * Another Episode plays over there.
+     */
+    PLAY_THERE,
+    /**
+     * The buttons here work the other Device.
+     */
+    CONTROL,
+    RELEASE_CONTROL,
+    /**
+     * Go on from the last known place of a Device that is lost or paused.
+     */
+    CONTINUE_HERE,
+    /**
+     * Take the place that was offered.
+     */
+    JUMP,
+    DISMISS_JUMP,
+    /**
+     * Close the question, or stop a move that is still getting ready.
+     */
+    CANCEL;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingChoice: FfiConverterRustBuffer<CorePlayingChoice> {
+    override fun read(buf: ByteBuffer) = try {
+        CorePlayingChoice.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: CorePlayingChoice) = 4UL
+
+    override fun write(value: CorePlayingChoice, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class CorePlayingEffect {
+
+    /**
+     * Load this and buffer at its Position, without sound. What plays or is loaded now stays
+     * until `Start`. Answer `Prepared` or `PrepareFailed` with the same id.
+     */
+    data class Prepare(
+        val `id`: kotlin.ULong,
+        val `item`: CorePlayingItem) : CorePlayingEffect() {
+        companion object
+    }
+
+    /**
+     * Start sound now: this Episode, place, speed and sleep timer. Nothing else may.
+     */
+    data class Start(
+        val `item`: CorePlayingItem,
+        /**
+         * Record what Play records for an Episode that was picked: its place in the Playlist
+         * and the Cursor. Otherwise it is the same Entry going on, and nothing is recorded.
+         */
+        val `picked`: kotlin.Boolean) : CorePlayingEffect() {
+        companion object
+    }
+
+    /**
+     * Forget what was prepared.
+     */
+    data class Abandon(
+        val `id`: kotlin.ULong) : CorePlayingEffect() {
+        companion object
+    }
+
+    /**
+     * Playback moved away. Pause, save the Position and listening time, and switch the sleep
+     * timer off. Then answer `Yielded`.
+     */
+    object PauseAndReport : CorePlayingEffect()
+
+
+    /**
+     * What this button does on this Device.
+     */
+    data class Do(
+        val `button`: CorePlayingButton) : CorePlayingEffect() {
+        companion object
+    }
+
+    /**
+     * Go on with the Rewind.
+     */
+    object Rewind : CorePlayingEffect()
+
+
+    /**
+     * Say this once, briefly.
+     */
+    data class Tell(
+        val `message`: CorePlayingMessage) : CorePlayingEffect() {
+        companion object
+    }
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingEffect : FfiConverterRustBuffer<CorePlayingEffect>{
+    override fun read(buf: ByteBuffer): CorePlayingEffect {
+        return when(buf.getInt()) {
+            1 -> CorePlayingEffect.Prepare(
+                FfiConverterULong.read(buf),
+                FfiConverterTypeCorePlayingItem.read(buf),
+                )
+            2 -> CorePlayingEffect.Start(
+                FfiConverterTypeCorePlayingItem.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> CorePlayingEffect.Abandon(
+                FfiConverterULong.read(buf),
+                )
+            4 -> CorePlayingEffect.PauseAndReport
+            5 -> CorePlayingEffect.Do(
+                FfiConverterTypeCorePlayingButton.read(buf),
+                )
+            6 -> CorePlayingEffect.Rewind
+            7 -> CorePlayingEffect.Tell(
+                FfiConverterTypeCorePlayingMessage.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CorePlayingEffect) = when(value) {
+        is CorePlayingEffect.Prepare -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`id`)
+                + FfiConverterTypeCorePlayingItem.allocationSize(value.`item`)
+            )
+        }
+        is CorePlayingEffect.Start -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingItem.allocationSize(value.`item`)
+                + FfiConverterBoolean.allocationSize(value.`picked`)
+            )
+        }
+        is CorePlayingEffect.Abandon -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`id`)
+            )
+        }
+        is CorePlayingEffect.PauseAndReport -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingEffect.Do -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingButton.allocationSize(value.`button`)
+            )
+        }
+        is CorePlayingEffect.Rewind -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingEffect.Tell -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingMessage.allocationSize(value.`message`)
+            )
+        }
+    }
+
+    override fun write(value: CorePlayingEffect, buf: ByteBuffer) {
+        when(value) {
+            is CorePlayingEffect.Prepare -> {
+                buf.putInt(1)
+                FfiConverterULong.write(value.`id`, buf)
+                FfiConverterTypeCorePlayingItem.write(value.`item`, buf)
+                Unit
+            }
+            is CorePlayingEffect.Start -> {
+                buf.putInt(2)
+                FfiConverterTypeCorePlayingItem.write(value.`item`, buf)
+                FfiConverterBoolean.write(value.`picked`, buf)
+                Unit
+            }
+            is CorePlayingEffect.Abandon -> {
+                buf.putInt(3)
+                FfiConverterULong.write(value.`id`, buf)
+                Unit
+            }
+            is CorePlayingEffect.PauseAndReport -> {
+                buf.putInt(4)
+                Unit
+            }
+            is CorePlayingEffect.Do -> {
+                buf.putInt(5)
+                FfiConverterTypeCorePlayingButton.write(value.`button`, buf)
+                Unit
+            }
+            is CorePlayingEffect.Rewind -> {
+                buf.putInt(6)
+                Unit
+            }
+            is CorePlayingEffect.Tell -> {
+                buf.putInt(7)
+                FfiConverterTypeCorePlayingMessage.write(value.`message`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What happens in the app.
+ */
+sealed class CorePlayingEvent {
+
+    /**
+     * The app came on screen, or left it.
+     */
+    data class OnScreen(
+        val `visible`: kotlin.Boolean) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * The player here: at every change, and every 10 seconds or so while playing.
+     */
+    data class Player(
+        val `item`: CorePlayingItem?,
+        val `playing`: kotlin.Boolean) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * A button, a media key, Siri or anything else a person used to work playback.
+     * `PlayEntry` plays something picked; `Play` goes on with what is loaded.
+     */
+    data class Press(
+        val `button`: CorePlayingButton,
+        /**
+         * False when no question can be shown: headphones, lock screen, car, automation.
+         */
+        val `canAsk`: kotlin.Boolean,
+        /**
+         * The person chose this very place, like a Chapter.
+         */
+        val `exact`: kotlin.Boolean) : CorePlayingEvent() {
+        companion object
+    }
+
+    data class Choose(
+        val `choice`: CorePlayingChoice) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * `Prepare` is ready to start at once.
+     */
+    data class Prepared(
+        val `id`: kotlin.ULong) : CorePlayingEvent() {
+        companion object
+    }
+
+    data class PrepareFailed(
+        val `id`: kotlin.ULong) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * The sound of `Start` didn't come.
+     */
+    data class StartFailed(
+        val `needsClick`: kotlin.Boolean) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * The answer to `PauseAndReport`.
+     */
+    data class Yielded(
+        val `item`: CorePlayingItem) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * The app would go on by itself now.
+     */
+    data class WantsToResume(
+        val `reason`: CoreResumeReason) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * A person chose Rewind for this Playlist.
+     */
+    data class WantsToRewind(
+        val `playlistId`: kotlin.String) : CorePlayingEvent() {
+        companion object
+    }
+
+    /**
+     * [`CorePlaying`] sends this itself.
+     */
+    object Tick : CorePlayingEvent()
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingEvent : FfiConverterRustBuffer<CorePlayingEvent>{
+    override fun read(buf: ByteBuffer): CorePlayingEvent {
+        return when(buf.getInt()) {
+            1 -> CorePlayingEvent.OnScreen(
+                FfiConverterBoolean.read(buf),
+                )
+            2 -> CorePlayingEvent.Player(
+                FfiConverterOptionalTypeCorePlayingItem.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> CorePlayingEvent.Press(
+                FfiConverterTypeCorePlayingButton.read(buf),
+                FfiConverterBoolean.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            4 -> CorePlayingEvent.Choose(
+                FfiConverterTypeCorePlayingChoice.read(buf),
+                )
+            5 -> CorePlayingEvent.Prepared(
+                FfiConverterULong.read(buf),
+                )
+            6 -> CorePlayingEvent.PrepareFailed(
+                FfiConverterULong.read(buf),
+                )
+            7 -> CorePlayingEvent.StartFailed(
+                FfiConverterBoolean.read(buf),
+                )
+            8 -> CorePlayingEvent.Yielded(
+                FfiConverterTypeCorePlayingItem.read(buf),
+                )
+            9 -> CorePlayingEvent.WantsToResume(
+                FfiConverterTypeCoreResumeReason.read(buf),
+                )
+            10 -> CorePlayingEvent.WantsToRewind(
+                FfiConverterString.read(buf),
+                )
+            11 -> CorePlayingEvent.Tick
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CorePlayingEvent) = when(value) {
+        is CorePlayingEvent.OnScreen -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`visible`)
+            )
+        }
+        is CorePlayingEvent.Player -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalTypeCorePlayingItem.allocationSize(value.`item`)
+                + FfiConverterBoolean.allocationSize(value.`playing`)
+            )
+        }
+        is CorePlayingEvent.Press -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingButton.allocationSize(value.`button`)
+                + FfiConverterBoolean.allocationSize(value.`canAsk`)
+                + FfiConverterBoolean.allocationSize(value.`exact`)
+            )
+        }
+        is CorePlayingEvent.Choose -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingChoice.allocationSize(value.`choice`)
+            )
+        }
+        is CorePlayingEvent.Prepared -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`id`)
+            )
+        }
+        is CorePlayingEvent.PrepareFailed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterULong.allocationSize(value.`id`)
+            )
+        }
+        is CorePlayingEvent.StartFailed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`needsClick`)
+            )
+        }
+        is CorePlayingEvent.Yielded -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCorePlayingItem.allocationSize(value.`item`)
+            )
+        }
+        is CorePlayingEvent.WantsToResume -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeCoreResumeReason.allocationSize(value.`reason`)
+            )
+        }
+        is CorePlayingEvent.WantsToRewind -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`playlistId`)
+            )
+        }
+        is CorePlayingEvent.Tick -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: CorePlayingEvent, buf: ByteBuffer) {
+        when(value) {
+            is CorePlayingEvent.OnScreen -> {
+                buf.putInt(1)
+                FfiConverterBoolean.write(value.`visible`, buf)
+                Unit
+            }
+            is CorePlayingEvent.Player -> {
+                buf.putInt(2)
+                FfiConverterOptionalTypeCorePlayingItem.write(value.`item`, buf)
+                FfiConverterBoolean.write(value.`playing`, buf)
+                Unit
+            }
+            is CorePlayingEvent.Press -> {
+                buf.putInt(3)
+                FfiConverterTypeCorePlayingButton.write(value.`button`, buf)
+                FfiConverterBoolean.write(value.`canAsk`, buf)
+                FfiConverterBoolean.write(value.`exact`, buf)
+                Unit
+            }
+            is CorePlayingEvent.Choose -> {
+                buf.putInt(4)
+                FfiConverterTypeCorePlayingChoice.write(value.`choice`, buf)
+                Unit
+            }
+            is CorePlayingEvent.Prepared -> {
+                buf.putInt(5)
+                FfiConverterULong.write(value.`id`, buf)
+                Unit
+            }
+            is CorePlayingEvent.PrepareFailed -> {
+                buf.putInt(6)
+                FfiConverterULong.write(value.`id`, buf)
+                Unit
+            }
+            is CorePlayingEvent.StartFailed -> {
+                buf.putInt(7)
+                FfiConverterBoolean.write(value.`needsClick`, buf)
+                Unit
+            }
+            is CorePlayingEvent.Yielded -> {
+                buf.putInt(8)
+                FfiConverterTypeCorePlayingItem.write(value.`item`, buf)
+                Unit
+            }
+            is CorePlayingEvent.WantsToResume -> {
+                buf.putInt(9)
+                FfiConverterTypeCoreResumeReason.write(value.`reason`, buf)
+                Unit
+            }
+            is CorePlayingEvent.WantsToRewind -> {
+                buf.putInt(10)
+                FfiConverterString.write(value.`playlistId`, buf)
+                Unit
+            }
+            is CorePlayingEvent.Tick -> {
+                buf.putInt(11)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+sealed class CorePlayingMessage {
+
+    /**
+     * It plays on that Device now, so this one stopped.
+     */
+    data class Moved(
+        val `name`: kotlin.String) : CorePlayingMessage() {
+        companion object
+    }
+
+    /**
+     * The Episode can't be played here. The other Device goes on.
+     */
+    object CannotPlayHere : CorePlayingMessage()
+
+
+    /**
+     * The other Device can't play it.
+     */
+    data class CannotPlayThere(
+        val `name`: kotlin.String) : CorePlayingMessage() {
+        companion object
+    }
+
+    /**
+     * The browser over there wants a click first.
+     */
+    data class NeedsClick(
+        val `name`: kotlin.String) : CorePlayingMessage() {
+        companion object
+    }
+
+    /**
+     * The button did nothing: what plays there has changed.
+     */
+    data class Changed(
+        val `name`: kotlin.String) : CorePlayingMessage() {
+        companion object
+    }
+
+    /**
+     * The button did nothing: that Device or the server didn't answer.
+     */
+    data class NoAnswer(
+        val `name`: kotlin.String) : CorePlayingMessage() {
+        companion object
+    }
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingMessage : FfiConverterRustBuffer<CorePlayingMessage>{
+    override fun read(buf: ByteBuffer): CorePlayingMessage {
+        return when(buf.getInt()) {
+            1 -> CorePlayingMessage.Moved(
+                FfiConverterString.read(buf),
+                )
+            2 -> CorePlayingMessage.CannotPlayHere
+            3 -> CorePlayingMessage.CannotPlayThere(
+                FfiConverterString.read(buf),
+                )
+            4 -> CorePlayingMessage.NeedsClick(
+                FfiConverterString.read(buf),
+                )
+            5 -> CorePlayingMessage.Changed(
+                FfiConverterString.read(buf),
+                )
+            6 -> CorePlayingMessage.NoAnswer(
+                FfiConverterString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CorePlayingMessage) = when(value) {
+        is CorePlayingMessage.Moved -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
+        is CorePlayingMessage.CannotPlayHere -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingMessage.CannotPlayThere -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
+        is CorePlayingMessage.NeedsClick -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
+        is CorePlayingMessage.Changed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
+        is CorePlayingMessage.NoAnswer -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`name`)
+            )
+        }
+    }
+
+    override fun write(value: CorePlayingMessage, buf: ByteBuffer) {
+        when(value) {
+            is CorePlayingMessage.Moved -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`name`, buf)
+                Unit
+            }
+            is CorePlayingMessage.CannotPlayHere -> {
+                buf.putInt(2)
+                Unit
+            }
+            is CorePlayingMessage.CannotPlayThere -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`name`, buf)
+                Unit
+            }
+            is CorePlayingMessage.NeedsClick -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`name`, buf)
+                Unit
+            }
+            is CorePlayingMessage.Changed -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`name`, buf)
+                Unit
+            }
+            is CorePlayingMessage.NoAnswer -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`name`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * The sleep timer that is running.
+ */
+sealed class CorePlayingSleep {
+
+    data class After(
+        val `remainingSeconds`: kotlin.Double) : CorePlayingSleep() {
+        companion object
+    }
+
+    object ChapterEnd : CorePlayingSleep()
+
+
+    object EpisodeEnd : CorePlayingSleep()
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingSleep : FfiConverterRustBuffer<CorePlayingSleep>{
+    override fun read(buf: ByteBuffer): CorePlayingSleep {
+        return when(buf.getInt()) {
+            1 -> CorePlayingSleep.After(
+                FfiConverterDouble.read(buf),
+                )
+            2 -> CorePlayingSleep.ChapterEnd
+            3 -> CorePlayingSleep.EpisodeEnd
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: CorePlayingSleep) = when(value) {
+        is CorePlayingSleep.After -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`remainingSeconds`)
+            )
+        }
+        is CorePlayingSleep.ChapterEnd -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is CorePlayingSleep.EpisodeEnd -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: CorePlayingSleep, buf: ByteBuffer) {
+        when(value) {
+            is CorePlayingSleep.After -> {
+                buf.putInt(1)
+                FfiConverterDouble.write(value.`remainingSeconds`, buf)
+                Unit
+            }
+            is CorePlayingSleep.ChapterEnd -> {
+                buf.putInt(2)
+                Unit
+            }
+            is CorePlayingSleep.EpisodeEnd -> {
+                buf.putInt(3)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 
 enum class CorePrefetchDecision {
 
@@ -7748,6 +9866,42 @@ public object FfiConverterTypeCoreReadFailure : FfiConverterRustBuffer<CoreReadF
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+enum class CoreResumeReason {
+
+    /**
+     * A phone call, an alarm or another app's sound ended.
+     */
+    INTERRUPTION,
+    /**
+     * The computer woke up.
+     */
+    WAKE;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreResumeReason: FfiConverterRustBuffer<CoreResumeReason> {
+    override fun read(buf: ByteBuffer) = try {
+        CoreResumeReason.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: CoreResumeReason) = 4UL
+
+    override fun write(value: CoreResumeReason, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -8671,6 +10825,101 @@ public object FfiConverterTypeCoreTransportTime : FfiConverterRustBuffer<CoreTra
 
 
 /**
+ * The app. Called on a thread of the library, one call at a time and in order. Return at once:
+ * hand each call to the main thread in the same order.
+ */
+public interface CorePlayingHost {
+
+    /**
+     * Do this, in this order.
+     */
+    fun `perform`(`effect`: CorePlayingEffect)
+
+    /**
+     * What to show from now on.
+     */
+    fun `show`(`view`: CorePlayingView)
+
+    /**
+     * Something changed on the server: sync now.
+     */
+    fun `syncWanted`()
+
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceCorePlayingHost {
+    internal object `perform`: UniffiCallbackInterfaceCorePlayingHostMethod0 {
+        override fun callback(`uniffiHandle`: Long,`effect`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCorePlayingHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`perform`(
+                    FfiConverterTypeCorePlayingEffect.lift(`effect`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `show`: UniffiCallbackInterfaceCorePlayingHostMethod1 {
+        override fun callback(`uniffiHandle`: Long,`view`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCorePlayingHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`show`(
+                    FfiConverterTypeCorePlayingView.lift(`view`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `syncWanted`: UniffiCallbackInterfaceCorePlayingHostMethod2 {
+        override fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCorePlayingHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`syncWanted`(
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeCorePlayingHost.handleMap.remove(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceCorePlayingHost.UniffiByValue(
+        `perform`,
+        `show`,
+        `syncWanted`,
+        uniffiFree,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_podlist_core_ffi_fn_init_callback_vtable_coreplayinghost(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeCorePlayingHost: FfiConverterCallbackInterface<CorePlayingHost>()
+
+
+
+
+
+/**
  * Called on the thread that runs [`CoreLibrary::index_search`], with no lock held.
  */
 public interface CoreSearchIndexListener {
@@ -9111,6 +11360,102 @@ public object FfiConverterOptionalTypeCorePlaybackStatus: FfiConverterRustBuffer
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeCorePlayingItem: FfiConverterRustBuffer<CorePlayingItem?> {
+    override fun read(buf: ByteBuffer): CorePlayingItem? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCorePlayingItem.read(buf)
+    }
+
+    override fun allocationSize(value: CorePlayingItem?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCorePlayingItem.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CorePlayingItem?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCorePlayingItem.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCorePlayingOffer: FfiConverterRustBuffer<CorePlayingOffer?> {
+    override fun read(buf: ByteBuffer): CorePlayingOffer? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCorePlayingOffer.read(buf)
+    }
+
+    override fun allocationSize(value: CorePlayingOffer?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCorePlayingOffer.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CorePlayingOffer?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCorePlayingOffer.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCorePlayingQuestion: FfiConverterRustBuffer<CorePlayingQuestion?> {
+    override fun read(buf: ByteBuffer): CorePlayingQuestion? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCorePlayingQuestion.read(buf)
+    }
+
+    override fun allocationSize(value: CorePlayingQuestion?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCorePlayingQuestion.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CorePlayingQuestion?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCorePlayingQuestion.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeCoreFailureReason: FfiConverterRustBuffer<CoreFailureReason?> {
     override fun read(buf: ByteBuffer): CoreFailureReason? {
         if (buf.get().toInt() == 0) {
@@ -9133,6 +11478,38 @@ public object FfiConverterOptionalTypeCoreFailureReason: FfiConverterRustBuffer<
         } else {
             buf.put(1)
             FfiConverterTypeCoreFailureReason.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeCorePlayingSleep: FfiConverterRustBuffer<CorePlayingSleep?> {
+    override fun read(buf: ByteBuffer): CorePlayingSleep? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCorePlayingSleep.read(buf)
+    }
+
+    override fun allocationSize(value: CorePlayingSleep?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCorePlayingSleep.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CorePlayingSleep?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCorePlayingSleep.write(value, buf)
         }
     }
 }

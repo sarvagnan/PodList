@@ -1,3 +1,8 @@
+import type { PlayingLink } from "../platform/Playing.ts"
+
+/** Without a word from the server for this long, the connection may be dead. */
+const quiet = 20_000
+
 export interface Cursors {
   readonly state: number
   readonly library: number
@@ -13,23 +18,32 @@ export class LiveConnection {
   private pollTimer: ReturnType<typeof setTimeout> | undefined
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined
   private heartbeat: ReturnType<typeof setTimeout> | undefined
+  private closed: (() => void) | undefined
+  private heardAt = 0
+  private wait = 1_000
   private readonly origin: string
   private readonly cursors: () => Cursors
   private readonly notify: (cursors: Cursors, reset: boolean, connected: boolean) => void
   private readonly poll: () => Promise<Cursors>
   private readonly failed: (error: unknown) => void
+  private readonly playing: PlayingLink | undefined
   constructor(
     origin: string,
     cursors: () => Cursors,
     notify: (cursors: Cursors, reset: boolean, connected: boolean) => void,
     poll: () => Promise<Cursors>,
-    failed: (error: unknown) => void
+    failed: (error: unknown) => void,
+    playing?: PlayingLink
   ) {
     this.origin = origin
     this.cursors = cursors
     this.notify = notify
     this.poll = poll
     this.failed = failed
+    this.playing = playing
+    playing?.onWanted(() => {
+      this.wake()
+    })
   }
   get isConnected() {
     return this.connected
@@ -55,9 +69,11 @@ export class LiveConnection {
     const cursors = this.cursors()
     url.search = new URLSearchParams({
       state: String(cursors.state),
-      library: String(cursors.library)
+      library: String(cursors.library),
+      ...this.playing?.query
     }).toString()
     let first = true
+    this.heardAt = Date.now()
     try {
       const socket = new WebSocket(url)
       this.socket = socket
@@ -70,6 +86,12 @@ export class LiveConnection {
       socket.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data)
+          this.heardAt = Date.now()
+          if (this.playing && message._tag !== undefined) {
+            // Others are from a later version.
+            if (message._tag === "Playing") this.playing.received(message)
+            return
+          }
           if (
             !Number.isSafeInteger(message.state) ||
             message.state < 0 ||
@@ -78,7 +100,9 @@ export class LiveConnection {
             typeof message.reset !== "boolean"
           )
             throw new Error("Invalid live notification")
+          if (!this.connected) this.playing?.connected()
           this.connected = true
+          this.wait = 1_000
           armHeartbeat()
           clearTimeout(this.pollTimer)
           this.notify(message, message.reset, first)
@@ -88,18 +112,41 @@ export class LiveConnection {
         }
       }
       socket.onerror = () => socket.close()
-      socket.onclose = () => {
+      this.closed = socket.onclose = () => {
         clearTimeout(this.heartbeat)
+        if (this.connected) this.playing?.disconnected()
         if (this.stopped) return
         this.connected = false
         this.pollCatchup = true
         this.pollOnce()
-        this.reconnectTimer = setTimeout(() => this.connect(), 10_000)
+        this.connectLater()
       }
     } catch {
       this.pollOnce()
-      this.reconnectTimer = setTimeout(() => this.connect(), 10_000)
+      this.connectLater()
     }
+  }
+  private connectLater() {
+    clearTimeout(this.reconnectTimer)
+    // Another Device waits for this one to come back, but not all at once after a restart.
+    const wait = this.playing ? this.wait * (0.5 + Math.random() / 2) : 10_000
+    this.wait = Math.min(this.wait * 2, 30_000)
+    this.reconnectTimer = setTimeout(() => this.connect(), wait)
+  }
+  /** Someone looks at the app or presses Play, so don't wait for a dead connection to break. */
+  private wake() {
+    if (this.stopped || this.socket === undefined) return
+    if (this.connected) {
+      if (Date.now() - this.heardAt < quiet) return
+      const silent = this.socket
+      silent.onmessage = null
+      silent.onclose = null
+      silent.close()
+      this.closed?.()
+    } else if (Date.now() - this.heardAt < 5_000) return
+    this.wait = 1_000
+    clearTimeout(this.reconnectTimer)
+    this.connect()
   }
   private pollOnce() {
     if (this.stopped || this.connected || this.pollInFlight) return

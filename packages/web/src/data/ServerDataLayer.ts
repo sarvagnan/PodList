@@ -28,6 +28,7 @@ import {
   type RecordBatch,
   viewsKey
 } from "./DataLayer.ts"
+import type { PlayingClient } from "../platform/Playing.ts"
 import { LiveConnection } from "./LiveConnection.ts"
 import { PagedRead } from "./PagedRead.ts"
 
@@ -139,6 +140,8 @@ export const serverDataLayer = (options: {
   readonly defaults: PlaybackSettings.PlaybackSettings
   readonly deviceName: string
   readonly origin: string
+  /** Who plays among the Devices, once this Device's id is known. Kept as long as this layer. */
+  readonly playing?: (deviceId: string) => PlayingClient
 }) =>
   Layer.effect(
     DataLayer,
@@ -527,6 +530,7 @@ export const serverDataLayer = (options: {
             requestSync("immediate")
           }
         }
+        const playing = options.playing?.(identity.id)
         const live = new LiveConnection(
           options.origin,
           () => ({ state: cursor, library: libraryCursor ?? 0 }),
@@ -534,7 +538,8 @@ export const serverDataLayer = (options: {
           () => Effect.runPromise(client.reads.cursors()),
           (error) => {
             run(failure(error))
-          }
+          },
+          playing
         )
         const online = () => {
           run(transport.invalidateServerVersion ?? Effect.void)
@@ -614,6 +619,7 @@ export const serverDataLayer = (options: {
             Effect.sync(() => {
               disposed = true
               live.stop()
+              playing?.stop()
               window.removeEventListener("online", online)
               window.removeEventListener("offline", offline)
               window.removeEventListener("beforeunload", beforeUnload)

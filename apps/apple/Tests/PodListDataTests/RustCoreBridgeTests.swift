@@ -34,6 +34,56 @@ struct RustCoreBridgeTests {
         #expect(settled.replaced.count == expected["replaced"].array.count)
     }
 
+    @Test("The Playing Device follows the shared rules",
+          arguments: try Fixtures.document("playing-device.json")["cases"].array)
+    func playingDevice(_ vector: JSON) throws {
+        let device = try Fixtures.document("playing-device.json")["device"]
+        let rules = CorePlayingRules(deviceId: device["deviceId"].string, instance: device["instance"].string)
+        for (index, step) in vector["steps"].array.enumerated() {
+            let input = step.object.filter { $0.key == "event" || $0.key == "news" }
+            let encoded = String(decoding: try JSONEncoder().encode(JSON.object(input)), as: UTF8.self)
+            let answer = try rules.stepJson(at: step["at"].int, input: encoded)
+            let actual = try JSONDecoder().decode(JSON.self, from: Data(answer.utf8))
+            #expect(same(actual["effects"], step["effects"]), "step \(index) of \(vector["name"].string)")
+            #expect(same(actual["requests"], step["requests"]), "step \(index) of \(vector["name"].string)")
+            for (key, expected) in step.object["view"]?.object ?? [:] {
+                #expect(same(actual["view"][key], expected), "step \(index) of \(vector["name"].string): \(key)")
+            }
+        }
+    }
+
+    /// Positions are the result of a calculation.
+    private func same(_ a: JSON, _ b: JSON) -> Bool {
+        switch (a, b) {
+        case let (.number(a), .number(b)): abs(a - b) < 1e-6
+        case let (.array(a), .array(b)): a.count == b.count && zip(a, b).allSatisfy(same)
+        case let (.object(a), .object(b)):
+            a.count == b.count && a.allSatisfy { key, value in b[key].map { same(value, $0) } ?? false }
+        default: a == b
+        }
+    }
+
+    @Test("A press on a Standalone Device just plays here", .timeLimit(.minutes(1)))
+    func playingWithoutAServer() async throws {
+        final class Host: CorePlayingHost, Sendable {
+            let effects: AsyncStream<CorePlayingEffect>.Continuation
+            init(_ effects: AsyncStream<CorePlayingEffect>.Continuation) { self.effects = effects }
+            func perform(effect: CorePlayingEffect) { effects.yield(effect) }
+            func show(view _: CorePlayingView) {}
+            func syncWanted() {}
+        }
+        let (effects, continuation) = AsyncStream.makeStream(of: CorePlayingEffect.self)
+        let library = try CoreLibrary.openInMemory(secrets: InMemoryCoreSecrets())
+        let playing = try library.playing(server: nil, deviceId: "mac", host: Host(continuation))
+        let item = CorePlayingItem(episodeId: "e", playlistId: nil, position: 12, duration: nil, speed: 1.5,
+                                   sleep: .after(remainingSeconds: 60))
+        playing.send(event: .press(button: .playEntry(item: item), canAsk: true, exact: false))
+        var iterator = effects.makeAsyncIterator()
+        #expect(await iterator.next() == .start(item: item, picked: true))
+        #expect(playing.view().available == false)
+        playing.stop()
+    }
+
     @Test("Pure domain functions and Mentions delegate to podlist-core")
     func domainBridgeRoundTrip() throws {
         #expect(coreProtocolVersion() == 13)

@@ -892,6 +892,14 @@ public protocol CoreLibraryProtocol: AnyObject, Sendable {
 
     func pairingPanelUrl(origin: String, allowInsecureLocalhost: Bool) throws  -> String
 
+    /**
+     * `server` is None for a Standalone Device: then every press just plays here, so the app
+     * needs only one way of playing. `device_id` is the one its edits are recorded with.
+     *
+     * Connects only while the app is on screen or plays.
+     */
+    func playing(server: CoreBrowserServer?, deviceId: String, host: CorePlayingHost) throws  -> CorePlaying
+
     func queryViewCount(inputJson: String, now: Int64, useFts5: Bool) throws  -> Int64
 
     func queryViewIds(inputJson: String, now: Int64, useFts5: Bool) throws  -> [String]
@@ -1215,6 +1223,22 @@ open func pairingPanelUrl(origin: String, allowInsecureLocalhost: Bool)throws  -
     uniffi_podlist_core_ffi_fn_method_corelibrary_pairing_panel_url(self.uniffiClonePointer(),
         FfiConverterString.lower(origin),
         FfiConverterBool.lower(allowInsecureLocalhost),$0
+    )
+})
+}
+
+    /**
+     * `server` is None for a Standalone Device: then every press just plays here, so the app
+     * needs only one way of playing. `device_id` is the one its edits are recorded with.
+     *
+     * Connects only while the app is on screen or plays.
+     */
+open func playing(server: CoreBrowserServer?, deviceId: String, host: CorePlayingHost)throws  -> CorePlaying  {
+    return try  FfiConverterTypeCorePlaying_lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_corelibrary_playing(self.uniffiClonePointer(),
+        FfiConverterOptionTypeCoreBrowserServer.lower(server),
+        FfiConverterString.lower(deviceId),
+        FfiConverterCallbackInterfaceCorePlayingHost_lower(host),$0
     )
 })
 }
@@ -2249,6 +2273,320 @@ public func FfiConverterTypeCorePlaybackContract_lift(_ pointer: UnsafeMutableRa
 #endif
 public func FfiConverterTypeCorePlaybackContract_lower(_ value: CorePlaybackContract) -> UnsafeMutableRawPointer {
     return FfiConverterTypeCorePlaybackContract.lower(value)
+}
+
+
+
+
+
+
+/**
+ * This Device among the others of its Library. One for each running app, kept until the
+ * server or the profile changes.
+ */
+public protocol CorePlayingProtocol: AnyObject, Sendable {
+
+    /**
+     * Something happened in the app. Never blocks. What follows from it comes to the host.
+     */
+    func send(event: CorePlayingEvent)
+
+    /**
+     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     */
+    func stop()
+
+    /**
+     * The last view that was shown.
+     */
+    func view()  -> CorePlayingView
+
+}
+/**
+ * This Device among the others of its Library. One for each running app, kept until the
+ * server or the profile changes.
+ */
+open class CorePlaying: CorePlayingProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_podlist_core_ffi_fn_clone_coreplaying(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_podlist_core_ffi_fn_free_coreplaying(pointer, $0) }
+    }
+
+
+
+
+    /**
+     * Something happened in the app. Never blocks. What follows from it comes to the host.
+     */
+open func send(event: CorePlayingEvent)  {try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_coreplaying_send(self.uniffiClonePointer(),
+        FfiConverterTypeCorePlayingEvent_lower(event),$0
+    )
+}
+}
+
+    /**
+     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     */
+open func stop()  {try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_coreplaying_stop(self.uniffiClonePointer(),$0
+    )
+}
+}
+
+    /**
+     * The last view that was shown.
+     */
+open func view() -> CorePlayingView  {
+    return try!  FfiConverterTypeCorePlayingView_lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_coreplaying_view(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlaying: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = CorePlaying
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> CorePlaying {
+        return CorePlaying(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: CorePlaying) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlaying {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: CorePlaying, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlaying_lift(_ pointer: UnsafeMutableRawPointer) throws -> CorePlaying {
+    return try FfiConverterTypeCorePlaying.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlaying_lower(_ value: CorePlaying) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeCorePlaying.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The rules without a network, to run packages/domain/protocol/playing-device.json through the
+ * bindings. An app uses [`CorePlaying`].
+ */
+public protocol CorePlayingRulesProtocol: AnyObject, Sendable {
+
+    /**
+     * `input` is `{"event": …}` or `{"news": …}`. The answer has `effects`, `requests`, `view`,
+     * `wantsConnection` and `wakeAt`.
+     */
+    func stepJson(at: Int64, input: String) throws  -> String
+
+}
+/**
+ * The rules without a network, to run packages/domain/protocol/playing-device.json through the
+ * bindings. An app uses [`CorePlaying`].
+ */
+open class CorePlayingRules: CorePlayingRulesProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_podlist_core_ffi_fn_clone_coreplayingrules(self.pointer, $0) }
+    }
+public convenience init(deviceId: String, instance: String) {
+    let pointer =
+        try! rustCall() {
+    uniffi_podlist_core_ffi_fn_constructor_coreplayingrules_new(
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(instance),$0
+    )
+}
+    self.init(unsafeFromRawPointer: pointer)
+}
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_podlist_core_ffi_fn_free_coreplayingrules(pointer, $0) }
+    }
+
+
+
+
+    /**
+     * `input` is `{"event": …}` or `{"news": …}`. The answer has `effects`, `requests`, `view`,
+     * `wantsConnection` and `wakeAt`.
+     */
+open func stepJson(at: Int64, input: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_method_coreplayingrules_step_json(self.uniffiClonePointer(),
+        FfiConverterInt64.lower(at),
+        FfiConverterString.lower(input),$0
+    )
+})
+}
+
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingRules: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = CorePlayingRules
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> CorePlayingRules {
+        return CorePlayingRules(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: CorePlayingRules) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingRules {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: CorePlayingRules, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingRules_lift(_ pointer: UnsafeMutableRawPointer) throws -> CorePlayingRules {
+    return try FfiConverterTypeCorePlayingRules.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingRules_lower(_ value: CorePlayingRules) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeCorePlayingRules.lower(value)
 }
 
 
@@ -3627,6 +3965,537 @@ public func FfiConverterTypeCorePlaybackStatus_lower(_ value: CorePlaybackStatus
 
 
 /**
+ * What a Device has loaded: everything another one needs to go on from there.
+ */
+public struct CorePlayingItem {
+    public var episodeId: String
+    /**
+     * The Playlist it plays from. None for an Episode outside any Playlist.
+     */
+    public var playlistId: String?
+    /**
+     * Seconds.
+     */
+    public var position: Double
+    public var duration: Double?
+    /**
+     * The speed it plays at, wherever that was chosen.
+     */
+    public var speed: Double
+    public var sleep: CorePlayingSleep?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(episodeId: String,
+        /**
+         * The Playlist it plays from. None for an Episode outside any Playlist.
+         */playlistId: String?,
+        /**
+         * Seconds.
+         */position: Double, duration: Double?,
+        /**
+         * The speed it plays at, wherever that was chosen.
+         */speed: Double, sleep: CorePlayingSleep?) {
+        self.episodeId = episodeId
+        self.playlistId = playlistId
+        self.position = position
+        self.duration = duration
+        self.speed = speed
+        self.sleep = sleep
+    }
+}
+
+#if compiler(>=6)
+extension CorePlayingItem: Sendable {}
+#endif
+
+
+extension CorePlayingItem: Equatable, Hashable {
+    public static func ==(lhs: CorePlayingItem, rhs: CorePlayingItem) -> Bool {
+        if lhs.episodeId != rhs.episodeId {
+            return false
+        }
+        if lhs.playlistId != rhs.playlistId {
+            return false
+        }
+        if lhs.position != rhs.position {
+            return false
+        }
+        if lhs.duration != rhs.duration {
+            return false
+        }
+        if lhs.speed != rhs.speed {
+            return false
+        }
+        if lhs.sleep != rhs.sleep {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(episodeId)
+        hasher.combine(playlistId)
+        hasher.combine(position)
+        hasher.combine(duration)
+        hasher.combine(speed)
+        hasher.combine(sleep)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingItem {
+        return
+            try CorePlayingItem(
+                episodeId: FfiConverterString.read(from: &buf),
+                playlistId: FfiConverterOptionString.read(from: &buf),
+                position: FfiConverterDouble.read(from: &buf),
+                duration: FfiConverterOptionDouble.read(from: &buf),
+                speed: FfiConverterDouble.read(from: &buf),
+                sleep: FfiConverterOptionTypeCorePlayingSleep.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CorePlayingItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.episodeId, into: &buf)
+        FfiConverterOptionString.write(value.playlistId, into: &buf)
+        FfiConverterDouble.write(value.position, into: &buf)
+        FfiConverterOptionDouble.write(value.duration, into: &buf)
+        FfiConverterDouble.write(value.speed, into: &buf)
+        FfiConverterOptionTypeCorePlayingSleep.write(value.sleep, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingItem_lift(_ buf: RustBuffer) throws -> CorePlayingItem {
+    return try FfiConverterTypeCorePlayingItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingItem_lower(_ value: CorePlayingItem) -> RustBuffer {
+    return FfiConverterTypeCorePlayingItem.lower(value)
+}
+
+
+public struct CorePlayingOffer {
+    public var id: Int64
+    public var name: String
+    public var episodeId: String
+    public var position: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: Int64, name: String, episodeId: String, position: Double) {
+        self.id = id
+        self.name = name
+        self.episodeId = episodeId
+        self.position = position
+    }
+}
+
+#if compiler(>=6)
+extension CorePlayingOffer: Sendable {}
+#endif
+
+
+extension CorePlayingOffer: Equatable, Hashable {
+    public static func ==(lhs: CorePlayingOffer, rhs: CorePlayingOffer) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.name != rhs.name {
+            return false
+        }
+        if lhs.episodeId != rhs.episodeId {
+            return false
+        }
+        if lhs.position != rhs.position {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(episodeId)
+        hasher.combine(position)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingOffer {
+        return
+            try CorePlayingOffer(
+                id: FfiConverterInt64.read(from: &buf),
+                name: FfiConverterString.read(from: &buf),
+                episodeId: FfiConverterString.read(from: &buf),
+                position: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CorePlayingOffer, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.episodeId, into: &buf)
+        FfiConverterDouble.write(value.position, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingOffer_lift(_ buf: RustBuffer) throws -> CorePlayingOffer {
+    return try FfiConverterTypeCorePlayingOffer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingOffer_lower(_ value: CorePlayingOffer) -> RustBuffer {
+    return FfiConverterTypeCorePlayingOffer.lower(value)
+}
+
+
+/**
+ * Another Device. While it plays, its Position is `item.position` plus `item.speed` for each
+ * second since `as_of`.
+ */
+public struct CorePlayingOther {
+    public var id: String
+    public var name: String
+    public var kind: CoreDeviceKind
+    public var item: CorePlayingItem
+    /**
+     * Milliseconds since the epoch.
+     */
+    public var asOf: Int64
+    /**
+     * Milliseconds since the epoch.
+     */
+    public var heardAt: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, kind: CoreDeviceKind, item: CorePlayingItem,
+        /**
+         * Milliseconds since the epoch.
+         */asOf: Int64,
+        /**
+         * Milliseconds since the epoch.
+         */heardAt: Int64) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.item = item
+        self.asOf = asOf
+        self.heardAt = heardAt
+    }
+}
+
+#if compiler(>=6)
+extension CorePlayingOther: Sendable {}
+#endif
+
+
+extension CorePlayingOther: Equatable, Hashable {
+    public static func ==(lhs: CorePlayingOther, rhs: CorePlayingOther) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.name != rhs.name {
+            return false
+        }
+        if lhs.kind != rhs.kind {
+            return false
+        }
+        if lhs.item != rhs.item {
+            return false
+        }
+        if lhs.asOf != rhs.asOf {
+            return false
+        }
+        if lhs.heardAt != rhs.heardAt {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+        hasher.combine(kind)
+        hasher.combine(item)
+        hasher.combine(asOf)
+        hasher.combine(heardAt)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingOther: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingOther {
+        return
+            try CorePlayingOther(
+                id: FfiConverterString.read(from: &buf),
+                name: FfiConverterString.read(from: &buf),
+                kind: FfiConverterTypeCoreDeviceKind.read(from: &buf),
+                item: FfiConverterTypeCorePlayingItem.read(from: &buf),
+                asOf: FfiConverterInt64.read(from: &buf),
+                heardAt: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CorePlayingOther, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeCoreDeviceKind.write(value.kind, into: &buf)
+        FfiConverterTypeCorePlayingItem.write(value.item, into: &buf)
+        FfiConverterInt64.write(value.asOf, into: &buf)
+        FfiConverterInt64.write(value.heardAt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingOther_lift(_ buf: RustBuffer) throws -> CorePlayingOther {
+    return try FfiConverterTypeCorePlayingOther.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingOther_lower(_ value: CorePlayingOther) -> RustBuffer {
+    return FfiConverterTypeCorePlayingOther.lower(value)
+}
+
+
+public struct CorePlayingQuestion {
+    public var name: String
+    /**
+     * True: Move here or Control. False: play it here or there.
+     */
+    public var sameEpisode: Bool
+    public var here: CorePlayingItem
+    public var there: CorePlayingItem
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String,
+        /**
+         * True: Move here or Control. False: play it here or there.
+         */sameEpisode: Bool, here: CorePlayingItem, there: CorePlayingItem) {
+        self.name = name
+        self.sameEpisode = sameEpisode
+        self.here = here
+        self.there = there
+    }
+}
+
+#if compiler(>=6)
+extension CorePlayingQuestion: Sendable {}
+#endif
+
+
+extension CorePlayingQuestion: Equatable, Hashable {
+    public static func ==(lhs: CorePlayingQuestion, rhs: CorePlayingQuestion) -> Bool {
+        if lhs.name != rhs.name {
+            return false
+        }
+        if lhs.sameEpisode != rhs.sameEpisode {
+            return false
+        }
+        if lhs.here != rhs.here {
+            return false
+        }
+        if lhs.there != rhs.there {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(name)
+        hasher.combine(sameEpisode)
+        hasher.combine(here)
+        hasher.combine(there)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingQuestion: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingQuestion {
+        return
+            try CorePlayingQuestion(
+                name: FfiConverterString.read(from: &buf),
+                sameEpisode: FfiConverterBool.read(from: &buf),
+                here: FfiConverterTypeCorePlayingItem.read(from: &buf),
+                there: FfiConverterTypeCorePlayingItem.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CorePlayingQuestion, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.sameEpisode, into: &buf)
+        FfiConverterTypeCorePlayingItem.write(value.here, into: &buf)
+        FfiConverterTypeCorePlayingItem.write(value.there, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingQuestion_lift(_ buf: RustBuffer) throws -> CorePlayingQuestion {
+    return try FfiConverterTypeCorePlayingQuestion.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingQuestion_lower(_ value: CorePlayingQuestion) -> RustBuffer {
+    return FfiConverterTypeCorePlayingQuestion.lower(value)
+}
+
+
+public struct CorePlayingView {
+    /**
+     * False on an older server, without one, and offline: hide everything about it.
+     */
+    public var available: Bool
+    public var bar: CorePlayingBar
+    public var question: CorePlayingQuestion?
+    /**
+     * Playback is on its way to this Device.
+     */
+    public var moving: Bool
+    /**
+     * Another Device was further along: "Jump to 34:10, from Pixel".
+     */
+    public var offer: CorePlayingOffer?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * False on an older server, without one, and offline: hide everything about it.
+         */available: Bool, bar: CorePlayingBar, question: CorePlayingQuestion?,
+        /**
+         * Playback is on its way to this Device.
+         */moving: Bool,
+        /**
+         * Another Device was further along: "Jump to 34:10, from Pixel".
+         */offer: CorePlayingOffer?) {
+        self.available = available
+        self.bar = bar
+        self.question = question
+        self.moving = moving
+        self.offer = offer
+    }
+}
+
+#if compiler(>=6)
+extension CorePlayingView: Sendable {}
+#endif
+
+
+extension CorePlayingView: Equatable, Hashable {
+    public static func ==(lhs: CorePlayingView, rhs: CorePlayingView) -> Bool {
+        if lhs.available != rhs.available {
+            return false
+        }
+        if lhs.bar != rhs.bar {
+            return false
+        }
+        if lhs.question != rhs.question {
+            return false
+        }
+        if lhs.moving != rhs.moving {
+            return false
+        }
+        if lhs.offer != rhs.offer {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(available)
+        hasher.combine(bar)
+        hasher.combine(question)
+        hasher.combine(moving)
+        hasher.combine(offer)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingView {
+        return
+            try CorePlayingView(
+                available: FfiConverterBool.read(from: &buf),
+                bar: FfiConverterTypeCorePlayingBar.read(from: &buf),
+                question: FfiConverterOptionTypeCorePlayingQuestion.read(from: &buf),
+                moving: FfiConverterBool.read(from: &buf),
+                offer: FfiConverterOptionTypeCorePlayingOffer.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CorePlayingView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterTypeCorePlayingBar.write(value.bar, into: &buf)
+        FfiConverterOptionTypeCorePlayingQuestion.write(value.question, into: &buf)
+        FfiConverterBool.write(value.moving, into: &buf)
+        FfiConverterOptionTypeCorePlayingOffer.write(value.offer, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingView_lift(_ buf: RustBuffer) throws -> CorePlayingView {
+    return try FfiConverterTypeCorePlayingView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingView_lower(_ value: CorePlayingView) -> RustBuffer {
+    return FfiConverterTypeCorePlayingView.lower(value)
+}
+
+
+/**
  * What only the adapter knows about fetching the next Entry ahead.
  */
 public struct CorePrefetchInput {
@@ -4190,6 +5059,90 @@ public func FfiConverterTypeCoreWalCheckpoint_lift(_ buf: RustBuffer) throws -> 
 public func FfiConverterTypeCoreWalCheckpoint_lower(_ value: CoreWalCheckpoint) -> RustBuffer {
     return FfiConverterTypeCoreWalCheckpoint.lower(value)
 }
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CoreDeviceKind {
+
+    case pwa
+    case desktop
+    case android
+    case web
+}
+
+
+#if compiler(>=6)
+extension CoreDeviceKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreDeviceKind: FfiConverterRustBuffer {
+    typealias SwiftType = CoreDeviceKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreDeviceKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .pwa
+
+        case 2: return .desktop
+
+        case 3: return .android
+
+        case 4: return .web
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CoreDeviceKind, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .pwa:
+            writeInt(&buf, Int32(1))
+
+
+        case .desktop:
+            writeInt(&buf, Int32(2))
+
+
+        case .android:
+            writeInt(&buf, Int32(3))
+
+
+        case .web:
+            writeInt(&buf, Int32(4))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreDeviceKind_lift(_ buf: RustBuffer) throws -> CoreDeviceKind {
+    return try FfiConverterTypeCoreDeviceKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreDeviceKind_lower(_ value: CoreDeviceKind) -> RustBuffer {
+    return FfiConverterTypeCoreDeviceKind.lower(value)
+}
+
+
+extension CoreDeviceKind: Equatable, Hashable {}
+
+
+
+
+
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
@@ -5316,6 +6269,979 @@ extension CorePlaybackInput: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
+public enum CorePlayingBar {
+
+    /**
+     * Show this Device's own player.
+     */
+    case nothing
+    /**
+     * "Playing on Pixel", with Control and Move here.
+     */
+    case playingOn(device: CorePlayingOther,
+        /**
+         * False while it is paused, which shows only when controlling it.
+         */playing: Bool, controlling: Bool,
+        /**
+         * It can be reached.
+         */canControl: Bool,
+        /**
+         * A button was pressed and it hasn't said that it did it.
+         */waiting: Bool
+    )
+    /**
+     * It stopped answering. Offer Continue here, and say when it was last heard.
+     */
+    case lost(device: CorePlayingOther
+    )
+    /**
+     * "Played on Pixel 2 minutes ago".
+     */
+    case recentlyPlayed(name: String, episodeId: String, position: Double,
+        /**
+         * Milliseconds since the epoch.
+         */at: Int64
+    )
+}
+
+
+#if compiler(>=6)
+extension CorePlayingBar: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingBar: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingBar
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingBar {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .nothing
+
+        case 2: return .playingOn(device: try FfiConverterTypeCorePlayingOther.read(from: &buf), playing: try FfiConverterBool.read(from: &buf), controlling: try FfiConverterBool.read(from: &buf), canControl: try FfiConverterBool.read(from: &buf), waiting: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 3: return .lost(device: try FfiConverterTypeCorePlayingOther.read(from: &buf)
+        )
+
+        case 4: return .recentlyPlayed(name: try FfiConverterString.read(from: &buf), episodeId: try FfiConverterString.read(from: &buf), position: try FfiConverterDouble.read(from: &buf), at: try FfiConverterInt64.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingBar, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .nothing:
+            writeInt(&buf, Int32(1))
+
+
+        case let .playingOn(device,playing,controlling,canControl,waiting):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeCorePlayingOther.write(device, into: &buf)
+            FfiConverterBool.write(playing, into: &buf)
+            FfiConverterBool.write(controlling, into: &buf)
+            FfiConverterBool.write(canControl, into: &buf)
+            FfiConverterBool.write(waiting, into: &buf)
+
+
+        case let .lost(device):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeCorePlayingOther.write(device, into: &buf)
+
+
+        case let .recentlyPlayed(name,episodeId,position,at):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(episodeId, into: &buf)
+            FfiConverterDouble.write(position, into: &buf)
+            FfiConverterInt64.write(at, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingBar_lift(_ buf: RustBuffer) throws -> CorePlayingBar {
+    return try FfiConverterTypeCorePlayingBar.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingBar_lower(_ value: CorePlayingBar) -> RustBuffer {
+    return FfiConverterTypeCorePlayingBar.lower(value)
+}
+
+
+extension CorePlayingBar: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CorePlayingButton {
+
+    case play
+    case pause
+    /**
+     * Seconds from the start.
+     */
+    case seek(position: Double
+    )
+    /**
+     * Forwards, or backwards when negative.
+     */
+    case skip(seconds: Double
+    )
+    case next
+    case previous
+    case setSpeed(speed: Double
+    )
+    case setSleep(sleep: CorePlayingSleep?
+    )
+    /**
+     * Play this one instead of what is loaded.
+     */
+    case playEntry(item: CorePlayingItem
+    )
+}
+
+
+#if compiler(>=6)
+extension CorePlayingButton: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingButton: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingButton
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingButton {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .play
+
+        case 2: return .pause
+
+        case 3: return .seek(position: try FfiConverterDouble.read(from: &buf)
+        )
+
+        case 4: return .skip(seconds: try FfiConverterDouble.read(from: &buf)
+        )
+
+        case 5: return .next
+
+        case 6: return .previous
+
+        case 7: return .setSpeed(speed: try FfiConverterDouble.read(from: &buf)
+        )
+
+        case 8: return .setSleep(sleep: try FfiConverterOptionTypeCorePlayingSleep.read(from: &buf)
+        )
+
+        case 9: return .playEntry(item: try FfiConverterTypeCorePlayingItem.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingButton, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .play:
+            writeInt(&buf, Int32(1))
+
+
+        case .pause:
+            writeInt(&buf, Int32(2))
+
+
+        case let .seek(position):
+            writeInt(&buf, Int32(3))
+            FfiConverterDouble.write(position, into: &buf)
+
+
+        case let .skip(seconds):
+            writeInt(&buf, Int32(4))
+            FfiConverterDouble.write(seconds, into: &buf)
+
+
+        case .next:
+            writeInt(&buf, Int32(5))
+
+
+        case .previous:
+            writeInt(&buf, Int32(6))
+
+
+        case let .setSpeed(speed):
+            writeInt(&buf, Int32(7))
+            FfiConverterDouble.write(speed, into: &buf)
+
+
+        case let .setSleep(sleep):
+            writeInt(&buf, Int32(8))
+            FfiConverterOptionTypeCorePlayingSleep.write(sleep, into: &buf)
+
+
+        case let .playEntry(item):
+            writeInt(&buf, Int32(9))
+            FfiConverterTypeCorePlayingItem.write(item, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingButton_lift(_ buf: RustBuffer) throws -> CorePlayingButton {
+    return try FfiConverterTypeCorePlayingButton.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingButton_lower(_ value: CorePlayingButton) -> RustBuffer {
+    return FfiConverterTypeCorePlayingButton.lower(value)
+}
+
+
+extension CorePlayingButton: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CorePlayingChoice {
+
+    /**
+     * The same Episode goes on here.
+     */
+    case moveHere
+    /**
+     * Another Episode plays here and the other Device pauses.
+     */
+    case playHere
+    /**
+     * Another Episode plays over there.
+     */
+    case playThere
+    /**
+     * The buttons here work the other Device.
+     */
+    case control
+    case releaseControl
+    /**
+     * Go on from the last known place of a Device that is lost or paused.
+     */
+    case continueHere
+    /**
+     * Take the place that was offered.
+     */
+    case jump
+    case dismissJump
+    /**
+     * Close the question, or stop a move that is still getting ready.
+     */
+    case cancel
+}
+
+
+#if compiler(>=6)
+extension CorePlayingChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingChoice: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingChoice
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingChoice {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .moveHere
+
+        case 2: return .playHere
+
+        case 3: return .playThere
+
+        case 4: return .control
+
+        case 5: return .releaseControl
+
+        case 6: return .continueHere
+
+        case 7: return .jump
+
+        case 8: return .dismissJump
+
+        case 9: return .cancel
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingChoice, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .moveHere:
+            writeInt(&buf, Int32(1))
+
+
+        case .playHere:
+            writeInt(&buf, Int32(2))
+
+
+        case .playThere:
+            writeInt(&buf, Int32(3))
+
+
+        case .control:
+            writeInt(&buf, Int32(4))
+
+
+        case .releaseControl:
+            writeInt(&buf, Int32(5))
+
+
+        case .continueHere:
+            writeInt(&buf, Int32(6))
+
+
+        case .jump:
+            writeInt(&buf, Int32(7))
+
+
+        case .dismissJump:
+            writeInt(&buf, Int32(8))
+
+
+        case .cancel:
+            writeInt(&buf, Int32(9))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingChoice_lift(_ buf: RustBuffer) throws -> CorePlayingChoice {
+    return try FfiConverterTypeCorePlayingChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingChoice_lower(_ value: CorePlayingChoice) -> RustBuffer {
+    return FfiConverterTypeCorePlayingChoice.lower(value)
+}
+
+
+extension CorePlayingChoice: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CorePlayingEffect {
+
+    /**
+     * Load this and buffer at its Position, without sound. What plays or is loaded now stays
+     * until `Start`. Answer `Prepared` or `PrepareFailed` with the same id.
+     */
+    case prepare(id: UInt64, item: CorePlayingItem
+    )
+    /**
+     * Start sound now: this Episode, place, speed and sleep timer. Nothing else may.
+     */
+    case start(item: CorePlayingItem,
+        /**
+         * Record what Play records for an Episode that was picked: its place in the Playlist
+         * and the Cursor. Otherwise it is the same Entry going on, and nothing is recorded.
+         */picked: Bool
+    )
+    /**
+     * Forget what was prepared.
+     */
+    case abandon(id: UInt64
+    )
+    /**
+     * Playback moved away. Pause, save the Position and listening time, and switch the sleep
+     * timer off. Then answer `Yielded`.
+     */
+    case pauseAndReport
+    /**
+     * What this button does on this Device.
+     */
+    case `do`(button: CorePlayingButton
+    )
+    /**
+     * Go on with the Rewind.
+     */
+    case rewind
+    /**
+     * Say this once, briefly.
+     */
+    case tell(message: CorePlayingMessage
+    )
+}
+
+
+#if compiler(>=6)
+extension CorePlayingEffect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingEffect: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingEffect
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingEffect {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .prepare(id: try FfiConverterUInt64.read(from: &buf), item: try FfiConverterTypeCorePlayingItem.read(from: &buf)
+        )
+
+        case 2: return .start(item: try FfiConverterTypeCorePlayingItem.read(from: &buf), picked: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 3: return .abandon(id: try FfiConverterUInt64.read(from: &buf)
+        )
+
+        case 4: return .pauseAndReport
+
+        case 5: return .`do`(button: try FfiConverterTypeCorePlayingButton.read(from: &buf)
+        )
+
+        case 6: return .rewind
+
+        case 7: return .tell(message: try FfiConverterTypeCorePlayingMessage.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingEffect, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .prepare(id,item):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt64.write(id, into: &buf)
+            FfiConverterTypeCorePlayingItem.write(item, into: &buf)
+
+
+        case let .start(item,picked):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeCorePlayingItem.write(item, into: &buf)
+            FfiConverterBool.write(picked, into: &buf)
+
+
+        case let .abandon(id):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt64.write(id, into: &buf)
+
+
+        case .pauseAndReport:
+            writeInt(&buf, Int32(4))
+
+
+        case let .`do`(button):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeCorePlayingButton.write(button, into: &buf)
+
+
+        case .rewind:
+            writeInt(&buf, Int32(6))
+
+
+        case let .tell(message):
+            writeInt(&buf, Int32(7))
+            FfiConverterTypeCorePlayingMessage.write(message, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingEffect_lift(_ buf: RustBuffer) throws -> CorePlayingEffect {
+    return try FfiConverterTypeCorePlayingEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingEffect_lower(_ value: CorePlayingEffect) -> RustBuffer {
+    return FfiConverterTypeCorePlayingEffect.lower(value)
+}
+
+
+extension CorePlayingEffect: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What happens in the app.
+ */
+
+public enum CorePlayingEvent {
+
+    /**
+     * The app came on screen, or left it.
+     */
+    case onScreen(visible: Bool
+    )
+    /**
+     * The player here: at every change, and every 10 seconds or so while playing.
+     */
+    case player(item: CorePlayingItem?, playing: Bool
+    )
+    /**
+     * A button, a media key, Siri or anything else a person used to work playback.
+     * `PlayEntry` plays something picked; `Play` goes on with what is loaded.
+     */
+    case press(button: CorePlayingButton,
+        /**
+         * False when no question can be shown: headphones, lock screen, car, automation.
+         */canAsk: Bool,
+        /**
+         * The person chose this very place, like a Chapter.
+         */exact: Bool
+    )
+    case choose(choice: CorePlayingChoice
+    )
+    /**
+     * `Prepare` is ready to start at once.
+     */
+    case prepared(id: UInt64
+    )
+    case prepareFailed(id: UInt64
+    )
+    /**
+     * The sound of `Start` didn't come.
+     */
+    case startFailed(needsClick: Bool
+    )
+    /**
+     * The answer to `PauseAndReport`.
+     */
+    case yielded(item: CorePlayingItem
+    )
+    /**
+     * The app would go on by itself now.
+     */
+    case wantsToResume(reason: CoreResumeReason
+    )
+    /**
+     * A person chose Rewind for this Playlist.
+     */
+    case wantsToRewind(playlistId: String
+    )
+    /**
+     * [`CorePlaying`] sends this itself.
+     */
+    case tick
+}
+
+
+#if compiler(>=6)
+extension CorePlayingEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingEvent: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingEvent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingEvent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .onScreen(visible: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 2: return .player(item: try FfiConverterOptionTypeCorePlayingItem.read(from: &buf), playing: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 3: return .press(button: try FfiConverterTypeCorePlayingButton.read(from: &buf), canAsk: try FfiConverterBool.read(from: &buf), exact: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 4: return .choose(choice: try FfiConverterTypeCorePlayingChoice.read(from: &buf)
+        )
+
+        case 5: return .prepared(id: try FfiConverterUInt64.read(from: &buf)
+        )
+
+        case 6: return .prepareFailed(id: try FfiConverterUInt64.read(from: &buf)
+        )
+
+        case 7: return .startFailed(needsClick: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 8: return .yielded(item: try FfiConverterTypeCorePlayingItem.read(from: &buf)
+        )
+
+        case 9: return .wantsToResume(reason: try FfiConverterTypeCoreResumeReason.read(from: &buf)
+        )
+
+        case 10: return .wantsToRewind(playlistId: try FfiConverterString.read(from: &buf)
+        )
+
+        case 11: return .tick
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingEvent, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .onScreen(visible):
+            writeInt(&buf, Int32(1))
+            FfiConverterBool.write(visible, into: &buf)
+
+
+        case let .player(item,playing):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionTypeCorePlayingItem.write(item, into: &buf)
+            FfiConverterBool.write(playing, into: &buf)
+
+
+        case let .press(button,canAsk,exact):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeCorePlayingButton.write(button, into: &buf)
+            FfiConverterBool.write(canAsk, into: &buf)
+            FfiConverterBool.write(exact, into: &buf)
+
+
+        case let .choose(choice):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeCorePlayingChoice.write(choice, into: &buf)
+
+
+        case let .prepared(id):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt64.write(id, into: &buf)
+
+
+        case let .prepareFailed(id):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt64.write(id, into: &buf)
+
+
+        case let .startFailed(needsClick):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(needsClick, into: &buf)
+
+
+        case let .yielded(item):
+            writeInt(&buf, Int32(8))
+            FfiConverterTypeCorePlayingItem.write(item, into: &buf)
+
+
+        case let .wantsToResume(reason):
+            writeInt(&buf, Int32(9))
+            FfiConverterTypeCoreResumeReason.write(reason, into: &buf)
+
+
+        case let .wantsToRewind(playlistId):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(playlistId, into: &buf)
+
+
+        case .tick:
+            writeInt(&buf, Int32(11))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingEvent_lift(_ buf: RustBuffer) throws -> CorePlayingEvent {
+    return try FfiConverterTypeCorePlayingEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingEvent_lower(_ value: CorePlayingEvent) -> RustBuffer {
+    return FfiConverterTypeCorePlayingEvent.lower(value)
+}
+
+
+extension CorePlayingEvent: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CorePlayingMessage {
+
+    /**
+     * It plays on that Device now, so this one stopped.
+     */
+    case moved(name: String
+    )
+    /**
+     * The Episode can't be played here. The other Device goes on.
+     */
+    case cannotPlayHere
+    /**
+     * The other Device can't play it.
+     */
+    case cannotPlayThere(name: String
+    )
+    /**
+     * The browser over there wants a click first.
+     */
+    case needsClick(name: String
+    )
+    /**
+     * The button did nothing: what plays there has changed.
+     */
+    case changed(name: String
+    )
+    /**
+     * The button did nothing: that Device or the server didn't answer.
+     */
+    case noAnswer(name: String
+    )
+}
+
+
+#if compiler(>=6)
+extension CorePlayingMessage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingMessage: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingMessage
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingMessage {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .moved(name: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .cannotPlayHere
+
+        case 3: return .cannotPlayThere(name: try FfiConverterString.read(from: &buf)
+        )
+
+        case 4: return .needsClick(name: try FfiConverterString.read(from: &buf)
+        )
+
+        case 5: return .changed(name: try FfiConverterString.read(from: &buf)
+        )
+
+        case 6: return .noAnswer(name: try FfiConverterString.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingMessage, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .moved(name):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(name, into: &buf)
+
+
+        case .cannotPlayHere:
+            writeInt(&buf, Int32(2))
+
+
+        case let .cannotPlayThere(name):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(name, into: &buf)
+
+
+        case let .needsClick(name):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(name, into: &buf)
+
+
+        case let .changed(name):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(name, into: &buf)
+
+
+        case let .noAnswer(name):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(name, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingMessage_lift(_ buf: RustBuffer) throws -> CorePlayingMessage {
+    return try FfiConverterTypeCorePlayingMessage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingMessage_lower(_ value: CorePlayingMessage) -> RustBuffer {
+    return FfiConverterTypeCorePlayingMessage.lower(value)
+}
+
+
+extension CorePlayingMessage: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * The sleep timer that is running.
+ */
+
+public enum CorePlayingSleep {
+
+    case after(remainingSeconds: Double
+    )
+    case chapterEnd
+    case episodeEnd
+}
+
+
+#if compiler(>=6)
+extension CorePlayingSleep: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCorePlayingSleep: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingSleep
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CorePlayingSleep {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .after(remainingSeconds: try FfiConverterDouble.read(from: &buf)
+        )
+
+        case 2: return .chapterEnd
+
+        case 3: return .episodeEnd
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CorePlayingSleep, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .after(remainingSeconds):
+            writeInt(&buf, Int32(1))
+            FfiConverterDouble.write(remainingSeconds, into: &buf)
+
+
+        case .chapterEnd:
+            writeInt(&buf, Int32(2))
+
+
+        case .episodeEnd:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingSleep_lift(_ buf: RustBuffer) throws -> CorePlayingSleep {
+    return try FfiConverterTypeCorePlayingSleep.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCorePlayingSleep_lower(_ value: CorePlayingSleep) -> RustBuffer {
+    return FfiConverterTypeCorePlayingSleep.lower(value)
+}
+
+
+extension CorePlayingSleep: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
 public enum CorePrefetchDecision {
 
     /**
@@ -5543,6 +7469,82 @@ public func FfiConverterTypeCoreReadFailure_lower(_ value: CoreReadFailure) -> R
 
 
 extension CoreReadFailure: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum CoreResumeReason {
+
+    /**
+     * A phone call, an alarm or another app's sound ended.
+     */
+    case interruption
+    /**
+     * The computer woke up.
+     */
+    case wake
+}
+
+
+#if compiler(>=6)
+extension CoreResumeReason: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreResumeReason: FfiConverterRustBuffer {
+    typealias SwiftType = CoreResumeReason
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreResumeReason {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .interruption
+
+        case 2: return .wake
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CoreResumeReason, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .interruption:
+            writeInt(&buf, Int32(1))
+
+
+        case .wake:
+            writeInt(&buf, Int32(2))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreResumeReason_lift(_ buf: RustBuffer) throws -> CoreResumeReason {
+    return try FfiConverterTypeCoreResumeReason.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreResumeReason_lower(_ value: CoreResumeReason) -> RustBuffer {
+    return FfiConverterTypeCoreResumeReason.lower(value)
+}
+
+
+extension CoreResumeReason: Equatable, Hashable {}
 
 
 
@@ -6401,6 +8403,185 @@ extension CoreTransportTime: Equatable, Hashable {}
 
 
 /**
+ * The app. Called on a thread of the library, one call at a time and in order. Return at once:
+ * hand each call to the main thread in the same order.
+ */
+public protocol CorePlayingHost: AnyObject, Sendable {
+
+    /**
+     * Do this, in this order.
+     */
+    func perform(effect: CorePlayingEffect)
+
+    /**
+     * What to show from now on.
+     */
+    func show(view: CorePlayingView)
+
+    /**
+     * Something changed on the server: sync now.
+     */
+    func syncWanted()
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCorePlayingHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceCorePlayingHost] = [UniffiVTableCallbackInterfaceCorePlayingHost(
+        perform: { (
+            uniffiHandle: UInt64,
+            effect: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCorePlayingHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.perform(
+                     effect: try FfiConverterTypeCorePlayingEffect_lift(effect)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        show: { (
+            uniffiHandle: UInt64,
+            view: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCorePlayingHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.show(
+                     view: try FfiConverterTypeCorePlayingView_lift(view)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        syncWanted: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCorePlayingHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.syncWanted(
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterCallbackInterfaceCorePlayingHost.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface CorePlayingHost: handle missing in uniffiFree")
+            }
+        }
+    )]
+}
+
+private func uniffiCallbackInitCorePlayingHost() {
+    uniffi_podlist_core_ffi_fn_init_callback_vtable_coreplayinghost(UniffiCallbackInterfaceCorePlayingHost.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceCorePlayingHost {
+    fileprivate static let handleMap = UniffiHandleMap<CorePlayingHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceCorePlayingHost : FfiConverter {
+    typealias SwiftType = CorePlayingHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCorePlayingHost_lift(_ handle: UInt64) throws -> CorePlayingHost {
+    return try FfiConverterCallbackInterfaceCorePlayingHost.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCorePlayingHost_lower(_ v: CorePlayingHost) -> UInt64 {
+    return FfiConverterCallbackInterfaceCorePlayingHost.lower(v)
+}
+
+
+
+
+/**
  * Called on the thread that runs [`CoreLibrary::index_search`], with no lock held.
  */
 public protocol CoreSearchIndexListener: AnyObject, Sendable {
@@ -6983,6 +9164,78 @@ fileprivate struct FfiConverterOptionTypeCorePlaybackStatus: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCorePlayingItem: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingItem?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCorePlayingItem.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCorePlayingItem.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCorePlayingOffer: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingOffer?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCorePlayingOffer.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCorePlayingOffer.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCorePlayingQuestion: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingQuestion?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCorePlayingQuestion.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCorePlayingQuestion.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeCoreFailureReason: FfiConverterRustBuffer {
     typealias SwiftType = CoreFailureReason?
 
@@ -6999,6 +9252,30 @@ fileprivate struct FfiConverterOptionTypeCoreFailureReason: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeCoreFailureReason.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCorePlayingSleep: FfiConverterRustBuffer {
+    typealias SwiftType = CorePlayingSleep?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCorePlayingSleep.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCorePlayingSleep.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -7892,6 +10169,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_pairing_panel_url() != 57376) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_playing() != 50561) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_query_view_count() != 65307) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -7997,6 +10277,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status() != 14623) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplaying_send() != 1697) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplaying_stop() != 3640) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplaying_view() != 43749) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplayingrules_step_json() != 5681) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_method_coresqlitedb_cancel_handle() != 14557) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -8033,10 +10325,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_constructor_coreplaybackcontract_new() != 33575) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_constructor_coreplayingrules_new() != 25970) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open() != 4424) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_constructor_coresqlitedb_open_in_memory() != 62957) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplayinghost_perform() != 19111) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplayinghost_show() != 62477) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplayinghost_sync_wanted() != 31851) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_coresearchindexlistener_progressed() != 52938) {
@@ -8055,6 +10359,7 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitCorePlayingHost()
     uniffiCallbackInitCoreSearchIndexListener()
     uniffiCallbackInitCoreSecretsStore()
     uniffiCallbackInitCoreSyncListener()

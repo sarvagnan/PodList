@@ -5,13 +5,30 @@ import app.podlist.domain.ProtocolJson
 import app.podlist.domain.SyncProtocol
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import uniffi.podlist_core_ffi.CoreLibrary
+import uniffi.podlist_core_ffi.CorePlayingButton
+import uniffi.podlist_core_ffi.CorePlayingEffect
+import uniffi.podlist_core_ffi.CorePlayingEvent
+import uniffi.podlist_core_ffi.CorePlayingHost
+import uniffi.podlist_core_ffi.CorePlayingItem
+import uniffi.podlist_core_ffi.CorePlayingRules
+import uniffi.podlist_core_ffi.CorePlayingSleep
+import uniffi.podlist_core_ffi.CorePlayingView
 import uniffi.podlist_core_ffi.CoreSecretsStore
 import uniffi.podlist_core_ffi.coreFoldMentions
 import uniffi.podlist_core_ffi.coreIsFinished
@@ -68,6 +85,63 @@ class RustCoreBridgeTest {
             assertEquals(choices(expected.getValue("carry")), settled.carry)
             assertEquals(choices(expected.getValue("now")), settled.now)
             assertEquals(expected.getValue("replaced").jsonArray.size, settled.replaced.size)
+        }
+    }
+
+    @Test
+    fun playingDeviceMatchesTheSharedFixture() {
+        val file = Json.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "playing-device.json"))).jsonObject
+        val device = file.getValue("device").jsonObject
+        fun id(key: String) = device.getValue(key).jsonPrimitive.content
+        val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
+        assertTrue(cases.isNotEmpty())
+        for (case in cases) {
+            CorePlayingRules(id("deviceId"), id("instance")).use { rules ->
+                case.getValue("steps").jsonArray.map { it.jsonObject }.forEachIndexed { index, step ->
+                    val input = JsonObject(step.filterKeys { it == "event" || it == "news" })
+                    val at = step.getValue("at").jsonPrimitive.long
+                    val actual = Json.parseToJsonElement(rules.stepJson(at, input.toString())).jsonObject
+                    fun check(key: String, actual: JsonElement, expected: JsonElement) =
+                        assertTrue(same(actual, expected), "${case["name"]}, step $index, $key:\n$expected\n$actual")
+                    for (key in listOf("effects", "requests")) check(key, actual.getValue(key), step.getValue(key))
+                    val view = actual.getValue("view").jsonObject
+                    for ((key, expected) in step["view"]?.jsonObject.orEmpty()) check(key, view.getValue(key), expected)
+                }
+            }
+        }
+    }
+
+    /** Positions are the result of a calculation. */
+    private fun same(a: JsonElement, b: JsonElement): Boolean = when {
+        a is JsonObject && b is JsonObject -> a.keys == b.keys && a.all { (key, value) -> same(value, b.getValue(key)) }
+        a is JsonArray && b is JsonArray -> a.size == b.size && a.zip(b).all { (a, b) -> same(a, b) }
+        a is JsonPrimitive && b is JsonPrimitive && !a.isString && !b.isString -> {
+            val (one, two) = a.doubleOrNull to b.doubleOrNull
+            if (one != null && two != null) abs(one - two) < 1e-6 else a == b
+        }
+        else -> a == b
+    }
+
+    @Test
+    fun aPressOnAStandaloneDeviceJustPlaysHere() {
+        val effects = LinkedBlockingQueue<CorePlayingEffect>()
+        val host = object : CorePlayingHost {
+            override fun perform(effect: CorePlayingEffect) {
+                effects.add(effect)
+            }
+
+            override fun show(view: CorePlayingView) = Unit
+
+            override fun syncWanted() = Unit
+        }
+        CoreLibrary.openInMemory(InMemoryCoreSecretsStore()).use { library ->
+            library.playing(null, "phone", host).use { playing ->
+                val item = CorePlayingItem("e", null, 12.0, null, 1.5, CorePlayingSleep.After(60.0))
+                playing.send(CorePlayingEvent.Press(CorePlayingButton.PlayEntry(item), canAsk = true, exact = false))
+                assertEquals<CorePlayingEffect?>(CorePlayingEffect.Start(item, true), effects.poll(5, TimeUnit.SECONDS))
+                assertFalse(playing.view().available)
+                playing.stop()
+            }
         }
     }
 

@@ -2,6 +2,7 @@
 //! `@podlist/web` over a minimal, zero-dependency UTF-8 JSON ABI.
 
 mod playback;
+mod playing;
 
 use podlist_core::domain::artwork;
 use podlist_core::domain::downloads::{
@@ -162,7 +163,7 @@ fn serialize_stats(stats: listening::ListeningStats) -> Result<String, String> {
 }
 
 /// JSON dispatcher shared by the WASM export and native tests. Only the
-/// `playback_contract_*` operations keep anything between calls.
+/// `playback_contract_*` and `playing_*` operations keep anything between calls.
 pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
     match op {
         "version" => Ok(json!({
@@ -534,6 +535,7 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
         | "playback_contract_apply"
         | "playback_contract_prefetch"
         | "playback_contract_dispose" => playback::dispatch(op, payload),
+        "playing_create" | "playing_step" | "playing_dispose" => playing::dispatch(op, payload),
         "resolve_artwork_levels" => {
             #[derive(Deserialize)]
             struct Req {

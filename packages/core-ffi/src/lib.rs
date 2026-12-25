@@ -58,6 +58,7 @@ mod index;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod library_tests;
 mod playback;
+mod playing;
 mod readers;
 mod server_reads;
 mod sync;
@@ -67,6 +68,7 @@ pub use cancel::CoreCancelToken;
 pub use edit::CoreEdit;
 pub use index::{CoreSearchIndexListener, CoreSearchIndexProgress};
 pub use playback::*;
+pub use playing::*;
 pub use sync::{CoreSyncEnd, CoreSyncListener, CoreSyncProgress, CoreSyncStep};
 
 uniffi::setup_scaffolding!();
