@@ -2936,6 +2936,209 @@
       ]
     },
     {
+      "name": "Pause before the server has answered the press: it hears of the pause too",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "revision": 1,
+              "device": null,
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "PlayEntry",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [
+            {
+              "_tag": "Start",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "picked": true
+            }
+          ],
+          "requests": [
+            {
+              "id": 1,
+              "action": {
+                "_tag": "Take",
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "playing": true,
+                "continues": false
+              }
+            }
+          ]
+        },
+        {
+          "at": 100,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "e",
+              "playlistId": "default",
+              "position": 100,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": true
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 120,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "Pause"
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [
+            {
+              "_tag": "Do",
+              "button": {
+                "_tag": "Pause"
+              }
+            }
+          ],
+          "requests": []
+        },
+        {
+          "at": 150,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "e",
+              "playlistId": "default",
+              "position": 100.05,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 200,
+          "news": {
+            "_tag": "Answered",
+            "id": 1,
+            "answer": {
+              "_tag": "Taken",
+              "takeover": 5,
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "exact": true,
+              "status": {
+                "revision": 2,
+                "device": {
+                  "id": "phone",
+                  "name": "iPhone",
+                  "kind": "web",
+                  "here": true,
+                  "takeover": 5,
+                  "state": "playing",
+                  "reachable": true,
+                  "item": {
+                    "episodeId": "e",
+                    "playlistId": "default",
+                    "position": 100,
+                    "duration": 3600,
+                    "speed": 1,
+                    "sleep": null
+                  },
+                  "itemAgoMillis": 0,
+                  "heardAgoMillis": 0,
+                  "problem": null,
+                  "handled": []
+                },
+                "offer": null,
+                "recent": null,
+                "commands": 0
+              }
+            }
+          },
+          "effects": [],
+          "requests": [
+            {
+              "id": 2,
+              "action": {
+                "_tag": "Announce",
+                "takeover": 5,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100.05,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "playing": false,
+                "pressedAgoMillis": 200,
+                "pressedSince": false,
+                "problem": null,
+                "handled": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Two Devices press Play together: the server takes the later one",
       "steps": [
         {
