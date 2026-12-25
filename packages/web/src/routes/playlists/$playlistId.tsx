@@ -37,7 +37,7 @@ import { PageHeader } from "../../components/shell/PageHeader.tsx"
 import { useDesktopListSelection } from "../../components/shell/useDesktopListSelection.ts"
 import { episodeDragSource } from "../../lib/episodeDrag.ts"
 import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
-import { playlistPlay } from "../../lib/remembered.ts"
+import { usePlayChoices } from "../../lib/playChoices.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
 import { useScrollMemory } from "../../lib/scrollMemory.ts"
 import { formatLength, formatTime } from "../../lib/time.ts"
@@ -140,7 +140,7 @@ function PlaylistDetail() {
   )
   const act = useEpisodeActions()
   // Whether playing a row may move it: then Play from here, which never does, has a name of its own.
-  const [rowsMove] = useState(() => playlistPlay.get() !== "keep")
+  const rowsMove = usePlayChoices().playlistPlay !== "keep"
   const [adding, setAdding] = useState<{ id: string; title: string } | null>(null)
   const confirm = useConfirm()
   const playlist = state?.playlists.find((p) => p.id === playlistId)

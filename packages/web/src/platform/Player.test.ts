@@ -1,7 +1,7 @@
 import { ContextReplay } from "./ContextReplay.ts"
 import { describe, expect, it } from "@effect/vitest"
 import { vi } from "vitest"
-import { resumeContext } from "../lib/remembered.ts"
+import { playChoices } from "../lib/playChoices.ts"
 import { audioModule, effectsNode } from "./Effects.ts"
 import { Effect, Stream } from "effect"
 import { Player, type PlayerEvent, type Track } from "./Player.ts"
@@ -302,10 +302,10 @@ it.live(
 
 it.live("applies local context once and respects a subsequent explicit seek", () => {
   const fake = fixture(() => false)
-  const prior = resumeContext.get()
+  const prior = playChoices.now().resumeContext
   const clock = vi.spyOn(performance, "now")
   return Effect.gen(function* () {
-    resumeContext.set(true)
+    playChoices.set({ resumeContext: true })
     const player = yield* Player
     yield* player.load(track)
     yield* player.play
@@ -334,7 +334,7 @@ it.live("applies local context once and respects a subsequent explicit seek", ()
     Effect.ensuring(
       Effect.sync(() => {
         clock.mockRestore()
-        resumeContext.set(prior)
+        playChoices.set({ resumeContext: prior })
       })
     )
   )

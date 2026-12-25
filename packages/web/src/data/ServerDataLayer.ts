@@ -28,7 +28,7 @@ import {
   type RecordBatch,
   viewsKey
 } from "./DataLayer.ts"
-import type { PlayingClient } from "../platform/Playing.ts"
+import type { PlayingLink } from "../platform/Playing.ts"
 import { LiveConnection } from "./LiveConnection.ts"
 import { PagedRead } from "./PagedRead.ts"
 
@@ -140,8 +140,6 @@ export const serverDataLayer = (options: {
   readonly defaults: PlaybackSettings.PlaybackSettings
   readonly deviceName: string
   readonly origin: string
-  /** Who plays among the Devices, once this Device's id is known. Kept as long as this layer. */
-  readonly playing?: (deviceId: string) => PlayingClient
 }) =>
   Layer.effect(
     DataLayer,
@@ -254,6 +252,7 @@ export const serverDataLayer = (options: {
         ready: false,
         writable: !knownOffline
       })
+      let playing: PlayingLink | undefined
       const triggers = yield* Queue.sliding<void>(1)
       const flushSignal = yield* Queue.sliding<void>(1)
       let immediate = false
@@ -530,7 +529,6 @@ export const serverDataLayer = (options: {
             requestSync("immediate")
           }
         }
-        const playing = options.playing?.(identity.id)
         const live = new LiveConnection(
           options.origin,
           () => ({ state: cursor, library: libraryCursor ?? 0 }),
@@ -619,7 +617,6 @@ export const serverDataLayer = (options: {
             Effect.sync(() => {
               disposed = true
               live.stop()
-              playing?.stop()
               window.removeEventListener("online", online)
               window.removeEventListener("offline", offline)
               window.removeEventListener("beforeunload", beforeUnload)
@@ -695,6 +692,10 @@ export const serverDataLayer = (options: {
           blocked = undefined
           return Effect.andThen(transport.invalidateServerVersion ?? Effect.void, sync)
         }),
+        connectPlaying: (link) => {
+          playing = link
+        },
+        serverVersion: transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion),
         runInBackground,
         entryEpisodes: (ids) =>
           Effect.gen(function* () {

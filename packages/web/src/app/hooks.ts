@@ -3,7 +3,8 @@ import { State } from "@podlist/domain"
 import { Option } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
 import { nextLastTargetAtom } from "./episodeActions.ts"
-import { nowPlayingAtom, stateAtom, syncStatusAtom } from "./runtime.ts"
+import { shownAtom, workedAtom } from "./playing.ts"
+import { stateAtom, syncStatusAtom } from "./runtime.ts"
 
 /** The user State, or null until the local database has loaded. */
 export const useAppState = () => AsyncResult.getOrElse(useAtomValue(stateAtom), () => null)
@@ -64,11 +65,17 @@ export const useSidebarState = () => useAtomValue(sidebarStateAtom)
 export const useLibraryReady = () =>
   AsyncResult.getOrElse(useAtomValue(syncStatusAtom), () => null)?.ready ?? false
 
-/** The loaded Entry and whether it's playing, or null. */
-export const useNowPlaying = () => AsyncResult.getOrElse(useAtomValue(nowPlayingAtom), () => null)
+/** The loaded Entry and whether it's playing, or null. While another Device is controlled from
+ * here, that is its Entry. */
+export const useNowPlaying = () => useAtomValue(workedAtom)
 
 export const useNowPlayingValue = <A>(select: (now: ReturnType<typeof useNowPlaying>) => A) =>
-  useAtomValue(nowPlayingAtom, (result) => select(AsyncResult.getOrElse(result, () => null)))
+  useAtomValue(workedAtom, select)
+
+/** What the player shows, also while another Device plays and isn't controlled. */
+export const useShown = () => useAtomValue(shownAtom)
+export const useShownValue = <A>(select: (shown: ReturnType<typeof useShown>) => A) =>
+  useAtomValue(shownAtom, select)
 
 export const usePlayingPlaylistId = () =>
   useNowPlayingValue((now) => (now?.playing ? now.playlistId : null))

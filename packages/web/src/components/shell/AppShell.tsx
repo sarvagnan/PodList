@@ -33,9 +33,11 @@ import {
   useCanEdit,
   useLibraryReady,
   usePlayingPlaylistId,
+  useShown,
   useSidebarState
 } from "../../app/hooks.ts"
 import { useReplayJournal } from "../../app/journal.ts"
+import { isControlled } from "../../app/playing.ts"
 import {
   backgroundSyncAtom,
   flushPlaybackAtom,
@@ -66,6 +68,12 @@ import { FeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
 import { PullToRefresh } from "../library/PullToRefresh.tsx"
 import { PlayerMenus } from "../player/PlayerMenus.tsx"
 import { Scrubber } from "../player/Scrubber.tsx"
+import {
+  ElsewhereLine,
+  PlayingNotices,
+  PlayQuestion,
+  useRecentlyPlayed
+} from "../player/Elsewhere.tsx"
 import { SkipIcon } from "../player/SkipIcon.tsx"
 import { usePlaybackProblem } from "../player/usePlaybackProblem.ts"
 import { useEpisodeDrop } from "../playlists/useEpisodeDrop.ts"
@@ -332,7 +340,8 @@ const TrackTitle = memo(function TrackTitle({
 
 function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const desktopBar = useRef<HTMLElement>(null)
-  const current = AsyncResult.getOrElse(useAtomValue(nowPlayingAtom), () => null)
+  const current = useShown()
+  const recently = useRecentlyPlayed()
   // The enlarged player reserves its actual height for content and focus (WTYPE-02).
   const hasCurrent = current !== null
   useEffect(() => {
@@ -407,12 +416,15 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
   const label = current.title ? `${current.podcast} · ${playlistName ?? ""}` : "\u00a0"
   const progress = current.duration ? Math.min(100, (current.position / current.duration) * 100) : 0
+  // While another Device plays, the buttons work it once it is controlled.
+  const worked = current.other === null || isControlled(current)
   const button =
     "grid size-11 shrink-0 place-items-center rounded-full text-player-foreground hover:bg-player-track active:bg-player-track/70"
   const toggle = (
     <Tip label={current.playing ? "Pause" : "Play"}>
       <button
         type="button"
+        data-play=""
         aria-label={current.playing ? "Pause" : "Play"}
         onClick={() => control({ _tag: "toggle" })}
         className="grid size-11 shrink-0 place-items-center rounded-full border border-transparent bg-player-foreground text-player hover:bg-player-foreground/90 active:bg-player-foreground/75"
@@ -480,78 +492,81 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
     return (
       <section
         aria-label="Now playing"
-        className="@container surface-dark relative mx-2.5 flex items-center gap-2 overflow-hidden rounded-2xl bg-player p-2.5 text-player-foreground forced-colors:border forced-colors:border-[CanvasText]"
+        className="@container surface-dark relative mx-2.5 overflow-hidden rounded-2xl bg-player p-2.5 text-player-foreground forced-colors:border forced-colors:border-[CanvasText]"
       >
-        {/* Tapping the bar outside its buttons opens Now Playing. */}
-        <button
-          type="button"
-          aria-label={`Open Now Playing: ${current.title}`}
-          onPointerEnter={() => {
-            preloadNowPlayingDrawer()
-          }}
-          onFocus={() => {
-            preloadNowPlayingDrawer()
-          }}
-          onClick={() => openDrawer([])}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
-        >
-          <Artwork url={current.artworkUrl} name={current.podcast} size={44} />
-          <span className="min-w-0 flex-1 pl-1">
-            <TrackTitle title={current.title} className="text-small" />
-            {problem ? (
-              // The short form fits the bar; the drawer says the rest.
-              <span role="alert" className="block truncate text-small text-player-danger">
-                {problem.short}
-                <span className="sr-only">. {problem.long}</span>
-              </span>
-            ) : (
-              <span className="block truncate text-small text-player-muted">
-                {current.note ?? label}
-              </span>
-            )}
-          </span>
-        </button>
-        {problem?.retry ? (
+        <ElsewhereLine className="mb-2 pl-1" />
+        <div className="flex items-center gap-2">
+          {/* Tapping the bar outside its buttons opens Now Playing. */}
           <button
             type="button"
-            onClick={problem.retry}
-            className="min-h-9 shrink-0 rounded-full bg-player-track px-3 text-small font-semibold text-player-foreground active:bg-player-track/70"
-          >
-            Try again
-          </button>
-        ) : (
-          // Large text on a small phone: the title keeps the room; back 15 is in Now Playing.
-          // Back 15 as the design has it; only the narrowest bar gives it up for the title.
-          <span className="contents @max-[20rem]:hidden">{back}</span>
-        )}
-        {toggle}
-        {forward}
-        {/* The queue badge (docs/design/ui-layout.md): Entries after this one; it opens
-            Now Playing on Up next. */}
-        {playlistName !== null && (
-          <button
-            type="button"
-            aria-label={`Up next: ${queued} in ${playlistName}`}
+            aria-label={`Open Now Playing: ${current.title}`}
             onPointerEnter={() => {
               preloadNowPlayingDrawer()
             }}
             onFocus={() => {
               preloadNowPlayingDrawer()
             }}
-            onClick={() => openDrawer(["queue"])}
-            className={`${button} relative @max-[17rem]:hidden`}
+            onClick={() => openDrawer([])}
+            className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
           >
-            <ListMusic aria-hidden="true" className="size-5" />
-            {queued > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute top-0.5 right-0 grid h-[1.125rem] min-w-[1.125rem] place-items-center rounded-full bg-player-foreground px-1 text-xs leading-none font-bold text-player tabular-nums"
-              >
-                {queued}
-              </span>
-            )}
+            <Artwork url={current.artworkUrl} name={current.podcast} size={44} />
+            <span className="min-w-0 flex-1 pl-1">
+              <TrackTitle title={current.title} className="text-small" />
+              {problem ? (
+                // The short form fits the bar; the drawer says the rest.
+                <span role="alert" className="block truncate text-small text-player-danger">
+                  {problem.short}
+                  <span className="sr-only">. {problem.long}</span>
+                </span>
+              ) : (
+                <span className="block truncate text-small text-player-muted">
+                  {current.note ?? recently ?? label}
+                </span>
+              )}
+            </span>
           </button>
-        )}
+          {!worked ? null : problem?.retry ? (
+            <button
+              type="button"
+              onClick={problem.retry}
+              className="min-h-9 shrink-0 rounded-full bg-player-track px-3 text-small font-semibold text-player-foreground active:bg-player-track/70"
+            >
+              Try again
+            </button>
+          ) : (
+            // Large text on a small phone: the title keeps the room; back 15 is in Now Playing.
+            // Back 15 as the design has it; only the narrowest bar gives it up for the title.
+            <span className="contents @max-[20rem]:hidden">{back}</span>
+          )}
+          {worked && toggle}
+          {worked && forward}
+          {/* The queue badge (docs/design/ui-layout.md): Entries after this one; it opens
+            Now Playing on Up next. */}
+          {playlistName !== null && (
+            <button
+              type="button"
+              aria-label={`Up next: ${queued} in ${playlistName}`}
+              onPointerEnter={() => {
+                preloadNowPlayingDrawer()
+              }}
+              onFocus={() => {
+                preloadNowPlayingDrawer()
+              }}
+              onClick={() => openDrawer(["queue"])}
+              className={`${button} relative @max-[17rem]:hidden`}
+            >
+              <ListMusic aria-hidden="true" className="size-5" />
+              {queued > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0.5 right-0 grid h-[1.125rem] min-w-[1.125rem] place-items-center rounded-full bg-player-foreground px-1 text-xs leading-none font-bold text-player tabular-nums"
+                >
+                  {queued}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
         {bar}
       </section>
     )
@@ -562,7 +577,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
       <button
         type="button"
         aria-label={label}
-        disabled={target === null}
+        disabled={target === null || !worked}
         onClick={() => target !== null && control({ _tag: "seek", seconds: target })}
         className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-player-track disabled:opacity-40 disabled:hover:bg-transparent"
       >
@@ -576,6 +591,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
       ref={desktopBar}
       className={`surface-dark @container fixed inset-x-3.5 bottom-3 z-10 rounded-2xl border border-player-track bg-player px-3.5 py-2 text-player-foreground shadow-lg forced-colors:border-[CanvasText] ${desktopBuild ? "block" : "hidden md:block"}`}
     >
+      <ElsewhereLine className="mb-1.5 pl-1" />
       <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 @min-[44rem]:grid-cols-[14.75rem_minmax(0,1fr)_14.75rem]">
         <div className="flex items-center gap-1">
           <button
@@ -596,9 +612,9 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
               size={56}
             />
           </button>
-          {back}
-          {toggle}
-          {forward}
+          {worked && back}
+          {worked && toggle}
+          {worked && forward}
         </div>
         <div className="flex min-w-0 flex-col items-stretch">
           {/* Reserve the chapter line even when absent. Only the text block recentres. */}
@@ -632,7 +648,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
             >
               <TrackTitle title={current.title} className="text-row leading-tight" />
               <span className="block truncate text-small leading-tight text-player-muted">
-                {current.note ?? current.podcast}
+                {current.note ?? recently ?? current.podcast}
               </span>
             </button>
           </div>
@@ -640,11 +656,12 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
             position={current.position}
             duration={current.duration}
             chapters={current.chapters}
+            readOnly={!worked}
             onSeek={(seconds) => control({ _tag: "seek", seconds })}
           />
         </div>
         <div className="col-span-2 flex min-w-0 items-center justify-end gap-2 @min-[44rem]:col-span-1">
-          <PlayerMenus current={current} compact />
+          {worked && <PlayerMenus current={current} compact />}
           {playlistName !== null && (
             <Tip label={`Up next in ${playlistName}`}>
               <button
@@ -1306,6 +1323,8 @@ function Shell() {
       <MenuBackLayer />
       {desktopBuild && <DesktopMenuControls />}
       <NowPlayingDrawerSlot />
+      <PlayQuestion />
+      <PlayingNotices />
       <Toasts />
       <UndoShortcut />
       {window.podlistApp?.automation && (

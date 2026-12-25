@@ -15,7 +15,7 @@ import { type ReactNode, useState } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState } from "../../app/hooks.ts"
 import { restoredEntriesAtom } from "../../app/restoredEntries.ts"
-import { recordAtom } from "../../app/runtime.ts"
+import { beforeRewindAtom, recordAtom } from "../../app/runtime.ts"
 import { formatTime } from "../../lib/time.ts"
 import {
   momentOf,
@@ -154,6 +154,7 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
   const state = useAppState()
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const record = useAtomSet(recordAtom, { mode: "promise" })
+  const stopElsewhere = useAtomSet(beforeRewindAtom, { mode: "promise" })
   const confirm = useConfirm()
   const offerRestored = useAtomSet(restoredEntriesAtom)
   const [asking, setAsking] = useState<TimelineEvent | null>(null)
@@ -170,7 +171,7 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
   const preview = asking ? previewRewind(state, playlist.id, momentOf(asking), Date.now()) : null
   const rewind = async (event: TimelineEvent) => {
     const to = momentOf(event)
-    const before = state
+    const before = await stopElsewhere(playlist.id)
     const done = previewRewind(before, playlist.id, to, Date.now())
     if (done === null) return
     const origin = location.pathname + location.search + location.hash

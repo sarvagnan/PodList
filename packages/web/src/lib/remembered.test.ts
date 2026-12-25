@@ -1,24 +1,27 @@
 import { expect, it } from "vitest"
-import { playlistPlay, playPlacement } from "./remembered.ts"
+import { playChoices } from "./playChoices.ts"
+import { ownPlayChoices } from "./remembered.ts"
+
+const now = (key: "playPlacement" | "playlistPlay") => ownPlayChoices.get()[key]
 
 it("Play goes before the current Episode until the person chooses the top", () => {
   localStorage.clear()
-  expect(playPlacement.get()).toBe("beforeCurrent")
-  playPlacement.set("top")
-  expect(playPlacement.get()).toBe("top")
+  expect(now("playPlacement")).toBeUndefined()
+  playChoices.set({ playPlacement: "top" })
+  expect(now("playPlacement")).toBe("top")
   localStorage.setItem("podlist:play-placement", "sideways")
-  expect(playPlacement.get()).toBe("beforeCurrent")
-  playPlacement.set("beforeCurrent")
+  expect(now("playPlacement")).toBeUndefined()
+  playChoices.set({ playPlacement: "beforeCurrent" })
   expect(localStorage.getItem("podlist:play-placement")).toBeNull()
 })
 
 it("Playing from a Playlist keeps the order until the person chooses a move", () => {
   localStorage.clear()
-  expect(playlistPlay.get()).toBe("keep")
-  playlistPlay.set("top")
-  expect(playlistPlay.get()).toBe("top")
+  expect(now("playlistPlay")).toBeUndefined()
+  playChoices.set({ playlistPlay: "top" })
+  expect(now("playlistPlay")).toBe("top")
   localStorage.setItem("podlist:playlist-play", "sideways")
-  expect(playlistPlay.get()).toBe("keep")
-  playlistPlay.set("keep")
+  expect(now("playlistPlay")).toBeUndefined()
+  playChoices.set({ playlistPlay: "keep" })
   expect(localStorage.getItem("podlist:playlist-play")).toBeNull()
 })
