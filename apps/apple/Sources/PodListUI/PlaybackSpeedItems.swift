@@ -12,8 +12,12 @@ struct PlaybackSpeedItems: View {
                 .pickerStyle(.inline).labelsHidden()
         } else {
             let speeds = controller.speeds
-            Picker("All Podcasts", selection: Binding(get: { speeds.all }, set: { controller.setSpeed($0, for: .allPodcasts) })) { choices }
-                .pickerStyle(.inline)
+            // Checked items instead of a picker, which hides the heading on iPhone and iPad.
+            Section("All Podcasts") {
+                ForEach(Self.speeds, id: \.self) { speed in
+                    Toggle("\(speed.formatted())×", isOn: Binding(get: { speeds.all == speed }, set: { _ in controller.setSpeed(speed, for: .allPodcasts) }))
+                }
+            }
             if speeds.podcast != nil {
                 Menu(speeds.own.map { "This Podcast (\($0.formatted())×)" } ?? "This Podcast") {
                     Picker("This Podcast", selection: Binding(get: { speeds.own }, set: { speed in
