@@ -29,6 +29,7 @@
 		63EDC24433D65DDF4C440FF6 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = EEC8A5FA4A353F09105D6599 /* PodListUI */; };
 		74CA79A7A689480A154C1A4B /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 46477DF78131500A0027C254 /* PodListUI */; };
 		7A9E773F0F3E54C22D07E0E1 /* NowPlayingSnippet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA68A857F3A8700FF6A76841 /* NowPlayingSnippet.swift */; };
+		904B8F6562FADFE9814D2C6B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D5C13774F8DF9AD88DDABC40 /* PrivacyInfo.xcprivacy */; };
 		91C18B7E03DE1F1947E62752 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A17DE6AB72B0910B5EF8820A /* Assets.xcassets */; };
 		97CCB49CEDD904794E044574 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = DC5F16314F6721779FF15B8D /* Assets.xcassets */; };
 		9CFA7D5474E3F068330C0E85 /* PodListUI in Frameworks */ = {isa = PBXBuildFile; productRef = 34CA496FFA489C9441898428 /* PodListUI */; };
@@ -118,6 +119,7 @@
 		C9044755470502FBCE47F626 /* apple */ = {isa = PBXFileReference; lastKnownFileType = folder; name = apple; path = ..; sourceTree = SOURCE_ROOT; };
 		CA9E238FAB4F7A58E648B8E7 /* PodListWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PodListWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC263AB4417927008F4A270D /* PadTour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadTour.swift; sourceTree = "<group>"; };
+		D5C13774F8DF9AD88DDABC40 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		DC5F16314F6721779FF15B8D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		EB710690B8AC2D253A42A64E /* SharedLinksReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedLinksReview.swift; sourceTree = "<group>"; };
 		F81B2012F62DDDEED1DAE0FC /* PodListPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PodListPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -255,6 +257,7 @@
 				ABC8EC7EBEA2CE505F6B642F /* PhoneWidgets.swift */,
 				73EDD1A69E8D222DB0523F08 /* PhoneWindow.swift */,
 				2349A3A509141474EB681225 /* PodListPhoneApp.swift */,
+				D5C13774F8DF9AD88DDABC40 /* PrivacyInfo.xcprivacy */,
 			);
 			path = iOS;
 			sourceTree = "<group>";
@@ -539,6 +542,7 @@
 			files = (
 				4400429872E2A5EE063ADEBB /* Assets.xcassets in Resources */,
 				39B347CA2B4A71A7CE6177F1 /* Assets.xcassets in Resources */,
+				904B8F6562FADFE9814D2C6B /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
