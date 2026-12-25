@@ -148,11 +148,14 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         (application as PodListApplication).model.flushDrafts()
         (application as PodListApplication).model.flushPlayback()
+        // A rotation doesn't leave the screen.
+        if (!isChangingConfigurations) (application as PodListApplication).model.onScreen(false)
         super.onStop()
     }
 
     override fun onStart() {
         super.onStart()
+        (application as PodListApplication).model.onScreen(true)
         (application as PodListApplication).model.resumeSync()
         (application as PodListApplication).model.localNetworkMayBeAllowed()
     }

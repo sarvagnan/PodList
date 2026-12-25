@@ -1076,7 +1076,7 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
         itemsIndexed(chapters, key = { index, chapter -> "chapter:$index:${chapter.start}" },
             contentType = { _, _ -> "chapter" }) { _, chapter ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), content = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String) }, trailingContent = {
-                ContentTextButton(onClick = { model.playNow(id); model.seek(chapter.start, id); started() }) { Text(stringResource(R.string.play)) }
+                ContentTextButton(onClick = { model.playNow(id, chapter.start); started() }) { Text(stringResource(R.string.play)) }
             })
         }
 
