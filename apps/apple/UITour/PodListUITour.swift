@@ -4,12 +4,13 @@ import QuartzCore
 import XCTest
 import XCUIAutomation
 
-/// `PODLIST_UI_SHARED_LIBRARY=1 ui-tour.sh` leaves a marker in the guest, and the app then runs on the shared engine.
+/// `PODLIST_UI_SHARED_LIBRARY=0 ui-tour.sh` leaves a marker in the guest, and the app then runs on Swift's engine.
 private func usesSharedLibrary(in run: URL) -> Bool {
-    FileManager.default.fileExists(atPath: run.appendingPathComponent("shared-library").path)
+    !FileManager.default.fileExists(atPath: run.appendingPathComponent("no-shared-library").path)
 }
 func sharedLibraryArguments(in run: URL) -> [String] {
-    usesSharedLibrary(in: run) ? ["-useSharedLibrary", "YES"] : []
+    // Nothing is passed for the shared engine, so that this checks the app's own default.
+    usesSharedLibrary(in: run) ? [] : ["-useSharedLibrary", "NO"]
 }
 /// The app falls back to its own engine without saying so on screen, and then the run would prove nothing.
 func assertLibraryEngine(in run: URL, data: URL, file: StaticString = #filePath, line: UInt = #line) throws {

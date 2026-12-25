@@ -5,7 +5,7 @@ import PodListDomain
 /// A Library that Rust owns for now. Opening it again after any launch or crash goes on where it was,
 /// and `giveBack` returns it to `LocalDatabase` with every edit, sync and Download.
 ///
-/// The app opens one only if asked, through `LocalDatabase.open(_:sharing:)`, which keeps the screens'
+/// The app opens one if `useSharedLibrary` is on, through `LocalDatabase.open(_:sharing:)`, which keeps the screens'
 /// interface. The calls block while Rust works or waits for the network: keep them off the main thread.
 package struct SharedLibrary: Sendable {
     /// Browsing, search, feeds and indexing need nothing of Swift's, so use them directly.

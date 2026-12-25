@@ -2,7 +2,7 @@
 # Build on this Mac; run the native or Electron UI only in a fresh Tart clone.
 # PODLIST_BUILD_CONFIGURATION=release builds the app and its helpers with optimization (default: debug).
 # PODLIST_UI_PROFILE=1 records response-timing traces in guest-diagnostics (the profiler perturbs timings).
-# PODLIST_UI_SHARED_LIBRARY=1 runs the native app with -useSharedLibrary YES, and fails if it falls back.
+# The native app must run on the shared engine by default. PODLIST_UI_SHARED_LIBRARY=0 runs it with -useSharedLibrary NO.
 # PODLIST_UI_PROFILE_TEMPLATE selects the xctrace template by name (default: SwiftUI).
 set -euo pipefail
 mode=tour
@@ -232,7 +232,7 @@ print(" ".join(vm["Name"] for vm in json.load(sys.stdin) if vm.get("Running")))'
     if [ "$electron_mode" = false ] && [ "${PODLIST_UI_PROFILE:-}" = 1 ]; then
         printf '%s\n' "${PODLIST_UI_PROFILE_TEMPLATE:-SwiftUI}" > "$run/profile"
     fi
-    if [ "$electron_mode" = false ] && [ "${PODLIST_UI_SHARED_LIBRARY:-}" = 1 ]; then touch "$run/shared-library"; fi
+    if [ "$electron_mode" = false ] && [ "${PODLIST_UI_SHARED_LIBRARY:-}" = 0 ]; then touch "$run/no-shared-library"; fi
     status=0
     tart exec "$vm_clone" /bin/bash "/Volumes/My Shared Files/repo/apps/apple/scripts/ui-tour-guest.sh" \
         "$guest_run" "$mode" >> "$guest_log" 2>&1 || status=$?

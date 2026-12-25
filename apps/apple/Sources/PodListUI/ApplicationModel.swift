@@ -399,8 +399,9 @@ public final class ApplicationModel {
     /// try the move on a real device before anything depends on it.
     nonisolated package static let rehearsalKey = "rehearseSharedLibrary"
 
-    /// Turned on by `-useSharedLibrary YES`. The screens then work on the copy that the shared engine
-    /// has. The next launch without it takes the Library back. Off unless asked for, on every platform.
+    /// With `useSharedLibrary` on, the screens work on the copy that the shared engine has. The next
+    /// launch without it takes the Library back. `PodListMac` turns it on for the Mac app. It is off
+    /// elsewhere unless asked for with `-useSharedLibrary YES`.
     nonisolated package static let sharingKey = "useSharedLibrary"
 
     @concurrent nonisolated private static func rehearse(_ handoff: SharedLibraryHandoff) async {

@@ -13,9 +13,9 @@ rm -rf "$run"
 mkdir -p "$run"
 touch "$run/uitour-vm"
 shared_library=()
-if [ -f "$shared/run/shared-library" ]; then
-    touch "$run/shared-library"
-    shared_library=(-useSharedLibrary YES)
+if [ -f "$shared/run/no-shared-library" ]; then
+    touch "$run/no-shared-library"
+    shared_library=(-useSharedLibrary NO)
 fi
 for item in light dark borders-light borders-dark sidebar-light sidebar-dark system products checks; do
     if [ -d "$shared/run/$item" ]; then ditto "$shared/run/$item" "$run/$item"; fi

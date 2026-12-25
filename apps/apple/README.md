@@ -299,15 +299,16 @@ value. `MarkSubscriptionPlayed` and `SetSubscriptionOverrides` remain server int
 shared replay. A Standalone Device database expands them locally and stores local Operations
 without putting them in the server outbox.
 
-### Trying the shared engine on a Library
+### The shared engine
 
-Every launch opens Swift's own Library unless you ask for the shared engine. The option is for qualifying the move (`bd show pod-ya2s`), not for daily use. Quit PodList, then launch a build with `-useSharedLibrary YES`:
+The Mac app opens its Library with the shared engine. iPhone, iPad and Apple TV open Swift's own Library unless you ask for the shared engine with `-useSharedLibrary YES`, until each of them is qualified too (`bd show pod-ya2s.53`). To go back to Swift's engine on Mac, quit PodList, then turn it off for one launch or for good:
 
 ```sh
-open -n /path/to/PodList.app --args -useSharedLibrary YES
+open -n /path/to/PodList.app --args -useSharedLibrary NO
+defaults write app.podlist.mac useSharedLibrary -bool NO   # `defaults delete app.podlist.mac useSharedLibrary` undoes it
 ```
 
-The app then lends the Library to `CoreLibrary` and stays on Rust's copy, also across launches with the option. The next launch without it takes the Library back first, however the last one ended. With the option on:
+With the option on, the app lends the Library to `CoreLibrary` and stays on Rust's copy, also across launches. The next launch without it takes the Library back first, however the last one ended. With the option on:
 
 - **Screens** read Rust's file through `LocalDatabase`, with views under Swift's table names (`SharedLibraryTables`). The queries, lists and change journal are the same code.
 - **Edits, Undo, sync, feed checks, Chapters and finished Downloads** go through `CoreLibrary`. Triggers on Swift's connection refuse any other write, so a feature that was missed fails instead of changing a file that Rust owns.
@@ -677,7 +678,7 @@ This Mac builds the app and the test bundle. The tour runs in a fresh clone of `
 with no window; the clone also runs the demo server from the repository, shared read-only,
 with the image's Node. Nothing connects from this Mac into the VM's network. The clone is deleted afterwards.
 
-`PODLIST_UI_SHARED_LIBRARY=1` runs the same tour, or the system checks below, with `-useSharedLibrary YES`.
+The tour and the system checks below run on the shared engine, the Mac app's default. `PODLIST_UI_SHARED_LIBRARY=0` runs them with `-useSharedLibrary NO`.
 The app falls back to its own engine without saying so, so each launch also checks which engine has the
 Library. `guest-diagnostics/shared-library.log` has the reason if it fell back.
 
