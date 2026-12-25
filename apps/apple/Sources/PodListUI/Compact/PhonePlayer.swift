@@ -9,6 +9,7 @@ struct PhonePlayerBar: View {
     let playback: PlaybackController
     let playlist: String?
     let open: () -> Void
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         if let metadata = playback.metadata {
@@ -28,8 +29,8 @@ struct PhonePlayerBar: View {
                             .font(.subheadline.weight(.semibold))
                             HStack(spacing: 6) {
                                 PhonePlayerCaption(playback: playback, playlist: playlist)
-                                // Which Device plays matters more than the time, and the line below shows the place.
-                                if !elsewhere { Text(playback.positionText.elapsed).monospacedDigit().layoutPriority(1) }
+                                // On iPhone, which Device plays matters more than the time, and the line below shows the place.
+                                if !elsewhere || width == .regular { Text(playback.positionText.elapsed).monospacedDigit().layoutPriority(1) }
                             }
                             .font(.caption.weight(.medium)).foregroundStyle(Color(uiColor: .label))
                         }
@@ -250,6 +251,12 @@ struct PhonePlayerDrawer: View {
     @State private var upcoming: [BrowseEpisode]?
     @State private var failed = false
 
+    /// The sheet of an iPad is not tall enough for the full picture and what is said about another Device.
+    private var artworkWidth: CGFloat {
+        if height == .compact { return 96 }
+        return UIDevice.current.userInterfaceIdiom == .pad && playback.playing?.status != nil ? 140 : 260
+    }
+
     private struct Request: Equatable {
         let target: PlaybackQueueTarget?
         let library: LibraryProjectionIdentity?
@@ -262,7 +269,7 @@ struct PhonePlayerDrawer: View {
                     if let playing = playback.playing, let status = playing.status {
                         PhonePlayingStatus(playing: playing, status: status)
                     }
-                    CompactNowPlaying(playback: playback, artworkWidth: height == .compact ? 96 : 260)
+                    CompactNowPlaying(playback: playback, artworkWidth: artworkWidth)
                     controls
                     if let current {
                         Button { path.append(.details(current)) } label: {
