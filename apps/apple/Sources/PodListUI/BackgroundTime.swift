@@ -1,8 +1,8 @@
-#if os(iOS)
+#if canImport(UIKit)
 import UIKit
 #endif
 
-/// iOS suspends an app about two seconds after someone leaves it, and lending a Library or taking it back
+/// iOS and tvOS suspend an app about two seconds after someone leaves it, and lending a Library or taking it back
 /// can need longer. This asks for the time to finish. If that runs out too, the app is suspended in the
 /// middle, as it would have been, and goes on from there or at the next launch.
 @MainActor struct BackgroundTime {
@@ -12,13 +12,13 @@ import UIKit
     var end: (Int) -> Void
 
     static let system: Self = {
-        #if os(iOS)
+        #if canImport(UIKit)
         Self(begin: { expired in
             let task = UIApplication.shared.beginBackgroundTask(withName: "Open Library", expirationHandler: expired)
             return task == .invalid ? nil : task.rawValue
         }, end: { UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: $0)) })
         #else
-        // Mac and Apple TV apps aren't suspended for this.
+        // Mac apps aren't suspended for this.
         Self(begin: { _ in nil }, end: { _ in })
         #endif
     }()
