@@ -1,0 +1,698 @@
+//! Which Device plays, as the server knows it. In memory only: Devices announce themselves
+//! again after a restart.
+//!
+//! `now` is milliseconds of one clock that never goes back. The caller locks, waits and sends.
+
+use super::wire::*;
+use crate::domain::types::DeviceKind;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+const COMMANDS: usize = 16;
+const HANDLED: usize = 8;
+/// Places further apart than this are worth a jump, in seconds.
+const JUMP: f64 = 60.0;
+const RECENT_MILLIS: i64 = 3_600_000;
+const LONGEST_AGO: i64 = 30 * 86_400_000;
+/// Devices remembered by name. Ids come from clients, so this can't grow without end.
+const NAMES: usize = 1_024;
+
+/// One running app or browser tab.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Who {
+    pub device_id: String,
+    pub instance: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "never stored")]
+pub enum TakeResult {
+    /// Ask again when something changed, or at this time.
+    Wait(i64),
+    Answer(PlayingAnswer),
+}
+
+#[derive(Debug)]
+struct Holder {
+    who: Who,
+    /// The pairing it came in with, to close it when that is removed.
+    access: String,
+    takeover: i64,
+    /// The takeover it said it held when this server first heard of it.
+    claim: Option<i64>,
+    item: PlayingItem,
+    item_at: i64,
+    /// `item` is what the Device before said about itself after stopping.
+    exact: bool,
+    /// Its takeover goes on from the Device before, whose place is awaited until then.
+    continues: bool,
+    awaits: i64,
+    playing: bool,
+    pressed_at: i64,
+    heard_at: i64,
+    problem: Option<PlayingProblem>,
+    handled: Vec<String>,
+    commands: VecDeque<(PlayingCommand, i64)>,
+}
+
+/// A Device that was told to stop and hasn't said where yet.
+#[derive(Debug)]
+struct Yielding {
+    who: Who,
+    takeover: i64,
+    until: i64,
+    place: Option<PlayingItem>,
+}
+
+#[derive(Debug, Default)]
+struct Connection {
+    open: usize,
+    heard_at: i64,
+}
+
+#[derive(Debug)]
+struct Recent {
+    device_id: String,
+    episode_id: String,
+    playlist_id: String,
+    position: f64,
+    at: i64,
+}
+
+#[derive(Debug)]
+pub struct Hub {
+    takeover: i64,
+    revision: i64,
+    holder: Option<Holder>,
+    yields: Vec<Yielding>,
+    offer: Option<(Who, PlayingOffer)>,
+    connections: HashMap<Who, Connection>,
+    names: HashMap<String, (String, DeviceKind)>,
+    /// Devices that take part, so their reported Positions say nothing new.
+    modern: HashSet<String>,
+    recent: Option<Recent>,
+}
+
+impl Hub {
+    /// `first` must be above every number of the server's last run: its start in epoch
+    /// milliseconds is.
+    pub fn new(first: i64) -> Self {
+        Self {
+            takeover: first,
+            revision: first,
+            holder: None,
+            yields: Vec::new(),
+            offer: None,
+            connections: HashMap::new(),
+            names: HashMap::new(),
+            modern: HashSet::new(),
+            recent: None,
+        }
+    }
+
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+
+    pub fn knows(&self, device_id: &str) -> bool {
+        self.names.contains_key(device_id)
+    }
+
+    pub fn name(&mut self, device_id: &str, name: String, kind: DeviceKind) {
+        if self.names.len() >= NAMES && !self.names.contains_key(device_id) {
+            self.names.clear();
+        }
+        let named = (name, kind);
+        if self.names.get(device_id) != Some(&named) {
+            self.names.insert(device_id.to_owned(), named);
+            self.touch();
+        }
+    }
+
+    pub fn connected(&mut self, who: &Who, now: i64) {
+        let connection = self.connections.entry(who.clone()).or_default();
+        connection.open += 1;
+        connection.heard_at = now;
+        if self.modern.len() >= NAMES {
+            self.modern.clear();
+        }
+        self.modern.insert(who.device_id.clone());
+        self.recent
+            .take_if(|recent| recent.device_id == who.device_id);
+        self.touch();
+    }
+
+    pub fn disconnected(&mut self, who: &Who) {
+        let Some(connection) = self.connections.get_mut(who) else {
+            return;
+        };
+        connection.open -= 1;
+        if connection.open == 0 {
+            self.connections.remove(who);
+            // Nobody is left to answer.
+            self.yields.retain(|y| y.who != *who || y.place.is_some());
+            self.touch();
+        }
+    }
+
+    /// Something came in from this Device, even if only the answer to a ping.
+    pub fn heard(&mut self, who: &Who, now: i64) {
+        if let Some(connection) = self.connections.get_mut(who) {
+            connection.heard_at = now;
+        }
+        if let Some(holder) = self.holder.as_mut().filter(|h| h.who == *who) {
+            let lost = lost(holder, now);
+            holder.heard_at = now;
+            if lost {
+                self.touch();
+            }
+        }
+    }
+
+    /// This pairing was removed. Its Device vanishes at once.
+    pub fn revoked(&mut self, access: &str) {
+        if let Some(gone) = self.holder.take_if(|h| h.access == access) {
+            self.yields.retain(|y| y.who != gone.who);
+            self.offer = None;
+            self.touch();
+        }
+    }
+
+    /// Every pairing was removed.
+    pub fn revoked_all(&mut self) {
+        self.holder = None;
+        self.yields.clear();
+        self.offer = None;
+        self.recent = None;
+        self.touch();
+    }
+
+    /// A Device reported a Position. That is all that is known of a client before version 13.
+    pub fn reported(
+        &mut self,
+        device_id: &str,
+        episode_id: &str,
+        playlist_id: &str,
+        position: f64,
+        ago: i64,
+        now: i64,
+    ) {
+        let at = now - ago.max(0);
+        if ago > RECENT_MILLIS
+            || self.modern.contains(device_id)
+            || self.recent.as_ref().is_some_and(|r| r.at > at)
+        {
+            return;
+        }
+        self.recent = Some(Recent {
+            device_id: device_id.to_owned(),
+            episode_id: episode_id.to_owned(),
+            playlist_id: playlist_id.to_owned(),
+            position,
+            at,
+        });
+        self.touch();
+    }
+
+    /// When a status changes without anything coming in.
+    pub fn changes_at(&self, now: i64) -> Option<i64> {
+        let holder = self.holder.as_ref()?;
+        (holder.playing && !lost(holder, now)).then_some(holder.heard_at + LOST_AFTER_MILLIS)
+    }
+
+    pub fn status(&self, who: &Who, now: i64) -> PlayingStatus {
+        let ago = |at: i64| (now - at).max(0);
+        let named = |id: &str| {
+            let (name, kind) = self
+                .names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| ("Another Device".to_owned(), DeviceKind::Web));
+            (name, kind)
+        };
+        let device = self.holder.as_ref().map(|h| {
+            let (name, kind) = named(&h.who.device_id);
+            PlayingDevice {
+                id: h.who.device_id.clone(),
+                name,
+                kind,
+                here: h.who == *who,
+                takeover: h.takeover,
+                state: match h.playing {
+                    true if lost(h, now) => PlayingState::Lost,
+                    true => PlayingState::Playing,
+                    false => PlayingState::Paused,
+                },
+                reachable: self.reachable(&h.who, now),
+                item: h.item.clone(),
+                item_ago_millis: ago(h.item_at),
+                heard_ago_millis: ago(h.heard_at),
+                problem: h.problem,
+                handled: h.handled.clone(),
+            }
+        });
+        // A playing Device says more, and so does one that was heard from later.
+        let newest = self
+            .holder
+            .as_ref()
+            .map_or(i64::MIN, |h| if h.playing { i64::MAX } else { h.item_at });
+        let recent = self
+            .recent
+            .as_ref()
+            .filter(|r| r.at > newest && ago(r.at) <= RECENT_MILLIS)
+            .map(|r| {
+                let (name, kind) = named(&r.device_id);
+                PlayingRecent {
+                    id: r.device_id.clone(),
+                    name,
+                    kind,
+                    episode_id: r.episode_id.clone(),
+                    playlist_id: r.playlist_id.clone(),
+                    position: r.position,
+                    ago_millis: ago(r.at),
+                }
+            });
+        PlayingStatus {
+            revision: self.revision,
+            device,
+            offer: self
+                .offer
+                .as_ref()
+                .filter(|(to, _)| to == who)
+                .map(|(_, offer)| offer.clone()),
+            recent,
+            commands: self
+                .holder
+                .as_ref()
+                .filter(|h| h.who == *who)
+                .map_or(0, |h| h.commands.iter().filter(|c| fresh(c, now)).count()),
+        }
+    }
+
+    /// Everything but a takeover, which has to wait: see [`Hub::take`].
+    pub fn act(
+        &mut self,
+        who: &Who,
+        access: &str,
+        action: PlayingAction,
+        now: i64,
+    ) -> Option<PlayingAnswer> {
+        self.heard(who, now);
+        Some(match action {
+            PlayingAction::Take { .. } => return None,
+            PlayingAction::Announce {
+                takeover,
+                item,
+                playing,
+                pressed_ago_millis,
+                problem,
+                handled,
+            } => {
+                let pressed_at = now - pressed_ago_millis.clamp(0, LONGEST_AGO);
+                match item {
+                    Some(item) => {
+                        let said = Said {
+                            takeover,
+                            item,
+                            playing,
+                            pressed_at,
+                            problem,
+                            handled,
+                        };
+                        self.announce(who, access, said, now);
+                    }
+                    // It unloaded what it had.
+                    None => {
+                        if self.holder.take_if(|h| h.who == *who).is_some() {
+                            self.offer = None;
+                            self.touch();
+                        }
+                    }
+                }
+                PlayingAnswer::Announced {
+                    status: self.status(who, now),
+                }
+            }
+            PlayingAction::Yield { takeover, item } => {
+                if let Some(y) = self
+                    .yields
+                    .iter_mut()
+                    .find(|y| y.who == *who && y.takeover == takeover)
+                {
+                    y.place = Some(item);
+                    self.touch();
+                } else if let Some(h) = self
+                    .holder
+                    .as_mut()
+                    .filter(|h| h.who == *who && h.takeover == takeover)
+                {
+                    h.playing = false;
+                    h.item = item;
+                    h.item_at = now;
+                    self.touch();
+                }
+                PlayingAnswer::Yielded {
+                    status: self.status(who, now),
+                }
+            }
+            PlayingAction::Command {
+                takeover,
+                episode_id,
+                id,
+                button,
+            } => {
+                let refused = self.command(takeover, episode_id, id, button, now);
+                let status = self.status(who, now);
+                match refused {
+                    None => PlayingAnswer::Accepted { status },
+                    Some(reason) => PlayingAnswer::Refused { reason, status },
+                }
+            }
+            PlayingAction::Claim {} => {
+                let commands = match self.holder.as_mut().filter(|h| h.who == *who) {
+                    Some(holder) => holder
+                        .commands
+                        .drain(..)
+                        .filter(|c| fresh(c, now))
+                        .map(|(command, at)| PlayingCommand {
+                            ago_millis: now - at,
+                            ..command
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                PlayingAnswer::Commands {
+                    commands,
+                    status: self.status(who, now),
+                }
+            }
+        })
+    }
+
+    fn announce(&mut self, who: &Who, access: &str, said: Said, now: i64) {
+        let Said {
+            takeover,
+            item,
+            playing,
+            pressed_at,
+            problem,
+            handled,
+        } = said;
+        if let Some(h) = self.holder.as_mut().filter(|h| h.who == *who) {
+            // A new Episode is not what was offered a jump in.
+            if h.item.episode_id != item.episode_id {
+                self.offer = None;
+            }
+            h.item = item;
+            h.item_at = now;
+            h.awaits = 0;
+            h.playing = playing;
+            h.pressed_at = pressed_at;
+            h.problem = problem;
+            h.handled = newest(handled);
+            self.touch();
+            return;
+        }
+        let wins = match &self.holder {
+            // Only a Device that held playback before says something by being paused.
+            None => playing || takeover.is_some(),
+            Some(h) if !playing => {
+                !h.playing && h.claim.is_some_and(|c| takeover.is_some_and(|t| t > c))
+            }
+            Some(h) if lost(h, now) => true,
+            Some(h) => {
+                pressed_at > h.pressed_at
+                    || (!h.playing
+                        && (takeover.is_none()
+                            || h.claim.is_some_and(|c| takeover.is_some_and(|t| t > c))))
+            }
+        };
+        if !wins {
+            // It goes on here, but it had got somewhere else over there.
+            if playing
+                && let Some(h) = &self.holder
+                && self.offer.as_ref().is_none_or(|(to, _)| *to != h.who)
+                && let Some(offer) = self.offer_for(h, &item, who, now)
+            {
+                self.offer = Some((h.who.clone(), offer));
+                self.touch();
+            }
+            return;
+        }
+        let number = self.number(takeover);
+        let last = self.holder.take();
+        self.offer = None;
+        let holder = Holder {
+            who: who.clone(),
+            access: access.to_owned(),
+            takeover: number,
+            claim: takeover,
+            item,
+            item_at: now,
+            exact: false,
+            continues: false,
+            awaits: 0,
+            playing,
+            pressed_at,
+            heard_at: now,
+            problem,
+            handled: newest(handled),
+            commands: VecDeque::new(),
+        };
+        if let Some(last) = last.filter(|l| l.playing) {
+            let (there, at) = (place(&last, now), last.who.clone());
+            let item = PlayingItem {
+                position: there,
+                ..last.item
+            };
+            self.offer = self
+                .offer_for(&holder, &item, &at, now)
+                .map(|offer| (who.clone(), offer));
+        }
+        self.holder = Some(holder);
+        self.touch();
+    }
+
+    fn offer_for(
+        &self,
+        holder: &Holder,
+        other: &PlayingItem,
+        from: &Who,
+        now: i64,
+    ) -> Option<PlayingOffer> {
+        (holder.item.episode_id == other.episode_id
+            && (place(holder, now) - other.position).abs() > JUMP)
+            .then(|| PlayingOffer {
+                id: self.revision,
+                name: self
+                    .names
+                    .get(&from.device_id)
+                    .map_or_else(|| "Another Device".to_owned(), |n| n.0.clone()),
+                episode_id: other.episode_id.clone(),
+                position: other.position,
+            })
+    }
+
+    /// Starts a takeover and answers its number. The other Device hears of it at once. Then
+    /// ask [`Hub::taken`] until it has an answer.
+    pub fn take(
+        &mut self,
+        who: &Who,
+        access: &str,
+        item: PlayingItem,
+        playing: bool,
+        continues: bool,
+        now: i64,
+    ) -> i64 {
+        self.heard(who, now);
+        let number = self.number(None);
+        let last = self.holder.take();
+        // A takeover that nobody answered yet never made sound, so the one before counts.
+        let unanswered = last.as_ref().is_some_and(|l| now < l.awaits);
+        if !unanswered {
+            self.yields.clear();
+        }
+        self.yields.retain(|y| y.who != *who);
+        let last = last.filter(|last| last.who != *who || unanswered);
+        if let Some(last) = &last
+            && last.playing
+            && !unanswered
+            && self.reachable(&last.who, now)
+        {
+            self.yields.push(Yielding {
+                who: last.who.clone(),
+                takeover: last.takeover,
+                until: now + YIELD_WAIT_MILLIS,
+                place: None,
+            });
+        }
+        let continues = continues && last.is_some();
+        let (item, exact) = match last {
+            Some(last) if continues => (
+                last.item,
+                if unanswered {
+                    last.exact
+                } else {
+                    !last.playing
+                },
+            ),
+            _ => (item, true),
+        };
+        self.offer = None;
+        self.holder = Some(Holder {
+            who: who.clone(),
+            access: access.to_owned(),
+            takeover: number,
+            claim: None,
+            item,
+            item_at: now,
+            exact,
+            continues,
+            awaits: self.yields.iter().map(|y| y.until).max().unwrap_or(now),
+            playing,
+            pressed_at: now,
+            heard_at: now,
+            problem: None,
+            handled: Vec::new(),
+            commands: VecDeque::new(),
+        });
+        self.touch();
+        number
+    }
+
+    pub fn taken(&mut self, who: &Who, takeover: i64, now: i64) -> TakeResult {
+        let Some(holder) = self
+            .holder
+            .as_mut()
+            .filter(|h| h.who == *who && h.takeover == takeover)
+        else {
+            return TakeResult::Answer(PlayingAnswer::Superseded {
+                takeover,
+                status: self.status(who, now),
+            });
+        };
+        let until = self
+            .yields
+            .iter()
+            .filter(|y| y.place.is_none())
+            .map(|y| y.until)
+            .max();
+        if let Some(until) = until.filter(|until| now < *until) {
+            return TakeResult::Wait(until);
+        }
+        let place = self
+            .yields
+            .drain(..)
+            .filter(|y| y.place.is_some())
+            .max_by_key(|y| y.takeover)
+            .and_then(|y| y.place);
+        if holder.continues
+            && let Some(place) = place
+        {
+            holder.item = place;
+            holder.exact = true;
+        }
+        holder.awaits = 0;
+        holder.item_at = now;
+        holder.heard_at = now;
+        let (item, exact) = (holder.item.clone(), holder.exact);
+        self.touch();
+        TakeResult::Answer(PlayingAnswer::Taken {
+            takeover,
+            item,
+            exact,
+            status: self.status(who, now),
+        })
+    }
+
+    fn command(
+        &mut self,
+        takeover: i64,
+        episode_id: String,
+        id: String,
+        button: PlayingButton,
+        now: i64,
+    ) -> Option<PlayingRefusal> {
+        let reachable = self
+            .holder
+            .as_ref()
+            .is_some_and(|h| self.reachable(&h.who, now));
+        let Some(holder) = self.holder.as_mut() else {
+            return Some(PlayingRefusal::Nobody);
+        };
+        if holder.takeover != takeover {
+            return Some(PlayingRefusal::Moved);
+        }
+        if holder.handled.contains(&id) || holder.commands.iter().any(|(c, _)| c.id == id) {
+            return None;
+        }
+        if holder.item.episode_id != episode_id {
+            return Some(PlayingRefusal::Episode);
+        }
+        if !reachable {
+            return Some(PlayingRefusal::Unreachable);
+        }
+        holder.commands.retain(|c| fresh(c, now));
+        if holder.commands.len() >= COMMANDS {
+            return Some(PlayingRefusal::Busy);
+        }
+        holder.commands.push_back((
+            PlayingCommand {
+                id,
+                episode_id,
+                button,
+                ago_millis: 0,
+            },
+            now,
+        ));
+        self.touch();
+        None
+    }
+
+    fn reachable(&self, who: &Who, now: i64) -> bool {
+        self.connections
+            .get(who)
+            .is_some_and(|c| now - c.heard_at <= LOST_AFTER_MILLIS)
+    }
+
+    fn number(&mut self, above: Option<i64>) -> i64 {
+        self.takeover = self.takeover.max(above.unwrap_or(0)) + 1;
+        self.takeover
+    }
+
+    fn touch(&mut self) {
+        self.revision += 1;
+    }
+}
+
+struct Said {
+    takeover: Option<i64>,
+    item: PlayingItem,
+    playing: bool,
+    pressed_at: i64,
+    problem: Option<PlayingProblem>,
+    handled: Vec<String>,
+}
+
+fn lost(holder: &Holder, now: i64) -> bool {
+    holder.playing && now - holder.heard_at > LOST_AFTER_MILLIS
+}
+
+fn fresh((_, at): &(PlayingCommand, i64), now: i64) -> bool {
+    now - at < COMMAND_LIFE_MILLIS
+}
+
+/// Where it is by now.
+fn place(holder: &Holder, now: i64) -> f64 {
+    let since = match holder.playing {
+        true => (now.min(holder.heard_at) - holder.item_at).max(0) as f64 / 1000.0,
+        false => 0.0,
+    };
+    let end = holder.item.duration.unwrap_or(f64::MAX);
+    (holder.item.position + since * holder.item.speed).min(end)
+}
+
+fn newest(mut handled: Vec<String>) -> Vec<String> {
+    let extra = handled.len().saturating_sub(HANDLED);
+    handled.drain(..extra);
+    handled
+}

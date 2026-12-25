@@ -19,6 +19,7 @@ import { buildOpmlVectors } from "./opml-vectors.ts"
 import { buildPlayChoicesVectors } from "./play-choices-vectors.ts"
 import { buildPlaylistPlayVectors, buildPlayVectors } from "./play-placement-vectors.ts"
 import { buildPlaybackVectors } from "./playback-vectors.ts"
+import { buildPlayingDeviceVectors } from "./playing-device-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
 import { sharedRuleCoverage } from "./shared-rules.ts"
@@ -53,6 +54,7 @@ for (const [file, value] of Object.entries({
   "play-placement.json": buildPlayVectors(),
   "playlist-play.json": buildPlaylistPlayVectors(),
   "play-choices.json": buildPlayChoicesVectors(),
+  "playing-device.json": buildPlayingDeviceVectors(),
   "playback-sessions.json": buildPlaybackVectors(),
   "migrations.json": buildMigrationVectors(),
   "listening-stats.json": buildStatsVectors(),

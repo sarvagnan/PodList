@@ -19,6 +19,7 @@ pub mod opml;
 pub mod play_choices;
 pub mod playback_contract;
 pub mod playback_session;
+pub mod playing;
 pub mod playlist;
 pub mod protocol;
 pub mod reducer;

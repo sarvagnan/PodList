@@ -1774,6 +1774,3689 @@
         }
       }
     },
+    "/api/playing": {
+      "post": {
+        "tags": [
+          "playing"
+        ],
+        "operationId": "playing.playing",
+        "parameters": [],
+        "security": [
+          {
+            "device": []
+          },
+          {
+            "browser": []
+          },
+          {
+            "localBrowser": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Announced"
+                          ]
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Taken"
+                          ]
+                        },
+                        "takeover": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "item": {
+                          "type": "object",
+                          "properties": {
+                            "episodeId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            },
+                            "playlistId": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "position": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "duration": {
+                              "anyOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "speed": {
+                              "type": "number",
+                              "minimum": 0.1,
+                              "maximum": 10
+                            },
+                            "sleep": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "_tag": {
+                                      "type": "string",
+                                      "enum": [
+                                        "After"
+                                      ]
+                                    },
+                                    "remainingSeconds": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "_tag",
+                                    "remainingSeconds"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "_tag": {
+                                      "type": "string",
+                                      "enum": [
+                                        "ChapterEnd"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "_tag"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "_tag": {
+                                      "type": "string",
+                                      "enum": [
+                                        "EpisodeEnd"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "_tag"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "episodeId",
+                            "playlistId",
+                            "position",
+                            "duration",
+                            "speed",
+                            "sleep"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "exact": {
+                          "type": "boolean"
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "takeover",
+                        "item",
+                        "exact",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Superseded"
+                          ]
+                        },
+                        "takeover": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "takeover",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Yielded"
+                          ]
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Accepted"
+                          ]
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Refused"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "nobody",
+                            "moved",
+                            "episode",
+                            "unreachable",
+                            "busy"
+                          ]
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "reason",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "_tag": {
+                          "type": "string",
+                          "enum": [
+                            "Commands"
+                          ]
+                        },
+                        "commands": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "episodeId": {
+                                "type": "string"
+                              },
+                              "button": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Play"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Pause"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Seek"
+                                        ]
+                                      },
+                                      "position": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "position"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Skip"
+                                        ]
+                                      },
+                                      "seconds": {
+                                        "type": "number"
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "seconds"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Next"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "Previous"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "SetSpeed"
+                                        ]
+                                      },
+                                      "speed": {
+                                        "type": "number",
+                                        "minimum": 0.1,
+                                        "maximum": 10
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "speed"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "SetSleep"
+                                        ]
+                                      },
+                                      "sleep": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "_tag": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "After"
+                                                ]
+                                              },
+                                              "remainingSeconds": {
+                                                "type": "number",
+                                                "minimum": 0
+                                              }
+                                            },
+                                            "required": [
+                                              "_tag",
+                                              "remainingSeconds"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "_tag": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "ChapterEnd"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "_tag"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "_tag": {
+                                                "type": "string",
+                                                "enum": [
+                                                  "EpisodeEnd"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "_tag"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "sleep"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "PlayEntry"
+                                        ]
+                                      },
+                                      "item": {
+                                        "type": "object",
+                                        "properties": {
+                                          "episodeId": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 256
+                                          },
+                                          "playlistId": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 256
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "position": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          },
+                                          "duration": {
+                                            "anyOf": [
+                                              {
+                                                "type": "number",
+                                                "minimum": 0
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "speed": {
+                                            "type": "number",
+                                            "minimum": 0.1,
+                                            "maximum": 10
+                                          },
+                                          "sleep": {
+                                            "anyOf": [
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "_tag": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "After"
+                                                    ]
+                                                  },
+                                                  "remainingSeconds": {
+                                                    "type": "number",
+                                                    "minimum": 0
+                                                  }
+                                                },
+                                                "required": [
+                                                  "_tag",
+                                                  "remainingSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "_tag": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "ChapterEnd"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "_tag"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "object",
+                                                "properties": {
+                                                  "_tag": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                      "EpisodeEnd"
+                                                    ]
+                                                  }
+                                                },
+                                                "required": [
+                                                  "_tag"
+                                                ],
+                                                "additionalProperties": false
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "episodeId",
+                                          "playlistId",
+                                          "position",
+                                          "duration",
+                                          "speed",
+                                          "sleep"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "item"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              "agoMillis": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "episodeId",
+                              "button",
+                              "agoMillis"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "status": {
+                          "type": "object",
+                          "properties": {
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "device": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "here": {
+                                      "type": "boolean"
+                                    },
+                                    "takeover": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "playing",
+                                        "paused",
+                                        "lost"
+                                      ]
+                                    },
+                                    "reachable": {
+                                      "type": "boolean"
+                                    },
+                                    "item": {
+                                      "type": "object",
+                                      "properties": {
+                                        "episodeId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 256
+                                        },
+                                        "playlistId": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 256
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "position": {
+                                          "type": "number",
+                                          "minimum": 0
+                                        },
+                                        "duration": {
+                                          "anyOf": [
+                                            {
+                                              "type": "number",
+                                              "minimum": 0
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "speed": {
+                                          "type": "number",
+                                          "minimum": 0.1,
+                                          "maximum": 10
+                                        },
+                                        "sleep": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "After"
+                                                  ]
+                                                },
+                                                "remainingSeconds": {
+                                                  "type": "number",
+                                                  "minimum": 0
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag",
+                                                "remainingSeconds"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "ChapterEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "_tag": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "EpisodeEnd"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "_tag"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "episodeId",
+                                        "playlistId",
+                                        "position",
+                                        "duration",
+                                        "speed",
+                                        "sleep"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "itemAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "heardAgoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "problem": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "enum": [
+                                            "needsClick",
+                                            "cannotPlay"
+                                          ]
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "handled": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string"
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "here",
+                                    "takeover",
+                                    "state",
+                                    "reachable",
+                                    "item",
+                                    "itemAgoMillis",
+                                    "heardAgoMillis",
+                                    "problem",
+                                    "handled"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "offer": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "episodeId",
+                                    "position"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "recent": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pwa",
+                                        "desktop",
+                                        "android",
+                                        "web"
+                                      ]
+                                    },
+                                    "episodeId": {
+                                      "type": "string"
+                                    },
+                                    "playlistId": {
+                                      "type": "string"
+                                    },
+                                    "position": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "agoMillis": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "name",
+                                    "kind",
+                                    "episodeId",
+                                    "playlistId",
+                                    "position",
+                                    "agoMillis"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "commands": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "revision",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "_tag",
+                        "commands",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request (HttpApiSchemaError); empty response body."
+          },
+          "401": {
+            "description": "Pair this device at /devices."
+          },
+          "501": {
+            "description": "PlayingNotAvailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayingNotAvailableEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Announce"
+                        ]
+                      },
+                      "deviceId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "instance": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "takeover": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "item": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "episodeId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "playlistId": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "position": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "duration": {
+                                "anyOf": [
+                                  {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "speed": {
+                                "type": "number",
+                                "minimum": 0.1,
+                                "maximum": 10
+                              },
+                              "sleep": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "After"
+                                        ]
+                                      },
+                                      "remainingSeconds": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "remainingSeconds"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "ChapterEnd"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "EpisodeEnd"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "episodeId",
+                              "playlistId",
+                              "position",
+                              "duration",
+                              "speed",
+                              "sleep"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "playing": {
+                        "type": "boolean"
+                      },
+                      "pressedAgoMillis": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "problem": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "needsClick",
+                              "cannotPlay"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "handled": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
+                        "maxItems": 8
+                      }
+                    },
+                    "required": [
+                      "_tag",
+                      "deviceId",
+                      "instance",
+                      "takeover",
+                      "item",
+                      "playing",
+                      "pressedAgoMillis",
+                      "problem",
+                      "handled"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Take"
+                        ]
+                      },
+                      "deviceId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "instance": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "item": {
+                        "type": "object",
+                        "properties": {
+                          "episodeId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "playlistId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "position": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "duration": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "speed": {
+                            "type": "number",
+                            "minimum": 0.1,
+                            "maximum": 10
+                          },
+                          "sleep": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "_tag": {
+                                    "type": "string",
+                                    "enum": [
+                                      "After"
+                                    ]
+                                  },
+                                  "remainingSeconds": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  }
+                                },
+                                "required": [
+                                  "_tag",
+                                  "remainingSeconds"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "_tag": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ChapterEnd"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "_tag"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "_tag": {
+                                    "type": "string",
+                                    "enum": [
+                                      "EpisodeEnd"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "_tag"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "episodeId",
+                          "playlistId",
+                          "position",
+                          "duration",
+                          "speed",
+                          "sleep"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "playing": {
+                        "type": "boolean"
+                      },
+                      "continues": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "_tag",
+                      "deviceId",
+                      "instance",
+                      "item",
+                      "playing",
+                      "continues"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Yield"
+                        ]
+                      },
+                      "deviceId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "instance": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "takeover": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "item": {
+                        "type": "object",
+                        "properties": {
+                          "episodeId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "playlistId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "position": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "duration": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "speed": {
+                            "type": "number",
+                            "minimum": 0.1,
+                            "maximum": 10
+                          },
+                          "sleep": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "_tag": {
+                                    "type": "string",
+                                    "enum": [
+                                      "After"
+                                    ]
+                                  },
+                                  "remainingSeconds": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  }
+                                },
+                                "required": [
+                                  "_tag",
+                                  "remainingSeconds"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "_tag": {
+                                    "type": "string",
+                                    "enum": [
+                                      "ChapterEnd"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "_tag"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "_tag": {
+                                    "type": "string",
+                                    "enum": [
+                                      "EpisodeEnd"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "_tag"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "episodeId",
+                          "playlistId",
+                          "position",
+                          "duration",
+                          "speed",
+                          "sleep"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "_tag",
+                      "deviceId",
+                      "instance",
+                      "takeover",
+                      "item"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Command"
+                        ]
+                      },
+                      "deviceId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "instance": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "takeover": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "episodeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      },
+                      "button": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "Play"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "_tag"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "Pause"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "_tag"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "Seek"
+                                ]
+                              },
+                              "position": {
+                                "type": "number",
+                                "minimum": 0
+                              }
+                            },
+                            "required": [
+                              "_tag",
+                              "position"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "Skip"
+                                ]
+                              },
+                              "seconds": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "_tag",
+                              "seconds"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "Next"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "_tag"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "Previous"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "_tag"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "SetSpeed"
+                                ]
+                              },
+                              "speed": {
+                                "type": "number",
+                                "minimum": 0.1,
+                                "maximum": 10
+                              }
+                            },
+                            "required": [
+                              "_tag",
+                              "speed"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "SetSleep"
+                                ]
+                              },
+                              "sleep": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "After"
+                                        ]
+                                      },
+                                      "remainingSeconds": {
+                                        "type": "number",
+                                        "minimum": 0
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag",
+                                      "remainingSeconds"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "ChapterEnd"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "_tag": {
+                                        "type": "string",
+                                        "enum": [
+                                          "EpisodeEnd"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "_tag"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "_tag",
+                              "sleep"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "_tag": {
+                                "type": "string",
+                                "enum": [
+                                  "PlayEntry"
+                                ]
+                              },
+                              "item": {
+                                "type": "object",
+                                "properties": {
+                                  "episodeId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "playlistId": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 256
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "position": {
+                                    "type": "number",
+                                    "minimum": 0
+                                  },
+                                  "duration": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "speed": {
+                                    "type": "number",
+                                    "minimum": 0.1,
+                                    "maximum": 10
+                                  },
+                                  "sleep": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "_tag": {
+                                            "type": "string",
+                                            "enum": [
+                                              "After"
+                                            ]
+                                          },
+                                          "remainingSeconds": {
+                                            "type": "number",
+                                            "minimum": 0
+                                          }
+                                        },
+                                        "required": [
+                                          "_tag",
+                                          "remainingSeconds"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "_tag": {
+                                            "type": "string",
+                                            "enum": [
+                                              "ChapterEnd"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "_tag"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "_tag": {
+                                            "type": "string",
+                                            "enum": [
+                                              "EpisodeEnd"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "_tag"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "episodeId",
+                                  "playlistId",
+                                  "position",
+                                  "duration",
+                                  "speed",
+                                  "sleep"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "_tag",
+                              "item"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "_tag",
+                      "deviceId",
+                      "instance",
+                      "takeover",
+                      "episodeId",
+                      "id",
+                      "button"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "_tag": {
+                        "type": "string",
+                        "enum": [
+                          "Claim"
+                        ]
+                      },
+                      "deviceId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "instance": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64
+                      }
+                    },
+                    "required": [
+                      "_tag",
+                      "deviceId",
+                      "instance"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/episodes/{id}/audio": {
       "get": {
         "tags": [
@@ -2217,9 +5900,27 @@
             "required": false
           },
           {
+            "name": "instance",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "required": false
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
             "name": "Origin",
             "in": "header",
-            "required": true,
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -2256,36 +5957,370 @@
             "description": "<No Content>"
           }
         },
-        "description": "Same-origin WebSocket. Origin is required and must equal the request origin (the HTTPS proxy preserves Host and sets X-Forwarded-Proto). State and Library query cursors are nonnegative safe integers, default 0. On connect, sends current cursors immediately, coalescing all changes since the client's last cursors. Sends changed cursors within 500ms and a heartbeat every 15s. Notifications invalidate reads; pull State and refetch reads, rather than replaying messages. reset=true means a cursor moved backwards: pull since=0. Always refresh on reconnect and tab return. If the socket cannot connect, poll GET /api/live/cursors and compare both cursors. Limits: 64 concurrent sockets total, 8 per profile (optional deviceId, 1-128 characters; absent ids share a peer bucket), 32 per direct peer IP regardless of deviceId. Device ids are self-reported; forwarded IP headers are ignored. Admission exhaustion returns 429 before upgrade. Transport inbound messages, including fragmented messages, are limited to 1024 bytes (close 1009); any application message closes with 1008 and a 1s forced-close grace. Outbound queued bytes plus each frame are bounded to 16384 bytes; overflow or a write outstanding for 5s terminates the socket. Notifications coalesce at each cursor check without an application queue. Transport ping every 15s requires pong by the next tick (at most 30s). Browsers answer control frames automatically. Always recover through durable cursor catch-up or polling after a disconnect. Requires a paired device (ADR 0016).",
+        "description": "WebSocket. An Origin header must equal the request origin (the HTTPS proxy preserves Host and sets X-Forwarded-Proto). It is required, except from an app that authorizes with its device bearer token and sends none (v13). A connection with protocol=13, deviceId and instance also gets {\"_tag\":\"Playing\", ...} messages about the Playing Device: one after connecting, then at each change. They describe the connected Device, so `here`, `offer` and `commands` are its own. A server that can't offer this never sends one. Requests go to POST /api/playing; nothing is accepted on the socket. State and Library query cursors are nonnegative safe integers, default 0. On connect, sends current cursors immediately, coalescing all changes since the client's last cursors. Sends changed cursors within 500ms and a heartbeat every 15s. Notifications invalidate reads; pull State and refetch reads, rather than replaying messages. reset=true means a cursor moved backwards: pull since=0. Always refresh on reconnect and tab return. If the socket cannot connect, poll GET /api/live/cursors and compare both cursors. Limits: 64 concurrent sockets total, 8 per profile (optional deviceId, 1-128 characters; absent ids share a peer bucket), 32 per direct peer IP regardless of deviceId. Device ids are self-reported; forwarded IP headers are ignored. Admission exhaustion returns 429 before upgrade. Transport inbound messages, including fragmented messages, are limited to 1024 bytes (close 1009); any application message closes with 1008 and a 1s forced-close grace. Outbound queued bytes plus each frame are bounded to 16384 bytes; overflow or a write outstanding for 5s terminates the socket. Notifications coalesce at each cursor check without an application queue. Transport ping every 15s requires pong by the next tick (at most 30s). Browsers answer control frames automatically. Always recover through durable cursor catch-up or polling after a disconnect. Requires a paired device (ADR 0016).",
         "x-websocket-message": {
-          "type": "object",
-          "properties": {
-            "state": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "state": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "library": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "reset": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "state",
+                "library",
+                "reset"
+              ],
+              "additionalProperties": true
             },
-            "library": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
-            "reset": {
-              "type": "boolean"
+            {
+              "type": "object",
+              "properties": {
+                "_tag": {
+                  "type": "string",
+                  "enum": [
+                    "Playing"
+                  ]
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "device": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "pwa",
+                            "desktop",
+                            "android",
+                            "web"
+                          ]
+                        },
+                        "here": {
+                          "type": "boolean"
+                        },
+                        "takeover": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "playing",
+                            "paused",
+                            "lost"
+                          ]
+                        },
+                        "reachable": {
+                          "type": "boolean"
+                        },
+                        "item": {
+                          "type": "object",
+                          "properties": {
+                            "episodeId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            },
+                            "playlistId": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "position": {
+                              "type": "number",
+                              "minimum": 0
+                            },
+                            "duration": {
+                              "anyOf": [
+                                {
+                                  "type": "number",
+                                  "minimum": 0
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "speed": {
+                              "type": "number",
+                              "minimum": 0.1,
+                              "maximum": 10
+                            },
+                            "sleep": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "_tag": {
+                                      "type": "string",
+                                      "enum": [
+                                        "After"
+                                      ]
+                                    },
+                                    "remainingSeconds": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "_tag",
+                                    "remainingSeconds"
+                                  ],
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "_tag": {
+                                      "type": "string",
+                                      "enum": [
+                                        "ChapterEnd"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "_tag"
+                                  ],
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "_tag": {
+                                      "type": "string",
+                                      "enum": [
+                                        "EpisodeEnd"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "_tag"
+                                  ],
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "episodeId",
+                            "playlistId",
+                            "position",
+                            "duration",
+                            "speed",
+                            "sleep"
+                          ],
+                          "additionalProperties": true
+                        },
+                        "itemAgoMillis": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "heardAgoMillis": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "problem": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "needsClick",
+                                "cannotPlay"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "handled": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "kind",
+                        "here",
+                        "takeover",
+                        "state",
+                        "reachable",
+                        "item",
+                        "itemAgoMillis",
+                        "heardAgoMillis",
+                        "problem",
+                        "handled"
+                      ],
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "offer": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "episodeId": {
+                          "type": "string"
+                        },
+                        "position": {
+                          "type": "number",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "episodeId",
+                        "position"
+                      ],
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "recent": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "pwa",
+                            "desktop",
+                            "android",
+                            "web"
+                          ]
+                        },
+                        "episodeId": {
+                          "type": "string"
+                        },
+                        "playlistId": {
+                          "type": "string"
+                        },
+                        "position": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "agoMillis": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "kind",
+                        "episodeId",
+                        "playlistId",
+                        "position",
+                        "agoMillis"
+                      ],
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "commands": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "_tag",
+                "revision",
+                "device",
+                "offer",
+                "recent",
+                "commands"
+              ],
+              "additionalProperties": true
             }
-          },
-          "required": [
-            "state",
-            "library",
-            "reset"
-          ],
-          "additionalProperties": true
+          ]
         }
       }
     }
   },
   "components": {
     "schemas": {
+      "PlayingNotAvailableEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": [
+              "PlayingNotAvailable"
+            ]
+          }
+        },
+        "required": [
+          "_tag"
+        ],
+        "additionalProperties": false
+      },
       "_podlist_api_CursorsEncoded": {
         "type": "object",
         "properties": {
@@ -5886,6 +9921,9 @@
     },
     {
       "name": "reads"
+    },
+    {
+      "name": "playing"
     },
     {
       "name": "media"

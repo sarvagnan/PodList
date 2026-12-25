@@ -14,6 +14,7 @@ Web/Electron includes the offline rules run by Standalone Electron.
 | Sync engine | Web/Electron, Swift, Kotlin | [sync-engine.json](../../packages/domain/protocol/sync-engine.json) | SyncVectorTests | SyncVectorTest |
 | Download planning | Web/Electron, Swift, Kotlin | [downloads.json](../../packages/domain/protocol/downloads.json) | DownloadPlannerTests | DownloadPlannerTest |
 | Play placement | Web/Electron, Swift, Kotlin | [play-placement.json](../../packages/domain/protocol/play-placement.json), [playlist-play.json](../../packages/domain/protocol/playlist-play.json) | EditHistoryTests | EpisodeActionsTest |
+| Playing Device | Web/Electron, Swift, Kotlin | [playing-device.json](../../packages/domain/protocol/playing-device.json) | RustCoreBridgeTests | RustCoreBridgeTest |
 | Shared Play choices | Web/Electron, Swift, Kotlin | [play-choices.json](../../packages/domain/protocol/play-choices.json) | RustCoreBridgeTests | RustCoreBridgeTest |
 | Playback sessions | Web/Electron, Swift, Kotlin | [playback-sessions.json](../../packages/domain/protocol/playback-sessions.json) | PlaybackPolicyTests | PlaybackPolicyTest (sources), PlaybackContractFixtureTest, PlaybackCoordinatorTest |
 | Migration backfills | Server, Web/Electron, Swift, Kotlin | [migrations.json](../../packages/domain/protocol/migrations.json) | DatabaseTests, SyncTests | DatabaseTest, SyncTest |

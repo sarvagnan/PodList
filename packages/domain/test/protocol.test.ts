@@ -14,6 +14,7 @@ import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
 import { buildPlayChoicesVectors } from "../scripts/play-choices-vectors.ts"
 import { buildPlaylistPlayVectors, buildPlayVectors } from "../scripts/play-placement-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
+import { buildPlayingDeviceVectors } from "../scripts/playing-device-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
 import { sharedRuleCoverage } from "../scripts/shared-rules.ts"
 import { buildStatsVectors } from "../scripts/stats-vectors.ts"
@@ -154,6 +155,10 @@ it("play-choices.json matches the reference and the rule", () => {
     expect(PlayChoices.settle(shared ?? undefined, own), name).toEqual(settled)
     expect(PlayChoices.resolve(shared ?? undefined, own), name).toEqual(now)
   }
+})
+
+it("playing-device.json matches the reference", () => {
+  expect(read("playing-device.json")).toEqual(buildPlayingDeviceVectors())
 })
 
 it("opml.json matches the reference", () => {
