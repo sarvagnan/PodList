@@ -715,7 +715,7 @@ public struct PlaylistEditingCommands: Commands {
             return .init(label: .playFromHere) { visible.play(app.editing) }
         }
         guard let id = entriesPlaylistID, let context, !context.ids.isEmpty else { return nil }
-        return .init(label: PlaylistPlay.preferred.rowLabel) {
+        return .init(label: app.playChoices.playlistPlay.rowLabel) {
             EditOrigin.start(context.editOrigin) { await app.editing?.playRow(context.ids, playlistID: id) }
         }
     }

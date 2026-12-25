@@ -193,8 +193,11 @@ public final class PlaylistEditingModel {
     }
 
     private struct StalePlaylistEntry: Error {}
+    /// What an edit that starts playback plays. `playlistID` is nil for the Active Playlist, and `place`
+    /// for the Entry's own Position.
+    private struct Pick { let episodeID: String; var playlistID: String?; var place: Double? }
 
-    private func performEdit(name: String, message: String?, reload: Bool, start: Bool, undoManager: UndoManager?,
+    private func performEdit(name: String, message: String?, reload: Bool, start: Bool, pick: Pick? = nil, undoManager: UndoManager?,
                              notify: Bool = true,
                              capturePlayback: Bool = false,
                              factChanges: [Change]? = nil, playlistTarget: LocalDatabase.PlaylistEditTarget? = nil,
@@ -202,6 +205,17 @@ public final class PlaylistEditingModel {
                              build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
         let origin = EditOrigin.current
+        var grant: PlayGrant?
+        if start, let pick, let player = player() {
+            // This can wait for an answer to a question, so other edits go on.
+            switch await player.ask(pick.episodeID, in: pick.playlistID, at: pick.place) {
+            case let .play(granted): grant = granted
+            case .elsewhere: return true
+            case .dropped: return false
+            }
+        }
+        defer { grant?.finish() }
+        guard !busy, !ended else { return false }
         busy = true; error = nil; retryAction = nil; retryKind = nil
         defer { busy = false }
         let intent = UUID()
@@ -222,7 +236,7 @@ public final class PlaylistEditingModel {
                 }
             }
             let attempt: @MainActor () async throws -> Void = {
-                if let player = self.player() { try await player.performUserEdit(reload: reload, start: start, action: action) }
+                if let player = self.player() { try await player.performUserEdit(reload: reload, start: start, grant: grant, at: pick?.place, action: action) }
                 else { try await action() }
             }
             do { try await attempt() } catch let required as ServerVersionRequired {
@@ -244,7 +258,7 @@ public final class PlaylistEditingModel {
             retryKind = .edit
             retryAction = { [weak self] in
                 await EditOrigin.$current.withValue(origin) {
-                    _ = await self?.performEdit(name: name, message: message, reload: reload, start: start, undoManager: undoManager,
+                    _ = await self?.performEdit(name: name, message: message, reload: reload, start: start, pick: pick, undoManager: undoManager,
                                                 notify: notify, capturePlayback: capturePlayback, factChanges: factChanges, playlistTarget: playlistTarget, build: build)
                 }
             }
@@ -408,14 +422,15 @@ public final class PlaylistEditingModel {
     }
     func settleIntentUndo() async { await intentUndoTask?.value }
     @discardableResult
-    public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil,
+    public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, at place: Double? = nil, undoManager: UndoManager? = nil,
                     preserveActiveCursor: Bool = false, preserveTargetCursor: Bool = false) async -> String? {
         guard !ids.isEmpty else { return nil }
-        let place = playPlacement()
+        let position = place, place = playPlacement()
         let newID = UUID().uuidString
         let targetScope: LocalDatabase.PlaylistEditTarget? = newName == nil ? target.map { .id($0) } ?? .active : nil
         let succeeded = await performEdit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last",
-                                          message: nil, reload: false, start: placement == .now, undoManager: undoManager,
+                                          message: nil, reload: false, start: placement == .now,
+                                          pick: Pick(episodeID: ids[0], playlistID: newName == nil ? target : newID, place: position), undoManager: undoManager,
                                           capturePlayback: placement == .now, playlistTarget: targetScope) { state in
             let id = newName != nil ? newID : target ?? state.activePlaylistId
             var changes: [Change] = []
@@ -577,7 +592,7 @@ public final class PlaylistEditingModel {
     private func playFromHere(playlistID: String, episodeID: String?, requiresActivePlaylist: Bool,
                               undoManager: UndoManager?) async -> Bool {
         let succeeded = await performEdit(name: "Play from Here", message: nil, reload: true, start: episodeID != nil,
-                                          undoManager: undoManager, playlistTarget: .id(playlistID)) { state in
+                                          pick: episodeID.map { Pick(episodeID: $0, playlistID: playlistID) }, undoManager: undoManager, playlistTarget: .id(playlistID)) { state in
             guard !requiresActivePlaylist || state.activePlaylistId == playlistID,
                   let playlist = state.playlists.first(where: { $0.id == playlistID }),
                   episodeID.map({ id in playlist.entries.contains { $0.episodeId == id } }) ?? true else {
@@ -595,8 +610,8 @@ public final class PlaylistEditingModel {
         guard let first = ids.first else { return false }
         let play = playlistPlay()
         guard let place = play.place else { return await playFromHere(playlistID: playlistID, episodeID: first) }
-        let succeeded = await performEdit(name: "Play Now", message: nil, reload: false, start: true, undoManager: nil,
-                                          capturePlayback: true, playlistTarget: .id(playlistID)) { state in
+        let succeeded = await performEdit(name: "Play Now", message: nil, reload: false, start: true,
+                                          pick: Pick(episodeID: first, playlistID: playlistID), undoManager: nil, capturePlayback: true, playlistTarget: .id(playlistID)) { state in
             guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
                   Set(ids).isSubset(of: playlist.entries.map(\.episodeId)) else { throw StalePlaylistEntry() }
             return [.setActivePlaylist(playlistId: playlistID)] + (ids.count == 1
@@ -647,7 +662,8 @@ public final class PlaylistEditingModel {
     }
 
     public func rewind(_ id: String, to: Int64) async -> Bool {
-        await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
+        await player()?.prepareRewind(id)
+        return await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
     }
 
     enum RewindResult: Equatable {
@@ -662,6 +678,7 @@ public final class PlaylistEditingModel {
 
     func rewind(_ id: String, to: Int64, confirming preview: RewindPreview) async -> RewindResult {
         var result = RewindResult.failed
+        await player()?.prepareRewind(id)
         let now = Self.now
         let succeeded = await performEdit(name: "Rewind", message: nil, reload: true, start: false,
                                           undoManager: nil, rewindChanged: { result = .changed($0) }) { state in

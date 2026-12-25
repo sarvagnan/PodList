@@ -26,6 +26,8 @@ final class FakePlayerClock: Sendable {
     var effects: ResolvedAudio?
     var seekHook: ((Double) async -> Void)?
     var cancelPendingSeekCount = 0
+    var ready = true
+    func getReady(within limit: Duration) async -> Bool { ready }
     func configure(_ value: ResolvedAudio) { effects = value }
     func load(_ url: URL, position: Double, speed: Double, boost: Bool, play: Bool) {
         self.position = position; loads.append((url, position, speed, boost)); isPlaying = play
@@ -168,7 +170,7 @@ final class FakePlayerClock: Sendable {
         await player.shutdown()
     }
 }
-@MainActor @Test func playerSeekFlushesBothSidesAndSpeedIsTransient() async throws {
+@MainActor @Test func playerSeekFlushesBothSidesAndSpeedIsSaved() async throws {
     let (db, player, audio, clock) = try await playbackFixture()
     player.play(); await player.settle()
     clock.advance(5); audio.tick(5); await player.settle()
@@ -178,8 +180,8 @@ final class FakePlayerClock: Sendable {
     if case let .reportPosition(_, _, position, _, amounts) = reports[0] { #expect(position == 5 && amounts?.reduce(0) { $0 + $1.seconds } == 5) }
     if case let .reportPosition(_, _, position, _, amounts) = reports[1] { #expect(position == 50 && amounts == nil) }
     player.setSpeed(2); await player.settle()
-    #expect(player.display?.speed == 2)
-    #expect(try await db.loadState().playbackSettings.speed == 1)
+    #expect(player.display?.speed == 2 && audio.loads.count == 1)
+    #expect(try await db.loadState().playbackSettings.speed == 2)
     player.seek(-20); await player.settle(); #expect(audio.position == 0)
     await player.shutdown()
 }
@@ -513,7 +515,7 @@ func undoPlayNowRestoresPlaybackIntentAndPosition(paused: Bool) async throws {
     await player.shutdown()
 }
 
-@MainActor @Test func playerBarSpeedCyclesAndStepsWithoutChangingSavedSpeed() async throws {
+@MainActor @Test func playerBarSpeedCyclesAndStepsAndSaves() async throws {
     let (db, player, _, _) = try await playbackFixture()
     for expected in [1.25, 1.5, 2, 1] {
         player.cycleSpeed(); await player.settle()
@@ -527,7 +529,36 @@ func undoPlayNowRestoresPlaybackIntentAndPosition(paused: Bool) async throws {
     player.stepSpeed(up: true); player.stepSpeed(up: true); player.stepSpeed(up: true)
     await player.settle()
     #expect(player.displaySpeed == 3)
+    #expect(try await db.loadState().playbackSettings.speed == 3)
+    await player.shutdown()
+}
+
+/// As on Android: for all podcasts, unless this podcast has its own or is asked to.
+@MainActor @Test func aSpeedIsSavedForAllPodcastsOrForThisOne() async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    var said: [String] = []
+    player.notify = { said.append($0) }
+    func own() async throws -> Double? { try await db.readCatalogueFixture().subscriptions.first?.playbackSettings.speed }
+    player.play(); await player.settle()
+    player.setSpeed(1.5, for: .thisPodcast); await player.settle()
+    #expect(try await own() == 1.5)
     #expect(try await db.loadState().playbackSettings.speed == 1)
+    #expect(player.displaySpeed == 1.5 && player.speeds == SpeedChoice(all: 1, podcast: "Science", own: 1.5))
+    // The bar's own steps go to where this podcast's speed is.
+    player.stepSpeed(up: true); await player.settle()
+    #expect(try await own() == 1.75)
+    #expect(said.isEmpty)
+    // For all podcasts: this one keeps its own, and that is said.
+    player.setSpeed(2, for: .allPodcasts); await player.settle()
+    #expect(player.displaySpeed == 1.75)
+    #expect(try await db.loadState().playbackSettings.speed == 2)
+    #expect(said == ["Saved for all podcasts. “Science” keeps its own speed, 1.75×."])
+    player.clearPodcastSpeed(); await player.settle()
+    #expect(try await own() == nil)
+    #expect(player.displaySpeed == 2 && audio.loads.count == 1)
+    // The same as for all podcasts isn't an own speed.
+    player.setSpeed(2, for: .thisPodcast); await player.settle()
+    #expect(try await own() == nil)
     await player.shutdown()
 }
 

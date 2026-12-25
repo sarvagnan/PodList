@@ -21,6 +21,8 @@ public protocol PlayerAudio: AnyObject {
     var speechBoundaries: [Double] { get }
     var trimmedSeconds: Double { get }
     func refreshContextPreference()
+    /// After `load` without playing: whether sound could start at once, by then.
+    func getReady(within limit: Duration) async -> Bool
 }
 extension PlayerAudio {
     public func cancelPendingSeek() {}
@@ -28,6 +30,7 @@ extension PlayerAudio {
     public var speechBoundaries: [Double] { [] }
     public var trimmedSeconds: Double { 0 }
     public func refreshContextPreference() {}
+    public func getReady(within limit: Duration) async -> Bool { true }
 }
 public enum PlayerAudioEvent: Sendable { case tick, playing, waiting, paused, discontinuity, ended, failure }
 public struct PlayerClock: Sendable {
@@ -286,6 +289,22 @@ public final class AVPlayerAudio: PlayerAudio {
         }
         #endif
         if legacyBoost { await VolumeBoost.attach(to: item) }
+    }
+
+    public func getReady(within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit, token = generation
+        while !Task.isCancelled, generation == token, ContinuousClock.now < deadline {
+            #if os(macOS)
+            // A stored file, which needs no buffer.
+            if let rendered, rendered.duration != nil { return true }
+            #endif
+            if let item = player.currentItem {
+                if item.status == .failed { return false }
+                if item.status == .readyToPlay, activeSeeks == 0, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull { return true }
+            }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return false
     }
 
     public func configure(_ next: ResolvedAudio) {

@@ -317,7 +317,7 @@ public final class BrowseEpisodeList {
 extension ApplicationModel {
     /// A Playlist Entry plays in its Playlist; any other Episode plays now in the active Playlist.
     public func play(_ episode: BrowseEpisode) {
-        if let playlistID = episode.playlistID, PlaylistPlay.preferred != .keep, let editing, !editing.busy {
+        if let playlistID = episode.playlistID, playChoices.playlistPlay != .keep, let editing, !editing.busy {
             Task { await editing.playRow([episode.id], playlistID: playlistID) }
         } else if let playlistID = episode.playlistID { playback?.playEntry(playlist: playlistID, episode: episode.id) }
         else { playback?.playNow(episode.id) }
