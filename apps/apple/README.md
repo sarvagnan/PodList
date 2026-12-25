@@ -175,6 +175,10 @@ xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListTV \
   (sidebar, list, details) that collapses in narrow windows, with a menu bar, multiple
   windows and Episode drag and drop. The [isolated phone
   tour](../../docs/ui-grade/iphone-tour.md) explains the fixtures and evidence.
+- **TestFlight:** `scripts/testflight.sh` makes an unsigned archive and checks it. With `--sign` or `--upload` and
+  `PODLIST_TEAM` it signs, registers new identifiers with Apple and uploads for internal testers.
+  App Store Connect asks about encryption: the Rust core has its own TLS (rustls and AWS-LC), so the
+  owner answers that there and the app doesn't declare an answer.
 - **Signing** requires a team, the app and extension identifiers (`.share` and `.widgets`)
   and a shared App Group named `group.app.podlist.ios`. Set `PODLIST_PHONE_ID` for
   another bundle identity. Both extensions and the App Group follow that setting.
