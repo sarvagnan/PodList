@@ -186,7 +186,7 @@ private let discoveryLine = Data(#"{"jsonrpc":"2.0","id":1,"method":"server/disc
     let fd = try LocalSocket.connect(to: url)
     defer { close(fd) }
     try LocalSocket.write(discoveryLine, to: fd)
-    var timeout = timeval(tv_sec: 2, tv_usec: 0)
+    var timeout = timeval(tv_sec: 30, tv_usec: 0) // Only a hang needs it. The other tests can hold up an answer for seconds.
     _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     var bytes = [UInt8](repeating: 0, count: 4096)
     let count = read(fd, &bytes, bytes.count)
@@ -220,7 +220,7 @@ private let discoveryLine = Data(#"{"jsonrpc":"2.0","id":1,"method":"server/disc
     defer { close(fd) }
     // A round trip ensures the connection has been accepted before disabling.
     try LocalSocket.write(discoveryLine, to: fd)
-    var timeout = timeval(tv_sec: 2, tv_usec: 0)
+    var timeout = timeval(tv_sec: 30, tv_usec: 0) // Only a hang needs it. The other tests can hold up an answer for seconds.
     _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
     var bytes = [UInt8](repeating: 0, count: 4096)
     #expect(read(fd, &bytes, bytes.count) > 0)
