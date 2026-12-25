@@ -192,7 +192,7 @@ struct CompactProgress: View {
             Slider(value: Binding(get: { scrubbing ?? position }, set: { scrubbing = $0 }), in: 0...duration) { editing in
                 if !editing, let scrubbing { playback.seek(scrubbing); self.scrubbing = nil }
             }
-            .accessibilityLabel("Position")
+            .accessibilityLabel("Position").accessibilityValue(Presentation.time(scrubbing ?? position))
             .overlay {
                 Canvas { context, size in
                     for row in playback.chapterRows where row.chapter.start > 0 && row.chapter.start < duration {
