@@ -369,6 +369,8 @@ pub struct PlayingRules {
     taking: Option<(u64, TakeFor, i64)>,
     claiming: Option<(u64, i64)>,
     pressed: Vec<Pressed>,
+    /// A button was carried out there. Until then, a problem that is announced is its problem.
+    done_until: Option<i64>,
 
     moving: Option<Move>,
     question: Option<Question>,
@@ -413,6 +415,7 @@ impl PlayingRules {
             taking: None,
             claiming: None,
             pressed: Vec::new(),
+            done_until: None,
             moving: None,
             question: None,
             controlling: None,
@@ -1134,8 +1137,12 @@ impl PlayingRules {
             let before = self.pressed.len();
             self.pressed
                 .retain(|p| !device.handled.contains(&p.command));
-            if self.pressed.len() < before
-                && let Some(problem) = device.problem
+            if self.pressed.len() < before {
+                self.done_until = Some(at + COMMAND_WAIT);
+            }
+            // A player can refuse to start a moment after it was told to.
+            if let Some(problem) = device.problem
+                && self.done_until.take().is_some_and(|until| at < until)
             {
                 let name = device.name.clone();
                 self.tell(match problem {
@@ -1145,6 +1152,7 @@ impl PlayingRules {
             }
         } else {
             self.pressed.clear();
+            self.done_until = None;
         }
         self.status = Some((status, at));
         self.follow(at);
