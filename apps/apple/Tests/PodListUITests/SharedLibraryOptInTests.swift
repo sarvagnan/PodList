@@ -118,7 +118,8 @@ struct SharedLibraryOptInTests {
         try await folder.handoff(id).takeBack()
         let older = olderStaysOpen ? try SQLite(path: folder.path(id), create: false) : nil
         _ = try older?.libraryRevision()
-        try await Self.wait { app.database !== old && app.editing?.status != nil }
+        // The database is there before the editor that shows the notice; until then the last star's status stays.
+        try await Self.wait { app.database !== old && app.editing?.status?.contains("Another copy of PodList") == true }
         let db = try #require(app.database)
         // With the older copy there, both go on without the shared engine.
         #expect(db.isShared == !olderStaysOpen)
