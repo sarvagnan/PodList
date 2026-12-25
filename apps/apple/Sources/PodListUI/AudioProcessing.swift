@@ -37,8 +37,10 @@ private struct RenderState {
         return first.assumingMemoryBound(to: Float.self)
     }
 
-    static func attach(to item: AVPlayerItem, effects: ResolvedAudio, timeline: PauseTimeline? = nil) async {
-        guard let tracks = try? await item.asset.loadTracks(withMediaType: .audio), !Task.isCancelled else { return }
+    /// Returns the loudness of a Download, which loads meanwhile: until it is ready, the level is found as it plays.
+    @discardableResult
+    static func attach(to item: AVPlayerItem, effects: ResolvedAudio, timeline: PauseTimeline? = nil) async -> DownloadAnalysis? {
+        guard let tracks = try? await item.asset.loadTracks(withMediaType: .audio), !Task.isCancelled else { return nil }
         let mix = AVMutableAudioMix()
         let url = (item.asset as? AVURLAsset)?.url
         let analysis = url.flatMap { effects.normalizeVolume && $0.isFileURL && $0.pathExtension == "audio"
@@ -101,6 +103,7 @@ private struct RenderState {
             }
         }
         if !Task.isCancelled { item.audioMix = mix }
+        return analysis
     }
 }
 #endif

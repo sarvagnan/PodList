@@ -88,7 +88,11 @@ func recordingsMatchWebWorkletThroughAppleTap() async throws {
     let change = Change.setAudioSettings(subscriptionId: nil, settings: choices)
     let applied = StateRules.apply(.initial(), change: change, at: 0)
     let options = try #require(applied.audioSettings?.resolve("show", legacyBoost: false))
-    await AudioProcessing.attach(to: item, effects: options)
+    // Reading is faster than playing, so it doesn't start before the loudness is there.
+    if let analysis = await AudioProcessing.attach(to: item, effects: options) {
+        for _ in 0..<3000 where analysis.ready.load() == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(analysis.ready.load() != nil)
+    }
     let reader = try AVAssetReader(asset: asset)
     let tracks = try await asset.loadTracks(withMediaType: .audio)
     let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
