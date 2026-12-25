@@ -49,11 +49,24 @@ impl Server {
         pressed_ago: i64,
         now: i64,
     ) -> PlayingStatus {
+        let since = takeover.is_none();
+        self.announce_press(id, takeover, item, playing, (pressed_ago, since), now)
+    }
+    fn announce_press(
+        &mut self,
+        id: &str,
+        takeover: Option<i64>,
+        item: PlayingItem,
+        playing: bool,
+        (pressed_ago, pressed_since): (i64, bool),
+        now: i64,
+    ) -> PlayingStatus {
         let action = PlayingAction::Announce {
             takeover,
             item: Some(item),
             playing,
             pressed_ago_millis: pressed_ago,
+            pressed_since,
             problem: None,
             handled: vec![],
         };
@@ -101,6 +114,21 @@ impl Server {
             other => panic!("{other:?}"),
         }
     }
+}
+
+#[test]
+fn a_slow_answer_does_not_make_an_old_press_newer() {
+    let mut server = Server::new();
+    let mac = server.plays("mac", item("e", 100.0), 0);
+    server.0.disconnected(&who("mac"));
+    let pixel = server.plays("pixel", item("e", 101.0), 1_000);
+    // It took 3 seconds to get here, so it looks as if Play was pressed at 3,000.
+    let status = server.announce("mac", Some(mac), item("e", 105.0), true, 2_000, 5_000);
+    assert_eq!(status.device.unwrap().takeover, pixel);
+    // Another press is another matter.
+    let since = (2_000, true);
+    let status = server.announce_press("mac", Some(mac), item("e", 105.0), true, since, 5_001);
+    assert!(status.device.unwrap().here);
 }
 
 #[test]
@@ -228,7 +256,8 @@ fn a_device_that_missed_a_takeover_stops_even_when_the_other_has_paused_since() 
     let status = server.announce("mac", Some(mac), item("e", 180.0), true, 80_000, 80_000);
     assert_eq!(status.device.unwrap().id, "pixel");
     // Pressing Play again there is another matter.
-    let status = server.announce("mac", Some(mac), item("e", 180.0), true, 0, 90_000);
+    let again = (0, true);
+    let status = server.announce_press("mac", Some(mac), item("e", 180.0), true, again, 90_000);
     assert_eq!(status.device.unwrap().id, "mac");
 }
 
@@ -250,6 +279,7 @@ fn after_a_restart_devices_announce_themselves_and_numbers_go_on_rising() {
         item: Some(item("e", 1.0)),
         playing: false,
         pressed_ago_millis: 0,
+        pressed_since: true,
         problem: None,
         handled: vec![],
     };

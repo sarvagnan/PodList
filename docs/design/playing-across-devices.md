@@ -81,6 +81,7 @@ The simplest safe behaviour, where the cases above left something open.
 | Playback moves away from a Device that isn't connected | Nobody waits for it. The move is done at once, and it hears of it when it comes back |
 | Play while the other Device is paused or lost | Plays here without a question. The same Episode goes on from the other's place if that one is lost or paused less than 2 minutes ago (by then it has synced). A place that the person chose, like a Chapter, stays that place |
 | Another Device was further along, and this one won | Only the winner offers the jump, only for the same Episode, and only if the places are over a minute apart |
+| Two presses close together, and one Device was cut off meanwhile | It says whether Play was pressed there since it last held playback. If not, the order the server saw counts, not an age that a slow network made look younger |
 | A Device that played longest ago reconnects, and the winner has paused since | It still pauses. Only a new press of Play takes playback back |
 | Another tab of the same browser plays | Moves here without a question, as now |
 | A command arrives twice, or the answer to it gets lost | Each is given out once. A person can press again |

@@ -292,7 +292,7 @@ Send one at a time, in order.
 
 | Request | Meaning | Answer |
 | --- | --- | --- |
-| `Announce` | What is loaded here, whether it plays and how long ago Play was pressed. At every change, and every 10 seconds while playing. The latest press of Play wins. A Device with an older takeover doesn't win just because the other one has paused since | `Announced` |
+| `Announce` | What is loaded here, whether it plays and how long ago Play was pressed. At every change, and every 10 seconds while playing. The latest press of Play wins. `pressedSince` says that Play was pressed after `takeover`. Without it the server goes by the order of takeovers, because an age grows on its way over a slow network | `Announced` |
 | `Take` | Become the Playing Device. Waits up to 3 seconds for the other one's exact place if that is connected | `Taken` with the place to go on from, or `Superseded` if yet another took over meanwhile |
 | `Yield` | This Device stopped, at this exact place | `Yielded` |
 | `Command` | A button for the Playing Device. Names the takeover and Episode that the person saw | `Accepted`, or `Refused`: `nobody`, `moved`, `episode`, `unreachable`, `busy` |

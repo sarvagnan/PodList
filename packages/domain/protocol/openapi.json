@@ -4732,6 +4732,9 @@
                         "minimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "pressedSince": {
+                        "type": "boolean"
+                      },
                       "problem": {
                         "anyOf": [
                           {
@@ -4764,6 +4767,7 @@
                       "item",
                       "playing",
                       "pressedAgoMillis",
+                      "pressedSince",
                       "problem",
                       "handled"
                     ],

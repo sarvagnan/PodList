@@ -62,7 +62,7 @@ enum Input {
     Event(PlayingEvent),
     /// From the connection with this number.
     Live(u64, Heard),
-    News(PlayingNews),
+    News(Box<PlayingNews>),
     Stop,
 }
 
@@ -250,7 +250,7 @@ impl Worker {
                     self.nudge(at, &event);
                     self.rules.event(at, event)
                 }
-                Ok(Input::News(news)) => self.rules.news(at, news),
+                Ok(Input::News(news)) => self.rules.news(at, *news),
                 Ok(Input::Live(number, heard)) => self.heard(at, number, heard),
                 Err(RecvTimeoutError::Timeout) => self.rules.event(at, PlayingEvent::Tick {}),
                 Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => return,
@@ -271,7 +271,7 @@ impl Worker {
                     id,
                     unavailable: true,
                 };
-                let _ = self.input.send(Input::News(news));
+                let _ = self.input.send(Input::News(Box::new(news)));
             }
         }
         let view = self.rules.view(at);
@@ -510,7 +510,7 @@ fn ask(
                     },
                 };
                 // Also after `stop`: that this Device paused is still worth saying.
-                let _ = input.send(Input::News(news));
+                let _ = input.send(Input::News(Box::new(news)));
             }
         })?;
     Ok(requests)

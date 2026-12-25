@@ -82,6 +82,11 @@ export const Request = Schema.Union([
     playing: Schema.Boolean,
     /** How long ago Play was last pressed here. */
     pressedAgoMillis: Millis,
+    /**
+     * That was after `takeover`, and the server may not have heard of it. Otherwise it knows the
+     * order itself, better than by an age that grew on its way.
+     */
+    pressedSince: Schema.Boolean,
     problem: Schema.NullOr(Problem),
     /** The latest commands that were carried out. */
     handled: Schema.Array(Made).pipe(Schema.check(Schema.isMaxLength(8)))

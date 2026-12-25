@@ -340,6 +340,8 @@ pub struct PlayingRules {
     /// Sound was asked for with `Start` and the player hasn't said yet that it plays.
     starting: bool,
     pressed_at: Option<i64>,
+    /// When the server had last heard of a press here.
+    press_told_at: Option<i64>,
     paused_at: Option<i64>,
     problem: Option<PlayingProblem>,
     handled: Vec<String>,
@@ -391,6 +393,7 @@ impl PlayingRules {
             playing: false,
             starting: false,
             pressed_at: None,
+            press_told_at: None,
             paused_at: None,
             problem: None,
             handled: Vec::new(),
@@ -1071,6 +1074,7 @@ impl PlayingRules {
             pressed_ago_millis: self
                 .pressed_at
                 .map_or(RECENT * 24, |pressed| (at - pressed).max(0)),
+            pressed_since: self.pressed_at > self.press_told_at,
             problem: self.problem,
             handled: self.handled.clone(),
         };
@@ -1209,6 +1213,9 @@ impl PlayingRules {
         if self.announcing == Some(id) {
             self.announcing = None;
             self.settled = self.connected;
+            if answer.status().device.as_ref().is_some_and(|d| d.here) {
+                self.press_told_at = self.announced.as_ref().map(|a| a.at);
+            }
             self.received(at, answer.status().clone());
             return;
         }
@@ -1240,6 +1247,7 @@ impl PlayingRules {
     }
 
     fn taken(&mut self, at: i64, why: TakeFor, since: i64, answer: PlayingAnswer) {
+        self.press_told_at = Some(since);
         self.settled = self.connected;
         // For the other two, the Take said what plays here.
         self.announce_again |= why == TakeFor::Rewind;

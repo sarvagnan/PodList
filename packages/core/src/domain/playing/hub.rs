@@ -37,7 +37,7 @@ struct Holder {
     /// The pairing it came in with, to close it when that is removed.
     access: String,
     takeover: i64,
-    /// The takeover it said it held when this server first heard of it.
+    /// The takeover it said it held when this server first heard of it, if it went on from that.
     claim: Option<i64>,
     item: PlayingItem,
     item_at: i64,
@@ -80,6 +80,8 @@ struct Recent {
 
 #[derive(Debug)]
 pub struct Hub {
+    /// Takeovers up to this one are of an earlier run of the server.
+    first: i64,
     takeover: i64,
     revision: i64,
     holder: Option<Holder>,
@@ -97,6 +99,7 @@ impl Hub {
     /// milliseconds is.
     pub fn new(first: i64) -> Self {
         Self {
+            first,
             takeover: first,
             revision: first,
             holder: None,
@@ -304,6 +307,7 @@ impl Hub {
                 item,
                 playing,
                 pressed_ago_millis,
+                pressed_since,
                 problem,
                 handled,
             } => {
@@ -315,6 +319,7 @@ impl Hub {
                             item,
                             playing,
                             pressed_at,
+                            pressed_since,
                             problem,
                             handled,
                         };
@@ -394,6 +399,7 @@ impl Hub {
             item,
             playing,
             pressed_at,
+            pressed_since,
             problem,
             handled,
         } = said;
@@ -419,12 +425,13 @@ impl Hub {
                 !h.playing && h.claim.is_some_and(|c| takeover.is_some_and(|t| t > c))
             }
             Some(h) if lost(h, now) => true,
-            Some(h) => {
-                pressed_at > h.pressed_at
-                    || (!h.playing
-                        && (takeover.is_none()
-                            || h.claim.is_some_and(|c| takeover.is_some_and(|t| t > c))))
-            }
+            Some(h) => match (takeover.filter(|_| !pressed_since), h.claim) {
+                // This server heard of that press, and of what came after it.
+                (Some(t), _) if t > self.first && t <= self.takeover => false,
+                // Both go on from before the server started, and it had put them in order.
+                (Some(t), Some(c)) => t > c,
+                _ => pressed_at > h.pressed_at || (!h.playing && takeover.is_none()),
+            },
         };
         if !wins {
             // It goes on here, but it had got somewhere else over there.
@@ -445,7 +452,7 @@ impl Hub {
             who: who.clone(),
             access: access.to_owned(),
             takeover: number,
-            claim: takeover,
+            claim: takeover.filter(|_| !pressed_since),
             item,
             item_at: now,
             exact: false,
@@ -669,6 +676,7 @@ struct Said {
     item: PlayingItem,
     playing: bool,
     pressed_at: i64,
+    pressed_since: bool,
     problem: Option<PlayingProblem>,
     handled: Vec<String>,
 }

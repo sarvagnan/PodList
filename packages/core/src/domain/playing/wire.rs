@@ -96,6 +96,9 @@ pub enum PlayingAction {
         playing: bool,
         /// How long ago Play was last pressed here.
         pressed_ago_millis: i64,
+        /// That was after `takeover`, and the server may not have heard of it. Otherwise it
+        /// knows the order itself, better than by an age that grew on its way.
+        pressed_since: bool,
         problem: Option<PlayingProblem>,
         /// The latest commands that were carried out.
         handled: Vec<String>,

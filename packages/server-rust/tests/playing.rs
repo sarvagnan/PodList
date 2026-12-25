@@ -348,6 +348,7 @@ impl App {
     fn see<T>(&self, look: impl FnOnce(&Shown) -> T) -> T {
         look(&self.shell.state.lock().unwrap())
     }
+    #[track_caller]
     fn until(&self, what: &str, ready: impl Fn(&Shown) -> bool) {
         self.within(SOON, what, ready);
     }
@@ -364,17 +365,21 @@ impl App {
     fn plays(&self) -> bool {
         self.see(|s| s.since.is_some())
     }
+    #[track_caller]
     fn until_playing(&self) {
         self.until("plays", |s| s.since.is_some());
     }
+    #[track_caller]
     fn until_silent(&self) {
         self.until("stops", |s| s.since.is_none());
     }
+    #[track_caller]
     fn until_ready(&self) {
         self.until("connected", |s| {
             s.view.as_ref().is_some_and(|v| v.available)
         });
     }
+    #[track_caller]
     fn until_on(&self, name: &str) {
         self.until(name, |s| on(s).is_some_and(|(n, _)| n == name));
     }

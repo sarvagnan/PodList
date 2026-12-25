@@ -98,6 +98,8 @@ const announce = (id: number, more: Json) =>
     item: null,
     playing: true,
     pressedAgoMillis: 0,
+    // Without a takeover the server hasn't heard of any press.
+    pressedSince: more["takeover"] == null,
     problem: null,
     handled: [],
     ...more
@@ -478,6 +480,30 @@ export function buildPlayingDeviceVectors() {
     event(61_300, { _tag: "Yielded", item: item("e", 160.2) })
   )
   add(
+    "Pressed again while offline: only then does the announcement count as a newer press",
+    ...playingHere,
+    news(5_000, { _tag: "Disconnected" }),
+    player(8_000, item("e", 108), false),
+    press(20_000, play, { effects: [start(item("e", 108))] }),
+    player(20_100, item("e", 108), true),
+    news(30_000, { _tag: "Connected" }),
+    received(30_000, status(7, mac()), {
+      requests: [
+        announce(2, {
+          takeover: 5,
+          item: item("e", 117.9),
+          pressedAgoMillis: 10_000,
+          pressedSince: true
+        })
+      ]
+    }),
+    answered(30_100, 2, { _tag: "Announced", status: status(8, here({ takeover: 9 })) }),
+    // Now the server knows of it.
+    player(40_000, item("e", 127.9), true, {
+      requests: [announce(3, { takeover: 9, item: item("e", 127.9), pressedAgoMillis: 20_000 })]
+    })
+  )
+  add(
     "The server restarts: announce again, and nothing stops",
     ...playingHere,
     news(5_000, { _tag: "Disconnected" }),
@@ -659,7 +685,13 @@ export function buildPlayingDeviceVectors() {
     answered(2_100, 3, commands(100), {
       effects: [start(item("e", 101))],
       requests: [
-        announce(4, { takeover: 5, item: item("e", 101), pressedAgoMillis: 0, handled: ["c"] })
+        announce(4, {
+          takeover: 5,
+          item: item("e", 101),
+          pressedAgoMillis: 0,
+          pressedSince: true,
+          handled: ["c"]
+        })
       ]
     }),
     // A browser that wants a click first.
