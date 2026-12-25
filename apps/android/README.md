@@ -480,8 +480,8 @@ No image-loading or HTTP-stack dependency was added.
 ### Rust behind a Library
 
 `PortableLibrary` gives sync, indexing and Episode lists to Rust's `CoreLibrary`,
-the engine the desktop client uses. It is off unless a build asks for it with
-`-PpodlistRustLibrary=true` (`BuildConfig.RUST_LIBRARY`), until pod-ya2s.8 has qualified it.
+the engine the desktop client uses. A build with `-PpodlistRustLibrary=false`
+(`BuildConfig.RUST_LIBRARY`) uses Kotlin's engine and takes a lent Library back.
 
 - **Ownership.** Both clients use the same file. `PortableHandoff.kt` lends it to Rust, and a
   Library that can't be lent stays with Kotlin unchanged. That includes one still being indexed or

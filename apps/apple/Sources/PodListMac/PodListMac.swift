@@ -26,8 +26,7 @@ struct PodListMac: App {
             catch { fatalError("Invalid UI test storage: \(error)") }
         }
         #endif
-        // Registered defaults come last, so `-useSharedLibrary NO` and a saved setting still turn it off.
-        UserDefaults.standard.register(defaults: [ApplicationModel.sharingKey: true])
+        ApplicationModel.useSharedLibraryByDefault()
         let model = ApplicationModel()
         _model = State(initialValue: model)
         AutomationRuntime.app = model

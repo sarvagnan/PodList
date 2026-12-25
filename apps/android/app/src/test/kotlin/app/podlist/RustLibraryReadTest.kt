@@ -26,14 +26,14 @@ class RustLibraryReadTest {
     private val podcast = Subscription("pod", "https://example.test/feed", "Podcast", null, null, null, 1, null, null, PlaybackSettingsOverride())
     private fun episode(i: Int) = Episode("ep-$i", "pod", "$i", "Episode $i", "", 1000L - i, 60.0, "https://example.test/$i.mp3", null, emptyList(), null)
 
-    @Test fun onlyAnOptInBuildLendsANewLibraryToRust() {
-        val optedIn = System.getProperty("podlistRustLibrary") == "true"
-        assertEquals(optedIn, BuildConfig.RUST_LIBRARY)
+    @Test fun aBuildLendsANewLibraryToRustUnlessItOptedOut() {
+        val lends = System.getProperty("podlistRustLibrary") != "false"
+        assertEquals(lends, BuildConfig.RUST_LIBRARY)
         LocalDatabase(File(folder.root, "new.sqlite").path, standalone = true).use { db ->
             db.ensureState(); db.initializeStandalone()
             val library = PortableLibrary.attach(db, null, keep = BuildConfig.RUST_LIBRARY)
-            assertEquals(optedIn, library != null)
-            assertEquals(optedIn, db.getMeta("portableHandoff") != null)
+            assertEquals(lends, library != null)
+            assertEquals(lends, db.getMeta("portableHandoff") != null)
         }
     }
 

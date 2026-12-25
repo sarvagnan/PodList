@@ -9,6 +9,7 @@ import SwiftUI
     static let app = configure()
 
     private static func configure() -> ApplicationModel {
+        ApplicationModel.useSharedLibraryByDefault()
         let model = ApplicationModel()
         AutomationRuntime.app = model
         model.libraryWillDisconnect = { PhoneWidgets.clear() }

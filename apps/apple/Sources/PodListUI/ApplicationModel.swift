@@ -400,9 +400,15 @@ public final class ApplicationModel {
     nonisolated package static let rehearsalKey = "rehearseSharedLibrary"
 
     /// With `useSharedLibrary` on, the screens work on the copy that the shared engine has. The next
-    /// launch without it takes the Library back. `PodListMac` turns it on for the Mac app. It is off
-    /// elsewhere unless asked for with `-useSharedLibrary YES`.
+    /// launch without it takes the Library back. The Mac, iPhone and iPad apps turn it on with
+    /// `useSharedLibraryByDefault()`. It is off elsewhere unless asked for with `-useSharedLibrary YES`.
     nonisolated package static let sharingKey = "useSharedLibrary"
+
+    /// Call before the first `ApplicationModel()`. Registered defaults come last, so `-useSharedLibrary NO`
+    /// and a saved setting still turn it off.
+    nonisolated public static func useSharedLibraryByDefault() {
+        UserDefaults.standard.register(defaults: [sharingKey: true])
+    }
 
     @concurrent nonisolated private static func rehearse(_ handoff: SharedLibraryHandoff) async {
         let log = Logger(subsystem: "app.podlist", category: "SharedLibrary")

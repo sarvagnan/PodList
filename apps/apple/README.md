@@ -301,7 +301,7 @@ without putting them in the server outbox.
 
 ### The shared engine
 
-The Mac app opens its Library with the shared engine. iPhone, iPad and Apple TV open Swift's own Library unless you ask for the shared engine with `-useSharedLibrary YES`, until each of them is qualified too (`bd show pod-ya2s.53`). To go back to Swift's engine on Mac, quit PodList, then turn it off for one launch or for good:
+The Mac, iPhone and iPad apps open their Library with the shared engine. Apple TV opens Swift's own, because the Rust core has no tvOS build. To go back to Swift's engine on Mac, quit PodList, then turn it off for one launch or for good:
 
 ```sh
 open -n /path/to/PodList.app --args -useSharedLibrary NO
