@@ -1,5 +1,6 @@
 package app.podlist.data
 
+import app.podlist.domain.PlayChoices
 import app.podlist.domain.PlayPlacement
 import app.podlist.domain.PlaylistPlay
 import org.junit.jupiter.api.Test
@@ -32,23 +33,18 @@ class DeviceSettingsStoreTest {
         assertEquals(EpisodeSwipeSettings(EpisodeSwipeAction.None, EpisodeSwipeAction.Download), DeviceSettingsStore(file).episodeSwipes)
     }
 
-    @Test fun `Play goes before the current Episode until chosen otherwise and the choice survives restart`() {
+    @Test fun `play choices are unset until chosen and survive restart`() {
         val store = DeviceSettingsStore(file)
-        assertEquals(PlayPlacement.BeforeCurrent, store.playPlacement)
+        assertEquals(PlayChoices(), store.playChoices)
         assertFalse(file.exists())
-        store.playPlacement = PlayPlacement.Top
-        assertEquals(PlayPlacement.Top, DeviceSettingsStore(file).playPlacement)
-        file.writeText("playPlacement=elsewhere\n")
-        assertEquals(PlayPlacement.BeforeCurrent, DeviceSettingsStore(file).playPlacement)
-    }
-
-    @Test fun `playing from a Playlist keeps the order until chosen otherwise and the choice survives restart`() {
-        val store = DeviceSettingsStore(file)
-        assertEquals(PlaylistPlay.Keep, store.playlistPlay)
-        store.playlistPlay = PlaylistPlay.Top
-        assertEquals(PlaylistPlay.Top, DeviceSettingsStore(file).playlistPlay)
-        file.writeText("playlistPlay=elsewhere\n")
-        assertEquals(PlaylistPlay.Keep, DeviceSettingsStore(file).playlistPlay)
+        val chosen = PlayChoices(PlayPlacement.Top, PlaylistPlay.Top, false)
+        store.playChoices = chosen
+        assertEquals(chosen, DeviceSettingsStore(file).playChoices)
+        // A default that was picked is still a choice.
+        store.playChoices = PlayChoices(PlayPlacement.BeforeCurrent)
+        assertEquals(PlayChoices(PlayPlacement.BeforeCurrent), DeviceSettingsStore(file).playChoices)
+        file.writeText("playPlacement=elsewhere\nplaylistPlay=elsewhere\n")
+        assertEquals(PlayChoices(), DeviceSettingsStore(file).playChoices)
     }
 
     @Test fun `true black and page layouts survive restart and reset to nothing stored`() {

@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
 
@@ -345,10 +346,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal val resumeContext = MutableStateFlow(false)
     internal fun setResumeContext(enabled: Boolean) {
         editDevicePreference(SettingKey.ResumeContext, enabled, { resumeContext.value },
-            { if (it) R.string.m4_on else R.string.m4_off }) { value ->
-            preferences.edit().putBoolean("resumeContext", value).apply()
-            resumeContext.value = value
-        }
+            { if (it) R.string.m4_on else R.string.m4_off }) { savePlayChoice(PlayChoices(resumeContext = it)) }
     }
     private val deviceSettings by lazy { DeviceSettingsStore(File(application.filesDir, "device-settings.properties")) }
     private var serverDraftWriter: DraftWriteBuffer? = null
@@ -466,19 +464,74 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal val playPlacement = _playPlacement.asStateFlow()
 
     internal fun setPlayPlacement(value: PlayPlacement) {
-        editDevicePreference(SettingKey.PlayPlacement, value, { playPlacement.value }, ::playPlacementLabel) { place ->
-            withContext(Dispatchers.IO) { deviceSettings.playPlacement = place }
-            _playPlacement.value = place
-        }
+        editDevicePreference(SettingKey.PlayPlacement, value, { playPlacement.value }, ::playPlacementLabel) { savePlayChoice(PlayChoices(playPlacement = it)) }
     }
 
     private val _playlistPlay = MutableStateFlow(PlaylistPlay.Default)
     internal val playlistPlay = _playlistPlay.asStateFlow()
 
     internal fun setPlaylistPlay(value: PlaylistPlay) {
-        editDevicePreference(SettingKey.PlaylistPlay, value, { playlistPlay.value }, ::playlistPlayLabel) { play ->
-            withContext(Dispatchers.IO) { deviceSettings.playlistPlay = play }
-            _playlistPlay.value = play
+        editDevicePreference(SettingKey.PlaylistPlay, value, { playlistPlay.value }, ::playlistPlayLabel) { savePlayChoice(PlayChoices(playlistPlay = it)) }
+    }
+
+    /** What someone chose on this Device before Devices shared these choices, or with a server that is
+     * too old for that. See "Play choices" in docs/protocol/client-duties.md. */
+    private var ownChoices = PlayChoices()
+    private var sharedChoices: PlayChoices? = null
+
+    private fun showPlayChoices() {
+        val now = PlayChoices.settle(sharedChoices, ownChoices).now
+        _playPlacement.value = now.playPlacement ?: PlayPlacement.Default
+        _playlistPlay.value = now.playlistPlay ?: PlaylistPlay.Default
+        resumeContext.value = now.resumeContext ?: false
+    }
+    private suspend fun readPlayChoices(current: Session?) {
+        val shared = current?.let { withContext(Dispatchers.IO) { it.db.loadState().playChoices } }
+        if (session.value !== current) return
+        sharedChoices = shared
+        showPlayChoices()
+    }
+    private suspend fun keepOwnChoices(own: PlayChoices) {
+        withContext(Dispatchers.IO) { deviceSettings.playChoices = own }
+        ownChoices = own
+    }
+    private suspend fun savePlayChoice(choice: PlayChoices) {
+        val current = session.value ?: return
+        val shared = withContext(Dispatchers.IO) {
+            try { current.db.record(Change.SetPlayChoices(choice, ifUnset = false), System.currentTimeMillis()); true }
+            catch (_: UnsupportedServerChange) { false }
+        }
+        // A newer choice for everyone leaves nothing of this Device's own to carry over.
+        keepOwnChoices(if (shared) ownChoices.without(choice) else ownChoices.with(choice))
+        readPlayChoices(current)
+    }
+    /** After a complete sync: brings this Device's own choices to the others, once, and says what had to give way. */
+    private suspend fun carryPlayChoices(current: Session) = editLock.withLock {
+        if (session.value !== current || ownChoices == PlayChoices()) return@withLock
+        val own = ownChoices
+        val settled = withContext(Dispatchers.IO) {
+            val db = current.db
+            if (!db.accepts(Change.SetPlayChoices(own, ifUnset = true)) || db.outbox().any { it.change is Change.SetPlayChoices }) return@withContext null
+            fun settle() = PlayChoices.settle(db.loadState().playChoices, own)
+            val carry = settle().carry
+            if (carry != null) db.record(Change.SetPlayChoices(carry, ifUnset = true), System.currentTimeMillis())
+            // Another Device can still be first, so the server decides about this one before it is forgotten.
+            if (carry != null && current.source.server != null) null else settle()
+        }
+        if (session.value !== current) return@withLock
+        if (settled != null) {
+            keepOwnChoices(PlayChoices())
+            replacedMessage(settled.replaced)?.let(messages::trySend)
+        }
+        readPlayChoices(current)
+    }
+    private fun replacedMessage(replaced: List<PlayChoices.Replaced>): AppMessage? {
+        val app = getApplication<Application>()
+        val one = replaced.singleOrNull() ?: return if (replaced.isEmpty()) null else AppMessage(R.string.play_choices_replaced)
+        val now = when (one) {
+            is PlayChoices.Replaced.Placement -> playPlacementMessage(one.to)
+            is PlayChoices.Replaced.FromPlaylist -> playlistPlayMessage(one.to)
+            is PlayChoices.Replaced.ResumeContext -> if (one.to) R.string.context_resume_on_set else R.string.context_resume_off_set
         }
     }
 
@@ -525,6 +578,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun <T> editDevicePreference(key: SettingKey, value: T, read: () -> T, label: (T) -> Int, save: suspend (T) -> Unit) {
         val current = session.value ?: return
         // These controls apply immediately. Deliver feedback to Settings after the picker closes.
+        return AppMessage(R.string.play_choice_replaced, formatArgs = listOf(app.getString(now)))
         viewModelScope.launch { editLock.withLock {
             if (session.value !== current) return@withLock
             val (message, inverse) = try {
@@ -587,16 +641,26 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 showServerDraft(draft)
                 recoverServerDraft()
                 _trueBlack.value = withContext(Dispatchers.IO) { deviceSettings.trueBlack }
-                _playPlacement.value = withContext(Dispatchers.IO) { deviceSettings.playPlacement }
-                _playlistPlay.value = withContext(Dispatchers.IO) { deviceSettings.playlistPlay }
                 _directoryLayouts.value = withContext(Dispatchers.IO) { DirectoryPage.entries.associateWith(deviceSettings::directoryLayout) }
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }
-                val (saved, standalone, resume) = withContext(Dispatchers.IO) {
-                    Triple(preferences.getString("server", null), preferences.getBoolean("standalone", false),
-                        preferences.getBoolean("resumeContext", false))
+                val (saved, standalone) = withContext(Dispatchers.IO) {
+                    // This choice once had its own place.
+                    if (preferences.contains("resumeContext")) {
+                        val resume = preferences.getBoolean("resumeContext", false)
+                        deviceSettings.playChoices = deviceSettings.playChoices.copy(resumeContext = resume)
+                        preferences.edit().remove("resumeContext").commit()
+                    }
+                    ownChoices = deviceSettings.playChoices
+                    preferences.getString("server", null) to preferences.getBoolean("standalone", false)
                 }
-                resumeContext.value = resume
+                showPlayChoices()
+                viewModelScope.launch {
+                    session.collectLatest { current ->
+                        if (current == null) readPlayChoices(null)
+                        else this@AppModel.revision.collectLatest { readPlayChoices(current) }
+                    }
+                }
                 if (saved != null) activate(ServerAddress.parse(saved, BuildConfig.DEBUG))
                 else if (standalone) activate(null)
             } catch (error: Exception) {
@@ -1009,3 +1073,4 @@ private fun classify(error: Exception): ConnectionError = when (error) {
     is IOException -> ConnectionError.Offline
     else -> ConnectionError.Response
 }
+                    carryPlayChoices(next)

@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Properties
+import app.podlist.domain.PlayChoices
 import app.podlist.domain.PlayPlacement
 import app.podlist.domain.PlaylistPlay
 import app.podlist.domain.ProtocolJson
@@ -52,13 +53,14 @@ class DeviceSettingsStore(private val file: File) {
         @Synchronized get() = values.getProperty("trueBlack") == "true"
         @Synchronized set(value) { put("trueBlack", value.toString()) }
 
-    var playPlacement: PlayPlacement
-        @Synchronized get() = PlayPlacement.of(values.getProperty("playPlacement"))
-        @Synchronized set(value) { put("playPlacement", value.key) }
-
-    var playlistPlay: PlaylistPlay
-        @Synchronized get() = PlaylistPlay.of(values.getProperty("playlistPlay"))
-        @Synchronized set(value) { put("playlistPlay", value.key) }
+    /** Only what someone chose here before Devices shared these. Nothing is left once they are shared. */
+    var playChoices: PlayChoices
+        @Synchronized get() = PlayChoices(
+            PlayPlacement.entries.find { it.key == values.getProperty("playPlacement") },
+            PlaylistPlay.entries.find { it.key == values.getProperty("playlistPlay") },
+            values.getProperty("resumeContext")?.toBooleanStrictOrNull())
+        @Synchronized set(value) = putAll(mapOf("playPlacement" to value.playPlacement?.key,
+            "playlistPlay" to value.playlistPlay?.key, "resumeContext" to value.resumeContext?.toString()))
 
     @Synchronized fun directoryLayout(page: DirectoryPage): DirectoryLayout = DirectoryLayout(
         DirectoryStyle.entries.find { it.name == values.getProperty("layout${page.name}Style") } ?: DirectoryLayout.Default.style,
