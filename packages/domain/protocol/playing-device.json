@@ -2547,6 +2547,208 @@
       ]
     },
     {
+      "name": "A browser that starts, and is refused sound a moment later",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "revision": 1,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": []
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 200,
+          "event": {
+            "_tag": "Choose",
+            "choice": "control"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1000,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "Play"
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [],
+          "requests": [
+            {
+              "id": 1,
+              "action": {
+                "_tag": "Command",
+                "takeover": 7,
+                "episodeId": "e",
+                "id": "tab-1",
+                "button": {
+                  "_tag": "Play"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "at": 1200,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "revision": 2,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": [
+                  "tab-1"
+                ]
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1300,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "revision": 3,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "paused",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": "needsClick",
+                "handled": [
+                  "tab-1"
+                ]
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [
+            {
+              "_tag": "Tell",
+              "message": {
+                "_tag": "NeedsClick",
+                "name": "Mac"
+              }
+            }
+          ],
+          "requests": []
+        },
+        {
+          "at": 1400,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "revision": 4,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "paused",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": "needsClick",
+                "handled": [
+                  "tab-1"
+                ]
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        }
+      ]
+    },
+    {
       "name": "A controlled phone pauses and is suspended: its controls change to Play here",
       "steps": [
         {

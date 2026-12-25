@@ -364,6 +364,23 @@ export function buildPlayingDeviceVectors() {
     failed(9_500, 3, { effects: [tell("NoAnswer")] })
   )
   add(
+    "A browser that starts, and is refused sound a moment later",
+    ...connected(status(1, mac({ state: "playing" }))),
+    choose(200, "control"),
+    press(1_000, play, { requests: [command(1, play)] }),
+    received(1_200, status(2, mac({ handled: ["tab-1"] }))),
+    received(
+      1_300,
+      status(3, mac({ state: "paused", problem: "needsClick", handled: ["tab-1"] })),
+      { effects: [tell("NeedsClick")] }
+    ),
+    // It is said once.
+    received(
+      1_400,
+      status(4, mac({ state: "paused", problem: "needsClick", handled: ["tab-1"] }))
+    )
+  )
+  add(
     "A controlled phone pauses and is suspended: its controls change to Play here",
     ...connected(status(1, mac())),
     choose(100, "control"),
