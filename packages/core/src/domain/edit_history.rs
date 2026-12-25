@@ -224,6 +224,56 @@ pub fn play_changes(playlist: &Playlist, episode_id: &str, place: PlayPlacement)
     changes
 }
 
+/// What playing an Episode from its row in a Playlist does to the order. Each computer
+/// keeps its own choice; it isn't synced. Play from Here, Up Next, and next and previous
+/// always keep the order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaylistPlay {
+    #[default]
+    Keep,
+    BeforeCurrent,
+    Top,
+}
+
+/// What playing from a row records, once its Playlist is the Active one: a move if the
+/// order changes, then the Cursor. The current Episode never moves, and with no current
+/// Episode there is nothing to go before, so the order stays.
+///
+/// Record these together. Only a move makes this a step to Undo.
+pub fn row_play_changes(playlist: &Playlist, episode_id: &str, play: PlaylistPlay) -> Vec<Change> {
+    let index = |id: &str| playlist.entries.iter().position(|e| e.episode_id == id);
+    let Some(from) = index(episode_id) else {
+        return Vec::new();
+    };
+    if playlist.cursor.as_deref() == Some(episode_id) {
+        return Vec::new();
+    }
+    // Where it goes: right after this Entry, or first when there is none.
+    let target = match play {
+        PlaylistPlay::Keep => None,
+        PlaylistPlay::BeforeCurrent => playlist
+            .cursor
+            .as_deref()
+            .and_then(index)
+            .map(|current| current.checked_sub(1)),
+        PlaylistPlay::Top => (from > 0).then_some(None),
+    };
+    let mut changes = Vec::new();
+    if let Some(after) = target.filter(|after| *after != Some(from)) {
+        changes.push(Change::MoveEntry {
+            playlist_id: playlist.id.clone(),
+            episode_id: episode_id.to_owned(),
+            after: after.map(|i| playlist.entries[i].episode_id.clone()),
+        });
+    }
+    changes.push(Change::SetCursor {
+        playlist_id: playlist.id.clone(),
+        episode_id: Some(episode_id.to_owned()),
+    });
+    changes
+}
+
 pub fn add_many_changes(ids: &[String], playlist: &Playlist, placement: Placement) -> Vec<Change> {
     let mut seen = HashSet::new();
     let unique: Vec<String> = ids

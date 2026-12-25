@@ -4,6 +4,7 @@
 //! resumes with context, and where Play puts an Episode.
 
 use super::settings::SettingsGroup;
+use podlist_core::domain::edit_history::PlaylistPlay;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,8 @@ pub struct Prefs {
     pub resume_with_context: bool,
     /// Play puts an Episode at the top of the Playlist, not before the current one.
     pub play_at_top: bool,
+    /// What playing from a Playlist row does to the order.
+    pub playlist_play: PlaylistPlay,
     /// The Settings tab opened last.
     pub settings_group: SettingsGroup,
 }
@@ -52,6 +55,7 @@ impl Default for Prefs {
             lookahead: true,
             resume_with_context: false,
             play_at_top: false,
+            playlist_play: PlaylistPlay::Keep,
             settings_group: SettingsGroup::Playback,
         }
     }
@@ -151,6 +155,19 @@ mod tests {
     }
 
     #[test]
+    fn playing_from_a_playlist_keeps_the_order_until_told_otherwise() {
+        assert_eq!(
+            Prefs::parse(r#"{"lookahead":false}"#).playlist_play,
+            PlaylistPlay::Keep
+        );
+        let top = Prefs {
+            playlist_play: PlaylistPlay::Top,
+            ..Default::default()
+        };
+        assert_eq!(relaunched(&top), top);
+    }
+
+    #[test]
     fn settings_open_at_the_tab_left_last() {
         assert_eq!(Prefs::parse("").settings_group, SettingsGroup::Playback);
         let help = Prefs {
@@ -163,10 +180,11 @@ mod tests {
     /// Saved to a file of its own and read back, as the next launch does.
     fn relaunched(prefs: &Prefs) -> Prefs {
         let name = format!(
-            "podlist-prefs-{}-{}-{}-{:?}",
+            "podlist-prefs-{}-{}-{}-{:?}-{:?}",
             std::process::id(),
             prefs.resume_with_context,
             prefs.play_at_top,
+            prefs.playlist_play,
             prefs.settings_group
         );
         let dir = std::env::temp_dir().join(name);

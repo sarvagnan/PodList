@@ -1,4 +1,4 @@
-import { Ids, Operation, PlayPlacement, type State } from "@podlist/domain"
+import { Ids, Operation, PlaylistPlay, PlayPlacement, type State } from "@podlist/domain"
 import { Schema } from "effect"
 import type { RestoredEntries } from "../app/restoredEntries.ts"
 
@@ -14,6 +14,8 @@ export type EpisodeAction =
       readonly placement: "next" | "last"
     }
   | { readonly _tag: "PlayNow"; readonly episodeId: string }
+  // From the Episode's row in that Playlist's own list.
+  | { readonly _tag: "PlayEntry"; readonly episodeId: string; readonly playlistId: string }
   | { readonly _tag: "Star"; readonly episodeId: string; readonly starred: boolean }
   | { readonly _tag: "Played"; readonly episodeId: string; readonly played: boolean }
   | { readonly _tag: "Remove"; readonly episodeId: string; readonly playlistId: string }
@@ -123,6 +125,25 @@ export const undoFor = (
         change({ _tag: "SetCursor", playlistId: p.id, episodeId: p.cursor })
       ]
     }
+    case "PlayEntry": {
+      const p = before.playlists.find((p) => p.id === action.playlistId)
+      const index = p?.entries.findIndex((e) => e.episodeId === action.episodeId) ?? -1
+      const now = after.playlists.find((q) => q.id === p?.id)
+      // Playing without a move only moves the Cursor, which isn't a step to Undo.
+      if (!p || index === -1 || now?.entries[index]?.episodeId === action.episodeId) return []
+      return [
+        change({
+          _tag: "MoveEntry",
+          playlistId: p.id,
+          episodeId: action.episodeId,
+          after: p.entries[index - 1]?.episodeId ?? null
+        }),
+        change({ _tag: "SetCursor", playlistId: p.id, episodeId: p.cursor }),
+        ...(before.activePlaylistId === p.id
+          ? []
+          : [change({ _tag: "SetActivePlaylist", playlistId: before.activePlaylistId })])
+      ]
+    }
   }
 }
 
@@ -133,6 +154,8 @@ export const confirmation = (action: EpisodeAction, state: State.State) => {
       return `${action.placement === "next" ? "Plays next" : "Plays last"} in ${name(action.playlistId)}`
     case "PlayNow":
       return `Playing in ${name(state.activePlaylistId)}`
+    case "PlayEntry":
+      return `Playing in ${name(action.playlistId)}`
     case "Star":
       return action.starred ? "Starred" : "Unstarred"
     case "Played":
@@ -142,11 +165,12 @@ export const confirmation = (action: EpisodeAction, state: State.State) => {
   }
 }
 
-/** Play Now goes where this Device's Play setting says; the other actions ignore it. */
+/** Playing follows this Device's two Play settings; the other actions ignore them. */
 export const changesFor = (
   action: EpisodeAction,
   state: State.State,
-  place: PlayPlacement.PlayPlacement = PlayPlacement.defaultChoice
+  place: PlayPlacement.PlayPlacement = PlayPlacement.defaultChoice,
+  row: PlaylistPlay.PlaylistPlay = PlaylistPlay.defaultChoice
 ): ReadonlyArray<Operation.Change> => {
   switch (action._tag) {
     case "Add":
@@ -163,6 +187,16 @@ export const changesFor = (
       return active
         ? PlayPlacement.playChanges(active, Ids.EpisodeId.make(action.episodeId), place)
         : []
+    }
+    case "PlayEntry": {
+      const playlist = state.playlists.find((p) => p.id === action.playlistId)
+      if (!playlist) return []
+      return [
+        ...(state.activePlaylistId === playlist.id
+          ? []
+          : [change({ _tag: "SetActivePlaylist", playlistId: playlist.id })]),
+        ...PlaylistPlay.rowPlayChanges(playlist, Ids.EpisodeId.make(action.episodeId), row)
+      ]
     }
     case "Star":
       return [change({ _tag: "SetStar", episodeId: action.episodeId, starred: action.starred })]

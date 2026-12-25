@@ -37,6 +37,7 @@ import { PageHeader } from "../../components/shell/PageHeader.tsx"
 import { useDesktopListSelection } from "../../components/shell/useDesktopListSelection.ts"
 import { episodeDragSource } from "../../lib/episodeDrag.ts"
 import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
+import { playlistPlay } from "../../lib/remembered.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
 import { useScrollMemory } from "../../lib/scrollMemory.ts"
 import { formatLength, formatTime } from "../../lib/time.ts"
@@ -138,6 +139,8 @@ function PlaylistDetail() {
     (now) => now?.playlistId === playlistId && now.playing
   )
   const act = useEpisodeActions()
+  // Whether playing a row may move it: then Play from here, which never does, has a name of its own.
+  const [rowsMove] = useState(() => playlistPlay.get() !== "keep")
   const [adding, setAdding] = useState<{ id: string; title: string } | null>(null)
   const confirm = useConfirm()
   const playlist = state?.playlists.find((p) => p.id === playlistId)
@@ -566,27 +569,38 @@ function PlaylistDetail() {
                 const episodeState = state.episodeStates[entry.episodeId]
                 const starred = episodeState?.starred ?? false
                 const played = (episodeState?.played ?? null) !== null
+                const playFromHere = () =>
+                  control(
+                    live
+                      ? { _tag: "toggle" }
+                      : {
+                          _tag: "playEntry",
+                          playlistId: playlist.id,
+                          episodeId: entry.episodeId
+                        }
+                  )
+                // Settings > Playback > Playing from a Playlist. The current Entry never moves.
+                const playRow = () => {
+                  if (!rowsMove || live || current) return playFromHere()
+                  void act({
+                    _tag: "PlayEntry",
+                    episodeId: entry.episodeId,
+                    playlistId: playlist.id
+                  })
+                }
                 const commands = (): ReadonlyArray<RowCommand> => {
                   const latestEntries = entriesRef.current
                   const latestIndex = entryIndexByIdRef.current.get(entry.episodeId) ?? index
                   const latestLast = latestEntries[latestEntries.length - 1]?.episodeId ?? null
                   return [
-                    livePlaying
-                      ? { label: "Pause", run: () => control({ _tag: "toggle" }) }
-                      : {
-                          label: "Play from here",
-                          swipe: "play",
-                          run: () =>
-                            control(
-                              live
-                                ? { _tag: "toggle" }
-                                : {
-                                    _tag: "playEntry",
-                                    playlistId: playlist.id,
-                                    episodeId: entry.episodeId
-                                  }
-                            )
-                        },
+                    ...(livePlaying
+                      ? [{ label: "Pause", run: () => control({ _tag: "toggle" }) }]
+                      : rowsMove
+                        ? [
+                            { label: "Play Now", swipe: "play" as const, run: playRow },
+                            { label: "Play from here", run: playFromHere }
+                          ]
+                        : [{ label: "Play from here", swipe: "play" as const, run: playFromHere }]),
                     // Every move a drag makes, without a drag (AX-04).
                     ...(!search.query && latestIndex > 0
                       ? [
@@ -840,7 +854,11 @@ function PlaylistDetail() {
                         >
                           {/* One button that stays put (and keeps focus) as it toggles. */}
                           <GridCell>
-                            <Tip label={livePlaying ? "Pause" : "Play from here"}>
+                            <Tip
+                              label={
+                                livePlaying ? "Pause" : rowsMove ? "Play Now" : "Play from here"
+                              }
+                            >
                               <button
                                 type="button"
                                 data-cell=""
@@ -848,19 +866,9 @@ function PlaylistDetail() {
                                 aria-label={
                                   livePlaying
                                     ? `Pause ${title ?? "Entry"}`
-                                    : `Play ${title ?? "Entry"} from here`
+                                    : `Play ${title ?? "Entry"}${rowsMove ? "" : " from here"}`
                                 }
-                                onClick={() =>
-                                  control(
-                                    live
-                                      ? { _tag: "toggle" }
-                                      : {
-                                          _tag: "playEntry",
-                                          playlistId: playlist.id,
-                                          episodeId: entry.episodeId
-                                        }
-                                  )
-                                }
+                                onClick={playRow}
                                 // The same tinted round Play as a View's rows.
                                 className={`grid size-11 shrink-0 place-items-center rounded-full text-primary hover:bg-primary hover:text-primary-foreground active:bg-primary/80 ${current ? "bg-card" : "bg-accent"}`}
                               >

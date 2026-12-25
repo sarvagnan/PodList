@@ -99,6 +99,7 @@ public final class PlaylistEditingModel {
     public private(set) var busy = false
     @ObservationIgnored let announcements = FeedbackAnnouncements()
     @ObservationIgnored var playPlacement: () -> PlayPlacement = { .preferred }
+    @ObservationIgnored var playlistPlay: () -> PlaylistPlay = { .preferred }
     private(set) var feedbackNotice: EditingNotice?
     public private(set) var status: String? {
         get { feedbackNotice?.message }
@@ -408,9 +409,9 @@ public final class PlaylistEditingModel {
     func settleIntentUndo() async { await intentUndoTask?.value }
     @discardableResult
     public func add(_ ids: [String], to target: String? = nil, newName: String? = nil, placement: Placement, undoManager: UndoManager? = nil,
-                    preserveActiveCursor: Bool = false, preserveTargetCursor: Bool = false, place: PlayPlacement? = nil) async -> String? {
+                    preserveActiveCursor: Bool = false, preserveTargetCursor: Bool = false) async -> String? {
         guard !ids.isEmpty else { return nil }
-        let place = place ?? playPlacement()
+        let place = playPlacement()
         let newID = UUID().uuidString
         let targetScope: LocalDatabase.PlaylistEditTarget? = newName == nil ? target.map { .id($0) } ?? .active : nil
         let succeeded = await performEdit(name: placement == .now ? "Play Now" : placement == .next ? "Play Next" : "Play Last",
@@ -585,6 +586,24 @@ public final class PlaylistEditingModel {
             return [.setActivePlaylist(playlistId: playlistID), .setCursor(playlistId: playlistID, episodeId: episodeID)]
         }
         if succeeded, let episodeID { donate(.playInPlaylist(episodeID, playlist: playlistID)) }
+        return succeeded
+    }
+
+    /// Play from a row in the Playlist's own list, which follows "Playing from a Playlist".
+    @discardableResult
+    func playRow(_ ids: [String], playlistID: String) async -> Bool {
+        guard let first = ids.first else { return false }
+        let play = playlistPlay()
+        guard let place = play.place else { return await playFromHere(playlistID: playlistID, episodeID: first) }
+        let succeeded = await performEdit(name: "Play Now", message: nil, reload: false, start: true, undoManager: nil,
+                                          capturePlayback: true, playlistTarget: .id(playlistID)) { state in
+            guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
+                  Set(ids).isSubset(of: playlist.entries.map(\.episodeId)) else { throw StalePlaylistEntry() }
+            return [.setActivePlaylist(playlistId: playlistID)] + (ids.count == 1
+                ? EpisodeActions.playRow(first, in: playlist, play: play)
+                : EpisodeActions.addMany(ids, playlist: playlist, placement: .now, place: place))
+        }
+        if succeeded { donate(.playInPlaylist(first, playlist: playlistID)) }
         return succeeded
     }
 

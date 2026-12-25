@@ -86,9 +86,14 @@ internal fun PlaybackSettingsPage(data: ScreenData, session: Session) {
     val model = LocalAppModel.current
     var choosePlacement by rememberSaveable { mutableStateOf(false) }
     val playPlacement by model.playPlacement.collectAsStateWithLifecycle()
+    var choosePlaylistPlay by rememberSaveable { mutableStateOf(false) }
+    val playlistPlay by model.playlistPlay.collectAsStateWithLifecycle()
     SettingsPageList(SettingsRows().apply {
         item(key = SettingKey.PlayPlacement) {
             ValueRow(stringResource(R.string.play_placement), stringResource(playPlacementLabel(playPlacement)), help = stringResource(R.string.play_placement_help)) { choosePlacement = true }
+        }
+        item(key = SettingKey.PlaylistPlay) {
+            ValueRow(stringResource(R.string.playlist_play), stringResource(playlistPlayLabel(playlistPlay)), help = stringResource(R.string.playlist_play_help)) { choosePlaylistPlay = true }
         }
         listOf(SettingKey.Speed, SettingKey.SkipIntro, SettingKey.SkipOutro).forEach { key ->
             item(key = key) { PlaybackSettingsEditor(data.state.playbackSettings, key) }
@@ -106,6 +111,12 @@ internal fun PlaybackSettingsPage(data: ScreenData, session: Session) {
         ChoiceRows(PlayPlacement.entries.map { it to stringResource(playPlacementLabel(it)) }, playPlacement) {
             choosePlacement = false
             model.setPlayPlacement(it)
+        }
+    }
+    if (choosePlaylistPlay) EditorSheet(stringResource(R.string.playlist_play), { choosePlaylistPlay = false }, immediateChoice = true) {
+        ChoiceRows(PlaylistPlay.entries.map { it to stringResource(playlistPlayLabel(it)) }, playlistPlay) {
+            choosePlaylistPlay = false
+            model.setPlaylistPlay(it)
         }
     }
 }
@@ -317,6 +328,21 @@ internal fun playPlacementMessage(place: PlayPlacement): Int = when (place) {
     PlayPlacement.BeforeCurrent -> R.string.play_placement_before_set
     PlayPlacement.Top -> R.string.play_placement_top_set
 }
+
+internal fun playlistPlayLabel(play: PlaylistPlay): Int = when (play) {
+    PlaylistPlay.Keep -> R.string.playlist_play_keep
+    PlaylistPlay.BeforeCurrent -> R.string.playlist_play_before
+    PlaylistPlay.Top -> R.string.playlist_play_top
+}
+
+internal fun playlistPlayMessage(play: PlaylistPlay): Int = when (play) {
+    PlaylistPlay.Keep -> R.string.playlist_play_keep_set
+    PlaylistPlay.BeforeCurrent -> R.string.playlist_play_before_set
+    PlaylistPlay.Top -> R.string.playlist_play_top_set
+}
+
+/** What Play is called in a Playlist's own rows. Play from here never moves anything. */
+internal fun entryPlayLabel(play: PlaylistPlay): Int = if (play == PlaylistPlay.Keep) R.string.play_from_here else R.string.play_now
 
 private fun swipeDirectionLabel(direction: EpisodeSwipeDirection): Int = when (direction) {
     EpisodeSwipeDirection.Right -> R.string.episode_swipe_right

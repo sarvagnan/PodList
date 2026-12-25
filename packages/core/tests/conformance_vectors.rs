@@ -5,7 +5,7 @@ use podlist_core::domain::{
     artwork, downloads, edit_history, episode_identity, feeds, id3_chapters, listening, opml,
     playback_session, protocol, reducer, types,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -80,8 +80,13 @@ fn audio_settings_resolution_rules() {
     assert_eq!(resolved_other.enhance_speech, types::EnhanceSpeech::Light);
 }
 
-#[test]
-fn play_placement_vectors_match() {
+/// Runs a shared Play rule for every choice in its file.
+fn check_play_vectors<Choice>(
+    file: &str,
+    rule: fn(&types::Playlist, &str, Choice) -> Vec<types::Change>,
+) where
+    Choice: Copy + Default + PartialEq + std::fmt::Debug + Serialize + for<'de> Deserialize<'de>,
+{
     #[derive(Deserialize)]
     struct Row {
         #[serde(rename = "episodeId")]
@@ -107,13 +112,13 @@ fn play_placement_vectors_match() {
         expected: BTreeMap<String, After>,
     }
     #[derive(Deserialize)]
-    struct File {
-        choices: Vec<edit_history::PlayPlacement>,
-        default: edit_history::PlayPlacement,
+    struct File<Choice> {
+        choices: Vec<Choice>,
+        default: Choice,
         cases: Vec<Case>,
     }
-    let file: File = read_json("play-placement.json");
-    assert_eq!(file.default, edit_history::PlayPlacement::default());
+    let file: File<Choice> = read_json(file);
+    assert_eq!(file.default, Choice::default());
     let rows = |rows: &[Row]| -> Vec<(String, f64)> {
         rows.iter()
             .map(|r| (r.episode_id.clone(), r.position))
@@ -136,7 +141,7 @@ fn play_placement_vectors_match() {
                     position_at: 0,
                 })
                 .collect();
-            let changes = edit_history::play_changes(playlist, &case.episode, *choice);
+            let changes = rule(playlist, &case.episode, *choice);
             assert_eq!(changes, expected.changes, "{} {key}", case.name);
             for change in &changes {
                 state = reducer::apply(&state, change, 1);
@@ -151,6 +156,16 @@ fn play_placement_vectors_match() {
             assert_eq!(entries, rows(&expected.entries), "{} {key}", case.name);
         }
     }
+}
+
+#[test]
+fn play_placement_vectors_match() {
+    check_play_vectors("play-placement.json", edit_history::play_changes);
+}
+
+#[test]
+fn playlist_play_vectors_match() {
+    check_play_vectors("playlist-play.json", edit_history::row_play_changes);
 }
 
 #[test]

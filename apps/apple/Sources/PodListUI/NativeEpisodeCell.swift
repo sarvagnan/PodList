@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import Observation
+import enum PodListDomain.PlaylistPlay
 import SwiftUI
 import Synchronization
 
@@ -470,6 +471,10 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
     private var lastOrdinal: Int? = -1
     private var lastTitleForActions = ""
     private var lastInPlaylistForActions = false
+    /// What Play in this row does, which its name says.
+    var playlistPlay = PlaylistPlay.keep {
+        didSet { if playlistPlay != oldValue, lastInPlaylistForActions, !isRewindAction { namePlay() } }
+    }
     private var lastPodcastPageForActions = false
     private var isRewindAction = false
     private var lastDisplayedMark: EpisodePlaybackMark?
@@ -578,6 +583,14 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         button.action = action
     }
 
+    private func namePlay() {
+        let title = lastTitleForActions, keepsOrder = lastInPlaylistForActions && playlistPlay == .keep
+        play.setAccessibilityLabel(keepsOrder ? "Play from Here: \(title)"
+            : lastPodcastPageForActions ? "Play \(title) now" : "Play Now: \(title)")
+        let tip = keepsOrder ? "Play from here" : "Play now"
+        if play.toolTip != tip { play.toolTip = tip }
+    }
+
     func present(_ row: any NativeEpisodeRow, podcast name: String, podcastPage: Bool, inPlaylist: Bool,
                  timeline: Bool = false, artworkTitle: String? = nil,
                  showsPlaybackMark: Bool, selected: Bool, isDownloaded: ((String) -> Bool)?) {
@@ -620,13 +633,9 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
             lastInPlaylistForActions = inPlaylist
             lastPodcastPageForActions = podcastPage
             add.setAccessibilityLabel("Add \(titleText) to a Playlist")
-            let playLabel = inPlaylist ? "Play from Here: \(titleText)"
-                : podcastPage ? "Play \(titleText) now" : "Play Now: \(titleText)"
             if play.image !== Symbols.play { play.image = Symbols.play }
             play.setAccessibilityIdentifier(nil)
-            play.setAccessibilityLabel(playLabel)
-            let playTip = inPlaylist ? "Play from here" : "Play now"
-            if play.toolTip != playTip { play.toolTip = playTip }
+            namePlay()
         }
         liveEpisodeID = row.id
         liveBadge = row.badge

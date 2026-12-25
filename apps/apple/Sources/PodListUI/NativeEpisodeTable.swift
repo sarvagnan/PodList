@@ -120,6 +120,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     let layout: EpisodeTableLayout
     var podcast = false
     var playlist = false
+    var playlistPlay = PlaylistPlay.keep
     var history = false
     var timeline = false
     @Binding var selection: Set<String>
@@ -294,6 +295,11 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 table.enumerateAvailableRowViews { row, index in
                     guard let cell = row.view(atColumn: 0) as? NativeEpisodeTitleCell else { return }
                     self.updateActions(in: cell, row: index, using: next)
+                }
+            }
+            if !reload, previous?.playlistPlay != next.playlistPlay {
+                table.enumerateAvailableRowViews { row, _ in
+                    (row.view(atColumn: 0) as? NativeEpisodeTitleCell)?.playlistPlay = next.playlistPlay
                 }
             }
             let inset = NSEdgeInsets(top: 0, left: 0, bottom: next.playbackInset ?? 0, right: 0)
@@ -537,6 +543,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 let podcast = configuration.rows.podcastName(at: row)
                 let subtitle = configuration.history && !configuration.layout.showsDateOrPosition
                     ? "\(podcast) · Finished \(finished(episode.tablePublished))" : podcast
+                title.playlistPlay = configuration.playlistPlay
                 title.present(episode, podcast: subtitle,
                               podcastPage: configuration.podcast, inPlaylist: configuration.playlist,
                               timeline: configuration.timeline,

@@ -65,6 +65,7 @@ internal data class PlaybackUi(
 internal interface PlaybackHost {
     fun playNow(episode: String)
     fun playEntry(playlist: String, episode: String)
+    fun playRow(playlist: String, episode: String)
     fun pauseEntry(playlist: String, episode: String)
     fun switchPlaylist(playlist: String)
     fun toggle()
@@ -444,14 +445,38 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }.await()
         // Starting the current Episode again changes nothing that Undo could restore.
         fun Playlist.order() = cursor to entries.map { it.episodeId }
-        if (before.order() != after.order()) {
-            val title = withContext(Dispatchers.IO) {
-                session.db.query("SELECT title FROM episode WHERE id = ?", listOf(episode)).firstOrNull()?.get("title") as? String
-            } ?: getString(R.string.episode)
-            model.recordHistory(session, AppMessage(R.string.episode_started_in, formatArgs = listOf(title, after.name)),
-                model.changesStep(session, EpisodeActions.undoAdd(before, listOf(episode)), after.id), notify = false)
-        }
+        if (before.order() != after.order()) recordStart(session, episode, after, EpisodeActions.undoAdd(before, listOf(episode)))
         after.id
+    }
+    private suspend fun recordStart(session: Session, episode: String, playlist: Playlist, undo: List<Change>) {
+        val title = withContext(Dispatchers.IO) {
+            session.db.query("SELECT title FROM episode WHERE id = ?", listOf(episode)).firstOrNull()?.get("title") as? String
+        } ?: getString(R.string.episode)
+        model.recordHistory(session, AppMessage(R.string.episode_started_in, formatArgs = listOf(title, playlist.name)),
+            model.changesStep(session, undo, playlist.id), notify = false)
+    }
+    /** Starts an Entry from its Playlist's own list and moves it where this Device's setting says.
+     * A move is one step to Undo, with the Playlist that was active before. */
+    private suspend fun placeRow(session: Session, playlist: String, episode: String) {
+        val play = model.playlistPlay.value
+        val activate = Change.SetActivePlaylist(playlist)
+        if (play == PlaylistPlay.Keep) return edits(listOf(activate, Change.SetCursor(playlist, episode)))
+        model.editLock.withLock {
+            lateinit var state: State
+            var changes = emptyList<Change>()
+            writes.submit {
+                session.db.transaction {
+                    state = loadState()
+                    changes = state.playlists.find { it.id == playlist }?.let { PlayRules.rowChanges(it, episode, play) }.orEmpty()
+                    recordAll(listOf(activate) + changes, System.currentTimeMillis())
+                }
+            }.await()
+            if (changes.none { it is Change.MoveEntry }) return@withLock
+            val before = state.playlists.first { it.id == playlist }
+            val undo = EpisodeActions.undoAdd(before, listOf(episode)) +
+                listOfNotNull(state.activePlaylistId.takeIf { it != playlist }?.let(Change::SetActivePlaylist))
+            recordStart(session, episode, before, undo)
+        }
     }
     override fun playNow(episode: String) = enqueue {
         coordinator.flush()
@@ -465,6 +490,12 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         coordinator.flush()
         loadedSession = model.session.value
         edits(listOf(Change.SetActivePlaylist(playlist), Change.SetCursor(playlist, episode)))
+        follow(force = true, play = true)
+    }
+    override fun playRow(playlist: String, episode: String) = enqueue {
+        coordinator.flush()
+        loadedSession = model.session.value
+        placeRow(loadedSession!!, playlist, episode)
         follow(force = true, play = true)
     }
     override fun pauseEntry(playlist: String, episode: String) = enqueue {
@@ -807,7 +838,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                     when (val node = play.node) {
                         is CarBrowse.Node.Entry -> {
                             require(withContext(Dispatchers.IO) { car.entry(node.playlist, node.episode) } != null)
-                            edits(listOf(Change.SetActivePlaylist(node.playlist), Change.SetCursor(node.playlist, node.episode)))
+                            placeRow(loadedSession!!, node.playlist, node.episode)
                         }
                         is CarBrowse.Node.Episode -> {
                             withContext(Dispatchers.IO) {

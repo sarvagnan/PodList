@@ -1111,7 +1111,7 @@ impl Client {
                     if playing {
                         send("toggle", "", "", 0.)
                     } else {
-                        send("play", &id, &list, 0.)
+                        send("playRow", &id, &list, 0.)
                     }
                 })
                 .child(icon(
@@ -1194,7 +1194,7 @@ impl Client {
                         send("star", &episode, "", if starred { 0. } else { 1. });
                     }
                     if *x < -90. {
-                        send("play", &episode, &playlist, 0.);
+                        send("playRow", &episode, &playlist, 0.);
                     }
                     this.swipe = None;
                 }
@@ -1292,7 +1292,7 @@ impl Client {
                 if e.click_count() == 2
                     && let Some(row) = this.current()
                 {
-                    send("play", &row.id, this.playlist(), 0.)
+                    send("playRow", &row.id, this.playlist(), 0.)
                 }
             }))
     }

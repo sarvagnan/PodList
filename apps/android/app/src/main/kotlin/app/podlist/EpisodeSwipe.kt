@@ -61,9 +61,9 @@ internal fun playedActionDisplay(played: Boolean) = if (played) {
     EpisodeActionDisplay(R.string.mark_played, R.drawable.ic_played)
 }
 
-internal fun EpisodeSwipeAction.display(inPlaylist: Boolean, starred: Boolean, played: Boolean, phase: DownloadPhase?): EpisodeActionDisplay =
+internal fun EpisodeSwipeAction.display(playLabel: Int, starred: Boolean, played: Boolean, phase: DownloadPhase?): EpisodeActionDisplay =
     when (this) {
-        EpisodeSwipeAction.Play -> EpisodeActionDisplay(if (inPlaylist) R.string.play_from_here else R.string.play_now, R.drawable.ic_play)
+        EpisodeSwipeAction.Play -> EpisodeActionDisplay(playLabel, R.drawable.ic_play)
         EpisodeSwipeAction.Star -> starActionDisplay(starred)
         EpisodeSwipeAction.MarkPlayed -> playedActionDisplay(played)
         EpisodeSwipeAction.AddToPlaylist -> EpisodeActionDisplay(R.string.add_to_playlist, R.drawable.ic_playlist_add)

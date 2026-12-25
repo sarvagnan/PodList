@@ -1,4 +1,5 @@
 #if os(iOS)
+import enum PodListDomain.PlaylistPlay
 import SwiftUI
 
 /// The middle column: one View, Playlist, podcast or Search. A pointer or
@@ -315,12 +316,14 @@ struct PadEpisodeRow: View {
     let drag: PadEpisodeDrag
     let perform: (BrowseEpisodeActions.Item) -> Void
     @Environment(\.layoutDirection) private var layout
+    @AppStorage(PlaylistPlay.preference) private var playlistPlay = PlaylistPlay.keep
     @Environment(\.editMode) private var editMode
 
     private struct Input: Equatable {
         let episode: BrowseEpisode
         let swipes: EpisodeSwipeSettings
         let layout: LayoutDirection
+        let playlistPlay: PlaylistPlay
     }
 
     private struct Availability: Equatable {
@@ -332,7 +335,7 @@ struct PadEpisodeRow: View {
     @State private var resolved: (Input, BrowseEpisodeActions)?
 
     var body: some View {
-        let input = Input(episode: episode, swipes: swipes, layout: layout)
+        let input = Input(episode: episode, swipes: swipes, layout: layout, playlistPlay: playlistPlay)
         let actions = resolved?.0 == input ? resolved?.1 : nil
         HStack(spacing: 4) {
             VStack(alignment: .leading) {
@@ -392,6 +395,11 @@ struct PadEpisodeRow: View {
 
     @ViewBuilder private var entryActions: some View {
         if let id = episode.playlistID, let editing = app.editing, let lookup = app.library?.playlistEntries(id) {
+            if playlistPlay != .keep, app.playback != nil {
+                Button(EpisodeSwipeLabel.playFromHere.title, systemImage: EpisodeSwipeLabel.playFromHere.symbol) {
+                    Task { await editing.playFromHere(playlistID: id, episodeID: episode.id) }
+                }
+            }
             if lookup.canMove([episode.id], down: false) {
                 Button("Move Up", systemImage: "arrow.up") { Task { await editing.move([episode.id], playlistID: id, down: false) } }
             }
@@ -417,7 +425,8 @@ struct PadEpisodeRow: View {
             guard availability != previous else { continue }
             previous = availability
             resolved = (input, BrowseEpisodeActions(episode: input.episode, settings: input.swipes, layout: input.layout,
-                canEdit: availability.canEdit, canPlay: availability.canPlay, download: availability.download))
+                canEdit: availability.canEdit, canPlay: availability.canPlay, download: availability.download,
+                playlistPlay: input.playlistPlay))
         }
     }
 

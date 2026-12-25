@@ -456,8 +456,8 @@ validator replacement, backoff persistence and failed-feed isolation.
 Episode rows, the Inspector, the selection toolbar and the Episode menu share Play Now,
 Play Next/Last, Add to a Playlist, Star and Played actions. Add targets the Active Playlist
 by default; the submenu or Add sheet chooses another, or creates a Playlist and adds the
-selection atomically. Multi-selections keep their displayed order. Return opens the Inspector
-from an Episode table. The Playlist menu exposes Play this, settings, Delete and Trash.
+selection atomically. Multi-selections keep their displayed order. Return plays the
+selected Episode, like a double-click. The Playlist menu exposes Play this, settings, Delete and Trash.
 
 Create a Playlist with File > New Playlist (⌘⇧N). Playlist settings keeps the full name on
 its own line, with explicit Rename, Cancel and Save below it, plus Clear on Played and Delete.
@@ -471,6 +471,7 @@ boundaries to move one or the selected block. The Entry context menu and the Epi
 and Playlist menus dim Move Up and Move Down when the selection cannot move in that
 direction. Episode > Move Up/Down (⌘⌥↑/↓) and Remove from
 Playlist (⌘⌫) are keyboard alternatives. Play from here changes the Cursor and Active Playlist.
+Settings > Playback > Playing from a Playlist says whether a row's own Play also moves the Episode.
 An empty Playlist can become Active without playing. Timeline stretches, finishes and edits
 offer Rewind with a summary sheet listing the target, Unplayed Episodes, restored Entries and
 what stays. Rewind keeps the permanent Listening log.

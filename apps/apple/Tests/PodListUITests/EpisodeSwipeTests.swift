@@ -36,6 +36,10 @@ import Testing
     #expect(defaults.leading?.label == .playFromHere)
     #expect(defaults.trailing?.label == .star(true))
     #expect(defaults.items.map(\.id) == [.play, .star, .markPlayed, .addToPlaylist, .download])
+    // A Play that moves the Entry isn't called Play from Here.
+    let moving = BrowseEpisodeActions(episode: episode, settings: .init(), layout: .leftToRight,
+                                      canEdit: true, canPlay: true, download: nil, playlistPlay: .top)
+    #expect(moving.leading?.label == .playNow)
 
     let custom = BrowseEpisodeActions(episode: episode, settings: .init(right: .markPlayed, left: .none),
                                      layout: .rightToLeft, canEdit: true, canPlay: true, download: .remove)
@@ -119,6 +123,10 @@ import Testing
     let library = try #require(app.library)
     let commands = EpisodeMenuActions(ids: ["a"], library: library, editing: editing, presentation: nil, app: app, origin: nil)
 
+    #expect(commands.swipe(.play)?.label == .playNow)
+    var entry = commands
+    entry.playRow = .init(label: .playFromHere, perform: {})
+    #expect(entry.swipe(.play)?.label == .playFromHere)
     #expect(commands.swipe(.star)?.label == .init(title: "Star", symbol: "star"))
     #expect(commands.swipe(.markPlayed)?.label == .init(title: "Mark Played", symbol: "checkmark.circle"))
     #expect(commands.swipe(.none) == nil)

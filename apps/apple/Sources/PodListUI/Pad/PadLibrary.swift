@@ -1,4 +1,5 @@
 #if os(iOS)
+import enum PodListDomain.PlaylistPlay
 import SwiftUI
 
 /// The iPad Library: the sidebar, the chosen list and Episode details side by
@@ -345,7 +346,7 @@ struct PadLibrary: View {
             nowPlaying: app.playback?.hasDisplay == true ? { nowPlaying = true } : nil,
             playSelected: held.flatMap { row in
                 guard row.id == trail.episodeID, !editMode.isEditing else { return nil }
-                return { perform(.init(id: .play, label: row.playlistID == nil ? .playNow : .playFromHere), row) }
+                return { perform(.init(id: .play, label: row.playlistID == nil ? .playNow : PlaylistPlay.preferred.rowLabel), row) }
             },
             openInNewWindow: multipleWindows ? trail.destination.flatMap { destination in
                 PadLibrary.link(destination, library: app.library).map { _ in { open(destination) } }

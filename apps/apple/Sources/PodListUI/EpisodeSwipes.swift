@@ -1,5 +1,6 @@
 #if os(iOS) || os(macOS)
 import Observation
+import enum PodListDomain.PlaylistPlay
 import SwiftUI
 
 enum EpisodeSwipeAction: String, CaseIterable, Sendable {
@@ -84,6 +85,11 @@ struct EpisodeSwipeLabel: Equatable, Sendable {
     }
 }
 
+extension PlaylistPlay {
+    /// What Play is called in a Playlist's own rows. Play from Here never moves anything.
+    var rowLabel: EpisodeSwipeLabel { self == .keep ? .playFromHere : .playNow }
+}
+
 /// The compact row's commands, resolved once for swipes, the context menu and VoiceOver.
 struct BrowseEpisodeActions: Equatable {
     struct Item: Identifiable, Equatable {
@@ -96,10 +102,10 @@ struct BrowseEpisodeActions: Equatable {
     let trailing: Item?
 
     init(episode: BrowseEpisode, settings: EpisodeSwipeSettings, layout: LayoutDirection,
-         canEdit: Bool, canPlay: Bool, download: EpisodeDownloadAction?) {
+         canEdit: Bool, canPlay: Bool, download: EpisodeDownloadAction?, playlistPlay: PlaylistPlay = .keep) {
         var items: [Item] = []
         if canPlay {
-            items.append(.init(id: .play, label: episode.playlistID == nil ? .playNow : .playFromHere))
+            items.append(.init(id: .play, label: episode.playlistID == nil ? .playNow : playlistPlay.rowLabel))
         }
         if canEdit {
             items.append(.init(id: .star, label: .star(episode.starred)))

@@ -33,6 +33,7 @@ private fun SettingKey.title(): Int = when (this) {
     SettingKey.SwipeLeft -> R.string.episode_swipe_left
     SettingKey.ResumeContext -> R.string.context_resume
     SettingKey.PlayPlacement -> R.string.play_placement
+    SettingKey.PlaylistPlay -> R.string.playlist_play
     SettingKey.TrueBlack -> R.string.true_black
     SettingKey.ViewsLayout -> R.string.views_layout
     SettingKey.PlaylistsLayout -> R.string.playlists_layout
@@ -182,9 +183,12 @@ internal suspend fun <T> Context.changeDeviceSetting(
     reveal: (SettingReveal) -> Unit, save: suspend (T) -> Unit
 ): Pair<AppMessage, ReversibleEdit>? {
     if (before == after) return null
-    // "Changed Play puts an Episode to…" doesn't read, so that setting says what it does now.
-    fun message(resource: Int, value: T) = if (value is PlayPlacement) AppMessage(playPlacementMessage(value))
-        else AppMessage(resource, formatArgs = listOf(getString(key.title()), getString(label(value))))
+    // "Changed Play puts an Episode to…" doesn't read, so these settings say what they do now.
+    fun message(resource: Int, value: T) = when (value) {
+        is PlayPlacement -> AppMessage(playPlacementMessage(value))
+        is PlaylistPlay -> AppMessage(playlistPlayMessage(value))
+        else -> AppMessage(resource, formatArgs = listOf(getString(key.title()), getString(label(value))))
+    }
     fun restore(value: T, inverse: T): ReversibleEdit = ReversibleEdit {
         save(value)
         reveal(SettingReveal(key))

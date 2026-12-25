@@ -194,6 +194,7 @@ struct StoredReadingList: SwiftUI.View {
     var isDownloaded: ((String) -> Bool)? = nil
     var podcast = false
     var playlistID: String?
+    var playlistPlay = PlaylistPlay.keep
     var remove: (([String]) -> Void)?
     var drop: (([EpisodeTransfer], Int) -> Void)?
     var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
@@ -210,7 +211,7 @@ struct StoredReadingList: SwiftUI.View {
         List(selection: selection) {
             ForEach(0..<rows.displayedCount, id: \.self) { index in
                 ReadingEpisodeCell(index: index, version: pages.version, pages: pages, rows: rows,
-                    selected: pages.selection.contains(index), podcast: podcast, playlist: playlistID != nil,
+                    selected: pages.selection.contains(index), podcast: podcast, playlist: playlistID != nil, playlistPlay: playlistPlay,
                     rowAction: showsRowActions ? rowAction : nil, swipes: episodeSwipes, swipe: pages.selection.count < 2 ? swipe : nil, isDownloaded: isDownloaded,
                     drag: { dragProvider(at: index) }, dropSlotView: dropSlotView)
                     .tag(index)
@@ -281,6 +282,7 @@ private struct ReadingEpisodeCell: SwiftUI.View {
     let selected: Bool
     let podcast: Bool
     let playlist: Bool
+    let playlistPlay: PlaylistPlay
     let rowAction: ((String, NativeEpisodeTable.RowAction) -> Void)?
     let swipes: EpisodeSwipeSettings
     let swipe: (@MainActor (String, EpisodeSwipeAction) -> EpisodeSwipeCommand?)?
@@ -322,7 +324,7 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                                 }
                             }
                             Button { rowAction(item.id, .play) } label: {
-                                MacIconLabel(title: playlist ? "Play from Here" : "Play Now", systemImage: "play.fill")
+                                MacIconLabel(title: (playlist ? playlistPlay.rowLabel : .playNow).title, systemImage: "play.fill")
                             }
                         }
                     }.labelStyle(.iconOnly).buttonStyle(.borderless).macRowActions(isSelected: selected)

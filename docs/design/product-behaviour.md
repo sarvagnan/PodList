@@ -24,7 +24,17 @@ These target the Active Playlist unless another Playlist is explicitly chosen. A
 
   **Play puts an Episode** in Settings can say “At the top of the Playlist” instead of “Before the current Episode”, the default (owner, 24 Dec 2026). With 1 2 [3] 4 5 and 3 paused, Play on 6 gives 1 2 [6] 3 4 5, or [6] 1 2 3 4 5 at the top. 3 keeps its Position either way. This covers Play in a View, a Podcast, Search and Episode detail, and Play from Shortcuts, MCP and the command-line tool. Each Device keeps its own choice.
 
-  Play from a Playlist row only moves the Cursor, and Play on the Episode that is already the Cursor leaves it where it is. Play Now is one step to Undo. `play-placement.json` in the shared fixtures has the cases.
+  **Playing from a Playlist**, the setting after it, says what starting an Episode from its row in a Playlist does (owner, 25 Dec 2026). With 1 2 [3] 4 5 and Play on 5:
+
+  - “Keeps the order”, the default: 1 2 3 4 [5]
+  - “Moves it before the current Episode”: 1 2 [5] 3 4
+  - “Moves it to the top”: [5] 1 2 3 4
+
+  3 keeps its Position in each. It covers every way to start the row: its Play button, a double-click, Return, a swipe and Play Now in its menu. A Playlist that isn't the Active one becomes it. With no current Episode there is nothing to go before, so “before the current Episode” keeps the order. Each Device keeps its own choice.
+
+  A row's Play is called Play from Here while it keeps the order, and Play Now while it moves the Episode, since **Play from Here, Up Next, next and previous always keep the order**. Shortcuts, MCP and the command-line tool play an Episode by its id, not from a row, so “Play puts an Episode” covers them.
+
+  Play on the Episode that is already the Cursor leaves it where it is. Play that moves an Episode is one step to Undo. `play-placement.json` and `playlist-play.json` in the shared fixtures have the cases.
 - **Play Next:** put the Entry just after the Cursor.
 - **Play Last:** put the Entry at the end.
 
@@ -100,7 +110,7 @@ Every client groups Settings the same way, with the same names in the same order
 
 | Group | Settings |
 | --- | --- |
-| **Playback** | Play puts an Episode, Speed, Skip intro, Skip outro, Resume with context, Load next Episode early. Then **Sound**: Volume boost, Normalize volume, Enhance speech, Trim silence, Mono audio |
+| **Playback** | Play puts an Episode, Playing from a Playlist, Speed, Skip intro, Skip outro, Resume with context, Load next Episode early. Then **Sound**: Volume boost, Normalize volume, Enhance speech, Trim silence, Mono audio |
 | **Playlists and Podcasts** | Keep deleted Playlists, Check feeds, OPML import and export |
 | **Appearance** | Theme, True black, contrast, motion and text size, Episode swipes |
 | **Server** | The server connection, Devices, bringing a Library over |
@@ -113,7 +123,7 @@ Automation says only what is true on that client. The Mac has the MCP server, th
 
 The setting is **Keep deleted Playlists**. Trash is the place they go.
 
-Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Resume with context, Load next Episode early and everything in Appearance belong to one Device and aren't synced.
+Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Playing from a Playlist, Resume with context, Load next Episode early and everything in Appearance belong to one Device and aren't synced.
 
 Listening stats shows time listened, Episodes finished, top podcasts, daily listening and the current Listening streak, including this week, this month and all-time totals. Time listened comes from the permanent Listening log, including partial listening. Episodes finished counts playback-source Played facts; manual marks do not count, and Rewind or marking Unplayed can reduce that count. See client duties for date boundaries and retained Episode rows. An empty Listening log explains how to begin.
 

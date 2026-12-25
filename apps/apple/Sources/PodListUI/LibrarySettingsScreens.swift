@@ -86,6 +86,7 @@ struct PlaybackSettingsScreen: SwiftUI.View {
             } else {
                 Section {
                     PlayPlacementField()
+                    PlaylistPlayField()
                     ResumeContextField(on: $resumeContext)
                 }
                 Section("Sound") { NoLibrarySettings() }
@@ -101,6 +102,17 @@ private struct PlayPlacementField: SwiftUI.View {
             // Only on the pop-up: as a list of choices it would replace each choice's own name.
             PlayPlacementPicker().accessibilityLabel(PlayPlacement.setting)
             Text(PlayPlacement.help)
+                .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct PlaylistPlayField: SwiftUI.View {
+    var body: some SwiftUI.View {
+        VStack(alignment: .leading, spacing: 5) {
+            PlaylistPlayPicker().accessibilityLabel(PlaylistPlay.setting)
+            Text(PlaylistPlay.help)
                 .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -300,6 +312,7 @@ private struct PlaybackSettingsFields: SwiftUI.View {
         Group {
             Section {
                 PlayPlacementField()
+                PlaylistPlayField()
                 Picker("Speed", selection: field(\.speed, setting: "Speed")) {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { Text("\($0.formatted())×").tag($0) }
                     if ![0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3].contains(draft.playback.speed) { Text("\(draft.playback.speed.formatted())×").tag(draft.playback.speed) }

@@ -10,7 +10,7 @@ import {
   type Outcome,
   undoFor
 } from "../lib/episodeActions.ts"
-import { nextLastTarget, playPlacement } from "../lib/remembered.ts"
+import { nextLastTarget, playlistPlay, playPlacement } from "../lib/remembered.ts"
 import { Playback } from "../playback/Playback.ts"
 import { entryEpisodesAtom } from "./data.ts"
 import { restoredBetween } from "./restoredEntries.ts"
@@ -29,11 +29,12 @@ export const episodeActionAtom = runtime.fn(
           : undefined
       const before = yield* SubscriptionRef.get(engine.state)
       yield* recordBatch(engine, function* (state) {
-        for (const c of changesFor(action, state, playPlacement.get())) yield c
+        for (const c of changesFor(action, state, playPlacement.get(), playlistPlay.get())) yield c
       })
-      if (action._tag === "PlayNow") {
+      if (action._tag === "PlayNow" || action._tag === "PlayEntry") {
         const playback = yield* Playback
-        yield* playback.playEntry(before.activePlaylistId, action.episodeId)
+        const playlistId = action._tag === "PlayEntry" ? action.playlistId : before.activePlaylistId
+        yield* playback.playEntry(playlistId, action.episodeId)
       }
       const after = yield* SubscriptionRef.get(engine.state)
       const undo = undoFor(action, before, after, Date.now())

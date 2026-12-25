@@ -436,6 +436,7 @@ fn settings_has_a_tab_for_each_shared_group(cx: &mut TestAppContext) {
     // Where each group's own controls are, and that no other tab shows them.
     let owned = [
         (SettingsGroup::Playback, "play-placement"),
+        (SettingsGroup::Playback, "playlist-play"),
         (SettingsGroup::Playback, "volume-boost"),
         (SettingsGroup::Playlists, "keep-deleted-playlists"),
         (SettingsGroup::Playlists, "check-feeds"),

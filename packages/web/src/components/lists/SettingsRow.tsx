@@ -35,7 +35,7 @@ export function SettingsRow({
             </span>
           )}
         </div>
-        <div className="w-full @min-[28rem]:w-60">{children}</div>
+        <div className="w-full @min-[28rem]:w-60 @min-[34rem]:w-76">{children}</div>
       </div>
     </div>
   )

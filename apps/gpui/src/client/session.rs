@@ -8,6 +8,7 @@ pub use podlist_core::session::{
     local_action_label,
 };
 
+use podlist_core::domain::edit_history::PlaylistPlay;
 use std::sync::{Arc, Mutex, OnceLock};
 
 static BACKEND: OnceLock<Arc<dyn SessionBackend>> = OnceLock::new();
@@ -35,6 +36,7 @@ pub fn open(window: &gpui::Window, cx: &mut gpui::App) -> async_channel::Receive
     let prefs = super::prefs::Prefs::load();
     set_resume_with_context(prefs.resume_with_context);
     set_play_at_top(prefs.play_at_top);
+    set_playlist_play(prefs.playlist_play);
     // The choice first: nothing is fetched ahead until a cost is reported.
     set_lookahead(prefs.lookahead);
     podlist_network_cost::watch(|cost| send("networkCost", "", cost.name(), 0.));
@@ -101,6 +103,16 @@ pub fn set_resume_with_context(on: bool) {
 /// Where Play puts an Episode that isn't started from a Playlist row.
 pub fn set_play_at_top(on: bool) {
     send("playAtTop", "", "", f64::from(on));
+}
+
+/// What playing from a Playlist row does to the order.
+pub fn set_playlist_play(play: PlaylistPlay) {
+    let value = match play {
+        PlaylistPlay::Keep => "keep",
+        PlaylistPlay::BeforeCurrent => "beforeCurrent",
+        PlaylistPlay::Top => "top",
+    };
+    send("playlistPlay", "", value, 0.);
 }
 
 pub fn send(action: &str, id: &str, value: &str, number: f64) {

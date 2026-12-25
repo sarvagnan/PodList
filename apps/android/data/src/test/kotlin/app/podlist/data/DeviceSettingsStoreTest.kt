@@ -1,6 +1,7 @@
 package app.podlist.data
 
 import app.podlist.domain.PlayPlacement
+import app.podlist.domain.PlaylistPlay
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -39,6 +40,15 @@ class DeviceSettingsStoreTest {
         assertEquals(PlayPlacement.Top, DeviceSettingsStore(file).playPlacement)
         file.writeText("playPlacement=elsewhere\n")
         assertEquals(PlayPlacement.BeforeCurrent, DeviceSettingsStore(file).playPlacement)
+    }
+
+    @Test fun `playing from a Playlist keeps the order until chosen otherwise and the choice survives restart`() {
+        val store = DeviceSettingsStore(file)
+        assertEquals(PlaylistPlay.Keep, store.playlistPlay)
+        store.playlistPlay = PlaylistPlay.Top
+        assertEquals(PlaylistPlay.Top, DeviceSettingsStore(file).playlistPlay)
+        file.writeText("playlistPlay=elsewhere\n")
+        assertEquals(PlaylistPlay.Keep, DeviceSettingsStore(file).playlistPlay)
     }
 
     @Test fun `true black and page layouts survive restart and reset to nothing stored`() {

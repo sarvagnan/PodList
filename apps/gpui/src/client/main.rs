@@ -810,7 +810,7 @@ impl Client {
             "space" if !self.player.id.is_empty() => send("toggle", "", "", 0.),
             "enter" | "space" => {
                 if let Some(row) = self.current() {
-                    send("play", &row.id, self.playlist(), 0.);
+                    send("playRow", &row.id, self.playlist(), 0.);
                 }
             }
             "left" | "right" if !cmd => {

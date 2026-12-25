@@ -1,6 +1,6 @@
 import { Tabs } from "@base-ui/react/tabs"
 import { useAtomSet } from "@effect/atom-react"
-import { Operation, PlaybackSettings, PlayPlacement, State } from "@podlist/domain"
+import { Operation, PlaybackSettings, PlaylistPlay, PlayPlacement, State } from "@podlist/domain"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { ChevronRight } from "lucide-react"
@@ -22,6 +22,7 @@ import { showGettingStarted } from "../components/shell/FirstRun.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
 import {
   episodeSwipe,
+  playlistPlay,
   playPlacement,
   resumeContext,
   settingsGroup,
@@ -211,6 +212,7 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
   const record = useAtomSet(recordAtom)
   const id = useId()
   const [place, setPlace] = useState(playPlacement.get)
+  const [rowPlay, setRowPlay] = useState(playlistPlay.get)
   const [replay, setReplay] = useState(resumeContext.get)
   const settings = state.playbackSettings
   const availableSpeeds =
@@ -232,7 +234,7 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
         <SettingsRow
           label="Play puts an Episode"
           htmlFor={`${id}-place`}
-          help="Playing from the Playlist itself keeps its order. On this Device."
+          help="When you play outside a Playlist. On this Device."
         >
           <select
             id={`${id}-place`}
@@ -247,6 +249,27 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
           >
             <option value="beforeCurrent">Before the current Episode</option>
             <option value="top">At the top of the Playlist</option>
+          </select>
+        </SettingsRow>
+        <SettingsRow
+          label="Playing from a Playlist"
+          htmlFor={`${id}-row-play`}
+          help="Play from here and Up Next always keep the order. On this Device."
+        >
+          <select
+            id={`${id}-row-play`}
+            aria-describedby={`${id}-row-play-help`}
+            value={rowPlay}
+            onChange={(event) => {
+              if (!PlaylistPlay.isPlaylistPlay(event.target.value)) return
+              playlistPlay.set(event.target.value)
+              setRowPlay(playlistPlay.get())
+            }}
+            className={fieldControl}
+          >
+            <option value="keep">Keeps the order</option>
+            <option value="beforeCurrent">Moves it before the current Episode</option>
+            <option value="top">Moves it to the top</option>
           </select>
         </SettingsRow>
         <SettingsRow label="Speed" htmlFor={`${id}-speed`} help="A podcast’s own speed comes first">

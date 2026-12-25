@@ -423,7 +423,7 @@ impl Client {
                 )
                 .child(
                     p.icon_button("bulk-play", "play", "Play now")
-                        .on_click(move |_, _, _| send("play", &id, &list, 0.)),
+                        .on_click(move |_, _, _| send("playRow", &id, &list, 0.)),
                 );
         }
         let a = |key: &str, label: &str, name, op| action(key.into(), label.into(), name, op, "");

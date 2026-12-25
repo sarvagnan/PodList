@@ -61,7 +61,7 @@ class PlaybackServiceTest {
     private fun loaded() = model.playback.value?.metadata?.episodeId
     private fun position() = model.currentPlaybackPosition(-1.0)
     private fun playing(id: String) = await("$id plays") { loaded() == id && model.playback.value?.playing == true && position() > 0.5 }
-    private fun playlist() = db.loadState().playlists.single()
+    private fun playlist() = db.loadState().playlists.first { it.id == DefaultPlaylistId }
     private fun played(id: String) = db.query("SELECT operation FROM local_operation").count {
         (Operation.decode(it["operation"] as String).change as? Change.MarkPlayed)?.episodeId == id
     }
@@ -133,6 +133,40 @@ class PlaybackServiceTest {
         await("back to b again") { playlist().cursor == "b" && loaded() == "b" }
         assertEquals(listOf("a", "b", "c"), order())
         assertEquals(PlayPlacement.Top, model.playPlacement.value)
+    }
+
+    @Test fun playingARowMovesItOnlyWhenAskedAndUndoRestoresTheOtherPlaylistToo() {
+        fun commute() = db.loadState().playlists.single { it.id == "commute" }
+        fun order() = commute().cursor to commute().entries.map { it.episodeId }
+        db.recordAll(listOf(Change.CreatePlaylist("commute", "Commute", false)) +
+            listOf("b", "a", "c").map { Change.AddEntry("commute", it, Placement.Last) } + Change.SetCursor("commute", "a"), System.currentTimeMillis())
+        model.revision.value++
+        fun ready(id: String) = await("$id plays") { loaded() == id && model.playback.value?.playing == true }
+        fun active() = db.loadState().activePlaylistId
+
+        model.setPlaylistPlay(PlaylistPlay.Top)
+        await("chosen") { model.playlistPlay.value == PlaylistPlay.Top && model.latestUndo.value != null }
+        model.playRow("commute", "c")
+        ready("c")
+        assertEquals("commute" to ("c" to listOf("c", "b", "a")), active() to order())
+        // The move is the newest step: Undo takes it back, not the setting.
+        checkNotNull(model.latestUndo.value)()
+        await("back in the first Playlist") { active() == DefaultPlaylistId }
+        assertEquals(PlaylistPlay.Top, model.playlistPlay.value)
+        assertEquals("a" to listOf("b", "a", "c"), order())
+
+        // Play from here keeps the order, whatever the setting. So does the current Episode.
+        model.playEntry("commute", "c")
+        ready("c")
+        model.playRow("commute", "c")
+        await("still c") { loaded() == "c" && active() == "commute" }
+        assertEquals("c" to listOf("b", "a", "c"), order())
+
+        model.setPlaylistPlay(PlaylistPlay.BeforeCurrent)
+        await("chosen") { model.playlistPlay.value == PlaylistPlay.BeforeCurrent }
+        model.playRow("commute", "b")
+        ready("b")
+        assertEquals("b" to listOf("a", "b", "c"), order())
     }
 
     @Test fun sleepAtTheEndStopsAndMissingAudioIsAnErrorThatPlayRetries() {
