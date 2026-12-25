@@ -467,6 +467,38 @@ fn playback_moves_with_its_exact_place_speed_and_timer() {
 }
 
 #[test]
+fn what_follows_a_press_is_known_and_a_pause_is_heard_before_the_app_ends() {
+    let server = Server::start();
+    let (mac, phone) = (server.app("Mac"), server.app("Phone"));
+    phone.until_ready();
+    mac.until_ready();
+    // The effects of a press come before what is asked for after it.
+    let (say, said) = std::sync::mpsc::channel();
+    let shell = Arc::clone(&mac.shell);
+    mac.pick(item("one", 100.0));
+    mac.shell.client().then(move || {
+        let state = shell.state.lock().unwrap();
+        say.send(state.starts).unwrap();
+    });
+    assert_eq!(said.recv_timeout(SOON), Ok(1));
+    phone.until_on("Mac");
+
+    mac.shell.state.lock().unwrap().pause();
+    mac.shell.report();
+    let began = Instant::now();
+    mac.shell.client().finish(SOON);
+    assert!(began.elapsed() < SOON / 2, "it waited for nothing");
+    phone.until("paused there", |s| {
+        !matches!(bar(s), PlayingBar::PlayingOn { .. })
+    });
+    // Once more, and without a server, there is nothing to wait for.
+    mac.shell.client().finish(SOON);
+    let alone = PlayingClient::start(None, "alone".into(), Arc::new(Host(Arc::default())));
+    alone.unwrap().finish(SOON);
+    assert!(began.elapsed() < SOON);
+}
+
+#[test]
 fn the_buttons_of_another_device() {
     let server = Server::start();
     let (mac, phone) = (server.app("Mac"), server.app("Phone"));

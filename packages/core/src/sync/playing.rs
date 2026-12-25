@@ -13,8 +13,8 @@ use super::client::SyncError;
 use super::socket;
 use super::transport::SyncTransport;
 use crate::domain::playing::device::{
-    PlayingBar, PlayingEffect, PlayingEvent, PlayingNews, PlayingOther, PlayingOutput,
-    PlayingRequestOut, PlayingRules, PlayingView,
+    PlayingBar, PlayingChoice, PlayingEffect, PlayingEvent, PlayingNews, PlayingOther,
+    PlayingOutput, PlayingRequestOut, PlayingRules, PlayingView,
 };
 use crate::domain::playing::wire::{PlayingAnswer, PlayingRequest, PlayingStatus};
 use crate::domain::protocol::PROTOCOL_VERSION;
@@ -63,6 +63,9 @@ enum Input {
     /// From the connection with this number.
     Live(u64, Heard),
     News(Box<PlayingNews>),
+    Then(Box<dyn FnOnce() + Send>),
+    /// Stop when every request was answered. Dropped then.
+    Finish(Sender<()>),
     Stop,
 }
 
@@ -110,6 +113,8 @@ impl PlayingClient {
             clock: Clock::new(),
             input: input.clone(),
             requests,
+            waiting: 0,
+            finishing: None,
             server,
             path: format!(
                 "protocol={PROTOCOL_VERSION}&deviceId={}&instance={instance}",
@@ -132,6 +137,12 @@ impl PlayingClient {
         let _ = self.input.send(Input::Event(event));
     }
 
+    /// Runs `done` on the thread that calls the host, after everything that follows at once from
+    /// what was sent before. For a caller that has to answer what became of a press.
+    pub fn then(&self, done: impl FnOnce() + Send + 'static) {
+        let _ = self.input.send(Input::Then(Box::new(done)));
+    }
+
     /// The last view that was shown.
     pub fn view(&self) -> PlayingView {
         lock(&self.view).clone()
@@ -140,6 +151,16 @@ impl PlayingClient {
     /// Disconnects. The host hears nothing more, apart from a call that is under way.
     pub fn stop(&self) {
         let _ = self.input.send(Input::Stop);
+    }
+
+    /// For an app that quits: stops, but first waits up to `wait` until the server has heard what
+    /// was said before, like that this Device paused. The host hears nothing more either.
+    pub fn finish(&self, wait: Duration) {
+        let (done, ended) = mpsc::channel();
+        let _ = self.input.send(Input::Finish(done));
+        // It says nothing. It only ends.
+        let _ = ended.recv_timeout(wait);
+        self.stop();
     }
 }
 
@@ -218,6 +239,9 @@ struct Worker {
     clock: Clock,
     input: Sender<Input>,
     requests: Option<Sender<PlayingRequestOut>>,
+    /// Requests without an answer yet.
+    waiting: usize,
+    finishing: Option<Sender<()>>,
     server: Option<PlayingServer>,
     path: String,
     link: Option<Link>,
@@ -229,7 +253,7 @@ struct Worker {
 
 impl Worker {
     fn run(mut self, inputs: &Receiver<Input>) {
-        loop {
+        while self.finishing.is_none() || self.waiting > 0 {
             let at = self.clock.now();
             self.upkeep(at);
             let wait = [
@@ -250,8 +274,21 @@ impl Worker {
                     self.nudge(at, &event);
                     self.rules.event(at, event)
                 }
-                Ok(Input::News(news)) => self.rules.news(at, *news),
+                Ok(Input::News(news)) => {
+                    self.waiting = self.waiting.saturating_sub(1);
+                    self.rules.news(at, *news)
+                }
                 Ok(Input::Live(number, heard)) => self.heard(at, number, heard),
+                Ok(Input::Then(done)) => {
+                    done();
+                    continue;
+                }
+                Ok(Input::Finish(done)) => {
+                    self.finishing = Some(done);
+                    // Playback that is on its way here doesn't come any more.
+                    let choice = PlayingChoice::Cancel;
+                    self.rules.event(at, PlayingEvent::Choose { choice })
+                }
                 Err(RecvTimeoutError::Timeout) => self.rules.event(at, PlayingEvent::Tick {}),
                 Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             };
@@ -261,9 +298,12 @@ impl Worker {
 
     fn carry_out(&mut self, at: i64, output: PlayingOutput) {
         for effect in output.effects {
-            self.host.perform(effect);
+            if self.finishing.is_none() {
+                self.host.perform(effect);
+            }
         }
         for request in output.requests {
+            self.waiting += 1;
             let id = request.id;
             let sent = self.requests.as_ref().map(|r| r.send(request).is_ok());
             if sent != Some(true) {
@@ -275,7 +315,7 @@ impl Worker {
             }
         }
         let view = self.rules.view(at);
-        if view != self.shown {
+        if view != self.shown && self.finishing.is_none() {
             self.shown = view.clone();
             let view = self.since_1970(at, view);
             lock(&self.view).clone_from(&view);

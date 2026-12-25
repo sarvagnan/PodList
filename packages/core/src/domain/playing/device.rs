@@ -700,7 +700,9 @@ impl PlayingRules {
     }
 
     fn news_about_player(&self, at: i64) -> bool {
-        if !self.playing && self.held.is_none() {
+        // Or it will hold it, once the server has answered.
+        let taking = matches!(self.taking, Some((_, TakeFor::Sound, _)));
+        if !self.playing && self.held.is_none() && !taking {
             return false;
         }
         let Some(last) = &self.announced else {

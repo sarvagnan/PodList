@@ -394,6 +394,33 @@ export function buildPlayingDeviceVectors() {
     })
   )
   add(
+    "Pause before the server has answered the press: it hears of the pause too",
+    ...playingHere.slice(0, 4),
+    press(120, pause, { effects: [{ _tag: "Do", button: pause }] }),
+    player(150, item("e", 100.05), false),
+    answered(
+      200,
+      1,
+      {
+        _tag: "Taken",
+        takeover: 5,
+        item: item(),
+        exact: true,
+        status: status(2, here({ takeover: 5 }))
+      },
+      {
+        requests: [
+          announce(2, {
+            takeover: 5,
+            item: item("e", 100.05),
+            playing: false,
+            pressedAgoMillis: 200
+          })
+        ]
+      }
+    )
+  )
+  add(
     "Two Devices press Play together: the server takes the later one",
     ...playingHere.slice(0, 4),
     answered(
