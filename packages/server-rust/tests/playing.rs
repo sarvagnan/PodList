@@ -42,7 +42,8 @@ fn free_port() -> u16 {
     let first = 20_000 + (std::process::id() % 200) as u16 * 100;
     loop {
         let port = first + NEXT.fetch_add(1, SeqCst);
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // Not by listening: a server started by another test could inherit that and keep the port.
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }
@@ -78,10 +79,12 @@ impl Server {
         let file = server.dir.path().join("server.db.access.setup");
         let end = Instant::now() + SOON;
         let mut setup = String::new();
-        while setup.is_empty() && Instant::now() < end {
+        // The server writes it in pieces, the end of the line last.
+        while !setup.ends_with('\n') && Instant::now() < end {
             thread::sleep(Duration::from_millis(20));
             setup = std::fs::read_to_string(&file).unwrap_or_default();
         }
+        assert!(setup.ends_with('\n'), "no setup code: {setup:?}");
         *server.admin.lock().unwrap() = Some(server.pair(&setup, "Admin"));
         server
     }
@@ -306,15 +309,19 @@ struct App {
     device_id: String,
 }
 impl App {
-    fn open(transport: HttpTransport, name: &str) -> Self {
+    /// Synced, but without a playing client.
+    fn synced(transport: HttpTransport, name: &str) -> Self {
         let mut db = LocalDatabase::open_in_memory().unwrap();
         let mut sync = SyncClient::new(transport.clone());
         sync.sync(&mut db, name).unwrap();
-        let app = Self {
+        Self {
             shell: Arc::default(),
             device_id: sync.ensure_device(&db, name).unwrap().id,
             transport,
-        };
+        }
+    }
+    fn open(transport: HttpTransport, name: &str) -> Self {
+        let app = Self::synced(transport, name);
         let server = PlayingServer {
             address: app.transport.address().clone(),
             access: app.transport.access().clone(),
@@ -764,9 +771,8 @@ fn a_version_12_client_beside_version_13() {
     let server = Server::start();
     let phone = server.app("Phone");
     phone.until_ready();
-    let old = App::open(server.join("Old"), "Old");
     // The app it was before: it has no playing client, says 12, and connects like a browser.
-    old.shell.client().stop();
+    let old = App::synced(server.join("Old"), "Old");
     let token = old
         .transport
         .access()
