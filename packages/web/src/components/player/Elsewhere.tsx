@@ -176,8 +176,12 @@ export function PlayQuestion() {
   const first = useRef<HTMLButtonElement>(null)
   // Its words stay while it fades out.
   const asked = useRef(question)
-  if (question !== null) asked.current = question
   const open = question !== null
+  const wasOpen = useRef(false)
+  const from = useRef<HTMLElement | null>(null)
+  if (open && !wasOpen.current) from.current = document.activeElement as HTMLElement | null
+  wasOpen.current = open
+  if (question !== null) asked.current = question
   useBackLayers(open ? 1 : 0, () => choose("cancel"))
   const last = asked.current
   if (last === null) return null
@@ -198,6 +202,14 @@ export function PlayQuestion() {
         <AlertDialog.Popup
           data-sheet="dialog"
           initialFocus={first}
+          // Space also asks with the focus on the page itself. Base UI would go to the first link
+          // in it, where the next Space does nothing.
+          finalFocus={() => {
+            const to = from.current
+            if (to === null || to.tabIndex >= 0) return to
+            to.focus({ preventScroll: true })
+            return false
+          }}
           onKeyDown={wrapTab}
           className="fixed top-1/2 left-1/2 z-[80] w-[min(22rem,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-card p-5 shadow-xl transition-opacity data-[ending-style]:opacity-0 data-[starting-style]:opacity-0"
         >
@@ -259,14 +271,19 @@ const words = (message: PlayingMessage) => {
 
 /** Says each of these once. */
 export function PlayingNotices() {
-  const say = useNotice()
+  const notice = useNotice()
+  // It changes with every toast, which is no reason to say these again.
+  const say = useRef(notice)
+  useEffect(() => {
+    say.current = notice
+  })
   const told = AsyncResult.getOrElse(useAtomValue(toldAtom), () => null)
   const replaced = AsyncResult.getOrElse(useAtomValue(replacedChoicesAtom), () => null)
   useEffect(() => {
-    if (told) say(words(told.message))
-  }, [told, say])
+    if (told) say.current(words(told.message))
+  }, [told])
   useEffect(() => {
-    if (replaced) say(replacedMessage(replaced))
-  }, [replaced, say])
+    if (replaced) say.current(replacedMessage(replaced))
+  }, [replaced])
   return null
 }

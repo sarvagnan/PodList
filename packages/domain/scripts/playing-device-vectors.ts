@@ -375,10 +375,7 @@ export function buildPlayingDeviceVectors() {
       { effects: [tell("NeedsClick")] }
     ),
     // It is said once.
-    received(
-      1_400,
-      status(4, mac({ state: "paused", problem: "needsClick", handled: ["tab-1"] }))
-    )
+    received(1_400, status(4, mac({ state: "paused", problem: "needsClick", handled: ["tab-1"] })))
   )
   add(
     "A controlled phone pauses and is suspended: its controls change to Play here",

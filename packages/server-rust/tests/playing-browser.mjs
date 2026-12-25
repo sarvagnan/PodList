@@ -1,0 +1,887 @@
+// One Device plays at a time: the built web app in two browsers, and the shared Rust client,
+// against a real server. Headless and without sound, with synthetic, disposable data.
+//
+//   cargo build --release --example playing_peer   (in packages/server-rust)
+//   pnpm --filter @podlist/web build
+//   node packages/server-rust/tests/playing-browser.mjs [--shots DIR] [--only NAME,NAME]
+//     [--browser chromium|firefox|webkit] [--server PATH] [--node]
+//
+// --server runs another server, like one from before protocol 13, and --node the Node one: only
+// `hidden` runs then, which checks that nothing of the feature shows and that playing works.
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { createServer } from "node:http"
+import { createRequire } from "node:module"
+import { connect, createServer as listen } from "node:net"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { createInterface } from "node:readline"
+import { setTimeout as delay } from "node:timers/promises"
+import { parseArgs } from "node:util"
+import { seed, startFixtures } from "../../web/ui-flows/demo.mjs"
+
+const root = resolve(import.meta.dirname, "../../..")
+const playwright = createRequire(join(root, "packages/web/package.json"))("playwright")
+const { values } = parseArgs({
+  options: {
+    shots: { type: "string" },
+    only: { type: "string" },
+    browser: { type: "string", default: "chromium" },
+    server: { type: "string" },
+    node: { type: "boolean", default: false }
+  }
+})
+const built = join(root, "packages/server-rust/target/release")
+const old = values.server !== undefined || values.node
+const dir = mkdtempSync(join(tmpdir(), "podlist-playing-"))
+const db = join(dir, "library.db")
+const web = join(root, "packages/web/dist")
+readFileSync(join(web, "index.html"))
+if (values.shots) mkdirSync(values.shots, { recursive: true })
+
+const freePort = async () => {
+  const probe = createServer().listen(0, "127.0.0.1")
+  await once(probe, "listening")
+  const { port } = probe.address()
+  await new Promise((done) => probe.close(done))
+  return port
+}
+const port = await freePort()
+const origin = `http://127.0.0.1:${port}`
+const fixtures = await startFixtures(false)
+
+let server
+const start = async () => {
+  server = spawn(
+    values.node ? process.execPath : (values.server ?? join(built, "podlist-server")),
+    values.node ? [join(root, "packages/server/src/main.ts")] : [],
+    {
+      env: {
+        PATH: process.env.PATH,
+        HOME: dir,
+        HOST: "127.0.0.1",
+        PORT: String(port),
+        DATABASE_PATH: db,
+        WEB_ROOT: web,
+        PODLIST_LOG: "quiet",
+        ITUNES_SEARCH_URL: `${fixtures.origin}/search`
+      },
+      stdio: ["ignore", "ignore", process.env.PLAYING_DEBUG ? "inherit" : "ignore"]
+    }
+  )
+  await until("the server answers", () =>
+    fetch(`${origin}/api/health`).then(
+      (r) => r.ok,
+      () => false
+    )
+  )
+}
+const stop = async () => {
+  if (server?.exitCode !== null || server.signalCode) return
+  const exited = once(server, "exit")
+  server.kill("SIGKILL")
+  await exited
+}
+
+/** Another address of the server, whose connections can be cut. */
+const cuttable = async () => {
+  const at = await freePort()
+  const sockets = new Set()
+  let door
+  const open = async () => {
+    door = listen((near) => {
+      const far = connect(port, "127.0.0.1")
+      for (const [one, other] of [
+        [near, far],
+        [far, near]
+      ]) {
+        sockets.add(one)
+        one.pipe(other)
+        one.on("error", () => other.destroy())
+        one.on("close", () => sockets.delete(one))
+      }
+    }).listen(at, "127.0.0.1")
+    await once(door, "listening")
+  }
+  await open()
+  return {
+    origin: `http://127.0.0.1:${at}`,
+    open,
+    cut: () => {
+      door.close()
+      for (const socket of sockets) socket.destroy()
+    }
+  }
+}
+
+const until = async (what, ready, time = 10_000) => {
+  const end = Date.now() + time
+  for (;;) {
+    const found = await ready()
+    if (found) return found
+    if (Date.now() > end) throw new Error(`never: ${what}`)
+    await delay(50)
+  }
+}
+
+// The browsers. Each context is a Device.
+
+const browser = await playwright[values.browser].launch({
+  args: values.browser === "chromium" ? ["--mute-audio"] : [],
+  ...(values.browser === "firefox" ? { firefoxUserPrefs: { "media.volume_scale": "0.0" } } : {})
+})
+const pages = []
+const failures = []
+const persistent = []
+const prepare = async (context) => {
+  await context.addInitScript(() => {
+    // Players aren't in the document.
+    const all = (window.__audio = new Set())
+    const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "play").value
+    HTMLMediaElement.prototype.play = function () {
+      all.add(this)
+      return real.call(this)
+    }
+    window.__sounds = () => {
+      const on = [...all].find((a) => !a.paused && !a.muted && a.readyState > 2)
+      return on ? { at: on.currentTime, rate: on.playbackRate } : null
+    }
+  })
+}
+const openPage = async (context) => {
+  const page = await context.newPage()
+  page.setDefaultTimeout(8_000)
+  if (process.env.PLAYING_DEBUG)
+    page.on("request", (request) => {
+      if (request.url().endsWith("/api/playing"))
+        console.log(new Date().toISOString().slice(17, 23), request.postData()?.slice(100, 460))
+    })
+  pages.push(page)
+  page.on("pageerror", (error) => {
+    // WebKit reports these two, and neither is a mistake: a list that measures itself, and a
+    // request that was cut off.
+    if (!/ResizeObserver loop|access control checks/.test(String(error)))
+      failures.push(String(error))
+  })
+  return page
+}
+const agents = {
+  "Android phone":
+    "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36",
+  "Mac browser":
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+}
+let admin
+const access = async (body) => {
+  const answer = await admin.request.post(`${origin}/api/access`, {
+    headers: { origin },
+    data: body
+  })
+  assert.equal(answer.status(), 200, await answer.text())
+  return answer.json()
+}
+const device = async (name, options) => {
+  const how = { userAgent: agents[name], ...options }
+  // WebKit keeps no files in a private window.
+  const context =
+    values.browser === "webkit"
+      ? await playwright.webkit.launchPersistentContext(mkdtempSync(join(dir, "webkit-")), how)
+      : await browser.newContext(how)
+  if (values.browser === "webkit") persistent.push(context)
+  await prepare(context)
+  const page = await openPage(context)
+  const code = admin
+    ? (await access({ action: "invite" })).code
+    : await until("the setup code", () => {
+        try {
+          return readFileSync(`${db}.access.setup`, "utf8").trim()
+        } catch {
+          return ""
+        }
+      })
+  // Without `kind` the server sets a cookie, as for its own page.
+  await page.goto(origin)
+  await page.fill("#code", code)
+  await page.fill("#name", name)
+  await page.click("#submit")
+  await page.waitForURL(`${origin}/`)
+  admin ??= context
+  return { page, context, name }
+}
+
+const player = (page) => page.getByRole("region", { name: "Now playing" })
+const button = (page, name) => player(page).getByRole("button", { name, exact: true })
+const sounds = (page) => page.evaluate(() => window.__sounds())
+const shows = async (page, text, time) => {
+  await player(page)
+    .getByText(text)
+    .first()
+    .waitFor({ timeout: time ?? 10_000 })
+}
+const hidden = async (page, text) => {
+  await player(page).getByText(text).first().waitFor({ state: "hidden", timeout: 15_000 })
+}
+const dialog = (page) => page.getByRole("alertdialog")
+const answer = (page, name) => dialog(page).getByRole("button", { name, exact: true }).click()
+const plays = (page) => until("sound", () => sounds(page))
+const silent = (page, time) => until("silence", async () => (await sounds(page)) === null, time)
+const shot = async (page, name) => {
+  if (!values.shots) return
+  await delay(350)
+  await page.screenshot({ path: join(values.shots, `${name}.png`) })
+}
+const toast = (page, text) => page.getByText(text).first().waitFor()
+
+/** The shared Rust client, named Pixel, with a player that makes no sound. */
+const peer = async (name = "Pixel") => {
+  const { code } = await access({ action: "invite" })
+  const child = spawn(join(built, "examples/playing_peer"), [origin, code, name], {
+    stdio: ["pipe", "pipe", "inherit"]
+  })
+  const state = { view: null, player: null, playing: false, effects: [], device: null }
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const said = JSON.parse(line)
+    if (said.view) state.view = said.view
+    if (said.effect) state.effects.push(said.effect)
+    if (said.device) state.device = said.device
+    if ("player" in said) Object.assign(state, { player: said.player, playing: said.playing })
+  })
+  const tell = (line) => child.stdin.write(`${JSON.stringify(line)}\n`)
+  tell({ _tag: "OnScreen", visible: true })
+  await until("the Rust client connects", () => state.view?.available)
+  return {
+    state,
+    tell,
+    /** As a person's pick there: it is recorded too. */
+    play: async (item) => {
+      const { playlistId, episodeId } = item
+      await push([
+        { _tag: "SetActivePlaylist", playlistId },
+        { _tag: "SetCursor", playlistId, episodeId }
+      ])
+      tell({ play: item })
+    },
+    press: (pressed, canAsk = true) =>
+      tell({ _tag: "Press", button: pressed, canAsk, exact: false }),
+    /** Like an app that hangs: connected, but it doesn't answer. */
+    freeze: () => child.kill("SIGSTOP"),
+    choose: (choice) => tell({ _tag: "Choose", choice }),
+    end: async () => {
+      if (child.exitCode !== null) return
+      const exited = once(child, "exit")
+      child.kill("SIGKILL")
+      await exited
+    }
+  }
+}
+
+const passed = []
+const scenarios = []
+const scenario = (name, run) => scenarios.push([name, run])
+const near = (a, b, by = 2.5) => assert(Math.abs(a - b) <= by, `${a} isn't within ${by} s of ${b}`)
+
+let mac
+let phone
+let library
+const itemOf = (index, position, more = {}) => {
+  const entry = library.playlists[0].entries[index]
+  return {
+    episodeId: entry.episodeId,
+    playlistId: "default",
+    position,
+    duration: null,
+    speed: 1,
+    sleep: null,
+    ...more
+  }
+}
+/** Nothing plays anywhere, and nobody is controlled. */
+const quiet = async () => {
+  for (const page of [mac.page, phone.page]) {
+    if (await dialog(page).isVisible()) await answer(page, "Cancel")
+    const release = button(page, "Stop controlling")
+    if (await release.isVisible()) await release.click()
+    if (await sounds(page)) await button(page, "Pause").click()
+    await silent(page)
+  }
+  await until(
+    "nothing plays",
+    async () => !(await player(mac.page).getByText("Playing on").isVisible())
+  )
+}
+
+scenario("ask", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await shows(phone.page, "Playing on Mac browser")
+  assert.equal(await dialog(phone.page).isVisible(), false)
+  await shot(phone.page, "01-playing-on-narrow")
+  // Space is Play here too. It asks, and Escape leaves everything as it is.
+  await phone.page.locator("main").focus()
+  await phone.page.keyboard.press("Space")
+  await dialog(phone.page).getByRole("heading", { name: "Playing on Mac browser" }).waitFor()
+  await shot(phone.page, "02-question-same-episode-narrow")
+  assert.equal(await phone.page.evaluate(() => document.activeElement.textContent), "Move here")
+  await phone.page.keyboard.press("Escape")
+  await dialog(phone.page).waitFor({ state: "hidden" })
+  assert(await sounds(mac.page))
+  assert.equal(await sounds(phone.page), null)
+})
+
+scenario("move", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await shows(phone.page, "Playing on Mac browser")
+  await button(phone.page, "Move here").click()
+  await plays(phone.page)
+  await silent(mac.page)
+  const [at] = [await sounds(phone.page)]
+  await shows(mac.page, "Playing on Android phone")
+  await toast(mac.page, "Now playing on Android phone")
+  await shot(mac.page, "03-moved-away-wide")
+  const there = (await mac.page.evaluate(() => [...window.__audio].at(-1).currentTime)) || 0
+  near(at.at, there, 3)
+  // And back.
+  await button(mac.page, "Move here").click()
+  await plays(mac.page)
+  await silent(phone.page)
+  await shows(phone.page, "Playing on Mac browser")
+})
+
+scenario("control", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await shows(phone.page, "Playing on Mac browser")
+  await button(phone.page, "Control").click()
+  await shows(phone.page, "Controlling Mac browser")
+  await shot(phone.page, "04-controlling-narrow")
+  const before = (await sounds(mac.page)).at
+  await button(phone.page, "Forward 30 seconds").click()
+  await until("the skip", async () => ((await sounds(mac.page))?.at ?? 0) > before + 25)
+  await button(phone.page, "Pause").click()
+  await silent(mac.page)
+  await shows(phone.page, "Controlling Mac browser")
+  await button(phone.page, "Play").click()
+  await plays(mac.page)
+  assert.equal(await sounds(phone.page), null)
+  // The lock screen shows that Episode, with where it plays, and no sound from here.
+  const [artist, claims] = await phone.page.evaluate(() => [
+    navigator.mediaSession.metadata?.artist,
+    navigator.mediaSession.playbackState
+  ])
+  assert.equal(artist, "On Mac browser")
+  assert.notEqual(claims, "playing")
+  // Now Playing has the speed and the sleep timer of the other Device.
+  await player(phone.page)
+    .getByRole("button", { name: /^Open Now Playing/ })
+    .click()
+  const drawer = phone.page.locator('[data-sheet="drawer"]')
+  await drawer.getByText("Controlling Mac browser").waitFor()
+  await drawer.getByRole("button", { name: /^Speed/ }).click()
+  await phone.page.getByRole("menuitemradio", { name: "1.5×" }).click()
+  await until("the speed", async () => (await sounds(mac.page))?.rate === 1.5)
+  await drawer.getByRole("button", { name: "Speed: 1.5×" }).waitFor()
+  // The menu stays open for another try.
+  await phone.page.keyboard.press("Escape")
+  await phone.page.getByRole("menuitemradio").first().waitFor({ state: "hidden" })
+  await shot(phone.page, "05-controlling-now-playing-narrow")
+  await drawer.getByRole("button", { name: "Stop controlling" }).click()
+  await drawer.getByText("Playing on Mac browser", { exact: true }).waitFor()
+  await shot(phone.page, "06-playing-on-now-playing-narrow")
+  await drawer.getByRole("button", { name: "Close Now Playing" }).click()
+  await drawer.waitFor({ state: "hidden" })
+  assert(await sounds(mac.page))
+})
+
+scenario("another", async () => {
+  await button(phone.page, "Play").click()
+  await plays(phone.page)
+  await shows(mac.page, "Playing on Android phone")
+  await shot(mac.page, "07-playing-on-wide")
+  await mac.page.goto(`${origin}/playlists/commute`)
+  await shows(mac.page, "Playing on Android phone")
+  await mac.page
+    .getByRole("button", { name: /^Play .* from here$/ })
+    .first()
+    .click()
+  await dialog(mac.page).getByRole("heading", { name: "Android phone is playing" }).waitFor()
+  await shot(mac.page, "08-question-other-episode-wide")
+  const title = /“(.+)”/.exec(await dialog(mac.page).getByText("Where should").textContent())[1]
+  await answer(mac.page, "Play on Android phone")
+  await shows(phone.page, title)
+  await plays(phone.page)
+  await shows(mac.page, "Controlling Android phone")
+  await shot(mac.page, "09-controlling-wide")
+  assert.equal(await sounds(mac.page), null)
+  await button(mac.page, "Stop controlling").click()
+  await mac.page
+    .getByRole("button", { name: /^Play .* from here$/ })
+    .nth(1)
+    .click()
+  await answer(mac.page, "Play here")
+  await plays(mac.page)
+  await silent(phone.page)
+  await shows(phone.page, "Playing on Mac browser")
+})
+
+scenario("tabs", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  const second = await openPage(mac.context)
+  await second.goto(origin)
+  await button(second, "Play").waitFor()
+  assert.equal(await player(second).getByText("Playing on").isVisible(), false)
+  await button(second, "Play").click()
+  await plays(second)
+  await silent(mac.page)
+  await shows(phone.page, "Playing on Mac browser")
+  // The tab that is left can control and take back playback.
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await silent(second)
+  await second.close()
+  await delay(500)
+  await shows(phone.page, "Playing on Mac browser")
+  assert(await sounds(mac.page))
+})
+
+scenario("rust", async () => {
+  const pixel = await peer()
+  try {
+    await pixel.play(itemOf(1, 600, { speed: 1.2 }))
+    await shows(mac.page, "Playing on Pixel")
+    await shot(mac.page, "10-playing-on-rust-wide")
+    await button(mac.page, "Move here").click()
+    const here = await plays(mac.page)
+    near(here.at, 601, 4)
+    assert.equal(here.rate, 1.2)
+    await until("Pixel stops", () => !pixel.state.playing)
+    // Moving doesn't save that speed.
+    assert.notEqual((await state()).playbackSettings.speed, 1.2)
+    // And back, with a sleep timer.
+    await player(mac.page)
+      .getByRole("button", { name: /^Sleep timer/ })
+      .click()
+    await mac.page.getByRole("menuitem", { name: /30 minutes/ }).click()
+    pixel.choose("moveHere")
+    await until("Pixel plays", () => pixel.state.playing)
+    assert.equal(pixel.state.player.sleep?._tag, "After")
+    near(pixel.state.player.sleep.remainingSeconds, 1800, 10)
+    await silent(mac.page)
+    near(pixel.state.player.position, here.at + 1, 4)
+    await button(mac.page, "Control").click()
+    await button(mac.page, "Pause").click()
+    await until("Pixel pauses", () => !pixel.state.playing)
+    await button(mac.page, "Play").click()
+    await until("Pixel plays again", () => pixel.state.playing)
+    // It controls this one.
+    await button(mac.page, "Move here").click()
+    await plays(mac.page)
+    await until("Pixel shows the Mac", () => pixel.state.view.bar._tag === "PlayingOn")
+    pixel.choose("control")
+    await until("Pixel controls", () => pixel.state.view.bar.controlling)
+    pixel.press({ _tag: "Pause" })
+    await silent(mac.page)
+    pixel.press({ _tag: "Play" })
+    await plays(mac.page)
+  } finally {
+    await pixel.end()
+  }
+})
+
+scenario("noanswer", async () => {
+  const pixel = await peer()
+  try {
+    await pixel.play(itemOf(1, 700))
+    await shows(mac.page, "Playing on Pixel")
+    pixel.freeze()
+    await button(mac.page, "Control").click()
+    await button(mac.page, "Pause").click()
+    await toast(mac.page, "Pixel didn’t answer")
+    await shot(mac.page, "11-no-answer-wide")
+    const from = Date.now()
+    await button(mac.page, "Move here").click()
+    await player(mac.page).getByText("Moving playback here").waitFor()
+    await shot(mac.page, "12-moving-wide")
+    const here = await plays(mac.page)
+    assert(Date.now() - from < 8000)
+    near(here.at, 700 + (Date.now() - from) / 1000, 8)
+  } finally {
+    await pixel.end()
+  }
+})
+
+scenario("lost", async () => {
+  const pixel = await peer()
+  await pixel.play(itemOf(1, 800))
+  await shows(mac.page, "Playing on Pixel")
+  await pixel.end()
+  await shows(mac.page, "Pixel stopped answering", 45_000)
+  await shot(mac.page, "13-lost-wide")
+  await shows(phone.page, "Pixel stopped answering")
+  await shot(phone.page, "14-lost-narrow")
+  await button(phone.page, "Continue here").click()
+  const here = await plays(phone.page)
+  near(here.at, 805, 10)
+})
+
+scenario("offline", async () => {
+  // The host of the audio stays reachable, as when only the server is down.
+  const line = await cuttable()
+  const guest = await device("Android phone", { viewport: { width: 390, height: 844 } })
+  // A cookie counts for every port.
+  await guest.page.goto(line.origin)
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await shows(guest.page, "Playing on Mac browser")
+  line.cut()
+  await hidden(guest.page, "Playing on Mac browser")
+  // It plays by itself, and asks nothing about Devices it can't hear.
+  await button(guest.page, "Play").click()
+  await plays(guest.page)
+  assert.equal(await dialog(guest.page).count(), 0)
+  // Back: Play was pressed here last, so the other one stops.
+  await line.open()
+  await silent(mac.page, 40_000)
+  assert(await sounds(guest.page))
+  await shows(mac.page, "Playing on Android phone")
+  // The one that plays goes on without the server, and is found again after.
+  line.cut()
+  await delay(1500)
+  assert(await sounds(guest.page))
+  await line.open()
+  await delay(1500)
+  await shows(mac.page, "Playing on Android phone", 40_000)
+  assert(await sounds(guest.page))
+  // Playback is moved while it can't be reached. It stops when it hears of that.
+  line.cut()
+  await button(mac.page, "Move here").click()
+  await plays(mac.page)
+  assert(await sounds(guest.page))
+  await line.open()
+  await silent(guest.page, 40_000)
+  await shows(guest.page, "Playing on Mac browser")
+  assert(await sounds(mac.page))
+  line.cut()
+  await guest.context.close()
+})
+
+scenario("offer", async () => {
+  // Both play without the server. Play was pressed here last, and Pixel was further along.
+  const pixel = await peer()
+  try {
+    await pixel.play(itemOf(1, 1500))
+    await shows(mac.page, "Playing on Pixel")
+    await stop()
+    await hidden(mac.page, "Playing on Pixel")
+    await button(mac.page, "Play").click()
+    await plays(mac.page)
+    assert(pixel.state.playing)
+    await start()
+    await shows(mac.page, "Pixel was at", 30_000)
+    await until("Pixel pauses", () => !pixel.state.playing)
+    await shot(mac.page, "15-offer-wide")
+    await player(mac.page)
+      .getByRole("button", { name: /^Jump to/ })
+      .click()
+    await until("the jump", async () => ((await sounds(mac.page))?.at ?? 0) > 1490)
+    await hidden(mac.page, "Pixel was at")
+  } finally {
+    await pixel.end()
+  }
+})
+
+scenario("restart", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await shows(phone.page, "Playing on Mac browser")
+  await stop()
+  await delay(1000)
+  assert(await sounds(mac.page))
+  await start()
+  await shows(phone.page, "Playing on Mac browser", 30_000)
+  assert(await sounds(mac.page))
+  await button(phone.page, "Move here").click()
+  await plays(phone.page)
+  await silent(mac.page)
+})
+
+scenario("refused", async () => {
+  // A browser that nobody clicked in since it was opened refuses sound.
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await button(mac.page, "Pause").click()
+  await silent(mac.page)
+  await shows(phone.page, "Playing on Mac browser").catch(() => {})
+  const pixel = await peer()
+  try {
+    await button(mac.page, "Play").click()
+    await plays(mac.page)
+    await until("Pixel shows it", () => pixel.state.view.bar._tag === "PlayingOn")
+    pixel.choose("control")
+    pixel.press({ _tag: "Pause" })
+    await silent(mac.page)
+    await mac.page.evaluate(() => {
+      HTMLMediaElement.prototype.play = () =>
+        Promise.reject(new DOMException("play() needs a click", "NotAllowedError"))
+    })
+    pixel.press({ _tag: "Play" })
+    const told = await until("Pixel hears of it", () =>
+      pixel.state.effects.find((e) => e._tag === "Tell")
+    )
+    assert.deepEqual(told.message, { _tag: "NeedsClick", name: "Mac browser" })
+    await shows(mac.page, "Press Play to start")
+    await shot(mac.page, "16-needs-click-wide")
+  } finally {
+    await pixel.end()
+    await mac.page.reload()
+    await button(mac.page, "Play").waitFor()
+  }
+})
+
+scenario("choices", async () => {
+  // One that was changed on this Device before is carried over, and another gives way.
+  await push([{ _tag: "SetPlayChoices", choices: { playPlacement: "top" }, ifUnset: false }])
+  await phone.page.evaluate(() => {
+    localStorage.setItem("podlist:playlist-play", "top")
+    localStorage.setItem("podlist:resume-context", "on")
+  })
+  await phone.page.goto(`${origin}/settings`)
+  await until("carried over", async () => (await state()).playChoices?.playlistPlay === "top")
+  assert.equal((await state()).playChoices.resumeContext, true)
+  await until("forgotten here", () =>
+    phone.page.evaluate(() => localStorage.getItem("podlist:playlist-play") === null)
+  )
+  await push([{ _tag: "SetPlayChoices", choices: { resumeContext: false }, ifUnset: false }])
+  // Set while the app isn't open, which would take it over at once.
+  await phone.page.goto(`${origin}/api/health`)
+  await phone.page.evaluate(() => localStorage.setItem("podlist:resume-context", "on"))
+  await phone.page.goto(`${origin}/settings`)
+  await toast(phone.page, "Resume with context is now off, as on your other devices.")
+  await shot(phone.page, "17-replaced-choice-narrow")
+  // A change here arrives there.
+  await mac.page.goto(`${origin}/settings`)
+  await mac.page.getByLabel("Play puts an Episode").selectOption("beforeCurrent")
+  await until("saved", async () => (await state()).playChoices.playPlacement === "beforeCurrent")
+  await shot(mac.page, "18-settings-wide")
+  await mac.page.goto(origin)
+})
+
+scenario("speed", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await player(mac.page)
+    .getByRole("button", { name: /^Speed/ })
+    .click()
+  await shot(mac.page, "19-speed-wide")
+  await mac.page.getByRole("menuitemradio", { name: "1.75×" }).click()
+  await until("saved", async () => (await state()).playbackSettings.speed === 1.75)
+  assert.equal((await sounds(mac.page)).rate, 1.75)
+  await mac.page.getByRole("menuitemradio", { name: "This podcast", exact: true }).click()
+  await mac.page.getByRole("menuitemradio", { name: "1.2×" }).click()
+  await until("its own", async () => (await sounds(mac.page))?.rate === 1.2)
+  await mac.page.getByRole("menuitemradio", { name: "All podcasts", exact: true }).click()
+  await mac.page.getByText("This podcast uses its own speed (1.2×)").waitFor()
+  await shot(mac.page, "20-speed-own-wide")
+  await mac.page.getByRole("menuitemradio", { name: "This podcast", exact: true }).click()
+  await mac.page.getByRole("menuitemradio", { name: /^Same as all podcasts/ }).click()
+  await until("back", async () => (await sounds(mac.page))?.rate === 1.75)
+  await mac.page.keyboard.press("Escape")
+})
+
+scenario("keyboard", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await shows(phone.page, "Playing on Mac browser")
+  // Space asks too. Escape leaves everything as it was, with the focus back where it came from.
+  await phone.page.locator("main").focus()
+  await phone.page.keyboard.press("Space")
+  await dialog(phone.page).waitFor()
+  await phone.page.keyboard.press("Escape")
+  await dialog(phone.page).waitFor({ state: "hidden" })
+  assert(await sounds(mac.page))
+  await phone.page.keyboard.press("Space")
+  const focused = (name) =>
+    until(`the focus on ${name}`, () =>
+      phone.page.evaluate((name) => document.activeElement.textContent === name, name)
+    )
+  await focused("Move here")
+  await phone.page.keyboard.press("Tab")
+  await focused("Control")
+  await phone.page.keyboard.press("Enter")
+  await shows(phone.page, "Controlling Mac browser")
+  await dialog(phone.page).waitFor({ state: "hidden" })
+  await phone.page.keyboard.press("Space")
+  await silent(mac.page)
+  await phone.page.keyboard.press("Space")
+  await plays(mac.page)
+  await button(phone.page, "Move here").focus()
+  await phone.page.keyboard.press("Enter")
+  await plays(phone.page)
+  await shows(mac.page, "Playing on Android phone")
+  await player(mac.page)
+    .getByRole("button", { name: /^Open Now Playing/ })
+    .first()
+    .click()
+  await mac.page
+    .locator('[data-sheet="drawer"]')
+    .getByText("Playing on Android phone", { exact: true })
+    .waitFor()
+  await shot(mac.page, "21-playing-on-now-playing-wide")
+  await mac.page.getByRole("button", { name: "Close Now Playing" }).click()
+})
+
+scenario("recent", async () => {
+  await button(phone.page, "Play").click()
+  await plays(phone.page)
+  await button(phone.page, "Pause").click()
+  await silent(phone.page)
+  await shows(mac.page, "Played on Android phone just now")
+  await shot(mac.page, "22-recently-played-wide")
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await button(mac.page, "Pause").click()
+  await silent(mac.page)
+  await player(phone.page)
+    .getByRole("button", { name: /^Open Now Playing/ })
+    .first()
+    .click()
+  await phone.page.getByText("Played on Mac browser just now").waitFor()
+  await shot(phone.page, "23-recently-played-narrow")
+  await phone.page.getByRole("button", { name: "Close Now Playing" }).click()
+})
+
+scenario("revoked", async () => {
+  const known = new Set((await access({ action: "status" })).devices.map((d) => d.id))
+  const guest = await device("Android phone", { viewport: { width: 390, height: 844 } })
+  await button(guest.page, "Play").click()
+  await plays(guest.page)
+  await shows(mac.page, "Playing on Android phone")
+  const { devices } = await access({ action: "status" })
+  await access({ action: "revoke", id: devices.find((d) => !known.has(d.id)).id })
+  await until(
+    "it vanishes",
+    async () => !(await player(mac.page).getByText("Playing on").isVisible())
+  )
+  await guest.context.close()
+})
+
+const state = async () => {
+  const answer = await admin.request.get(`${origin}/api/sync/pull?since=0`, {
+    headers: { "x-podlist-protocol-version": values.server ? "12" : "13" }
+  })
+  const pulled = await answer.json()
+  assert(pulled.snapshot, JSON.stringify(pulled).slice(0, 300))
+  return pulled.snapshot
+}
+let sequence = 1000
+const push = async (changes) => {
+  const answer = await admin.request.post(`${origin}/api/sync/push`, {
+    headers: { origin, "x-podlist-protocol-version": "13" },
+    data: {
+      operations: changes.map((change) => ({
+        id: `playing-${++sequence}`,
+        deviceId: "demo-seed",
+        sequence,
+        recordedAt: Date.now(),
+        change
+      }))
+    }
+  })
+  assert.equal(answer.status(), 200, await answer.text())
+}
+
+/** An older server, or the Node one: playing works, and nothing of the other Devices shows. */
+const hiddenEverywhere = async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  await button(phone.page, "Play").click()
+  await plays(phone.page)
+  await delay(3000)
+  assert(await sounds(mac.page))
+  assert(await sounds(phone.page))
+  for (const { page } of [mac, phone])
+    for (const text of ["Playing on", "Controlling", "Played on", "stopped answering"])
+      assert.equal(await player(page).getByText(text).count(), 0)
+  await button(mac.page, "Pause").click()
+  await silent(mac.page)
+  await mac.page.goto(`${origin}/settings`)
+  // The Node server shares the choices. It only knows nothing of what plays.
+  if (!values.node)
+    await mac.page.getByText("When you play outside a Playlist. On this Device.").waitFor()
+  await mac.page.getByLabel("Play puts an Episode").selectOption("top")
+  await mac.page.reload()
+  await until(
+    "its own choice stays",
+    async () => (await mac.page.getByLabel("Play puts an Episode").inputValue()) === "top"
+  )
+  if (values.node)
+    await until("it is shared", async () => (await state()).playChoices?.playPlacement === "top")
+  else assert.equal((await state()).playChoices, undefined)
+  await shot(mac.page, values.node ? "30-node-server-settings" : "30-old-server-settings")
+  await mac.page.goto(origin)
+  await mac.page.getByRole("button", { name: /^Speed/ }).click()
+  await mac.page.getByRole("menuitemradio", { name: "2×", exact: true }).click()
+  await until("the speed is saved", async () => (await state()).playbackSettings.speed === 2)
+}
+
+let failed = 0
+try {
+  await start()
+  mac = await device("Mac browser", { viewport: { width: 1280, height: 820 } })
+  const { fetch } = globalThis
+  const cookie = (await mac.context.cookies()).map((c) => `${c.name}=${c.value}`).join("; ")
+  globalThis.fetch = (input, init = {}) =>
+    fetch(input, { ...init, headers: { ...init.headers, cookie, origin } })
+  await seed(origin, fixtures.origin)
+  globalThis.fetch = fetch
+  library = await state()
+  phone = await device("Android phone", {
+    viewport: { width: 390, height: 844 },
+    hasTouch: values.browser !== "firefox",
+    deviceScaleFactor: 2
+  })
+  for (const { page } of [mac, phone]) {
+    await page.evaluate(() => localStorage.setItem("podlist:first-run-done", "1"))
+    await page.goto(`${origin}/playlists/default`)
+    await button(page, "Play")
+      .waitFor()
+      .catch(async (error) => {
+        await page.screenshot({ path: join(tmpdir(), "podlist-playing-start.png") })
+        throw error
+      })
+  }
+  const only = values.only?.split(",")
+  const wanted = old
+    ? [["hidden", hiddenEverywhere]]
+    : scenarios.filter(([name]) => !only || only.includes(name))
+  for (const [name, run] of wanted) {
+    const from = Date.now()
+    try {
+      await run()
+      if (!old) await quiet()
+      passed.push(name)
+      console.log(`PASS ${name} (${((Date.now() - from) / 1000).toFixed(1)} s)`)
+    } catch (error) {
+      failed++
+      console.log(`FAIL ${name}: ${error.stack}`)
+      for (const [index, page] of pages.entries())
+        if (!page.isClosed())
+          await page
+            .screenshot({ path: join(tmpdir(), `podlist-playing-${name}-${index}.png`) })
+            .catch(() => {})
+      await quiet().catch(() => {})
+    }
+  }
+  if (failures.length) console.log("page errors:", failures)
+  console.log(JSON.stringify({ passed: passed.length, failed, errors: failures.length }))
+} finally {
+  for (const context of persistent) await context.close()
+  await browser.close()
+  await stop()
+  await fixtures.close()
+  rmSync(dir, { recursive: true, force: true })
+}
+process.exit(failed || failures.length ? 1 : 0)
