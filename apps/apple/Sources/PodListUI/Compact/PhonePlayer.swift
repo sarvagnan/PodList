@@ -13,6 +13,7 @@ struct PhonePlayerBar: View {
     var body: some View {
         if let metadata = playback.metadata {
             let status = playback.playing?.status
+            let elsewhere = status != nil && playback.playing.map { $0.shownOnly || $0.view.moving } == true
             HStack(spacing: 4) {
                 Button(action: open) {
                     HStack(spacing: 10) {
@@ -25,7 +26,8 @@ struct PhonePlayerBar: View {
                             .font(.subheadline.weight(.semibold))
                             HStack(spacing: 6) {
                                 PhonePlayerCaption(playback: playback, playlist: playlist)
-                                Text(playback.positionText.elapsed).monospacedDigit().layoutPriority(1)
+                                // Which Device plays matters more than the time, and the line below shows the place.
+                                if !elsewhere { Text(playback.positionText.elapsed).monospacedDigit().layoutPriority(1) }
                             }
                             .font(.caption.weight(.medium)).foregroundStyle(Color(uiColor: .label))
                         }
@@ -39,7 +41,7 @@ struct PhonePlayerBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Now Playing, \(metadata.title)")
                 .accessibilityValue("\(status?.title ?? playlist ?? metadata.podcast), \(playback.positionText.elapsed)")
-                if let playing = playback.playing, let status, playing.shownOnly || playing.view.moving {
+                if elsewhere, let playing = playback.playing, let status {
                     // The buttons that would do nothing here make room for the ones that count.
                     ViewThatFits(in: .horizontal) {
                         PhonePlayingActions(status: status, choose: playing.choose)
@@ -81,10 +83,13 @@ private struct PhonePlayerCaption: View {
             HStack(spacing: 4) {
                 if status.busy { ProgressView().controlSize(.mini) }
                 else if let symbol = status.symbol { Image(systemName: symbol).imageScale(.small) }
-                Text(status.title)
+                ViewThatFits(in: .horizontal) {
+                    Text(status.title).fixedSize()
+                    Text(status.brief ?? status.title)
+                }
             }
-        } else if let playing = playback.playing, playing.recentlyPlayed(now: .now) != nil {
-            TimelineView(.everyMinute) { Text(playing.recentlyPlayed(now: max($0.date, .now)) ?? "") }
+        } else if playback.playedElsewhere(now: .now) != nil {
+            TimelineView(.everyMinute) { Text(playback.playedElsewhere(now: max($0.date, .now)) ?? "") }
         } else if let playlist { Text(playlist) }
     }
 }
@@ -106,7 +111,7 @@ private struct PhonePlayingActions: View {
             }
             .accessibilityLabel("\(status.title), Options")
         } else {
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
                 ForEach(status.actions) { action in
                     Button { choose(action.choice) } label: {
                         Text(action.title).fontWeight(action.main ? .semibold : .regular).lineLimit(1)
@@ -181,7 +186,8 @@ private struct PhonePlayingButton: View {
         .disabled(!action.enabled)
         .accessibilityLabel(action.spoken ?? action.title)
         .buttonBorderShape(.capsule)
-        if action.main { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+        // The app's blue is too dark for text on the grey of this card.
+        if action.main { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered).tint(.primary) }
     }
 }
 

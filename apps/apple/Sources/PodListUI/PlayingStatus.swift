@@ -14,6 +14,8 @@ struct PlayingStatus: Equatable {
     }
     var symbol: String?
     let title: String
+    /// The Device alone, beside its symbol, where the title doesn't fit.
+    var brief: String?
     var detail: String?
     /// Something was asked for and hasn't happened yet.
     var busy = false
@@ -31,10 +33,10 @@ extension PlayingDevice {
             let name = there.device.name, symbol = there.device.symbol
             let move = PlayingStatus.Action(title: "Move Here", choice: .moveHere, spoken: "Move Playback Here", main: !there.controlling)
             if there.controlling {
-                return PlayingStatus(symbol: symbol, title: "Controlling \(name)", busy: there.waiting,
+                return PlayingStatus(symbol: symbol, title: "Controlling \(name)", brief: name, busy: there.waiting,
                                      actions: [.init(title: "Stop Controlling", choice: .releaseControl, spoken: "Stop Controlling \(name)"), move])
             }
-            return PlayingStatus(symbol: symbol, title: "Playing on \(name)",
+            return PlayingStatus(symbol: symbol, title: "Playing on \(name)", brief: name,
                                  actions: [.init(title: "Control", choice: .control, spoken: "Control \(name)", enabled: there.canControl), move])
         }
         if let lost {
@@ -48,10 +50,13 @@ extension PlayingDevice {
         }
         return nil
     }
+}
 
+extension PlaybackController {
     /// "Played on Pixel 2 minutes ago", for a Device that said no more than that, or has paused.
-    func recentlyPlayed(now: Date) -> String? {
-        guard case let .recentlyPlayed(name, _, _, at) = view.bar else { return nil }
+    /// It stands beside the Episode of the player, so it is only said about that one.
+    func playedElsewhere(now: Date) -> String? {
+        guard case let .recentlyPlayed(name, episodeID, _, at) = playing?.view.bar, episodeID == displayedEpisodeID else { return nil }
         let date = Date(timeIntervalSince1970: Double(at) / 1000)
         guard now.timeIntervalSince(date) >= 60 else { return "Played on \(name) just now" }
         let format = Date.RelativeFormatStyle(presentation: .numeric, unitsStyle: .wide)

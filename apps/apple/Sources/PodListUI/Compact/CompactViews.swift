@@ -268,8 +268,8 @@ struct CompactNowPlaying: View {
             VStack(spacing: 4) {
                 Text(playback.metadata?.title ?? "Not Playing").font(.title2.bold()).multilineTextAlignment(.center)
                 Text(playback.metadata?.podcast ?? "").foregroundStyle(.secondary)
-                if let playing = playback.playing, playing.recentlyPlayed(now: .now) != nil {
-                    TimelineView(.everyMinute) { Text(playing.recentlyPlayed(now: max($0.date, .now)) ?? "") }
+                if playback.playedElsewhere(now: .now) != nil {
+                    TimelineView(.everyMinute) { Text(playback.playedElsewhere(now: max($0.date, .now)) ?? "") }
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

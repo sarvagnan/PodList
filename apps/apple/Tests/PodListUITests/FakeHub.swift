@@ -59,6 +59,8 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         set { $0.offer = ["id": 2, "deviceId": "pixel", "name": $0.name, "episodeId": episode, "position": position] }
         told()
     }
+    /// The connection breaks, and what was known has expired.
+    func disconnects() { news(["_tag": "Disconnected"]); clock.advance(11); tick() }
     func pixelIsSilent() { set { $0.silent = true } }
     /// A button on Pixel works this Device.
     func pixelPresses(_ button: Object, episode: String) {

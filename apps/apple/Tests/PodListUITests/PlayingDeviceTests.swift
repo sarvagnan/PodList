@@ -82,6 +82,23 @@ struct PlayingDeviceTests {
         await bench.player.shutdown()
     }
 
+    /// The library waits up to 30 seconds between attempts, and starts anew when it hears this.
+    @Test func aNetworkThatComesBackIsTriedAtOnce() async throws {
+        let bench = try await PlayingBench()
+        let before = bench.hub.events.count
+        bench.playing.tryAgain()
+        #expect(bench.hub.events.count == before, "the connection stands")
+        bench.hub.disconnects(); await bench.settle()
+        #expect(!bench.playing.view.available)
+        bench.playing.tryAgain()
+        #expect(bench.hub.events.last == .onScreen(visible: true))
+        bench.playing.onScreen(false)
+        let away = bench.hub.events.count
+        bench.playing.tryAgain()
+        #expect(bench.hub.events.count == away, "nobody looks, so the phone may rest")
+        await bench.player.shutdown()
+    }
+
     @Test func offlineItPlaysAtOnceToo() async throws {
         let bench = try await PlayingBench(connect: false)
         bench.player.play(); await bench.settle()
@@ -384,9 +401,11 @@ struct PlayingDeviceTests {
     @Test func anOlderAppIsOnlyMentioned() async throws {
         let bench = try await PlayingBench()
         bench.hub.olderAppPlayed("b", at: 50, secondsAgo: 120); await bench.settle()
+        #expect(bench.player.playedElsewhere(now: .now) == nil, "the player shows another Episode")
+        bench.hub.olderAppPlayed("a", at: 50, secondsAgo: 120); await bench.settle()
         let now = Date(timeIntervalSince1970: Double(bench.clock.clock.now()) / 1000)
         #expect(bench.playing.status == nil)
-        #expect(bench.playing.recentlyPlayed(now: now)?.hasPrefix("Played on Tablet ") == true)
+        #expect(bench.player.playedElsewhere(now: now)?.hasPrefix("Played on Tablet ") == true)
         #expect(bench.player.display?.episodeID == "a" && bench.player.acceptsButtons)
         await bench.player.shutdown()
     }

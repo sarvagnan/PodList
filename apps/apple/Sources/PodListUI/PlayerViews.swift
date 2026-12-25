@@ -230,9 +230,9 @@ private struct PlayerSubtitle: SwiftUI.View {
 
     var body: some SwiftUI.View {
         let podcast = controller.metadata?.podcast ?? ""
-        if let playing = controller.playing, playing.recentlyPlayed(now: .now) != nil {
+        if controller.playedElsewhere(now: .now) != nil {
             TimelineView(.everyMinute) { context in
-                Text("\(podcast) · \(playing.recentlyPlayed(now: max(context.date, .now)) ?? "")")
+                Text("\(podcast) · \(controller.playedElsewhere(now: max(context.date, .now)) ?? "")")
             }
         } else { Text(podcast) }
     }
