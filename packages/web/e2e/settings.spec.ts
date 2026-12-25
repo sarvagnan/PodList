@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test"
+import { Protocol } from "@podlist/domain"
 // @ts-expect-error: a plain .mjs helper shared with the UI flow runs
 import { startDemo } from "../ui-flows/demo.mjs"
 
@@ -52,8 +53,13 @@ test("a phone lists the groups and opens a page for each", async ({ page }) => {
   await expect(list).toBeVisible()
 })
 
+// As a client of today. An older one is refused once a Play choice is saved.
+const headers = { [Protocol.versionHeader]: String(Protocol.version) }
+
 const active = async () => {
-  const { snapshot } = (await (await fetch(`${demo.base}/api/sync/pull?since=0`)).json()) as {
+  const { snapshot } = (await (
+    await fetch(`${demo.base}/api/sync/pull?since=0`, { headers })
+  ).json()) as {
     snapshot: {
       activePlaylistId: string
       playlists: Array<{ id: string; cursor: string; entries: Array<{ episodeId: string }> }>
