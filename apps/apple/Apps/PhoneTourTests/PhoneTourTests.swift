@@ -252,10 +252,17 @@ import XCTest
         XCTAssertTrue(button("The ice telescope, Science").exists)
         XCTAssertTrue(app.staticTexts["215 matching Episodes"].waitForExistence(timeout: 5))
         capture("All Episodes before accessibility audit")
+        // The audit measures the pixels where a text is. For one in the row that goes on behind the player, those are
+        // the player's.
+        let player = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Now Playing'")).firstMatch.frame
+        XCTAssertGreaterThan(player.height, 0)
+        let covered = app.collectionViews.firstMatch.staticTexts.allElementsBoundByIndex.map(\.frame).filter { $0.maxY > player.minY }
+        XCTAssertLessThanOrEqual(covered.count, 4)
         continueAfterFailure = true
         try app.performAccessibilityAudit(for: [.contrast, .hitRegion, .sufficientElementDescription, .textClipped]) { issue in
-            print("Accessibility issue", issue.compactDescription, issue.element?.description ?? "unlabelled")
-            return false
+            let frame = issue.element?.frame
+            print("Accessibility issue", issue.compactDescription, issue.element?.description ?? "unlabelled", frame ?? .null)
+            return issue.auditType == .contrast && frame.map(covered.contains) == true
         }
     }
 
