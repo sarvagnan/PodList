@@ -705,6 +705,9 @@ class PortableLibraryTest {
         HomeServer(count, pageSize = 5_000) { i -> "x".repeat(500) + filler.joinToString(" ") + if (i >= 20_000) " zebra" else "" }.use { server ->
             phone("long", server) {
                 sync(server)
+                // The import indexed most of them. This is about a Library that has no index yet.
+                execute("INSERT INTO episode_search(episode_search) VALUES ('delete-all')")
+                execute("INSERT OR IGNORE INTO episode_search_pending SELECT rowid FROM episode")
                 assertEquals(count, waiting())
                 val failures = CopyOnWriteArrayList<Exception>()
                 onListFailure = { failures += it }
