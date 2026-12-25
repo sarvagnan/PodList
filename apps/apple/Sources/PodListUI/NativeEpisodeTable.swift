@@ -760,7 +760,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
                        proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
             guard configuration?.dropStoredRows != nil else { return [] }
-            tableView.setDropRow(max(0, row), dropOperation: .above)
+            tableView.setDropRow(tableView.episodeDropRow(at: info.draggingLocation), dropOperation: .above)
             return info.draggingSource as? NSTableView === tableView && !NSEvent.modifierFlags.contains(.option) ? .move : .copy
         }
 
@@ -771,7 +771,8 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let values = (info.draggingPasteboard.pasteboardItems ?? []).compactMap {
                 $0.data(forType: type).flatMap { try? EpisodeTransfer.decoded($0) }
             }
-            return !values.isEmpty && drop(values, row, NSEvent.modifierFlags.contains(.option))
+            // `row` is from the last `validateDrop`, which can be a row behind the pointer.
+            return !values.isEmpty && drop(values, tableView.episodeDropRow(at: info.draggingLocation), NSEvent.modifierFlags.contains(.option))
         }
 
         func interacted() { configuration?.interacted?() }
@@ -907,4 +908,17 @@ final class NativeEpisodeNSTableView: NSTableView {
         return super.validateUserInterfaceItem(item)
     }
 }
+
+extension NSTableView {
+    /// The row that an Episode dropped here goes above: the edge nearest to the pointer. The table's own proposal
+    /// for the lower half of a row is that row, which would put the Episode above it.
+    func episodeDropRow(at windowPoint: NSPoint) -> Int {
+        guard numberOfRows > 0 else { return 0 }
+        let y = convert(windowPoint, from: nil).y
+        let row = row(at: NSPoint(x: bounds.midX, y: y))
+        guard row >= 0 else { return y < rect(ofRow: 0).minY ? 0 : numberOfRows }
+        return y < rect(ofRow: row).midY ? row : row + 1
+    }
+}
+
 #endif

@@ -436,4 +436,31 @@ private func flushNativeTableUpdate() async {
     let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
     #expect(try button.menu(for: rightClick(at: buttonPoint))?.items.map(\.title) == rowMenu.items.map(\.title))
 }
+
+private final class ThreeRows: NSObject, NSTableViewDataSource {
+    func numberOfRows(in tableView: NSTableView) -> Int { 3 }
+}
+
+@MainActor
+@Test func droppedEpisodesGoToTheNearestEdgeOfARow() throws {
+    let table = NSTableView(frame: NSRect(x: 0, y: 0, width: 300, height: 300)), data = ThreeRows()
+    #expect(table.episodeDropRow(at: .zero) == 0)
+    table.style = .plain
+    table.rowHeight = 43
+    table.addTableColumn(NSTableColumn(identifier: .init("title")))
+    table.dataSource = data
+    table.reloadData()
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: .borderless, backing: .buffered, defer: true)
+    window.contentView?.addSubview(table)
+    func drop(_ row: Int, _ part: CGFloat) -> Int {
+        let rect = table.rect(ofRow: row)
+        return table.episodeDropRow(at: table.convert(NSPoint(x: 20, y: rect.minY + rect.height * part), to: nil))
+    }
+    #expect((0..<3).map { drop($0, 0.05) } == [0, 1, 2])
+    #expect((0..<3).map { drop($0, 0.45) } == [0, 1, 2])
+    #expect((0..<3).map { drop($0, 0.55) } == [1, 2, 3])
+    #expect((0..<3).map { drop($0, 0.95) } == [1, 2, 3])
+    #expect(drop(2, 3) == 3)
+    #expect(drop(0, -1) == 0)
+}
 #endif
