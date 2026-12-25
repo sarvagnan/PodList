@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.layout.*
@@ -77,10 +78,17 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
             }
         }
     }
-    val episode by remember(playback) { derivedStateOf { playback.value?.metadata?.episodeId } }
+    val view by model.playing.view.collectAsStateWithLifecycle()
+    val elsewhere = model.elsewhere.collectAsStateWithLifecycle()
+    // Another Device has the player's place. Its Episode comes a moment after the view.
+    val there = elsewhere.value?.takeIf { view.takesPlayer }
+    val loaded by remember(playback) { derivedStateOf { playback.value?.metadata?.episodeId } }
+    val episode = there?.metadata?.episodeId ?: loaded
     val playbackError by remember(playback) { derivedStateOf { playback.value?.error == true } }
     val contextual = LocalContextualChrome.current?.hidden == true || compactKeyboardVisible()
-    val playerHeight by androidx.compose.animation.core.animateDpAsState(if (episode == null) 0.dp else 72.dp, label = "Player chrome")
+    var chromeHeight by remember { mutableStateOf(72.dp) }
+    val hasChrome = episode != null || view.bar is uniffi.podlist_core_ffi.CorePlayingBar.RecentlyPlayed || view.moving
+    val playerHeight by androidx.compose.animation.core.animateDpAsState(if (hasChrome) chromeHeight else 0.dp, label = "Player chrome")
     val peek = if (contextual) 0.dp else playerHeight
     val revision by model.revision.collectAsStateWithLifecycle()
     var addEpisodes by rememberSaveable { mutableStateOf<List<String>?>(null) }
@@ -119,7 +127,8 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
     LaunchedEffect(playbackError, episode) {
         if (playbackError) model.messages.send(AppMessage(R.string.playback_error, R.string.retry_playback, undo = model::togglePlayback))
     }
-    LaunchedEffect(episode) { if (episode == null) { pages = emptyList(); sheet.bottomSheetState.partialExpand() } }
+    LaunchedEffect(there == null) { if (there != null) pages = emptyList() }
+    LaunchedEffect(episode == null) { if (episode == null) { pages = emptyList(); sheet.bottomSheetState.partialExpand() } }
     val currentOpenPlaylist by rememberUpdatedState(openPlaylist)
     val expandMiniPlayer = remember(scope, sheet) {
         {
@@ -182,16 +191,19 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
                 sheetDragHandle = null,
                 sheetContent = {
                     CompositionLocalProvider(LocalSheetPane provides playerPane) {
-                        playback.value?.takeUnless { contextual }?.let { current ->
+                        val now = playback.value
+                        if (!contextual && hasChrome) {
                             Box(Modifier.fillMaxWidth().height(height).graphicsLayer { translationY = predictiveProgress * 24.dp.toPx() }) {
                                 val miniAlpha = (1f - expandProgress * 2.5f).coerceIn(0f, 1f)
                                 val fullAlpha = ((expandProgress - 0.15f) / 0.35f).coerceIn(0f, 1f)
                                 if (miniAlpha > 0.01f) {
-                                    Box(Modifier.fillMaxWidth().graphicsLayer { alpha = miniAlpha }) {
-                                        MiniPlayer(current, session, model, expand = expandMiniPlayer, openPlaylist = openActivePlaylist)
+                                    Box(Modifier.fillMaxWidth().graphicsLayer { alpha = miniAlpha }
+                                        .onSizeChanged { chromeHeight = with(density) { it.height.toDp() } }) {
+                                        PlayerChrome(now, there, view, session, model, expand = expandMiniPlayer, openPlaylist = openActivePlaylist)
                                     }
                                 }
-                                if (expanded || fullAlpha > 0.01f) {
+                                val current = there ?: now
+                                if (current != null && (expanded || fullAlpha > 0.01f)) {
                                     Column(Modifier.fillMaxSize().safeTopPadding().graphicsLayer { alpha = fullAlpha }) {
                                         Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) { HorizontalDivider(Modifier.width(32.dp), thickness = 4.dp, color = MaterialTheme.colorScheme.outline) }
                                         val episode = page?.takeIf { it.startsWith("episode:") }?.substringAfter(':')
@@ -202,15 +214,17 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
                                         Row(header.align(Alignment.CenterHorizontally).fillMaxWidth().padding(start = 16.dp, end = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically) {
                                             if (page != null) ActionIcon(R.drawable.ic_back, stringResource(R.string.back)) { pages = pages.dropLast(1) }
-                                            Text(if (page == null) stringResource(R.string.now_playing_playlist, current.playlistName) else if (page.startsWith("episode:")) (if (episodeTitle.headlineVisible) null else episodeData?.episodes?.firstOrNull()?.get("title") as? String) ?: stringResource(R.string.episode) else stringResource(if (page == "chapters") R.string.chapters else R.string.entries), Modifier.weight(1f).semantics { heading() }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                            Text(if (there != null) stringResource(R.string.now_playing) else if (page == null) stringResource(R.string.now_playing_playlist, current.playlistName) else if (page.startsWith("episode:")) (if (episodeTitle.headlineVisible) null else episodeData?.episodes?.firstOrNull()?.get("title") as? String) ?: stringResource(R.string.episode) else stringResource(if (page == "chapters") R.string.chapters else R.string.entries), Modifier.weight(1f).semantics { heading() }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                             UndoAction()
                                             ActionIcon(R.drawable.ic_collapse, stringResource(R.string.collapse_player)) { pages = emptyList(); scope.launch { sheet.bottomSheetState.partialExpand() } }
                                             episodeData?.let { ShareEpisodeAction(it) }
                                         }
+                                        PlayingNotice(view, model)
                                         val entries: @Composable () -> Unit = {
                                             PlayerEntries(current, session, model, revision, openEpisode = { pages = pages + "episode:$it" }) { pages = emptyList() }
                                         }
                                         when {
+                                            there != null -> OtherNowPlaying(there, view, session, model)
                                             page?.startsWith("episode:") == true -> DetailColumn {
                                                 episodeData?.let { CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) { EpisodeDetail(it, session) } }
                                             }
@@ -248,6 +262,7 @@ internal fun PlayerContainer(model: AppModel, session: Session, openPlaylist: (S
                     } finally { predictiveProgress = 0f }
                 }
             }
+            view.question?.let { PlayingQuestionSheet(it, view, session, model) }
             addEpisodes?.let { episodes ->
                 CompositionLocalProvider(LocalSheetPane provides if (expanded) playerPane else detailPane) {
                     AddSheet(episodes, session, model, onDismiss = { addEpisodes = null })
@@ -313,7 +328,7 @@ private fun PlayerTransport(now: PlaybackUi, model: AppModel, compact: Boolean) 
     Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
-        SkipButton(false, true) { model.seek(model.currentPlaybackPosition(now.position) - 15) }
+        SkipButton(false, true) { model.skip(-15.0) }
         val playLabel = stringResource(transportLabel(now))
         ActionTooltip(playLabel) {
             FilledIconButton(
@@ -321,16 +336,16 @@ private fun PlayerTransport(now: PlaybackUi, model: AppModel, compact: Boolean) 
                 modifier = Modifier.width(112.dp).height(if (compact) 64.dp else 88.dp)
                     .iconControlSemantics(playLabel, action = model::togglePlayback),
                 shape = MaterialTheme.shapes.extraLarge,
-            ) { TransportGlyph(now, if (now.buffering) 32.dp else 40.dp, 56.dp) }
+            ) { TransportGlyph(now, if (now.buffering || now.waiting) 32.dp else 40.dp, 56.dp) }
         }
-        SkipButton(true, true) { model.seek(model.currentPlaybackPosition(now.position) + 30) }
+        SkipButton(true, true) { model.skip(30.0) }
     }
 }
 
 @Composable
 private fun CompactTransport(now: PlaybackUi, model: AppModel, modifier: Modifier) {
-    val seekBack = remember(model, now.position) { { model.seek(model.currentPlaybackPosition(now.position) - 15) } }
-    val seekForward = remember(model, now.position) { { model.seek(model.currentPlaybackPosition(now.position) + 30) } }
+    val seekBack = remember(model) { { model.skip(-15.0) } }
+    val seekForward = remember(model) { { model.skip(30.0) } }
     Row(modifier.semantics { isTraversalGroup = true }, horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically) {
         SkipButton(false, false, seekBack)
@@ -362,7 +377,7 @@ private fun transportLabel(now: PlaybackUi): Int = when {
 @Composable
 private fun TransportGlyph(now: PlaybackUi, icon: Dp, ring: Dp) {
     Box(contentAlignment = Alignment.Center) {
-        if (now.buffering) CircularProgressIndicator(Modifier.size(ring).clearAndSetSemantics {}, color = LocalContentColor.current, strokeWidth = 3.dp)
+        if (now.buffering || now.waiting) CircularProgressIndicator(Modifier.size(ring).clearAndSetSemantics {}, color = LocalContentColor.current, strokeWidth = 3.dp)
         Icon(painterResource(if (now.error) R.drawable.ic_retry else if (now.active) R.drawable.ic_pause else R.drawable.ic_play), null, Modifier.size(icon))
     }
 }
@@ -560,19 +575,30 @@ internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppMod
         }
     }
     var draggingSpeed by remember(session, now.metadata.episodeId, scope) { mutableStateOf<Double?>(null) }
-    val selectedSpeed = if (scope == SpeedScope.AllPodcasts) globalSpeed else (podcastOverride ?: globalSpeed)
+    // Another Device saves it the way a pick over there does, so only the speed goes there.
+    val other = now.device
+    val effective = podcastOverride ?: globalSpeed
+    // What plays can differ from both settings: an Episode that moved here brought its speed along.
+    var picked by remember(scope) { mutableStateOf<Double?>(null) }
+    LaunchedEffect(now.speed) { picked = null }
+    LaunchedEffect(picked) { if (picked != null) { kotlinx.coroutines.delay(6_000); picked = null } }
+    val applies = other != null || scope == SpeedScope.ThisPodcast || podcastOverride == null
+    val selectedSpeed = picked ?: if (applies) Math.round(now.speed * 1000.0) / 1000.0
+        else if (scope == SpeedScope.AllPodcasts) globalSpeed else effective
     val shownSpeed = draggingSpeed ?: selectedSpeed
     val progress by model.playbackProgress.collectAsStateWithLifecycle()
     val position = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position
     val total = if (progress.episodeId == now.metadata.episodeId) (progress.duration ?: now.duration) else now.duration
     val remaining = total?.takeIf { it.isFinite() && it > 0 }?.let { ((it - position).coerceAtLeast(0.0)) / shownSpeed }
-    val trimmed = remember(now.metadata.episodeId) { model.playbackHost?.trimmedSeconds?.toInt() ?: 0 }
+    val trimmed = remember(now.metadata.episodeId, now.device) { if (now.device != null) 0 else model.playbackHost?.trimmedSeconds?.toInt() ?: 0 }
 
     fun applySpeed(raw: Double) {
         draggingSpeed = null
         val snapped = snappedSpeed(raw)
         if (kotlin.math.abs(snapped - selectedSpeed) < 0.001) return
-        if (scope == SpeedScope.AllPodcasts) {
+        picked = snapped
+        if (other != null) model.speed(snapped.toFloat())
+        else if (scope == SpeedScope.AllPodcasts) {
             globalSpeed = snapped
             model.setGlobalSpeed(snapped, currentPodcastHasOverride = podcastOverride != null)
         } else if (subscriptionId != null) {
@@ -599,6 +625,7 @@ internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppMod
                     Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.titleLarge,
                 )
+                if (other == null) {
                 val resetEnabled = if (scope == SpeedScope.AllPodcasts) kotlin.math.abs(globalSpeed - 1.0) >= 0.005 else podcastOverride != null
                 val resetLabel = if (scope == SpeedScope.AllPodcasts) stringResource(R.string.speed_reset_default)
                     else stringResource(R.string.speed_use_default, speedSetting(globalSpeed))
@@ -614,9 +641,12 @@ internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppMod
                         }
                     },
                 ) { Text(resetLabel) }
+                }
             }
 
-            if (subscriptionId != null) {
+            if (other != null) Text(stringResource(R.string.playing_on, other), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else if (subscriptionId != null) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = scope == SpeedScope.AllPodcasts,
@@ -728,7 +758,7 @@ internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppMod
                 }
             }
 
-            val overrideNotice = if (scope == SpeedScope.AllPodcasts && podcastOverride != null) {
+            val overrideNotice = if (other == null && scope == SpeedScope.AllPodcasts && podcastOverride != null) {
                 stringResource(R.string.speed_podcast_override_notice, podcastName, speedSetting(podcastOverride!!))
             } else null
             val hintText = overrideNotice ?: if (trimmed > 0) pluralStringResource(R.plurals.trimmed_audio, trimmed, trimmed) else null
