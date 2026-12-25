@@ -11,10 +11,13 @@ pub fn android_verifier_is_ready() {
 }
 
 pub(crate) fn tls_config() -> TlsConfig {
+    TlsConfig::builder().root_certs(root_certs()).build()
+}
+
+/// What to trust. The live connection goes by this too.
+pub(crate) fn root_certs() -> RootCerts {
     let ready = ANDROID_VERIFIER_READY.load(Ordering::Acquire);
-    TlsConfig::builder()
-        .root_certs(roots(cfg!(target_os = "android"), ready))
-        .build()
+    roots(cfg!(target_os = "android"), ready)
 }
 
 fn roots(android: bool, verifier_ready: bool) -> RootCerts {

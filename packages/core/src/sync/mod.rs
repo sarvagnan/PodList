@@ -1,4 +1,4 @@
-//! Protocol 12 HTTP + WebSocket sync engine, device pairing, OS keyring access,
+//! Protocol 13 HTTP + WebSocket sync engine, device pairing, OS keyring access,
 //! standalone feed polling, podcast directory search, and OPML import/export (pod-ejn.4).
 
 pub mod address;
@@ -7,9 +7,11 @@ pub mod client;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) mod first_merge;
 pub mod pager;
+pub mod playing;
 mod read_ahead;
 pub mod reads;
 pub mod reversible;
+mod socket;
 pub mod standalone;
 pub mod transport;
 
@@ -22,6 +24,7 @@ pub use pager::{
     BatchUpdate, Block, Handoff, LibraryPager, ListRequest, ListUpdate, ListWindow, RangeUpdate,
     Want, WindowSource, show_local_state,
 };
+pub use playing::{PlayingClient, PlayingHost};
 pub use reads::{ListPage, ListReader, ReadCursors, ServerPodcast, read_podcasts, read_titles};
 pub use reversible::{Edit, EditError, Edited};
 pub use standalone::{

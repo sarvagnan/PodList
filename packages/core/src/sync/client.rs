@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tungstenite::client::IntoClientRequest;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1204,29 +1203,13 @@ pub(crate) fn spawn_live_updates_with_retry(
     retry: Arc<AtomicBool>,
     on_change: impl Fn() + Send + 'static,
 ) -> Option<thread::JoinHandle<()>> {
-    let ws_url = address.websocket_url("/api/live").ok()?;
     thread::Builder::new()
         .name("podlist-live-ws".into())
         .spawn(move || {
             let mut backoff_secs = 1u64;
             while !stop.load(Ordering::Acquire) {
-                let mut req = match ws_url.as_str().into_client_request() {
-                    Ok(r) => r,
-                    Err(_) => break,
-                };
-                // Both servers require the validated HTTP(S) origin on live upgrades.
-                let Ok(origin) = address.origin().parse() else {
-                    break;
-                };
-                req.headers_mut().insert("Origin", origin);
-                if let Some(bearer) = access.bearer_header(address.origin())
-                    && let Ok(val) = bearer.parse()
-                {
-                    req.headers_mut().insert("Authorization", val);
-                }
-                // Never forward a paired server's credentials to a redirect.
-                match tungstenite::client::connect_with_config(req, None, 0) {
-                    Ok((mut socket, _)) => {
+                match super::socket::connect(&address, &access, "/api/live", |_| {}) {
+                    Ok(mut socket) => {
                         backoff_secs = 1;
                         let mut previous = None;
                         while !stop.load(Ordering::Acquire) {

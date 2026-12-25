@@ -14,6 +14,7 @@ use url::Url;
 
 /// Long enough for a cold search of a very large Library.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const PLAYING_TIMEOUT: Duration = Duration::from_secs(8);
 /// For each request of a sync.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -121,6 +122,8 @@ impl HttpTransport {
             {
                 Duration::from_secs(30)
             }
+            // A takeover waits up to 3 seconds for the other Device.
+            "/api/playing" => PLAYING_TIMEOUT,
             _ if route.starts_with("/api/reads/") => READ_TIMEOUT,
             _ => Duration::from_secs(5),
         }

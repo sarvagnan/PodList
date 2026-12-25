@@ -8,7 +8,18 @@ publish = false
 title-preview = ["storage"]
 default = ["desktop"]
 storage = ["dep:dirs", "dep:memchr", "dep:rusqlite", "dep:sha2"]
-sync = ["storage", "dep:base64", "dep:image", "dep:tungstenite", "dep:ureq", "dep:uuid", "dep:zstd"]
+sync = [
+  "storage",
+  "dep:base64",
+  "dep:image",
+  "dep:rustls",
+  "dep:rustls-platform-verifier",
+  "dep:tungstenite",
+  "dep:ureq",
+  "dep:uuid",
+  "dep:webpki-roots",
+  "dep:zstd"
+]
 keyring = ["dep:keyring"]
 playback = [
   "dep:async-channel",
@@ -48,6 +59,14 @@ keyring = { version = "3", features = [
 ], optional = true }
 podlist-audio = { path = "../audio", optional = true }
 memchr = { version = "2.8", optional = true }
+# The same three that ureq uses, for the live connection.
+rustls = { version = "0.23", default-features = false, features = [
+  "aws-lc-rs",
+  "std",
+  "tls12"
+], optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+webpki-roots = { version = "1", optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks"], optional = true }
 sha2 = { version = "0.10", optional = true }
 souvlaki = { version = "0.8", optional = true }
@@ -61,7 +80,8 @@ symphonia = { version = "0.5", features = [
   "wav",
   "pcm"
 ], optional = true }
-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"], optional = true }
+# Without its own TLS: the live connection checks certificates as ureq does (sync/socket.rs).
+tungstenite = { version = "0.26", optional = true }
 ureq = { version = "3.5", default-features = false, features = [
   "json",
   "gzip",
@@ -72,6 +92,7 @@ uuid = { version = "1", features = ["v4"], optional = true }
 zstd = { version = "0.14", default-features = false, optional = true }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [lints.rust]
