@@ -585,7 +585,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         preparation.drop()
         val allowed = focus.take()
         awaitingSound = allowed
-        coordinator.flush()
+        // Going on with what is loaded replaces nothing, so that doesn't wait for the disk.
+        if (isPick) coordinator.flush()
         loadedSession = session
         val playlist = if (isPick) recordPick(session, pick, item) else item.playlistId ?: playlistId
             ?: withContext(Dispatchers.IO) { session.db.loadState().activePlaylistId }
@@ -604,6 +605,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             actionFailed = false
             if (info != null && allowed) resume()
         } else {
+            if (!isPick) coordinator.flush()
             val state = withContext(Dispatchers.IO) { session.db.loadState() }
             load(session, state, playlist, item.episodeId, item, allowed)
             if (!sameSleep(currentSleep(), item.sleep, 0.0)) setSleep(item.sleep)

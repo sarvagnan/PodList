@@ -159,8 +159,9 @@ The rules and the live connection are the shared library's `CorePlaying`
   `PlaybackService.startSound`, the one place where sound starts. In a build with
   `-PpodlistRustLibrary=false`, and until Rust has the Library, `Alone` answers every press with Start at
   once, and nothing about other Devices shows.
-- **Speed.** An answer comes from memory, without asking the server first. On an emulator, Android's
-  audio log says "started" as soon after a tap as before this existed: see pod-apx.31.3.
+- **Speed.** An answer comes from memory, without asking the server first. `Start` for what is
+  already loaded doesn't wait for a database write either: that cost 0.3 s on the first Play after a
+  launch. Android's audio log says how long a tap takes: the numbers are in pod-apx.31.3.
 - **When it is connected** is up to the library: on screen, while something plays, and for a minute after
   a pause. It needs no permission and no other foreground service type. In the background it depends on
   the playback service, so the app says nothing about other Devices there while it is paused.
