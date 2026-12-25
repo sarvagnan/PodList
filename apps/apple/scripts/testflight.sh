@@ -51,7 +51,8 @@ cat > "$out/export.plist" <<PLIST
 <key>manageAppVersionAndBuildNumber</key><false/>
 </dict></plist>
 PLIST
-xcodebuild -exportArchive -archivePath "$out/PodList.xcarchive" -exportOptionsPlist "$out/export.plist" \
+# Apple's own tools only: Xcode's copy step fails with an rsync from Homebrew.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin xcodebuild -exportArchive -archivePath "$out/PodList.xcarchive" -exportOptionsPlist "$out/export.plist" \
   -exportPath "$out" -allowProvisioningUpdates
 if [ "$destination" = upload ]; then
   echo "Uploaded build $build. Apple usually needs a few minutes to process it."
