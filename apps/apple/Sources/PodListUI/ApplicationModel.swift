@@ -1038,7 +1038,7 @@ public final class ApplicationModel {
         do {
             try await updateLibrary()
             guard generation == token else { return nil }
-            if failure == nil { playback?.syncCompleted() }
+            if failure == nil { playback?.syncCompleted(); playback?.playing?.tryAgain() }
             playback?.playing?.libraryChanged()
             playback?.refresh()
         } catch { failure = error }
@@ -1198,6 +1198,7 @@ public final class ApplicationModel {
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
                 self.requestSync()
+                self.playback?.playing?.tryAgain()
             }
         }
         monitor.start(queue: DispatchQueue(label: "app.podlist.network"))

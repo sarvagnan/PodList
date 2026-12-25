@@ -181,6 +181,11 @@ public final class PlayingDevice {
         if visible { reflect() }
     }
 
+    /// The server can probably be reached again, so don't wait for the next attempt, which can be 30 seconds away.
+    func tryAgain() {
+        if visible, !view.available { link?.send(event: .onScreen(visible: true)) }
+    }
+
     /// At every change, at a jump, and every 10 seconds.
     func report(_ item: CorePlayingItem?, playing: Bool) {
         let now = clock.now()
