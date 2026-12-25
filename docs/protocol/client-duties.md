@@ -48,7 +48,7 @@ touched. Rust, Swift, Kotlin and TypeScript share this function
 
 ## 3. Report Position and Played
 
-Shared: Position is per Entry, not per Episode. Use the Active Playlist's Cursor and Entry Position when loading. Switching Playlists resumes its own Cursor. The current Device keeps its loaded Episode while playing (and while holding an Episode already Played but not ended), even if sync changes the Active Playlist/Cursor; paused playback follows State again. Global Playback Settings apply with per-Subscription keys overriding only the keys present. A speed change in the player applies only to the currently loaded Episode; it does not save Playback Settings. [Playback.ts](../../packages/web/src/playback/Playback.ts), [playbackSettings.ts](../../packages/web/src/lib/playbackSettings.ts), [PlaybackSettings.ts](../../packages/domain/src/PlaybackSettings.ts).
+Shared: Position is per Entry, not per Episode. Use the Active Playlist's Cursor and Entry Position when loading. Switching Playlists resumes its own Cursor. The current Device keeps its loaded Episode while playing (and while holding an Episode already Played but not ended), even if sync changes the Active Playlist/Cursor; paused playback follows State again. Global Playback Settings apply with per-Subscription keys overriding only the keys present. A speed picked in the player is saved for all podcasts, as `speed` in `SetPlaybackSettings`. The second choice there is this podcast, which saves it in `SetSubscriptionOverrides`. If this podcast already has its own speed, say so when all podcasts is chosen, because that one still applies to it. A speed that came along when playback moved from another Device counts for the loaded Episode only and is not saved. [Playback.ts](../../packages/web/src/playback/Playback.ts), [playbackSettings.ts](../../packages/web/src/lib/playbackSettings.ts), [PlaybackSettings.ts](../../packages/domain/src/PlaybackSettings.ts).
 
 Shared reporting behavior: while playing, report on a Position event if at least 15 seconds have passed since the preceding report. Also flush on pause, before changing the loaded Entry, before and after an explicit seek, before speed changes, on finishing and audio end, and when the app is hidden/leaves the page. Use the platform background/lifecycle equivalents in native clients. A report with less than one second of Position movement is suppressed unless it has pending listening amounts. Seek clamps to zero and known duration, flushes preceding listening, resets the measurement boundary and reports the new Position without counting the seek. `listenedAt` is the reporting Device's current epoch milliseconds; strictly newer listen time wins, and equal listen time uses arrival order. Timeline sampling is separately limited to one minute per Episode. Browser lifecycle flushing is best effort, not a guaranteed upload at shutdown. [Playback.ts](../../packages/web/src/playback/Playback.ts), [State.ts](../../packages/domain/src/State.ts), [TimelineRules.ts](../../packages/domain/src/TimelineRules.ts).
 
@@ -113,12 +113,25 @@ Relative dates stay fixed for the continuation. Restart on `409 ReadChanged`.
 Tokens also expire when the server restarts. Listening metadata includes removed
 Subscriptions and all stored Episodes. Compute Listening stats on the viewing Device.
 
-Use the same-origin `/api/live?state=<last>&library=<last>` WebSocket. The server
-checks Origin before upgrade. It immediately sends current `{ state, library,
+Use the `/api/live?state=<last>&library=<last>` WebSocket. A browser uses it from the
+same origin, and the server checks Origin before the upgrade. An app sends its Device
+token as for HTTP, with the server's own origin or, since version 13, none.
+Apps connect only while on screen or playing, check the server's certificate exactly as
+for HTTP, and keep polling when there is no connection. The shared library does all
+that ([playing.rs](../../packages/core/src/sync/playing.rs)). It immediately sends current `{ state, library,
 reset }` cursors, then changes and heartbeats. Messages coalesce missed changes.
 Refresh State and affected reads on reconnect and tab return. If reset is true,
-pull State from zero. Fall back to polling `/api/live/cursors` if the socket cannot
+pull State from zero. Ignore a message with a `_tag` you don't know. Fall back to polling `/api/live/cursors` if the socket cannot
 connect. Both transports require a paired device.
+
+## One Device plays at a time
+
+Since version 13 a client says what it plays, asks before it starts while another
+Device plays, and stops when playback moves away. The shared library has the rules and
+the connection. [What an app has to do](../design/playing-across-devices.md#what-an-app-has-to-do)
+lists the exact calls. A client may start sound only when it is told to `Start`.
+Position, Played and Listening reports stay as they are above: only the Device that
+sounds sends them, also while another controls it.
 
 Successful pushes include `acknowledged` operation ids, including duplicate retries.
 Only `accepted` counts new intentions. Older servers can omit `acknowledged`.
@@ -143,4 +156,5 @@ before that loss. Lifecycle reporting remains best effort.
 
 Playback uses the same Position, Played, Listening, Chapters and audio-source rules.
 Web has no downloads or Download Rules. Play in one tab pauses peer tabs through
-`BroadcastChannel`, using the normal pause/report path. Other Devices stay independent.
+`BroadcastChannel`, using the normal pause/report path. Other Devices follow
+[one Device plays at a time](#one-device-plays-at-a-time).

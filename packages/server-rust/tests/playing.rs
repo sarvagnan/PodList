@@ -126,11 +126,11 @@ impl Server {
     }
     fn access(&self, body: Value) -> Value {
         let admin = self.admin.lock().unwrap();
-        let answer = admin.as_ref().unwrap().request(
-            "POST",
-            "/api/access",
-            Some(&body.to_string()),
-        );
+        let answer =
+            admin
+                .as_ref()
+                .unwrap()
+                .request("POST", "/api/access", Some(&body.to_string()));
         serde_json::from_str(&answer.unwrap()).unwrap()
     }
     fn join(&self, name: &str) -> HttpTransport {
@@ -469,7 +469,15 @@ fn the_buttons_of_another_device() {
     phone.press(PlayingButton::Pause {}, true);
     mac.until_silent();
     phone.until("paused there", |s| {
-        matches!(bar(s), PlayingBar::PlayingOn { playing: false, waiting: false, controlling: true, .. })
+        matches!(
+            bar(s),
+            PlayingBar::PlayingOn {
+                playing: false,
+                waiting: false,
+                controlling: true,
+                ..
+            }
+        )
     });
     phone.press(PlayingButton::Play {}, true);
     mac.until_playing();
@@ -520,7 +528,14 @@ fn of_two_that_start_at_once_one_goes_on() {
     for round in 0..8 {
         thread::scope(|scope| {
             for app in apps {
-                scope.spawn(|| app.press(PlayingButton::PlayEntry { item: item("one", 5.0) }, false));
+                scope.spawn(|| {
+                    app.press(
+                        PlayingButton::PlayEntry {
+                            item: item("one", 5.0),
+                        },
+                        false,
+                    )
+                });
             }
         });
         let end = Instant::now() + SOON;
@@ -530,7 +545,10 @@ fn of_two_that_start_at_once_one_goes_on() {
             thread::sleep(Duration::from_millis(20));
             let playing: Vec<_> = apps.iter().filter(|a| a.plays()).collect();
             let agreed = playing.len() == 1
-                && apps.iter().filter(|a| !a.plays()).all(|a| a.see(|s| on(s).is_some()));
+                && apps
+                    .iter()
+                    .filter(|a| !a.plays())
+                    .all(|a| a.see(|s| on(s).is_some()));
             settled = if agreed { settled + 1 } else { 0 };
         }
     }
@@ -544,7 +562,10 @@ fn after_both_played_apart_the_latest_press_wins() {
     let session = paired.access().lookup(paired.address().origin()).unwrap();
     let address = at_port(wire.port);
     paired.access().save(address.origin(), session).unwrap();
-    let phone = App::open(HttpTransport::new(address, paired.access().clone()), "Phone");
+    let phone = App::open(
+        HttpTransport::new(address, paired.access().clone()),
+        "Phone",
+    );
     let mac = server.app("Mac");
     phone.until_ready();
     mac.until_ready();
@@ -554,12 +575,21 @@ fn after_both_played_apart_the_latest_press_wins() {
     mac.until_on("Phone");
     wire.cut();
     mac.until("can't reach it", |s| {
-        matches!(bar(s), PlayingBar::PlayingOn { can_control: false, .. })
+        matches!(
+            bar(s),
+            PlayingBar::PlayingOn {
+                can_control: false,
+                ..
+            }
+        )
     });
     let began = Instant::now();
     mac.choose(PlayingChoice::MoveHere);
     mac.until_playing();
-    assert!(began.elapsed() < Duration::from_secs(2), "waited for nobody");
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "waited for nobody"
+    );
     assert!(phone.plays());
     wire.mend();
     phone.until_silent();
@@ -568,7 +598,9 @@ fn after_both_played_apart_the_latest_press_wins() {
 
     // The other way round: here the phone was started last.
     wire.cut();
-    phone.within(Duration::from_secs(15), "offline", |s| !s.view.as_ref().unwrap().available);
+    phone.within(Duration::from_secs(15), "offline", |s| {
+        !s.view.as_ref().unwrap().available
+    });
     phone.pick(item("two", 40.0));
     phone.until_playing();
     assert!(mac.plays());
@@ -622,10 +654,14 @@ fn a_revoked_device_is_forgotten_and_cut_off() {
         "_tag": "Take", "deviceId": mac.device_id, "instance": "x",
         "item": item("one", 1.0), "playing": true, "continues": false,
     });
-    let refused = mac.transport.request("POST", "/api/playing", Some(&request.to_string()));
+    let refused = mac
+        .transport
+        .request("POST", "/api/playing", Some(&request.to_string()));
     assert!(refused.is_err());
     // It plays on by itself, but nobody hears of it.
-    mac.within(Duration::from_secs(15), "alone", |s| !s.view.as_ref().unwrap().available);
+    mac.within(Duration::from_secs(15), "alone", |s| {
+        !s.view.as_ref().unwrap().available
+    });
     assert!(mac.plays());
     phone.pick(item("one", 7.0));
     phone.until_playing();
@@ -688,7 +724,11 @@ impl Raw {
             head.push(byte[0]);
         }
         let status = String::from_utf8(head).unwrap()[9..12].parse().unwrap();
-        if status == 101 { Ok(Self(tcp)) } else { Err(status) }
+        if status == 101 {
+            Ok(Self(tcp))
+        } else {
+            Err(status)
+        }
     }
     /// The kind and contents of the next frame.
     fn next(&mut self) -> std::io::Result<(u8, Vec<u8>)> {
@@ -722,7 +762,10 @@ fn a_version_12_client_beside_version_13() {
     let old = App::open(server.join("Old"), "Old");
     // The app it was before: it has no playing client, says 12, and connects like a browser.
     old.shell.client().stop();
-    let token = old.transport.access().bearer_header(old.transport.address().origin());
+    let token = old
+        .transport
+        .access()
+        .bearer_header(old.transport.address().origin());
     let token = token.unwrap();
     let origin = format!("Origin: http://127.0.0.1:{}\r\n", server.port);
     let mut live = Raw::open(
@@ -773,7 +816,9 @@ fn a_version_12_client_beside_version_13() {
     assert!(live.text()["state"].as_i64() > first["state"].as_i64());
     phone.pick(item("one", 300.0));
     phone.until_playing();
-    live.0.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    live.0
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
     let quiet = live.next();
     assert!(quiet.is_err(), "{quiet:?}");
 }
@@ -782,7 +827,10 @@ fn a_version_12_client_beside_version_13() {
 fn who_may_open_the_live_connection() {
     let server = Server::start();
     let app = server.app("Phone");
-    let token = app.transport.access().bearer_header(app.transport.address().origin());
+    let token = app
+        .transport
+        .access()
+        .bearer_header(app.transport.address().origin());
     let bearer = format!("Authorization: {}\r\n", token.as_ref().unwrap());
     let cookie = format!(
         "Cookie: podlist-local={}\r\n",
@@ -809,7 +857,9 @@ fn who_may_open_the_live_connection() {
     let mut live = Raw::open(&server, query, &bearer).unwrap_or_else(|s| panic!("{s}"));
     assert!(live.text()["state"].is_i64());
     assert_eq!(live.text()["_tag"], "Playing");
-    live.0.write_all(&[0x81, 0x82, 0, 0, 0, 0, b'h', b'i']).unwrap();
+    live.0
+        .write_all(&[0x81, 0x82, 0, 0, 0, 0, b'h', b'i'])
+        .unwrap();
     let (kind, body) = live.next().unwrap();
     assert_eq!((kind, &body[..2]), (8, &1008_u16.to_be_bytes()[..]));
 

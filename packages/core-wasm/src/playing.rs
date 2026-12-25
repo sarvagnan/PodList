@@ -73,7 +73,8 @@ mod tests {
     #[test]
     fn handles_are_separate_and_end() {
         let call = |op: &str, payload: Value| {
-            dispatch(op, &payload.to_string()).map(|out| serde_json::from_str::<Value>(&out).unwrap())
+            dispatch(op, &payload.to_string())
+                .map(|out| serde_json::from_str::<Value>(&out).unwrap())
         };
         let create = || {
             let who = json!({ "deviceId": "d", "instance": "i" });
@@ -84,7 +85,10 @@ mod tests {
         let shown = json!({ "event": { "_tag": "OnScreen", "visible": true } });
         let hidden = json!({ "event": { "_tag": "OnScreen", "visible": false } });
         let step = |handle: &Value, input: &Value| {
-            call("playing_step", json!({ "handle": handle, "at": 0, "input": input }))
+            call(
+                "playing_step",
+                json!({ "handle": handle, "at": 0, "input": input }),
+            )
         };
         assert_eq!(step(&one, &shown).unwrap()["wantsConnection"], true);
         assert_eq!(step(&two, &hidden).unwrap()["wantsConnection"], false);

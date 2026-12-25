@@ -4749,6 +4749,8 @@ dependencies = [
  "podlist-audio",
  "roxmltree",
  "rusqlite",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4758,6 +4760,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "webpki-roots",
  "zstd",
 ]
 
@@ -6708,9 +6711,6 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
  "utf-8",

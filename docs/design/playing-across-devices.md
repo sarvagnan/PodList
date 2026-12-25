@@ -1,6 +1,6 @@
 # Playing across Devices
 
-**Status: agreed by the owner on 26 Dec 2026. Not built yet.**
+**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. The apps are not: [What an app has to do](#what-an-app-has-to-do).**
 
 Tracked in `pod-apx.31.3` (move), `pod-apx.31.4` (control), `pod-apx.31.8` (live connection) and `pod-uijz` (shared settings).
 
@@ -72,15 +72,134 @@ An iPhone or iPad is reachable while it plays. iOS suspends the app soon after a
 
 Only the Playing Device counts listening time, so controlling never counts twice.
 
+### Settled while building it
+
+The simplest safe behaviour, where the cases above left something open.
+
+| Case | Result |
+| --- | --- |
+| Playback moves away from a Device that isn't connected | Nobody waits for it. The move is done at once, and it hears of it when it comes back |
+| Play while the other Device is paused or lost | Plays here without a question. The same Episode goes on from the other's place if that one is lost or paused less than 2 minutes ago (by then it has synced). A place that the person chose, like a Chapter, stays that place |
+| Another Device was further along, and this one won | Only the winner offers the jump, only for the same Episode, and only if the places are over a minute apart |
+| A Device that played longest ago reconnects, and the winner has paused since | It still pauses. Only a new press of Play takes playback back |
+| Another tab of the same browser plays | Moves here without a question, as now |
+| A command arrives twice, or the answer to it gets lost | Each is given out once. A person can press again |
+| A Device takes long to fetch its commands | The time that took counts towards the 5 seconds |
+| The answer to a move takes over 10 seconds | Playback has moved here, but stays paused |
+| The audio takes over 30 seconds to get ready | The move is given up, and the other Device goes on |
+| The other Device goes on to its next Episode during a move | The next one is made ready here, then starts |
+| Playback moves to a third Device during a move | That one plays, this one says so |
+| Play is pressed before the server has answered, just after launch | Plays here at once, as when offline. The latest press wins |
+| The connection breaks | What was known counts for another 10 seconds. After that this Device is offline and the feature hides |
+| A phone call ends, and the server can't be reached | Goes on, as now: a phone without a network must not stay silent |
+| A computer wakes, and the server doesn't answer within 3 seconds | Stays paused |
+| A Device pauses and leaves the screen | Stays connected for a minute, so it can be started from afar for that long |
+| A Device from before version 13 plays | "Played on Pixel 2 minutes ago", for an hour. Its Positions are all that is known, so it can't be paused from here |
+| Rewind while the other Device plays that Playlist | This Device takes over, paused. Then it rewinds |
+| More than 16 commands wait for a Device | The next is refused, as if it didn't answer |
+
+One consequence needs care when this is released. "Older apps go on working" holds for playing, but not for syncing: as soon as one Device has saved or carried over a Play choice, apps from before version 13 stop syncing until they are updated, and say so ([ADR 0014](../adr/0014-versioned-sync-and-safe-refusals.md)). That is the rule for every new operation. So release the apps together with the server.
+
 ## How it is built
 
 - The server keeps the Playing Device in memory: Device, Entry, Position, speed, sleep timer, playing or paused, and a number that rises with every takeover. It is not part of the synced operations, so it adds nothing to the Library.
 - It uses the server's existing live connection. The Apple, Android and desktop apps start using it too, so changes also arrive at once instead of within a minute.
 - The rules go in the shared Rust library with fixtures. Each app adds only its buttons and its player's pause and start.
-- This is a new protocol version. The server is updated first, and older apps go on working.
+- This is a new protocol version. The server is updated first, and older apps go on playing. Syncing is another matter, see [above](#settled-while-building-it).
 - Phones keep the connection only while playing or on screen, for the battery.
 
 Not included: volume from afar, two Devices playing in step, and waking a sleeping Device.
+
+How the parts fit:
+
+- `POST /api/playing` carries everything a Device says. The live connection only delivers, so it stays read-only with small limits. [Protocol](../protocol/README.md#the-playing-device).
+- [wire.rs](../../packages/core/src/domain/playing/wire.rs) has the messages, [hub.rs](../../packages/core/src/domain/playing/hub.rs) the server's rules and [device.rs](../../packages/core/src/domain/playing/device.rs) those of a client. None has a clock or a network, so [playing-device.json](../../packages/domain/protocol/playing-device.json) tests the client's in Rust, TypeScript, Swift and Kotlin.
+- [playing.rs](../../packages/core/src/sync/playing.rs) brings a client's rules the live connection, with the certificate check that HTTP uses. The web app has [its own](../../packages/web/src/platform/Playing.ts) around the same rules.
+- [Tests with two and three clients](../../packages/server-rust/tests/playing.rs) run against the real server over real sockets.
+
+## What an app has to do
+
+The library decides, the app plays. An app says what happened, and does what it is told.
+
+**A press never starts sound by itself any more.** The app sends it, and `Start` comes back: at once in the usual case, after the question or the move otherwise. This is the same without a server, so there is one way of playing.
+
+### Set up
+
+| | Apple and Android | GPUI | Web |
+| --- | --- | --- | --- |
+| Make it | `library.playing(server, deviceId, host)` on `CoreLibrary` | `PlayingClient::start(server, device_id, host)` in `podlist_core::sync` | `new PlayingClient({ core, deviceId, host })` in `platform/Playing.ts`, given to `serverDataLayer({ playing })` |
+| Say something | `playing.send(event)` | `client.send(event)` | `client.send(event)` |
+| Be told | `CorePlayingHost`: `perform(effect)`, `show(view)`, `syncWanted()` | `PlayingHost`, the same three | `perform(effect)`, `show(view)`. Changes of the Library already come through the data layer |
+| End it | `playing.stop()` | `client.stop()` | The data layer does |
+
+- One for the whole app, made when a profile opens. Stop it and make another when the server or the Device's id changes. `server` is none in Standalone.
+- `send` never blocks. The host is called on a thread of the library: hand each call to the main thread **in the same order**, and return. On the web, effects are carried out inside `send`, so a `Start` is still inside the click that asked for it.
+- `syncWanted`: run the ordinary sync now. If one is running, run another after it. Keep the timer as it is, for when there is no connection.
+- Before quitting: pause, send `Player` with `playing: false`, then `stop()`.
+
+### Events to send
+
+| Event | When |
+| --- | --- |
+| `OnScreen(visible)` | At launch, and when the app comes on screen or leaves it. Nothing connects before this or a press |
+| `Player(item, playing)` | Whenever the player changes: another Episode, play, pause, seek, speed, sleep timer, end. Every 10 seconds while it plays. At launch with the Episode that is loaded, paused. `playing` is what the listener wants, so it stays true while buffering. The next Episode of the Playlist starting by itself is only this |
+| `Press(button, canAsk, exact)` | A person works playback in any way. `Play` goes on with what is loaded, `PlayEntry(item)` plays something picked, with the place, speed and sleep timer it would have here. `canAsk` is false for headphones, media keys, the lock screen, the car, Siri, Shortcuts, MCP and the command line. `exact` is true when the person chose the place: a Chapter, a time in a link, a Timeline point |
+| `Choose(choice)` | A button of the bar or the question, see below |
+| `Prepared(id)`, `PrepareFailed(id)` | The answer to `Prepare` |
+| `StartFailed(needsClick)` | The sound of `Start` didn't come |
+| `Yielded(item)` | The answer to `PauseAndReport`, with the exact place |
+| `WantsToResume(reason)` | Instead of playing when a call or another app's sound ends (`interruption`), or the computer wakes (`wake`). Pause and send `Player` when it begins |
+| `WantsToRewind(playlistId)` | A person chose Rewind, before anything is recorded |
+
+An `item` is the Episode, its Playlist (none if it plays outside one), the Position in seconds, the duration, the speed it plays at and the sleep timer.
+
+### Effects to carry out
+
+| Effect | What to do |
+| --- | --- |
+| `Prepare(id, item)` | Load it in a second player and buffer at that place, without sound. What is loaded now stays. If the Episode isn't in the Library here yet, sync first. Then answer |
+| `Start(item, picked)` | Start sound, with exactly this Episode, place, speed and sleep timer. Use what was prepared. Set the speed for this Episode only, without saving it. If `picked`, record what Play records today: the Entry's place and the Cursor. Otherwise record nothing |
+| `Abandon(id)` | Throw away what was prepared |
+| `PauseAndReport` | Pause, save the Position and listening time as on any pause, sync, and switch the sleep timer off. Then `Yielded` |
+| `Do(button)` | What this button does on this Device today: `Pause`, `Seek`, `Skip`, `Next`, `Previous`, `SetSpeed`, `SetSleep`. While paused it doesn't start sound |
+| `Rewind` | Go on with the Rewind |
+| `Tell(message)` | Say it once, briefly |
+
+**Only `Start` starts sound.** Nothing else in the app may: not a sync, a wake, a route change or the end of a call. An Episode that plays may go on to the next one.
+
+| Message | For example |
+| --- | --- |
+| `Moved(name)` | Now playing on Pixel |
+| `CannotPlayHere` | This episode can't be played here |
+| `CannotPlayThere(name)` | Pixel can't play this episode |
+| `NeedsClick(name)` | Click Play in Chrome on Pixel first |
+| `Changed(name)` | Pixel is playing something else now |
+| `NoAnswer(name)` | Pixel didn't answer |
+
+### What to show
+
+`show(view)` comes with every change, and `view()` has the last one. Its times are milliseconds since 1970.
+
+| View | Show |
+| --- | --- |
+| `available` is false | Nothing of this feature |
+| `bar`: `Nothing` | This Device's own player |
+| `bar`: `PlayingOn(device, …)` | "Playing on Pixel", the Episode and its Position. **Move here** sends `moveHere`. **Control** sends `control`, and is off when `canControl` is false |
+| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. **Stop controlling** sends `releaseControl` |
+| `bar`: `Lost(device)` | "Pixel stopped answering", when it was last heard (`heardAt`), and **Continue here**, which sends `continueHere` |
+| `bar`: `RecentlyPlayed(name, …)` | "Played on Pixel 2 minutes ago", quietly. This Device's own player stays |
+| `question`, `sameEpisode` | "Playing on Pixel": **Move here** (`moveHere`), **Control** (`control`), Cancel (`cancel`) |
+| `question`, another Episode | "Pixel is playing": **Play here** (`playHere`), **Play on Pixel** (`playThere`), Cancel (`cancel`) |
+| `moving` | That playback is on its way here. A press of Pause or `cancel` stops it |
+| `offer` | "Jump to 34:10, from Pixel": `jump` or `dismissJump` |
+
+While the other Device plays, its Position now is `item.position + (now − asOf) ÷ 1000 × item.speed`, up to the duration.
+A question that is gone from the view was settled: close it.
+
+### Settings
+
+- "Play puts an Episode", "Playing from a Playlist" and "Resume with context": [the steps for the change to shared ones](../protocol/client-duties.md#play-choices-from-before-they-were-shared).
+- A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device does with it what a pick there does.
 
 ## Playback settings
 

@@ -279,6 +279,38 @@ Undoing the first choice sets the default explicitly: an operation can't take a 
 away. As with every new operation, a reader before version 13 gets `UpdateRequired`
 as soon as one of these is in the log, and stops syncing until it is updated.
 
+### The Playing Device
+
+Version 13 also lets [one Device play at a time](../design/playing-across-devices.md).
+None of it is an Operation. The server keeps it in memory only, and after a restart the
+Devices say again what they play. [Playing.ts](../../packages/domain/src/Playing.ts) has
+the shapes and the [OpenAPI](../../packages/domain/protocol/openapi.json) the endpoint.
+
+`POST /api/playing` takes at most 4 KB, from a paired device. Each request has the
+`deviceId` and an `instance`: one running app or browser tab, made up at each start.
+Send one at a time, in order.
+
+| Request | Meaning | Answer |
+| --- | --- | --- |
+| `Announce` | What is loaded here, whether it plays and how long ago Play was pressed. At every change, and every 10 seconds while playing. The latest press of Play wins. A Device with an older takeover doesn't win just because the other one has paused since | `Announced` |
+| `Take` | Become the Playing Device. Waits up to 3 seconds for the other one's exact place if that is connected | `Taken` with the place to go on from, or `Superseded` if yet another took over meanwhile |
+| `Yield` | This Device stopped, at this exact place | `Yielded` |
+| `Command` | A button for the Playing Device. Names the takeover and Episode that the person saw | `Accepted`, or `Refused`: `nobody`, `moved`, `episode`, `unreachable`, `busy` |
+| `Claim` | Fetch the commands for this Device. Each is given out once and lives 5 seconds | `Commands` |
+
+Every answer has the `status`: who plays, and whether commands wait. A client that
+opens the live connection with `protocol=13`, `deviceId` and `instance` also gets it
+there, as `{ "_tag": "Playing", … }`: once after the first cursors, then at each change.
+The connection only delivers. A client that sends on it is disconnected.
+
+- All times are ages in milliseconds. No clock of one Device is compared with another's.
+- `takeover` and `revision` only rise, also across restarts. Ignore a status with a lower `revision` than the last one on the same connection.
+- A Device that said it plays and isn't heard from for 30 seconds is `lost`. The connection's pings count as being heard.
+- Removing a pairing closes its connections and forgets what it played.
+- A client before version 13 never gets a `Playing` message. The Positions it reports show as `recent`.
+- A server before version 13 sends no `Playing` message. The Node server, kept for rollback, doesn't either, and answers the endpoint with 501 `PlayingNotAvailable`. In both cases hide the feature and play as before.
+- [playing-device.json](../../packages/domain/protocol/playing-device.json) has what a client does with all this, step by step: feed each `event` or `news` at its time and compare `effects`, `requests` and the named parts of `view`.
+
 <!-- BEGIN GENERATED SYNC VERSIONS -->
 | Version | Change | Readable operation types |
 | --- | --- | --- |

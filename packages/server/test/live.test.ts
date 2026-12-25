@@ -135,7 +135,7 @@ describe("WebSocket notifications", () => {
       const first = yield* Effect.promise(
         () =>
           new Promise<string>((resolve, reject) => {
-            socket.once("message", (data) => resolve(String(data)))
+            socket.once("message", (data: Buffer) => resolve(data.toString("utf8")))
             socket.once("error", reject)
           })
       )
