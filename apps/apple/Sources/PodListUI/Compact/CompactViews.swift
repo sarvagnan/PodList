@@ -255,6 +255,7 @@ struct CompactMiniPlayer: View {
 struct CompactNowPlaying: View {
     let playback: PlaybackController
     var artworkWidth: CGFloat = 320
+    private var shownOnly: Bool { playback.playing?.shownOnly == true }
 
     var body: some View {
         VStack(spacing: 24) {
@@ -267,12 +268,16 @@ struct CompactNowPlaying: View {
             VStack(spacing: 4) {
                 Text(playback.metadata?.title ?? "Not Playing").font(.title2.bold()).multilineTextAlignment(.center)
                 Text(playback.metadata?.podcast ?? "").foregroundStyle(.secondary)
+                if let playing = playback.playing, playing.recentlyPlayed(now: .now) != nil {
+                    TimelineView(.everyMinute) { Text(playing.recentlyPlayed(now: max($0.date, .now)) ?? "") }
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
-            CompactProgress(playback: playback)
+            CompactProgress(playback: playback).disabled(shownOnly)
             HStack(spacing: 48) {
-                Button("Back 15 Seconds", systemImage: "gobackward.15") { playback.skip(-15) }
+                Button("Back 15 Seconds", systemImage: "gobackward.15") { playback.skip(-15) }.disabled(shownOnly)
                 CompactPlayPause(playback: playback)
-                Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.skip(30) }
+                Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.skip(30) }.disabled(shownOnly)
             }
             #if os(iOS)
             .labelStyle(CompactIconLabel())

@@ -70,6 +70,7 @@ struct PadLibrary: View {
                 NavigationStack { details }
             }
             if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
+            PhoneJumpOffer(playback: app.playback)
             if let playback = app.playback, playback.hasDisplay {
                 PhonePlayerBar(playback: playback, playlist: playlist?.title) { nowPlaying = true }
                     .padding(.vertical, 4)
@@ -346,7 +347,7 @@ struct PadLibrary: View {
             nowPlaying: app.playback?.hasDisplay == true ? { nowPlaying = true } : nil,
             playSelected: held.flatMap { row in
                 guard row.id == trail.episodeID, !editMode.isEditing else { return nil }
-                return { perform(.init(id: .play, label: row.playlistID == nil ? .playNow : PlaylistPlay.preferred.rowLabel), row) }
+                return { perform(.init(id: .play, label: row.playlistID == nil ? .playNow : app.playChoices.playlistPlay.rowLabel), row) }
             },
             openInNewWindow: multipleWindows ? trail.destination.flatMap { destination in
                 PadLibrary.link(destination, library: app.library).map { _ in { open(destination) } }
