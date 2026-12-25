@@ -38,6 +38,7 @@ impl EditState {
             download_rules: whole.download_rules.clone(),
             playback_settings: whole.playback_settings.clone(),
             audio_settings: whole.audio_settings.clone(),
+            play_choices: whole.play_choices.clone(),
             trash: whole.trash.clone(),
             trash_days: whole.trash_days,
             listening_log: whole.listening_log.clone(),
@@ -98,6 +99,7 @@ fn named_by<'a>(change: &'a Change, state: &'a State) -> Vec<&'a str> {
         | Change::DeleteView { .. }
         | Change::SetDownloadRule { .. }
         | Change::SetAudioSettings { .. }
+        | Change::SetPlayChoices { .. }
         | Change::SetPlaybackSettings { .. }
         | Change::SetSubscriptionOverrides { .. } => Vec::new(),
     }
@@ -298,7 +300,7 @@ fn setting<T: Serialize>(value: Option<&T>) -> Result<Option<String>, StorageErr
 }
 
 /// Every setting that is in the State, by its key.
-pub(super) fn settings(state: &State) -> Result<[(&'static str, Option<String>); 7], StorageError> {
+pub(super) fn settings(state: &State) -> Result<[(&'static str, Option<String>); 8], StorageError> {
     Ok([
         (
             "activePlaylistId",
@@ -306,6 +308,7 @@ pub(super) fn settings(state: &State) -> Result<[(&'static str, Option<String>);
         ),
         ("playbackSettings", setting(Some(&state.playback_settings))?),
         ("audioSettings", setting(state.audio_settings.as_ref())?),
+        ("playChoices", setting(state.play_choices.as_ref())?),
         ("trash", setting(state.trash.as_ref())?),
         ("trashDays", setting(state.trash_days.as_ref())?),
         ("listeningLog", setting(state.listening_log.as_ref())?),
@@ -412,7 +415,7 @@ mod tests {
             let subscription = ["s", "t"][self.roll(2) as usize];
             let listening =
                 json!([{"day": "2026-12-01", "subscriptionId": subscription, "seconds": 5.0}]);
-            serde_json::from_value(match self.roll(26) {
+            serde_json::from_value(match self.roll(27) {
                 0 | 1 => json!({"_tag": "SetStar", "episodeId": episode, "starred": yes}),
                 2..=4 => json!({"_tag": "MarkPlayed", "episodeId": episode, "source": source}),
                 5 => json!({"_tag": "MarkUnplayed", "episodeId": episode}),
@@ -434,6 +437,7 @@ mod tests {
                 23 => json!({"_tag": "SetDownloadRule", "rule": {"subscriptionId": subscription, "deviceId": "d",
                     "mode": "allNew", "keepAtMost": self.roll(5)}}),
                 24 => json!({"_tag": "SetAudioSettings", "subscriptionId": subscription, "settings": {"monoAudio": yes}}),
+                25 => json!({"_tag": "SetPlayChoices", "choices": {"resumeContext": yes}, "ifUnset": self.roll(2) == 0}),
                 _ => json!({"_tag": "SetTrashDays", "days": self.roll(4)}),
             })
             .unwrap()
@@ -490,7 +494,7 @@ mod tests {
             let mut dice = Dice(seed * 7_919 + 1);
             let mut edited = LocalDatabase::open_in_memory().unwrap();
             let mut whole = LocalDatabase::open_in_memory().unwrap();
-            edited.set_meta("serverProtocolVersion", "12").unwrap();
+            edited.set_meta("serverProtocolVersion", "13").unwrap();
             for round in 0..60 {
                 let at = 1_000_000_000 + round * 70_000;
                 let changes: Vec<_> = (0..1 + dice.roll(3)).map(|_| dice.change(at)).collect();
@@ -514,7 +518,7 @@ mod tests {
             let mut dice = Dice(seed * 104_729 + 3);
             let mut edited = LocalDatabase::open_in_memory().unwrap();
             let mut whole = LocalDatabase::open_in_memory().unwrap();
-            edited.set_meta("serverProtocolVersion", "12").unwrap();
+            edited.set_meta("serverProtocolVersion", "13").unwrap();
             for round in 0..30 {
                 let at = 1_000_000_000 + round * 70_000;
                 let step: Vec<_> = (0..1 + dice.roll(3))
@@ -544,7 +548,7 @@ mod tests {
     #[test]
     fn an_edit_reads_and_writes_only_its_own_episode() {
         let mut db = LocalDatabase::open_in_memory().unwrap();
-        db.set_meta("serverProtocolVersion", "12").unwrap();
+        db.set_meta("serverProtocolVersion", "13").unwrap();
         let star = |id: &str| -> Change {
             serde_json::from_value(json!({"_tag": "SetStar", "episodeId": id, "starred": true}))
                 .unwrap()
@@ -576,7 +580,7 @@ mod tests {
     #[test]
     fn the_confirmed_state_is_written_down_before_it_differs() {
         let mut db = LocalDatabase::open_in_memory().unwrap();
-        db.set_meta("serverProtocolVersion", "12").unwrap();
+        db.set_meta("serverProtocolVersion", "13").unwrap();
         let edit = |db: &mut LocalDatabase, id: &str, standalone| {
             let star = json!({"_tag": "SetStar", "episodeId": id, "starred": true});
             Client::record_edit(

@@ -22,7 +22,7 @@ async function call(path, { token, body, headers = {}, method } = {}) {
     method: method ?? (body === undefined ? "GET" : "POST"),
     headers: {
       "content-type": "application/json",
-      "x-podlist-protocol-version": "12",
+      "x-podlist-protocol-version": "13",
       ...(token ? { authorization: "Bearer " + token } : {}),
       ...headers
     },
@@ -49,7 +49,7 @@ function socket(token) {
         "sec-websocket-key": randomBytes(16).toString("base64"),
         origin: url.origin,
         authorization: "Bearer " + token,
-        "x-podlist-protocol-version": "12"
+        "x-podlist-protocol-version": "13"
       },
       timeout: 10000
     })
@@ -131,7 +131,7 @@ switch (command) {
   }
   case "check": {
     const health = await json("/api/health")
-    assert.equal(health.protocolVersion, 12)
+    assert.equal(health.protocolVersion, 13)
     const e = await episode(arg, title(1))
     const pull = await json("/api/sync/pull?since=0", { token: arg })
     assert.equal(pull.snapshot.episodeStates[e.id]?.starred ?? false, rest[0] === "true")

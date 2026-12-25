@@ -547,6 +547,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
         state.trash?.let { upsertSetting("trash", ProtocolJson.encodeToString(it)) }
         state.trashDays?.let { upsertSetting("trashDays", ProtocolJson.encodeToString(it)) }
         state.audioSettings?.let { upsertSetting("audioSettings", ProtocolJson.encodeToString(it)) }
+        state.playChoices?.let { upsertSetting("playChoices", ProtocolJson.encodeToString(it)) }
         state.feedRefreshMinutes?.let { upsertSetting("feedRefreshMinutes", ProtocolJson.encodeToString(it)) }
     }
 
@@ -696,6 +697,9 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
         if (previous.audioSettings != next.audioSettings) {
             upsertSetting("audioSettings", next.audioSettings?.let { ProtocolJson.encodeToString(it) })
         }
+        if (previous.playChoices != next.playChoices) {
+            upsertSetting("playChoices", next.playChoices?.let { ProtocolJson.encodeToString(it) })
+        }
         if (previous.feedRefreshMinutes != next.feedRefreshMinutes) {
             upsertSetting("feedRefreshMinutes", next.feedRefreshMinutes?.let { ProtocolJson.encodeToString(it) })
         }
@@ -816,6 +820,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
                 trashDays = settings["trashDays"]?.let { ProtocolJson.decodeFromString(it) },
                 listeningLog = settings["listeningLog"]?.let { ProtocolJson.decodeFromString(it) },
                 audioSettings = settings["audioSettings"]?.let { ProtocolJson.decodeFromString(it) },
+                playChoices = settings["playChoices"]?.let { ProtocolJson.decodeFromString(it) },
                 feedRefreshMinutes = settings["feedRefreshMinutes"]?.let { ProtocolJson.decodeFromString(it) }
             )
         )

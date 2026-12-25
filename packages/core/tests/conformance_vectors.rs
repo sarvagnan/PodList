@@ -3,6 +3,7 @@ use base64::prelude::*;
 use jiff::civil::DateTime;
 use podlist_core::domain::{
     artwork, downloads, edit_history, episode_identity, feeds, id3_chapters, listening, opml,
+    play_choices::{self, PlayChoices},
     playback_session, protocol, reducer, types,
 };
 use serde::{Deserialize, Serialize};
@@ -31,7 +32,7 @@ struct StateVector {
 }
 
 #[test]
-fn all_25_state_operation_vectors_match_exactly() {
+fn all_state_operation_vectors_match_exactly() {
     let dir = protocol_dir().join("vectors");
     let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("read vectors dir")
@@ -39,7 +40,7 @@ fn all_25_state_operation_vectors_match_exactly() {
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
         .collect();
     entries.sort();
-    assert_eq!(entries.len(), 25, "expected all 25 state merge vectors");
+    assert_eq!(entries.len(), 26, "expected all state merge vectors");
 
     for path in entries {
         let raw = fs::read_to_string(&path).unwrap();
@@ -78,6 +79,36 @@ fn audio_settings_resolution_rules() {
     );
     assert_eq!(resolved_other.trim_silence, types::TrimSilence::Gentle);
     assert_eq!(resolved_other.enhance_speech, types::EnhanceSpeech::Light);
+}
+
+#[test]
+fn play_choices_vectors() {
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        shared: Option<PlayChoices>,
+        own: PlayChoices,
+        expected: Value,
+    }
+    #[derive(Deserialize)]
+    struct File {
+        defaults: PlayChoices,
+        cases: Vec<Case>,
+    }
+    let file: File = read_json("play-choices.json");
+    assert_eq!(
+        file.defaults,
+        play_choices::resolve(None, &PlayChoices::default())
+    );
+    for case in file.cases {
+        let settled = play_choices::settle(case.shared.as_ref(), &case.own);
+        assert_eq!(
+            serde_json::to_value(settled).unwrap(),
+            case.expected,
+            "{}",
+            case.name
+        );
+    }
 }
 
 /// Runs a shared Play rule for every choice in its file.

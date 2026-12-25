@@ -35,7 +35,7 @@ const route = !peer
     }
 async function send(path, body, token, code = 200, extra = {}) {
   const headers = {
-    "x-podlist-protocol-version": "12",
+    "x-podlist-protocol-version": "13",
     "content-type": "application/json",
     ...extra
   }
@@ -104,7 +104,7 @@ async function live(token) {
       "sec-websocket-key": randomBytes(16).toString("base64"),
       origin: base,
       authorization: "Bearer " + token,
-      "x-podlist-protocol-version": "12"
+      "x-podlist-protocol-version": "13"
     },
     timeout: 10000
   })
@@ -128,7 +128,7 @@ async function live(token) {
   }
 }
 const health = await api("/api/health")
-assert.equal(health.protocolVersion, 12)
+assert.equal(health.protocolVersion, 13)
 assert.equal(health.release, "qual-rust")
 if (cmd === "local") {
   assert.ok(local && !existsSync(file("writer")))

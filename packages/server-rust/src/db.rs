@@ -191,6 +191,7 @@ pub fn save(tx: &Connection, before: &Library, after: &Library, ops: &[Operation
     setting!(active_playlist_id, "activePlaylistId");
     setting!(playback_settings, "playbackSettings");
     setting!(audio_settings, "audioSettings");
+    setting!(play_choices, "playChoices");
     setting!(trash, "trash");
     setting!(trash_days, "trashDays");
     setting!(feed_refresh_minutes, "feedRefreshMinutes");

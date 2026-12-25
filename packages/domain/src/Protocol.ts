@@ -1,7 +1,7 @@
 import * as Operation from "./Operation.ts"
 
 /** Every wire or reducer change increments this version (ADR 0014). */
-export const version = 12
+export const version = 13
 export const legacyVersion = 4
 export const versionHeader = "x-podlist-protocol-version"
 export const websiteUrlsVersion = 6
@@ -11,6 +11,7 @@ export const feedRefreshIntervalVersion = 8
 export const episodeSubscriptionIdVersion = 9
 export const forceRefreshVersion = 10
 export const summarySubscriptionIdVersion = 11
+export const playingVersion = 13
 
 export const readerVersion = (declared: string | undefined): number => {
   if (declared === undefined) return legacyVersion
@@ -377,6 +378,40 @@ export const versions = [
       "SetAudioSettings"
     ],
     added: "Audio defaults and per-Subscription overrides in SetAudioSettings"
+  },
+  {
+    version: 13,
+    operations: [
+      "AddEntry",
+      "MoveEntry",
+      "RemoveEntry",
+      "SetCursor",
+      "ReportPosition",
+      "RecordListening",
+      "MarkPlayed",
+      "MarkUnplayed",
+      "MarkSubscriptionPlayed",
+      "SetStar",
+      "CreatePlaylist",
+      "RenamePlaylist",
+      "SetClearOnPlayed",
+      "DeletePlaylist",
+      "RestorePlaylist",
+      "PurgePlaylist",
+      "SetTrashDays",
+      "SetActivePlaylist",
+      "Rewind",
+      "SaveView",
+      "DeleteView",
+      "SetDownloadRule",
+      "SetPlaybackSettings",
+      "SetSubscriptionOverrides",
+      "SetFeedRefreshInterval",
+      "SetAudioSettings",
+      "SetPlayChoices"
+    ],
+    added:
+      "SetPlayChoices; one Playing Device at a time through POST /api/playing and the live connection"
   }
 ] as const
 

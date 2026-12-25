@@ -819,6 +819,37 @@
                 },
                 "required": ["_tag", "subscriptionId", "settings"],
                 "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["SetPlayChoices"]
+                  },
+                  "choices": {
+                    "type": "object",
+                    "properties": {
+                      "playPlacement": {
+                        "type": "string",
+                        "enum": ["beforeCurrent", "top"]
+                      },
+                      "playlistPlay": {
+                        "type": "string",
+                        "enum": ["keep", "beforeCurrent", "top"]
+                      },
+                      "resumeContext": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "ifUnset": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["_tag", "choices", "ifUnset"],
+                "additionalProperties": true
               }
             ]
           }

@@ -101,7 +101,7 @@ fn scenario(node: bool, proxy: Option<(String, u16)>) {
     );
     let mut a = LocalDatabase::open_in_memory().unwrap();
     let mut b = LocalDatabase::open_in_memory().unwrap();
-    assert_eq!(first.health(&a).unwrap().protocol_version, 12);
+    assert_eq!(first.health(&a).unwrap().protocol_version, 13);
     first.sync(&mut a, "A").unwrap();
     second.sync(&mut b, "B").unwrap();
     let (tx, rx) = mpsc::channel();

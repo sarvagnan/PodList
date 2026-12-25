@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://podlist.local/protocol/v12/operation.schema.json",
-  "$comment": "PodList sync protocol v12. Generated from packages/domain/src/Operation.ts; do not edit.",
+  "$id": "https://podlist.local/protocol/v13/operation.schema.json",
+  "$comment": "PodList sync protocol v13. Generated from packages/domain/src/Operation.ts; do not edit.",
   "$ref": "#/$defs/@podlist~1domain~1OperationEncoded",
   "$defs": {
     "@podlist/domain/ViewEncoded": {
@@ -1053,6 +1053,50 @@
                 "_tag",
                 "subscriptionId",
                 "settings"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "_tag": {
+                  "type": "string",
+                  "enum": [
+                    "SetPlayChoices"
+                  ]
+                },
+                "choices": {
+                  "type": "object",
+                  "properties": {
+                    "playPlacement": {
+                      "type": "string",
+                      "enum": [
+                        "beforeCurrent",
+                        "top"
+                      ]
+                    },
+                    "playlistPlay": {
+                      "type": "string",
+                      "enum": [
+                        "keep",
+                        "beforeCurrent",
+                        "top"
+                      ]
+                    },
+                    "resumeContext": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "ifUnset": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "_tag",
+                "choices",
+                "ifUnset"
               ],
               "additionalProperties": true
             }

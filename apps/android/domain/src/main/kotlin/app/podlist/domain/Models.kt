@@ -76,7 +76,9 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     val trash: List<TrashedPlaylist>? = null, val trashDays: Long? = null, val listeningLog: ListeningLog? = null,
     /** How often every feed may be checked, in minutes; absent means 30 (protocol v8). */
     val feedRefreshMinutes: Long? = null,
-    val audioSettings: AudioSettings? = null
+    val audioSettings: AudioSettings? = null,
+    /** How Play behaves on every Device; a missing choice was never made (protocol v13). */
+    val playChoices: PlayChoices? = null
 ) {
     companion object {
         fun initial(settings: PlaybackSettings = PlaybackSettings(1.0, 0.0, 0.0, false)) = State(
@@ -117,6 +119,8 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     @Serializable @SerialName("SaveView") data class SaveView(val view: View) : Change
     @Serializable @SerialName("DeleteView") data class DeleteView(val viewId: String) : Change
     @Serializable @SerialName("SetDownloadRule") data class SetDownloadRule(val rule: DownloadRule) : Change
+    /** Sets the choices given. With [ifUnset], only those that nobody has chosen yet (protocol v13). */
+    @Serializable @SerialName("SetPlayChoices") data class SetPlayChoices(val choices: PlayChoices, val ifUnset: Boolean) : Change
     @Serializable @SerialName("SetAudioSettings") data class SetAudioSettings(val subscriptionId: String?, val settings: AudioChoices) : Change
     @Serializable @SerialName("SetPlaybackSettings") data class SetPlaybackSettings(val settings: PlaybackSettings) : Change
     @Serializable @SerialName("SetSubscriptionOverrides") data class SetSubscriptionOverrides(val subscriptionId: String, val playbackSettings: PlaybackSettingsOverride, val playedThreshold: Double?) : Change

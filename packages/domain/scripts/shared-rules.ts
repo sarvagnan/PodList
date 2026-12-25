@@ -78,6 +78,13 @@ export const sharedRules: Rule[] = [
     kotlin: "EpisodeActionsTest"
   },
   {
+    name: "Shared Play choices",
+    clients: devices,
+    fixtures: ["play-choices.json"],
+    swift: "RustCoreBridgeTests",
+    kotlin: "RustCoreBridgeTest"
+  },
+  {
     name: "Playback sessions",
     clients: devices,
     fixtures: ["playback-sessions.json"],

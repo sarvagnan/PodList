@@ -160,7 +160,7 @@ try {
         const r = await fetch(path, {
           ...init,
           headers: {
-            "x-podlist-protocol-version": "12",
+            "x-podlist-protocol-version": "13",
             "content-type": "application/json",
             ...init.headers
           }
@@ -212,7 +212,7 @@ try {
   )
 
   const health = await call(owner, "/api/health")
-  assert.equal(JSON.parse(health.text).protocolVersion, 12)
+  assert.equal(JSON.parse(health.text).protocolVersion, 13)
   const found = await call(owner, "/api/directory/search?q=fixture")
   assert.equal(JSON.parse(found.text)[0].feedUrl, feedUrl)
   const sub = await call(owner, "/api/subscriptions", {

@@ -310,6 +310,10 @@ extension LocalDatabase {
                     var name = view.name, suffix = 2
                     while state.views.contains(where: { $0.id != view.id && PlaylistNames.matches($0.name, name) }) { name = "\(view.name) \(suffix)"; suffix += 1 }
                     view.name = name; operation.change = .saveView(view: view)
+                case let .setPlayChoices(choices, _):
+                    // A choice made on the server already stays, as when a Device updates. This Device may
+                    // have chosen more than once, so each of these carries what it chose last.
+                    operation.change = .setPlayChoices(choices: snapshot.state.playChoices ?? choices, ifUnset: true)
                 default: break
                 }
                 try ProtocolValidation.validate(operation)
@@ -387,7 +391,7 @@ struct BringOverIDs: Codable, Sendable {
             return try .setAudioSettings(subscriptionId: id.map(s), settings: settings)
         case let .setSubscriptionOverrides(id, settings, threshold):
             return try .setSubscriptionOverrides(subscriptionId: s(id), playbackSettings: settings, playedThreshold: threshold)
-        case .setPlaybackSettings, .setTrashDays, .setFeedRefreshInterval: return change
+        case .setPlaybackSettings, .setPlayChoices, .setTrashDays, .setFeedRefreshInterval: return change
         }
     }
     static func make(_ source: BringOverSnapshot, subscriptions: [String: String], episodes: [String: String],

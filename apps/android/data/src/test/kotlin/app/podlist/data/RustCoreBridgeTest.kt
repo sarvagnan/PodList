@@ -1,6 +1,12 @@
 package app.podlist.data
 
+import app.podlist.domain.PlayChoices
+import app.podlist.domain.ProtocolJson
 import app.podlist.domain.SyncProtocol
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -49,6 +55,20 @@ class RustCoreBridgeTest {
         assertFalse(coreIsFinished(120.0, 600.0, 30.0))
 
         assertEquals("Hello world", corePlainShowNotes("<p>Hello <b>world</b></p>"))
+    }
+
+    @Test
+    fun playChoicesMatchTheSharedFixture() {
+        val file = Json.parseToJsonElement(Files.readString(Path.of(System.getProperty("podlist.protocol"), "play-choices.json"))).jsonObject
+        for (case in file.getValue("cases").jsonArray.map { it.jsonObject }) {
+            val expected = case.getValue("expected").jsonObject
+            fun choices(value: kotlinx.serialization.json.JsonElement) =
+                if (value is JsonNull) null else ProtocolJson.decodeFromJsonElement<PlayChoices>(value)
+            val settled = PlayChoices.settle(choices(case.getValue("shared")), choices(case.getValue("own"))!!)
+            assertEquals(choices(expected.getValue("carry")), settled.carry)
+            assertEquals(choices(expected.getValue("now")), settled.now)
+            assertEquals(expected.getValue("replaced").jsonArray.size, settled.replaced.size)
+        }
     }
 
     @Test

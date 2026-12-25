@@ -1,6 +1,7 @@
 //! Deterministic State reducer, Rewind, Trash expiry, and AudioSettings resolution.
 
 use super::listening;
+use super::play_choices;
 use super::playlist;
 use super::types::{
     AudioChoices, AudioSettings, Change, DEFAULT_PLAYLIST_ID, DownloadMode, DownloadRule,
@@ -325,6 +326,10 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
                 subscription_id.as_deref(),
                 settings.clone(),
             ));
+        }
+        Change::SetPlayChoices { choices, if_unset } => {
+            let current = state.play_choices.take();
+            state.play_choices = play_choices::update(current, choices, *if_unset);
         }
         Change::SetPlaybackSettings { settings } => {
             state.playback_settings = settings.clone();

@@ -1,8 +1,11 @@
 package app.podlist.domain
 
-/** Where Play puts an Episode. Each Device keeps its own choice; it isn't synced. */
-enum class PlayPlacement(val key: String) {
-    BeforeCurrent("beforeCurrent"), Top("top");
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** Where Play puts an Episode. All Devices share the choice ([PlayChoices]). */
+@Serializable enum class PlayPlacement(val key: String) {
+    @SerialName("beforeCurrent") BeforeCurrent("beforeCurrent"), @SerialName("top") Top("top");
 
     companion object {
         val Default = BeforeCurrent
@@ -11,11 +14,11 @@ enum class PlayPlacement(val key: String) {
 }
 
 /**
- * What playing an Episode from its row in a Playlist does to the order. Each Device keeps its
- * own choice; it isn't synced. Play from here, and next and previous, always keep the order.
+ * What playing an Episode from its row in a Playlist does to the order. All Devices share
+ * the choice ([PlayChoices]). Play from here, and next and previous, always keep the order.
  */
-enum class PlaylistPlay(val key: String) {
-    Keep("keep"), BeforeCurrent("beforeCurrent"), Top("top");
+@Serializable enum class PlaylistPlay(val key: String) {
+    @SerialName("keep") Keep("keep"), @SerialName("beforeCurrent") BeforeCurrent("beforeCurrent"), @SerialName("top") Top("top");
 
     companion object {
         val Default = Keep

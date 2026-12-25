@@ -211,6 +211,7 @@ object StateRules {
         }
         is Change.SetAudioSettings -> state.copy(audioSettings =
             (state.audioSettings ?: AudioSettings.Empty).updated(change.subscriptionId, change.settings))
+        is Change.SetPlayChoices -> state.copy(playChoices = PlayChoices.update(state.playChoices, change.choices, change.ifUnset))
         is Change.SetPlaybackSettings -> state.copy(playbackSettings = change.settings)
         is Change.RecordListening -> if (change.amounts.isEmpty()) state else state.copy(listeningLog = Listening.add(state.listeningLog ?: emptyMap(), change.amounts))
         is Change.ReportPosition -> {

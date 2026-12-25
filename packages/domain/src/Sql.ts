@@ -8,6 +8,7 @@ import * as Mentions from "./Mentions.ts"
 import { PlaybackSettings } from "./PlaybackSettings.ts"
 import { Playlist } from "./Playlist.ts"
 import { State, TrashedPlaylist } from "./State.ts"
+import { PlayChoices } from "./PlayChoices.ts"
 import { FeedRefreshMinutes } from "./Units.ts"
 import { View } from "./View.ts"
 
@@ -213,6 +214,7 @@ export interface StateRows {
 const PlaylistJson = Schema.fromJsonString(Playlist)
 const ViewJson = Schema.fromJsonString(View)
 const AudioJson = Schema.fromJsonString(AudioSettings.Settings)
+const PlayChoicesJson = Schema.fromJsonString(PlayChoices)
 const SettingsJson = Schema.fromJsonString(PlaybackSettings)
 const ListeningJson = Schema.fromJsonString(Listening.Log)
 const TrashJson = Schema.fromJsonString(Schema.Array(TrashedPlaylist))
@@ -261,6 +263,7 @@ const settingEncoders = {
   activePlaylistId: JSON.stringify,
   playbackSettings: Schema.encodeSync(SettingsJson),
   audioSettings: Schema.encodeSync(AudioJson),
+  playChoices: Schema.encodeSync(PlayChoicesJson),
   trash: Schema.encodeSync(TrashJson),
   trashDays: JSON.stringify,
   feedRefreshMinutes: JSON.stringify
@@ -310,6 +313,7 @@ export const rowsToState = (rows: StoredStateRows): State => {
   }
   const optional = (key: string) => rows.setting.find((s) => s.key === key)?.value
   const audio = optional("audioSettings")
+  const choices = optional("playChoices")
   return new State({
     playlists: byOrdinal(rows.playlist).map((r) => Schema.decodeSync(PlaylistJson)(r.doc)),
     views: byOrdinal(rows.view).map((r) => Schema.decodeSync(ViewJson)(r.doc)),
@@ -338,6 +342,7 @@ export const rowsToState = (rows: StoredStateRows): State => {
     activePlaylistId: JSON.parse(setting("activePlaylistId")),
     playbackSettings: Schema.decodeSync(SettingsJson)(setting("playbackSettings")),
     ...(audio === undefined ? {} : { audioSettings: Schema.decodeSync(AudioJson)(audio) }),
+    ...(choices === undefined ? {} : { playChoices: Schema.decodeSync(PlayChoicesJson)(choices) }),
     ...(optional("trash") === undefined
       ? {}
       : { trash: Schema.decodeSync(TrashJson)(optional("trash") ?? "[]") }),

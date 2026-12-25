@@ -1,6 +1,6 @@
 # Client duties
 
-This is the implementation order and observable behavior for clients using <!-- BEGIN GENERATED CLIENT VERSION -->protocol version 12<!-- END GENERATED CLIENT VERSION -->. “Shared” means every client must preserve the contract. “Offline clients” means the planned Kotlin and Swift clients and Electron. “Browser adapter” identifies existing web implementation details which native clients should implement through platform APIs. The online web build uses server reads and tab-memory pending edits. Electron retains local SQLite and offline behavior. The adapter split is implemented but has not been deployed. [Sources: platform plan](../plans/platform-clients.md), [ADR 0011](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md), [API definitions](../../packages/api/src/index.ts), [SyncEngine.ts](../../packages/web/src/sync/SyncEngine.ts).
+This is the implementation order and observable behavior for clients using <!-- BEGIN GENERATED CLIENT VERSION -->protocol version 13<!-- END GENERATED CLIENT VERSION -->. “Shared” means every client must preserve the contract. “Offline clients” means the planned Kotlin and Swift clients and Electron. “Browser adapter” identifies existing web implementation details which native clients should implement through platform APIs. The online web build uses server reads and tab-memory pending edits. Electron retains local SQLite and offline behavior. The adapter split is implemented but has not been deployed. [Sources: platform plan](../plans/platform-clients.md), [ADR 0011](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md), [API definitions](../../packages/api/src/index.ts), [SyncEngine.ts](../../packages/web/src/sync/SyncEngine.ts).
 
 ## 1. Establish the Device and connection
 
@@ -32,6 +32,19 @@ Browser adapter only: DOM `online` and `visibilitychange` callbacks drive the ab
 Scheduled checks and Refresh All use the synced `feedRefreshMinutes` (default 30, minimum 30) with failure backoff. This includes a pull on a View or the Library. In the browser, Refresh on a Library row or podcast page and a pull on that podcast use the v10 `force=true` override. Other single-feed checks follow the interval. A new Subscription is checked immediately. The server reports skipped feeds so clients can show when each was checked. Standalone Devices apply the interval themselves. See the [feed check interval](README.md#feed-check-interval) and the [polling vectors](../../packages/domain/protocol/feed-polling.json). [Poller.ts](../../packages/server/src/Poller.ts), [FeedPolling.ts](../../packages/feeds/src/FeedPolling.ts), [StandaloneLibrary.ts](../../packages/web/src/library/StandaloneLibrary.ts).
 
 Decode an OPML file in the encoding its XML declaration names (a UTF-8 or UTF-16 byte order mark takes precedence, and a file with no declaration is UTF-8), and reject the file if its bytes are invalid for that encoding or the encoding is unsupported. Validate the entire OPML document before subscribing to any feed. If it is malformed, reject the file and explain the problem in plain language. Read feed addresses from outlines under the OPML body in document order. Trim each address, skip empty addresses, and keep the first occurrence of each trimmed address.
+
+### Play choices from before they were shared
+
+Since protocol 13, "Play puts an Episode", "Playing from a Playlist" and "Resume with
+context" are in State as `playChoices`. Go by `settle(shared, own).now` everywhere, where
+`own` holds only the choices a person had changed on this Device, never a default nobody
+touched. Rust, Swift, Kotlin and TypeScript share this function
+([play-choices.json](../../packages/domain/protocol/play-choices.json)).
+
+1. While the server is older than 13, or was never reached since the update: write changes to `own`, and nothing else.
+2. After a complete pull from a server of version 13 (or at once on a Standalone Device): call `settle`. If it has a `carry`, record `SetPlayChoices` with it and `ifUnset: true`, once.
+3. After that operation was acknowledged and pulled back, call `settle` again. It has no `carry` now. Delete `own`, and if anything was `replaced`, say so once: "Play puts an Episode is now At the top, as on your other devices".
+4. From then on, a change in Settings records `SetPlayChoices` with only that field and `ifUnset: false`. Offline that waits in the outbox like any edit.
 
 ## 3. Report Position and Played
 

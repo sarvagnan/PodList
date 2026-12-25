@@ -42,7 +42,7 @@ final class Client: XCTestCase {
       print("Cold health check timed out. Retrying only this idempotent GET.")
       health = try await sync.health()
     }
-    XCTAssertEqual(health.protocolVersion, 12)
+    XCTAssertEqual(health.protocolVersion, 13)
     try await sync.sync()
     let initial = try await db.initialCatalogueComplete()
     XCTAssertTrue(initial)

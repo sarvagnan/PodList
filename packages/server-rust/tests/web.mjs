@@ -36,7 +36,7 @@ async function webSession(base, cookie, feedUrl) {
       Effect.gen(function* () {
         const sync = yield* Transport
         const library = yield* LibraryClient
-        assert.equal(yield* sync.serverVersion, 12)
+        assert.equal(yield* sync.serverVersion, 13)
         yield* sync.registerDevice(
           Schema.decodeUnknownSync(Device.Device)({
             id: "browser",

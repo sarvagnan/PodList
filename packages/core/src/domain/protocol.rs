@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 
-pub const PROTOCOL_VERSION: i64 = 12;
+pub const PROTOCOL_VERSION: i64 = 13;
 pub const LEGACY_VERSION: i64 = 4;
 pub const VERSION_HEADER: &str = "x-podlist-protocol-version";
 pub const WEBSITE_URLS_VERSION: i64 = 6;
@@ -15,6 +15,7 @@ pub const FEED_REFRESH_INTERVAL_VERSION: i64 = 8;
 pub const EPISODE_SUBSCRIPTION_ID_VERSION: i64 = 9;
 pub const FORCE_REFRESH_VERSION: i64 = 10;
 pub const SUMMARY_SUBSCRIPTION_ID_VERSION: i64 = 11;
+pub const PLAYING_VERSION: i64 = 13;
 
 pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "AddEntry",
@@ -43,6 +44,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "SetSubscriptionOverrides",
     "SetFeedRefreshInterval",
     "SetAudioSettings",
+    "SetPlayChoices",
 ];
 
 pub fn reader_version(declared: Option<&str>) -> i64 {
@@ -86,6 +88,7 @@ pub fn minimum_version(operation: &str) -> Option<i64> {
         "PurgePlaylist" => Some(5),
         "SetFeedRefreshInterval" => Some(8),
         "SetAudioSettings" => Some(12),
+        "SetPlayChoices" => Some(13),
         _ => None,
     }
 }

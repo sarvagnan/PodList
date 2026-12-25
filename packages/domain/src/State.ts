@@ -8,6 +8,7 @@ import type { Change, Operation } from "./Operation.ts"
 import { PlaybackSettings } from "./PlaybackSettings.ts"
 import * as PlayedRules from "./PlayedRules.ts"
 import { cloneEntry, clonePlaylist, DefaultPlaylistId, makeEntry, Playlist } from "./Playlist.ts"
+import * as PlayChoices from "./PlayChoices.ts"
 import * as PlaylistRules from "./PlaylistRules.ts"
 import * as TimelineRules from "./TimelineRules.ts"
 import { EpochMillis, FeedRefreshMinutes, PositiveInt, Seconds } from "./Units.ts"
@@ -31,6 +32,8 @@ export class State extends Schema.Class<State>("@podlist/domain/State")({
   downloadRules: Schema.Array(DownloadRule),
   playbackSettings: PlaybackSettings,
   audioSettings: Schema.optionalKey(AudioSettings.Settings),
+  /** Absent until someone chooses one (protocol v13). */
+  playChoices: Schema.optionalKey(PlayChoices.PlayChoices),
   /** Deleted Playlists, oldest first; absent when empty (states from before the Trash). */
   trash: Schema.optionalKey(Schema.Array(TrashedPlaylist)),
   /** How many days the Trash keeps a Playlist; absent means 30. */
@@ -395,6 +398,10 @@ const applyChange = (
           change.settings
         )
       })
+    case "SetPlayChoices": {
+      const playChoices = PlayChoices.update(state.playChoices, change.choices, change.ifUnset)
+      return playChoices === undefined ? state : replace(state, { playChoices })
+    }
     case "SetPlaybackSettings":
       return replace(state, { playbackSettings: change.settings })
     case "RecordListening":

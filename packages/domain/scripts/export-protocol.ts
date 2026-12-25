@@ -16,6 +16,7 @@ import { buildId3Vectors } from "./id3-chapters-vectors.ts"
 import { buildListeningVectors } from "./listening-vectors.ts"
 import { buildMigrationVectors } from "./migration-vectors.ts"
 import { buildOpmlVectors } from "./opml-vectors.ts"
+import { buildPlayChoicesVectors } from "./play-choices-vectors.ts"
 import { buildPlaylistPlayVectors, buildPlayVectors } from "./play-placement-vectors.ts"
 import { buildPlaybackVectors } from "./playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "./protocol.ts"
@@ -51,6 +52,7 @@ for (const [file, value] of Object.entries({
   "downloads.json": buildDownloadVectors(),
   "play-placement.json": buildPlayVectors(),
   "playlist-play.json": buildPlaylistPlayVectors(),
+  "play-choices.json": buildPlayChoicesVectors(),
   "playback-sessions.json": buildPlaybackVectors(),
   "migrations.json": buildMigrationVectors(),
   "listening-stats.json": buildStatsVectors(),

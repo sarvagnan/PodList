@@ -1,0 +1,345 @@
+{
+  "name": "play-choices-first-carry-wins",
+  "description": "The shared Play choices are absent until set. A choice carried over from one Device (ifUnset) only fills a field nobody has chosen, also when it equals the default; a later edit replaces just its own field; an empty one changes nothing.",
+  "protocolVersion": 13,
+  "initial": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [],
+        "cursor": null,
+        "history": [],
+        "timeline": []
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1,
+      "skipIntro": 0,
+      "skipOutro": 0,
+      "volumeBoost": false
+    }
+  },
+  "operations": [
+    {
+      "id": "play-choices-first-carry-wins-0",
+      "deviceId": "phone",
+      "sequence": 0,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {},
+        "ifUnset": false
+      }
+    },
+    {
+      "id": "play-choices-first-carry-wins-1",
+      "deviceId": "phone",
+      "sequence": 1,
+      "recordedAt": 1793750700000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {
+          "playPlacement": "top"
+        },
+        "ifUnset": true
+      }
+    },
+    {
+      "id": "play-choices-first-carry-wins-2",
+      "deviceId": "mac",
+      "sequence": 2,
+      "recordedAt": 1793750520000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {
+          "playPlacement": "beforeCurrent",
+          "playlistPlay": "keep"
+        },
+        "ifUnset": true
+      }
+    },
+    {
+      "id": "play-choices-first-carry-wins-3",
+      "deviceId": "web",
+      "sequence": 3,
+      "recordedAt": 1793750760000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {
+          "playlistPlay": "top"
+        },
+        "ifUnset": true
+      }
+    },
+    {
+      "id": "play-choices-first-carry-wins-4",
+      "deviceId": "phone",
+      "sequence": 4,
+      "recordedAt": 1793750400000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {
+          "playPlacement": "beforeCurrent"
+        },
+        "ifUnset": false
+      }
+    },
+    {
+      "id": "play-choices-first-carry-wins-5",
+      "deviceId": "mac",
+      "sequence": 5,
+      "recordedAt": 1793750460000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {
+          "resumeContext": true
+        },
+        "ifUnset": false
+      }
+    },
+    {
+      "id": "play-choices-first-carry-wins-1",
+      "deviceId": "phone",
+      "sequence": 1,
+      "recordedAt": 1793750700000,
+      "change": {
+        "_tag": "SetPlayChoices",
+        "choices": {
+          "playPlacement": "top"
+        },
+        "ifUnset": true
+      }
+    }
+  ],
+  "expected": {
+    "playlists": [
+      {
+        "id": "default",
+        "name": "Default",
+        "isDefault": true,
+        "clearOnPlayed": true,
+        "entries": [],
+        "cursor": null,
+        "history": [],
+        "timeline": []
+      }
+    ],
+    "activePlaylistId": "default",
+    "episodeStates": {},
+    "views": [],
+    "downloadRules": [],
+    "playbackSettings": {
+      "speed": 1,
+      "skipIntro": 0,
+      "skipOutro": 0,
+      "volumeBoost": false
+    },
+    "playChoices": {
+      "playPlacement": "beforeCurrent",
+      "playlistPlay": "keep",
+      "resumeContext": true
+    }
+  },
+  "checkpoints": [
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "playChoices": {
+        "playPlacement": "top"
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "playChoices": {
+        "playPlacement": "top",
+        "playlistPlay": "keep"
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "playChoices": {
+        "playPlacement": "top",
+        "playlistPlay": "keep"
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "playChoices": {
+        "playPlacement": "beforeCurrent",
+        "playlistPlay": "keep"
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "playChoices": {
+        "playPlacement": "beforeCurrent",
+        "playlistPlay": "keep",
+        "resumeContext": true
+      }
+    },
+    {
+      "playlists": [
+        {
+          "id": "default",
+          "name": "Default",
+          "isDefault": true,
+          "clearOnPlayed": true,
+          "entries": [],
+          "cursor": null,
+          "history": [],
+          "timeline": []
+        }
+      ],
+      "activePlaylistId": "default",
+      "episodeStates": {},
+      "views": [],
+      "downloadRules": [],
+      "playbackSettings": {
+        "speed": 1,
+        "skipIntro": 0,
+        "skipOutro": 0,
+        "volumeBoost": false
+      },
+      "playChoices": {
+        "playPlacement": "beforeCurrent",
+        "playlistPlay": "keep",
+        "resumeContext": true
+      }
+    }
+  ]
+}

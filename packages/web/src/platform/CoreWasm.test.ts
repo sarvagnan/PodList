@@ -14,7 +14,7 @@ describe("CoreWasm (podlist-core compiled to wasm32-unknown-unknown)", () => {
   it("loads core.wasm and matches @podlist/domain across core operations", async () => {
     const core = await initCoreWasm()
 
-    expect(core.version().protocolVersion).toBe(12)
+    expect(core.version().protocolVersion).toBe(13)
 
     // Mentions Unicode 17.0.0 folding parity
     for (const sample of ["Café Résumé", "Straße", "PODLIST 2026"]) {

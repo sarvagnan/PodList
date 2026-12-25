@@ -68,13 +68,13 @@ public enum PlaylistNames {
 
 /// Where Play puts an Episode that isn't started from a Playlist row. Each Device keeps its
 /// own choice; it isn't synced.
-public enum PlayPlacement: String, CaseIterable, Sendable {
+public enum PlayPlacement: String, Codable, CaseIterable, Sendable {
     case beforeCurrent, top
 }
 
-/// What playing an Episode from its row in a Playlist does to the order. Each Device keeps its
-/// own choice; it isn't synced. Play from Here, Up Next, and next and previous always keep it.
-public enum PlaylistPlay: String, CaseIterable, Sendable {
+/// What playing an Episode from its row in a Playlist does to the order. All Devices share
+/// the choice (`PlayChoices`). Play from Here, Up Next, and next and previous always keep it.
+public enum PlaylistPlay: String, Codable, CaseIterable, Sendable {
     case keep, beforeCurrent, top
 
     /// Where the Entry goes, or `nil` when it stays.
@@ -182,6 +182,13 @@ public enum EditUndo {
         case let .renamePlaylist(id, _): return playlist(id).map { [.renamePlaylist(playlistId: id, name: $0.name)] } ?? []
         case let .setAudioSettings(id, _):
             return [.setAudioSettings(subscriptionId: id, settings: before.audioSettings?.choices(for: id) ?? AudioChoices())]
+        case let .setPlayChoices(choices, _):
+            // A choice can't become unset again, so what nobody had chosen goes back to its default.
+            let was = before.playChoices ?? PlayChoices()
+            return [.setPlayChoices(choices: PlayChoices(
+                playPlacement: choices.playPlacement.map { _ in was.playPlacement ?? .beforeCurrent },
+                playlistPlay: choices.playlistPlay.map { _ in was.playlistPlay ?? .keep },
+                resumeContext: choices.resumeContext.map { _ in was.resumeContext ?? false }), ifUnset: false)]
         case .setPlaybackSettings: return [.setPlaybackSettings(settings: before.playbackSettings)]
         case .setTrashDays: return [.setTrashDays(days: before.trashDays ?? 30)]
         case .setFeedRefreshInterval: return [.setFeedRefreshInterval(minutes: FeedRefreshInterval.minutes(before))]

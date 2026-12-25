@@ -1,5 +1,6 @@
-//! Core wire-compatible PodList domain types (protocol v12).
+//! Core wire-compatible PodList domain types (protocol v13).
 
+use super::play_choices::PlayChoices;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -420,6 +421,8 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_settings: Option<AudioSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_choices: Option<PlayChoices>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<Vec<TrashedPlaylist>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash_days: Option<i64>,
@@ -455,6 +458,7 @@ impl State {
             download_rules: Vec::new(),
             playback_settings,
             audio_settings: None,
+            play_choices: None,
             trash: None,
             trash_days: None,
             listening_log: None,
@@ -597,6 +601,12 @@ pub enum Change {
         subscription_id: Option<String>,
         settings: AudioChoices,
     },
+    /// Sets the choices given. With `if_unset`, only those that nobody has chosen yet.
+    SetPlayChoices {
+        choices: PlayChoices,
+        #[serde(rename = "ifUnset")]
+        if_unset: bool,
+    },
     SetPlaybackSettings {
         settings: PlaybackSettings,
     },
@@ -661,6 +671,7 @@ impl Change {
             Self::DeleteView { .. } => "DeleteView",
             Self::SetDownloadRule { .. } => "SetDownloadRule",
             Self::SetAudioSettings { .. } => "SetAudioSettings",
+            Self::SetPlayChoices { .. } => "SetPlayChoices",
             Self::SetPlaybackSettings { .. } => "SetPlaybackSettings",
             Self::SetSubscriptionOverrides { .. } => "SetSubscriptionOverrides",
         }

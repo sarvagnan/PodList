@@ -4,6 +4,7 @@ import { DownloadRule } from "./Device.ts"
 import { DeviceId, EpisodeId, OperationId, PlaylistId, SubscriptionId, ViewId } from "./Ids.ts"
 import { PlayedSource } from "./Library.ts"
 import * as Listening from "./Listening.ts"
+import { PlayChoices } from "./PlayChoices.ts"
 import { PlaybackSettings, PlaybackSettingsOverride } from "./PlaybackSettings.ts"
 import { EpochMillis, FeedRefreshMinutes, PositiveInt, Seconds } from "./Units.ts"
 import { View } from "./View.ts"
@@ -123,6 +124,15 @@ export const SetAudioSettings = Schema.TaggedStruct("SetAudioSettings", {
   settings: AudioSettings.Choices
 })
 
+/**
+ * Sets the choices given and leaves the others. With `ifUnset` only those nobody has chosen
+ * yet: a Device carries over what a person had changed there before v13, and the first wins.
+ */
+export const SetPlayChoices = Schema.TaggedStruct("SetPlayChoices", {
+  choices: PlayChoices,
+  ifUnset: Schema.Boolean
+})
+
 export const SetPlaybackSettings = Schema.TaggedStruct("SetPlaybackSettings", {
   settings: PlaybackSettings
 })
@@ -160,7 +170,8 @@ export const Change = Schema.Union([
   SetPlaybackSettings,
   SetSubscriptionOverrides,
   SetFeedRefreshInterval,
-  SetAudioSettings
+  SetAudioSettings,
+  SetPlayChoices
 ])
 export type Change = typeof Change.Type
 

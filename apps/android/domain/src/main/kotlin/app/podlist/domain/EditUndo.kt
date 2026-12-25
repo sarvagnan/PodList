@@ -16,6 +16,12 @@ object EditUndo {
         is Change.RenamePlaylist -> before.playlists.find { it.id == change.playlistId }?.let { listOf(Change.RenamePlaylist(it.id, it.name)) }.orEmpty()
         is Change.SetAudioSettings -> listOf(change.copy(settings =
             (before.audioSettings ?: AudioSettings.Empty).choices(change.subscriptionId)))
+        // A choice can't become unset again, so what nobody had chosen goes back to its default.
+        is Change.SetPlayChoices -> (before.playChoices ?: PlayChoices()).let { was -> listOf(Change.SetPlayChoices(PlayChoices(
+            playPlacement = change.choices.playPlacement?.let { was.playPlacement ?: PlayPlacement.Default },
+            playlistPlay = change.choices.playlistPlay?.let { was.playlistPlay ?: PlaylistPlay.Default },
+            resumeContext = change.choices.resumeContext?.let { was.resumeContext ?: false }
+        ), ifUnset = false)) }
         is Change.SetPlaybackSettings -> listOf(Change.SetPlaybackSettings(before.playbackSettings))
         is Change.SetTrashDays -> listOf(Change.SetTrashDays(before.trashDays ?: 30))
         is Change.SetFeedRefreshInterval -> listOf(Change.SetFeedRefreshInterval(FeedPolling.minutesOf(before)))

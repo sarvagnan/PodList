@@ -7673,6 +7673,19 @@ public func coreResolveAudioSettingsJson(currentJson: String?, subscriptionId: S
     )
 })
 }
+/**
+ * What this Device goes by for the shared Play choices, and what to carry over from before
+ * they were shared: `{"carry": PlayChoices | null, "replaced": [{setting, from, to}],
+ * "now": PlayChoices}`. `own_json` holds only the choices a person changed on this Device.
+ */
+public func coreSettlePlayChoicesJson(sharedJson: String?, ownJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_settle_play_choices_json(
+        FfiConverterOptionString.lower(sharedJson),
+        FfiConverterString.lower(ownJson),$0
+    )
+})
+}
 public func coreUnknownOperationsJson(operationsJson: String)throws  -> [String]  {
     return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(
@@ -7811,6 +7824,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json() != 31937) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_settle_play_choices_json() != 12354) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json() != 56484) {

@@ -140,7 +140,7 @@ class Server {
       method,
       headers: {
         "content-type": "application/json",
-        "x-podlist-protocol-version": "12",
+        "x-podlist-protocol-version": "13",
         ...(this.token && { authorization: "Bearer " + this.token })
       },
       body: body && JSON.stringify(body)

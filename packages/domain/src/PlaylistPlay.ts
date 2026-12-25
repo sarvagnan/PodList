@@ -3,8 +3,8 @@ import type { Change } from "./Operation.ts"
 import type { Playlist } from "./Playlist.ts"
 
 /**
- * What playing an Episode from its row in a Playlist does to the order. Each Device keeps
- * its own choice; it isn’t synced. Play from Here, Up Next, and next and previous always
+ * What playing an Episode from its row in a Playlist does to the order. Every Device shares
+ * the choice (PlayChoices.ts). Play from Here, Up Next, and next and previous always
  * keep the order.
  */
 export const choices = ["keep", "beforeCurrent", "top"] as const

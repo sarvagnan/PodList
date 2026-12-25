@@ -16,6 +16,7 @@ pub mod listening;
 pub mod mentions;
 mod mentions_fold_data;
 pub mod opml;
+pub mod play_choices;
 pub mod playback_contract;
 pub mod playback_session;
 pub mod playlist;

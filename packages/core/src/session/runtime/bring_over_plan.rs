@@ -171,6 +171,15 @@ pub(super) fn synthesize(
             }
         }
     }
+    if let Some(choices) = &state.play_choices {
+        push(
+            now,
+            Change::SetPlayChoices {
+                choices: choices.clone(),
+                if_unset: true,
+            },
+        );
+    }
     if let Some(days) = state.trash_days {
         push(now, Change::SetTrashDays { days });
     }
@@ -632,6 +641,11 @@ pub(super) fn map_operations(
                     },
                     ..rule.clone()
                 },
+            },
+            // A choice made on the server already stays, as when a Device updates.
+            Change::SetPlayChoices { choices, .. } => Change::SetPlayChoices {
+                choices: choices.clone(),
+                if_unset: true,
             },
             Change::SetTrashDays { .. }
             | Change::SetFeedRefreshInterval { .. }

@@ -1,4 +1,4 @@
-//! HTTP transport (no redirects, protocol 12 header, scoped Bearer auth) plus
+//! HTTP transport (no redirects, protocol version header, scoped Bearer auth) plus
 //! artwork PNG fetching and episode download helpers.
 
 use super::address::{ServerAccess, ServerAddress};

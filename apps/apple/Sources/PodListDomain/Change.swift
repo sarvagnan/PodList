@@ -25,12 +25,14 @@ public enum Change: Codable, Equatable, Sendable {
     case setDownloadRule(rule: DownloadRule)
     case setPlaybackSettings(settings: PlaybackSettings)
     case setAudioSettings(subscriptionId: String?, settings: AudioChoices)
+    /// Sets the choices given. With `ifUnset`, only those that nobody has chosen yet (protocol v13).
+    case setPlayChoices(choices: PlayChoices, ifUnset: Bool)
     case setSubscriptionOverrides(subscriptionId: String, playbackSettings: PlaybackSettingsOverride, playedThreshold: Double?)
     /// How often every feed in the Library may be checked, one of `FeedRefreshInterval.choices` (protocol v8).
     case setFeedRefreshInterval(minutes: Int64)
 
     private enum CodingKeys: String, CodingKey {
-        case _tag, playlistId, episodeId, placement, after, position, listenedAt, listening, amounts, source, subscriptionId, starred, name, clearOnPlayed, days, to, view, viewId, rule, settings, playbackSettings, playedThreshold, minutes
+        case _tag, playlistId, episodeId, placement, after, position, listenedAt, listening, amounts, source, subscriptionId, starred, name, clearOnPlayed, days, to, view, viewId, rule, settings, playbackSettings, playedThreshold, minutes, choices, ifUnset
     }
 
     public init(from decoder: any Decoder) throws {
@@ -61,6 +63,9 @@ public enum Change: Codable, Equatable, Sendable {
         case "SetAudioSettings":
             self = .setAudioSettings(subscriptionId: try c.decode(String?.self, forKey: .subscriptionId),
                                      settings: try c.decode(AudioChoices.self, forKey: .settings))
+        case "SetPlayChoices":
+            self = .setPlayChoices(choices: try c.decode(PlayChoices.self, forKey: .choices),
+                                   ifUnset: try c.decode(Bool.self, forKey: .ifUnset))
         case "SetPlaybackSettings": self = .setPlaybackSettings(settings: try c.decode(PlaybackSettings.self, forKey: .settings))
         case "SetSubscriptionOverrides": self = .setSubscriptionOverrides(subscriptionId: try c.decode(String.self, forKey: .subscriptionId), playbackSettings: try c.decode(PlaybackSettingsOverride.self, forKey: .playbackSettings), playedThreshold: try c.decode(Double?.self, forKey: .playedThreshold))
         case "SetFeedRefreshInterval":
@@ -163,6 +168,10 @@ public enum Change: Codable, Equatable, Sendable {
             try c.encode("SetAudioSettings", forKey: ._tag)
             try c.encode(id, forKey: .subscriptionId)
             try c.encode(settings, forKey: .settings)
+        case let .setPlayChoices(choices, ifUnset):
+            try c.encode("SetPlayChoices", forKey: ._tag)
+            try c.encode(choices, forKey: .choices)
+            try c.encode(ifUnset, forKey: .ifUnset)
         case let .setPlaybackSettings(settings):
             try c.encode("SetPlaybackSettings", forKey: ._tag)
             try c.encode(settings, forKey: .settings)

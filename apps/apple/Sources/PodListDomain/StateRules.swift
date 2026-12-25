@@ -83,6 +83,8 @@ public enum StateRules {
             var audio = next.audioSettings ?? AudioSettings()
             audio.update(settings, for: id)
             next.audioSettings = audio
+        case let .setPlayChoices(choices, ifUnset):
+            next.playChoices = PlayChoices.update(next.playChoices, with: choices, ifUnset: ifUnset)
         case let .setPlaybackSettings(settings): next.playbackSettings = settings
         case let .recordListening(amounts):
             if !amounts.isEmpty { next.listeningLog = Listening.add(next.listeningLog ?? [:], amounts: amounts) }

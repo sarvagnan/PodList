@@ -625,7 +625,7 @@ mod tests {
     #[test]
     fn dispatch_covers_core_domain_operations() {
         let ver: Value = serde_json::from_str(&dispatch_json("version", "{}").unwrap()).unwrap();
-        assert_eq!(ver["protocolVersion"], 12);
+        assert_eq!(ver["protocolVersion"], 13);
 
         let folded: Value = serde_json::from_str(
             &dispatch_json("fold_mentions", r#"{"text":"Café Résumé"}"#).unwrap(),

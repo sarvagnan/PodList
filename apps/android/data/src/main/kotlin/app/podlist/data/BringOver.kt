@@ -87,7 +87,7 @@ private fun LocalDatabase.bringOverEpisodes(): List<Episode> = query("SELECT * F
         is Change.SetDownloadRule -> c.copy(rule = c.rule.copy(subscriptionId = subscription(c.rule.subscriptionId)))
         is Change.SetAudioSettings -> c.copy(subscriptionId = c.subscriptionId?.let { subscription(it) })
         is Change.SetSubscriptionOverrides -> c.copy(subscriptionId = subscription(c.subscriptionId))
-        is Change.SetPlaybackSettings, is Change.SetTrashDays, is Change.SetFeedRefreshInterval -> c
+        is Change.SetPlaybackSettings, is Change.SetPlayChoices, is Change.SetTrashDays, is Change.SetFeedRefreshInterval -> c
     })
 }
 
@@ -218,7 +218,15 @@ class BringOver(
             }
             // The bulk intention was already expanded on this Device, including which Episodes
             // were unplayed then. Sending it again would also mark server-only Episodes Played.
-            val operations = seeds + snapshot.operations.filterNot { it.change is Change.MarkSubscriptionPlayed }.map(ids::rewrite)
+            // A choice about Play made on the server already stays, as when a Device updates. This Device
+            // may have chosen more than once, so each of these carries what it chose last.
+            val choices = snapshot.operations.fold(null as PlayChoices?) { choices, operation ->
+                val change = operation.change
+                if (change is Change.SetPlayChoices) PlayChoices.update(choices, change.choices, change.ifUnset) else choices
+            }
+            val operations = seeds + snapshot.operations.filterNot { it.change is Change.MarkSubscriptionPlayed }.map(ids::rewrite).map {
+                if (it.change is Change.SetPlayChoices) it.copy(change = Change.SetPlayChoices(choices ?: PlayChoices(), ifUnset = true)) else it
+            }
             destination.transaction {
                 val writer = requireWriter()
                 // Each origin has its own sequence. Reserve destination numbers atomically with
@@ -314,7 +322,7 @@ class BringOver(
                 is Change.SetSubscriptionOverrides -> neededSubscriptions += c.subscriptionId
                 is Change.MarkSubscriptionPlayed, is Change.CreatePlaylist, is Change.RenamePlaylist, is Change.SetClearOnPlayed,
                 is Change.DeletePlaylist, is Change.RestorePlaylist, is Change.PurgePlaylist, is Change.SetTrashDays, is Change.SetActivePlaylist,
-                is Change.Rewind, is Change.DeleteView, is Change.SetPlaybackSettings, is Change.SetFeedRefreshInterval -> Unit
+                is Change.Rewind, is Change.DeleteView, is Change.SetPlaybackSettings, is Change.SetPlayChoices, is Change.SetFeedRefreshInterval -> Unit
             }
         }
         // The Library also includes untouched Back Catalogue. Report an active Subscription's

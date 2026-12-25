@@ -17,6 +17,7 @@ use podlist_core::domain::links::PodListLink;
 use podlist_core::domain::listening;
 use podlist_core::domain::mentions;
 use podlist_core::domain::opml::{self, OpmlPodcast};
+use podlist_core::domain::play_choices::{PlayChoices, settle};
 use podlist_core::domain::playback_session::{
     at_audio_end, hold_loaded, should_report, source_candidates,
 };
@@ -547,6 +548,22 @@ pub fn core_resolve_audio_settings_json(
     };
     let resolved = resolve_audio_settings(current.as_ref(), &subscription_id, legacy_boost);
     serde_json::to_string(&resolved).map_err(err_msg)
+}
+
+/// What this Device goes by for the shared Play choices, and what to carry over from before
+/// they were shared: `{"carry": PlayChoices | null, "replaced": [{setting, from, to}],
+/// "now": PlayChoices}`. `own_json` holds only the choices a person changed on this Device.
+#[uniffi::export]
+pub fn core_settle_play_choices_json(
+    shared_json: Option<String>,
+    own_json: String,
+) -> Result<String, CoreFfiError> {
+    let shared: Option<PlayChoices> = shared_json
+        .map(|s| serde_json::from_str(&s))
+        .transpose()
+        .map_err(err_msg)?;
+    let own = serde_json::from_str(&own_json).map_err(err_msg)?;
+    serde_json::to_string(&settle(shared.as_ref(), &own)).map_err(err_msg)
 }
 
 #[uniffi::export]
@@ -1272,7 +1289,7 @@ mod tests {
 
     #[test]
     fn ffi_domain_sqlite_bridge_and_library_roundtrip() {
-        assert_eq!(core_protocol_version(), 12);
+        assert_eq!(core_protocol_version(), 13);
         assert_eq!(
             core_minimum_protocol_version("SetAudioSettings".into()),
             Some(12)

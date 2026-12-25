@@ -11,7 +11,7 @@ pid=$!
 for _ in $(seq 100); do curl -fsS http://127.0.0.1:8791/api/health >/dev/null 2>&1 && break; sleep 0.1; done
 base=http://127.0.0.1:8791
 token=$(node "$here/probe.mjs" pair "$base" "$dir/library.db.access.setup" Directory | jq -r .token)
-api() { curl -fsS -H "authorization: Bearer $token" -H 'x-podlist-protocol-version: 12' "$@"; }
+api() { curl -fsS -H "authorization: Bearer $token" -H 'x-podlist-protocol-version: 13' "$@"; }
 results=$(api "$base/api/directory/search?q=${1:-history}")
 echo "$results" | jq -e 'length > 0 and all(.feedUrl | startswith("http"))' >/dev/null
 feed=$(echo "$results" | jq -r '.[0].feedUrl')

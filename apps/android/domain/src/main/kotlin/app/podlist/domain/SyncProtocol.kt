@@ -5,7 +5,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 object SyncProtocol {
-    const val Version = 12
+    const val Version = 13
     const val LegacyVersion = 4
     const val Header = "x-podlist-protocol-version"
     val minimumVersions = mapOf(
@@ -34,7 +34,8 @@ object SyncProtocol {
         "SetPlaybackSettings" to 1,
         "SetSubscriptionOverrides" to 1,
         "SetFeedRefreshInterval" to 8,
-        "SetAudioSettings" to 12
+        "SetAudioSettings" to 12,
+        "SetPlayChoices" to 13
     )
     fun minimumVersion(change: Change): Int = minimumVersions[ProtocolJson.encodeToJsonElement(Change.serializer(), change).jsonObject["_tag"]?.jsonPrimitive?.content] ?: (Version + 1)
 }

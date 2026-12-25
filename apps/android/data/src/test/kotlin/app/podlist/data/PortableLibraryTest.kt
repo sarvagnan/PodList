@@ -495,7 +495,7 @@ class PortableLibraryTest {
             assertFailsWith<SyncResponseFailure> { sync(server) }
             server.pull = """{"cursor":3,"snapshot":null,"operations":[{"id":"future","deviceId":"other","sequence":1,"recordedAt":1,"change":{"_tag":"FutureOperation"}}]}"""
             val client = client(server)
-            assertVersions("UpdateRequired", 13, null, assertFailsWith<SyncCompatibilityFailure> { client.sync() })
+            assertVersions("UpdateRequired", SyncProtocol.Version + 1, null, assertFailsWith<SyncCompatibilityFailure> { client.sync() })
             server.requests.clear()
             assertFailsWith<SyncCompatibilityFailure> { client.sync() }
             assertEquals(emptyList(), server.requests.toList(), "It asks again only after retry()")

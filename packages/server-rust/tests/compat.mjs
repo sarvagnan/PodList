@@ -108,7 +108,7 @@ async function serve(kind, file, fn, extra = {}) {
       method,
       headers: {
         "content-type": "application/json",
-        "x-podlist-protocol-version": "12",
+        "x-podlist-protocol-version": "13",
         ...(token ? { authorization: "Bearer " + token } : {}),
         ...headers
       },
@@ -167,7 +167,7 @@ const operations = readdirSync(vectors)
   .filter((f) => f.endsWith(".json"))
   .sort()
   .flatMap((f) => JSON.parse(readFileSync(join(vectors, f))).operations)
-assert.equal(new Set(operations.map((o) => o.change._tag)).size, 26)
+assert.equal(new Set(operations.map((o) => o.change._tag)).size, 27)
 const op = (id, change) => ({
   id,
   change,
@@ -257,8 +257,8 @@ try {
       })
       await api(pull)
       await api("/sync/pull?since=1")
-      for (const n of [3, 4, 7, 8, 11]) await api(pull, undefined, 426, v(n))
-      for (const n of [4, 6, 7, 9, 11, 12]) {
+      for (const n of [3, 4, 7, 8, 11, 12]) await api(pull, undefined, 426, v(n))
+      for (const n of [4, 6, 7, 9, 11, 12, 13]) {
         await api("/subscriptions", undefined, 200, v(n))
         await api("/library/changes?since=0", undefined, 200, v(n))
         await api("/reads/episodes", { ids: [episode.id, "missing"] }, 200, v(n))
@@ -344,7 +344,7 @@ try {
   const expected = await exercise("node", clone)
   const actual = await exercise("rust", db)
   for (const [i, value] of actual.entries()) assert.deepEqual(value, expected[i], "response " + i)
-  console.log("Matched", actual.length, "responses and all 26 operation tags")
+  console.log("Matched", actual.length, "responses and all 27 operation tags")
   await serve("rust", db, async ({ base, call, raw, child }) => {
     const token = admin.token
     for (const path of [

@@ -4,7 +4,7 @@ import type { Playlist } from "./Playlist.ts"
 import { addEntry } from "./PlaylistRules.ts"
 import { EpochMillis } from "./Units.ts"
 
-/** Where Play puts an Episode. Each Device keeps its own choice; it isn’t synced. */
+/** Where Play puts an Episode. Every Device shares the choice (PlayChoices.ts). */
 export const choices = ["beforeCurrent", "top"] as const
 export type PlayPlacement = (typeof choices)[number]
 export const defaultChoice: PlayPlacement = "beforeCurrent"

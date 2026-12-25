@@ -1,7 +1,7 @@
 {
   "name": "audio-settings-inheritance",
   "description": "Explicit Off survives default and legacy edits. Replacing one scope leaves others alone, and clearing the override restores inheritance.",
-  "protocolVersion": 12,
+  "protocolVersion": 13,
   "initial": {
     "playlists": [
       {

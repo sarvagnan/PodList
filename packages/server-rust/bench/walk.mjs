@@ -171,7 +171,7 @@ async function trial(kind, index) {
       const resp = await fetch(`${url}/api/library/changes?since=${cursor}&limit=${limit}`, {
         headers: {
           authorization: "Bearer " + token,
-          "x-podlist-protocol-version": "12",
+          "x-podlist-protocol-version": "13",
           "accept-encoding": "identity"
         },
         signal: AbortSignal.timeout(60000)

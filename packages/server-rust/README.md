@@ -1,6 +1,6 @@
 # PodList Rust server
 
-This is the production Unix server for PodList protocol 12 clients. Node remains available for compatibility testing and rollback. The Rust binary includes SQLite with FTS5, the pairing UI, OpenAPI, and the schema and migration manifests. It uses the Rust core reducer, protocol rules, feed and chapter parsers, identity matching, polling policy, OPML codec and view compiler. It needs a CA certificate store for HTTPS. The separately built web app is optional.
+This is the production Unix server for PodList protocol 13 clients. Node remains available for compatibility testing and rollback. The Rust binary includes SQLite with FTS5, the pairing UI, OpenAPI, and the schema and migration manifests. It uses the Rust core reducer, protocol rules, feed and chapter parsers, identity matching, polling policy, OPML codec and view compiler. It needs a CA certificate store for HTTPS. The separately built web app is optional.
 
 ## Build and launch privately
 

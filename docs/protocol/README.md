@@ -1,4 +1,4 @@
-# PodList sync protocol (version 12)
+# PodList sync protocol (version 13)
 
 Implementations in every language must pass these JSON vectors. No TypeScript execution or SQL parsing is needed to consume them. Use the language in [CONTEXT.md](../../CONTEXT.md). The online-only web client uses server reads and tab-memory pending edits; Android, Mac and Electron keep local databases (ADR 0011).
 
@@ -14,14 +14,14 @@ semantics, increments the protocol version. A bug fix that restores already
 specified behavior is not a wire change. Versions are cumulative and frozen;
 never infer compatibility from a new discriminator or skip an unknown operation.
 
-Clients send `x-podlist-protocol-version: 12` on sync, Library catalogue,
+Clients send `x-podlist-protocol-version: 13` on sync, Library catalogue,
 Subscription, feed refresh, podcast preview, and online View, filter, Search and Episode summary requests. The declaration identifies the version
 they can read. Missing means **4**, the deployed baseline before PurgePlaylist.
 Invalid or pre-v4 declarations receive the structured pull refusal below; v1–v3
 are archival inventories, not supported negotiation targets. A future client can
 read the current log. The declaration does not grant authorization (ADR 0016).
 
-`GET /api/health` returns `{ "status": "ok", "protocolVersion": 12 }`, with an
+`GET /api/health` returns `{ "status": "ok", "protocolVersion": 13 }`, with an
 optional `release`. `supportedOperations` is removed: it duplicates the frozen
 version registry and previously let PurgePlaylist ship under version 4. Clients
 ignore that old extension list and require server version 5 or later for PurgePlaylist.
@@ -254,6 +254,31 @@ Gate writes to a connected Library on server v12. A pre-v12 reader gets
 Only expose a control once that player can apply the effect.
 See the [replay example](../../packages/domain/protocol/vectors/audio-settings-inheritance.json).
 
+### Shared Play choices
+
+Version 13 adds `SetPlayChoices` `{ "choices": PlayChoices, "ifUnset": boolean }`.
+PlayChoices has three optional fields: `playPlacement` ("Play puts an Episode":
+`beforeCurrent` or `top`), `playlistPlay` ("Playing from a Playlist": `keep`,
+`beforeCurrent` or `top`) and `resumeContext` ("Resume with context"). The State key
+`playChoices` holds what was chosen. A missing field was never chosen: go by
+`beforeCurrent`, `keep` and `false`, but keep it apart from a default that someone
+chose. An operation changes only the fields it names, and the later arrival wins.
+With `ifUnset`, it changes only fields that are still missing.
+
+`ifUnset` carries over the choice a person had made on one Device before version 13,
+when each Device had its own. [play-choices.json](../../packages/domain/protocol/play-choices.json)
+has the rule: carry only what was changed on the Device, never a default nobody
+touched. The first Device to arrive wins, and the others say what was replaced.
+[Client duties](client-duties.md) has the order of the steps. On a server before
+version 13, a Device goes on using its own choices. A Standalone Device records the
+operation in its own State. Bring-over sends its choices with `ifUnset`, so those
+already made on the server stay. Load next Episode early, Wi-Fi only and Download
+Rules stay on each Device.
+
+Undoing the first choice sets the default explicitly: an operation can't take a choice
+away. As with every new operation, a reader before version 13 gets `UpdateRequired`
+as soon as one of these is in the log, and stops syncing until it is updated.
+
 <!-- BEGIN GENERATED SYNC VERSIONS -->
 | Version | Change | Readable operation types |
 | --- | --- | --- |
@@ -269,6 +294,7 @@ See the [replay example](../../packages/domain/protocol/vectors/audio-settings-i
 | 10 | Explicit single-podcast refresh can bypass the interval and failure backoff | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 | 11 | Episode summaries include the Subscription id for Playlist links | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 | 12 | Audio defaults and per-Subscription overrides in SetAudioSettings | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval`, `SetAudioSettings` |
+| 13 | SetPlayChoices; one Playing Device at a time through POST /api/playing and the live connection | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval`, `SetAudioSettings`, `SetPlayChoices` |
 <!-- END GENERATED SYNC VERSIONS -->
 
 ## Adding an operation or changing the wire

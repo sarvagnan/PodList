@@ -1011,6 +1011,8 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1091,6 +1093,8 @@ fun uniffi_podlist_core_ffi_checksum_func_core_protocol_version(
 fun uniffi_podlist_core_ffi_checksum_func_core_required_protocol_version(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_settle_play_choices_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json(
 ): Short
@@ -1532,6 +1536,8 @@ fun uniffi_podlist_core_ffi_fn_func_core_required_protocol_version(`tags`: RustB
 ): Long
 fun uniffi_podlist_core_ffi_fn_func_core_resolve_audio_settings_json(`currentJson`: RustBuffer.ByValue,`subscriptionId`: RustBuffer.ByValue,`legacyBoost`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_settle_play_choices_json(`sharedJson`: RustBuffer.ByValue,`ownJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(`operationsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_write_opml_xml(`podcastsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1761,6 +1767,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json() != 31937.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_settle_play_choices_json() != 12354.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json() != 56484.toShort()) {
@@ -9909,6 +9918,21 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_resolve_audio_settings_json(
         FfiConverterOptionalString.lower(`currentJson`),FfiConverterString.lower(`subscriptionId`),FfiConverterBoolean.lower(`legacyBoost`),_status)
+}
+    )
+    }
+
+
+        /**
+         * What this Device goes by for the shared Play choices, and what to carry over from before
+         * they were shared: `{"carry": PlayChoices | null, "replaced": [{setting, from, to}],
+         * "now": PlayChoices}`. `own_json` holds only the choices a person changed on this Device.
+         */
+    @Throws(CoreFfiException::class) fun `coreSettlePlayChoicesJson`(`sharedJson`: kotlin.String?, `ownJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_settle_play_choices_json(
+        FfiConverterOptionalString.lower(`sharedJson`),FfiConverterString.lower(`ownJson`),_status)
 }
     )
     }

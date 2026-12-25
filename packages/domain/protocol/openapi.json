@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PodList HTTP API",
-    "version": "12",
+    "version": "13",
     "description": "Single-user API. Pair at /devices. Library routes require a device bearer token or a same-origin session cookie (ADR 0016). Keep the server private to the tailnet. Protocol version is also returned by GET /api/health. Paths include /api; use the server origin as the base URL. JSON endpoints return an empty 400 response for malformed input (HttpApiSchemaError); infrastructure failures may return 5xx. The media streams and WebSocket endpoint use raw HttpRouter handlers. Online read pages default to 100 rows, maximum 200. Continuations are opaque, bound to query, page size and State/Library cursors, and freeze relative dates. A 409 ReadChanged requires restarting from the first page; malformed or expired tokens return 400 InvalidContinuation. Server restart invalidates tokens. View limits apply across the entire result, including counts. Search q and filter.text are limited to 1024 characters and 32 whitespace-separated words (400 for excess input). Podcast filters allow 200 ids of up to 256 characters. Read POST JSON bodies are limited to 65536 bytes before parsing (413). Saved Views and direct query compilation enforce the same limits and fail with 400 InvalidReadQuery, including counts. Library deletions, including failed Subscribe cleanup, advance the Library cursor and invalidate pages and live reads. Listening metadata includes removed Subscriptions and stored Episodes; combine it with State using Listening.stats on the viewing Device."
   },
   "paths": {
@@ -4935,6 +4935,50 @@
                   "settings"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": [
+                      "SetPlayChoices"
+                    ]
+                  },
+                  "choices": {
+                    "type": "object",
+                    "properties": {
+                      "playPlacement": {
+                        "type": "string",
+                        "enum": [
+                          "beforeCurrent",
+                          "top"
+                        ]
+                      },
+                      "playlistPlay": {
+                        "type": "string",
+                        "enum": [
+                          "keep",
+                          "beforeCurrent",
+                          "top"
+                        ]
+                      },
+                      "resumeContext": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "ifUnset": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "_tag",
+                  "choices",
+                  "ifUnset"
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -5304,6 +5348,30 @@
               "defaults",
               "subscriptions"
             ],
+            "additionalProperties": false
+          },
+          "playChoices": {
+            "type": "object",
+            "properties": {
+              "playPlacement": {
+                "type": "string",
+                "enum": [
+                  "beforeCurrent",
+                  "top"
+                ]
+              },
+              "playlistPlay": {
+                "type": "string",
+                "enum": [
+                  "keep",
+                  "beforeCurrent",
+                  "top"
+                ]
+              },
+              "resumeContext": {
+                "type": "boolean"
+              }
+            },
             "additionalProperties": false
           },
           "trash": {

@@ -9,6 +9,7 @@ use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
 use super::schema;
 use crate::domain::mentions;
+use crate::domain::play_choices::PlayChoices;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
     ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
@@ -640,6 +641,9 @@ impl LocalDatabase {
         let audio_settings: Option<AudioSettings> = settings
             .get("audioSettings")
             .and_then(|v| serde_json::from_str(v).ok());
+        let play_choices: Option<PlayChoices> = settings
+            .get("playChoices")
+            .and_then(|v| serde_json::from_str(v).ok());
         let trash: Option<Vec<TrashedPlaylist>> = settings
             .get("trash")
             .and_then(|v| serde_json::from_str(v).ok());
@@ -661,6 +665,7 @@ impl LocalDatabase {
             download_rules,
             playback_settings,
             audio_settings,
+            play_choices,
             trash,
             trash_days,
             listening_log,

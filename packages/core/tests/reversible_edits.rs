@@ -452,4 +452,37 @@ fn a_server_too_old_for_one_edit_gets_none_of_the_step() {
     let audio = json!({"_tag": "SetAudioSettings", "subscriptionId": null, "settings": {}});
     library.refuses(vec![edit(star("a")), edit(audio)], "server");
     library.record(vec![edit(star("a"))], 100).unwrap();
+
+    library.db.set_meta("serverProtocolVersion", "12").unwrap();
+    let choice =
+        json!({"_tag": "SetPlayChoices", "choices": {"playPlacement": "top"}, "ifUnset": false});
+    library.refuses(vec![edit(choice)], "server");
+}
+
+#[test]
+fn a_shared_play_choice_goes_back_to_what_it_was_or_to_its_default() {
+    let mut library = Library::new(true);
+    let choices = |library: &Library| {
+        serde_json::to_value(library.db.load_state().unwrap().play_choices).unwrap()
+    };
+    let set = |choices: Value| {
+        edit(json!({"_tag": "SetPlayChoices", "choices": choices, "ifUnset": false}))
+    };
+    library
+        .record(vec![set(json!({"playPlacement": "top"}))], 100)
+        .unwrap();
+    let done = library
+        .record(
+            vec![set(
+                json!({"playPlacement": "beforeCurrent", "playlistPlay": "top"}),
+            )],
+            110,
+        )
+        .unwrap();
+    library.undo(done, 120).unwrap();
+    // The default is now a choice: no Device carries its own over it later.
+    assert_eq!(
+        choices(&library),
+        json!({"playPlacement": "top", "playlistPlay": "keep"})
+    );
 }

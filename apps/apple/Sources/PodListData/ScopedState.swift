@@ -54,7 +54,7 @@ struct StateWriteScope {
 extension SQLite {
     func scopedStateRows(_ scope: StateWriteScope, includeEntries: Bool = true) throws -> StateRows {
         var result: StateRows = [:]
-        let settings = ["activePlaylistId", "playbackSettings", "trash", "trashDays", "feedRefreshMinutes"] +
+        let settings = ["activePlaylistId", "playbackSettings", "trash", "trashDays", "feedRefreshMinutes", "playChoices"] +
             (scope.readsListeningLog ? ["listeningLog"] : [])
         result["setting"] = try stateRows("setting", key: "key", matching: settings)
         if !scope.episodes.isEmpty {

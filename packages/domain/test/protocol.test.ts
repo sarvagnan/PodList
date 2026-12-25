@@ -11,6 +11,7 @@ import { buildPollingVectors } from "../scripts/feed-polling-vectors.ts"
 import { buildId3Vectors } from "../scripts/id3-chapters-vectors.ts"
 import { buildMigrationVectors } from "../scripts/migration-vectors.ts"
 import { buildOpmlVectors } from "../scripts/opml-vectors.ts"
+import { buildPlayChoicesVectors } from "../scripts/play-choices-vectors.ts"
 import { buildPlaylistPlayVectors, buildPlayVectors } from "../scripts/play-placement-vectors.ts"
 import { buildPlaybackVectors } from "../scripts/playback-vectors.ts"
 import { buildVectors, operationJsonSchema } from "../scripts/protocol.ts"
@@ -24,7 +25,7 @@ import {
   versionTable
 } from "../scripts/sync-compatibility.ts"
 import { buildSyncEngineVectors } from "../scripts/sync-engine-vectors.ts"
-import { Device, Operation, Protocol, State } from "../src/index.ts"
+import { Device, Operation, PlayChoices, Protocol, State } from "../src/index.ts"
 
 const protocolDir = new URL("../protocol/", import.meta.url)
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, protocolDir), "utf8"))
@@ -143,6 +144,16 @@ it("play-placement.json matches the reference", () => {
 
 it("playlist-play.json matches the reference", () => {
   expect(read("playlist-play.json")).toEqual(JSON.parse(JSON.stringify(buildPlaylistPlayVectors())))
+})
+
+it("play-choices.json matches the reference and the rule", () => {
+  const vectors = buildPlayChoicesVectors()
+  expect(read("play-choices.json")).toEqual(JSON.parse(JSON.stringify(vectors)))
+  for (const { name, shared, own, expected } of vectors.cases) {
+    const { now, ...settled } = expected
+    expect(PlayChoices.settle(shared ?? undefined, own), name).toEqual(settled)
+    expect(PlayChoices.resolve(shared ?? undefined, own), name).toEqual(now)
+  }
 })
 
 it("opml.json matches the reference", () => {

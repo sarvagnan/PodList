@@ -238,6 +238,28 @@ export const contractScenarios: ReadonlyArray<Scenario> = [
     ]
   },
   {
+    name: "play-choices-first-carry-wins",
+    description:
+      "The shared Play choices are absent until set. A choice carried over from one Device (ifUnset) only fills a field nobody has chosen, also when it equals the default; a later edit replaces just its own field; an empty one changes nothing.",
+    changes: [
+      step({ _tag: "SetPlayChoices", choices: {}, ifUnset: false }),
+      step({ _tag: "SetPlayChoices", choices: { playPlacement: "top" }, ifUnset: true }, 5),
+      step(
+        {
+          _tag: "SetPlayChoices",
+          choices: { playPlacement: "beforeCurrent", playlistPlay: "keep" },
+          ifUnset: true
+        },
+        2,
+        "mac"
+      ),
+      step({ _tag: "SetPlayChoices", choices: { playlistPlay: "top" }, ifUnset: true }, 6, "web"),
+      step({ _tag: "SetPlayChoices", choices: { playPlacement: "beforeCurrent" }, ifUnset: false }),
+      step({ _tag: "SetPlayChoices", choices: { resumeContext: true }, ifUnset: false }, 1, "mac"),
+      { change: {}, duplicateOf: 1 }
+    ]
+  },
+  {
     name: "feed-refresh-interval-last-arrival",
     description:
       "The Library-wide feed check interval is absent (30 minutes) until set; the later arrival wins even when it was recorded earlier, and a duplicate delivery changes nothing.",

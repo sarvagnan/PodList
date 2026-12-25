@@ -1,5 +1,6 @@
 //! Undo/redo edit stacks, Playlist naming helpers, and protocol-level inverses (`EditHistory.swift`).
 
+use super::play_choices::{self, PlayChoices};
 use super::playlist;
 use super::reducer;
 use super::types::{
@@ -191,7 +192,7 @@ pub fn restore_playlist_changes(state: &State, id: &str, at: i64) -> Vec<Change>
     }
 }
 
-/// Where Play puts an Episode. Each computer keeps its own choice; it isn't synced.
+/// Where Play puts an Episode. All Devices share the choice (`play_choices`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PlayPlacement {
@@ -224,8 +225,8 @@ pub fn play_changes(playlist: &Playlist, episode_id: &str, place: PlayPlacement)
     changes
 }
 
-/// What playing an Episode from its row in a Playlist does to the order. Each computer
-/// keeps its own choice; it isn't synced. Play from Here, Up Next, and next and previous
+/// What playing an Episode from its row in a Playlist does to the order. All Devices
+/// share the choice (`play_choices`). Play from Here, Up Next, and next and previous
 /// always keep the order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -803,6 +804,18 @@ pub fn inverse_changes(before: &State, change: &Change, at: i64) -> Vec<Change> 
             vec![Change::SetAudioSettings {
                 subscription_id: subscription_id.clone(),
                 settings: prev,
+            }]
+        }
+        // A choice can't become unset again, so what nobody had chosen goes back to its default.
+        Change::SetPlayChoices { choices, .. } => {
+            let was = play_choices::resolve(before.play_choices.as_ref(), &PlayChoices::default());
+            vec![Change::SetPlayChoices {
+                choices: PlayChoices {
+                    play_placement: choices.play_placement.and(was.play_placement),
+                    playlist_play: choices.playlist_play.and(was.playlist_play),
+                    resume_context: choices.resume_context.and(was.resume_context),
+                },
+                if_unset: false,
             }]
         }
         Change::SetPlaybackSettings { .. } => vec![Change::SetPlaybackSettings {

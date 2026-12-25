@@ -1,0 +1,126 @@
+{
+  "defaults": {
+    "playPlacement": "beforeCurrent",
+    "playlistPlay": "keep",
+    "resumeContext": false
+  },
+  "cases": [
+    {
+      "name": "Nothing was changed here and nothing is shared",
+      "shared": null,
+      "own": {},
+      "expected": {
+        "carry": null,
+        "replaced": [],
+        "now": {
+          "playPlacement": "beforeCurrent",
+          "playlistPlay": "keep",
+          "resumeContext": false
+        }
+      }
+    },
+    {
+      "name": "A changed choice is carried over, and counts before it was",
+      "shared": null,
+      "own": {
+        "playPlacement": "top"
+      },
+      "expected": {
+        "carry": {
+          "playPlacement": "top"
+        },
+        "replaced": [],
+        "now": {
+          "playPlacement": "top",
+          "playlistPlay": "keep",
+          "resumeContext": false
+        }
+      }
+    },
+    {
+      "name": "The same choice was shared already",
+      "shared": {
+        "playPlacement": "top"
+      },
+      "own": {
+        "playPlacement": "top"
+      },
+      "expected": {
+        "carry": null,
+        "replaced": [],
+        "now": {
+          "playPlacement": "top",
+          "playlistPlay": "keep",
+          "resumeContext": false
+        }
+      }
+    },
+    {
+      "name": "Another Device was first",
+      "shared": {
+        "playPlacement": "top"
+      },
+      "own": {
+        "playPlacement": "beforeCurrent",
+        "resumeContext": true
+      },
+      "expected": {
+        "carry": {
+          "resumeContext": true
+        },
+        "replaced": [
+          {
+            "setting": "playPlacement",
+            "from": "beforeCurrent",
+            "to": "top"
+          }
+        ],
+        "now": {
+          "playPlacement": "top",
+          "playlistPlay": "keep",
+          "resumeContext": true
+        }
+      }
+    },
+    {
+      "name": "A default that was chosen wins over a change made here",
+      "shared": {
+        "playlistPlay": "keep"
+      },
+      "own": {
+        "playlistPlay": "top"
+      },
+      "expected": {
+        "carry": null,
+        "replaced": [
+          {
+            "setting": "playlistPlay",
+            "from": "top",
+            "to": "keep"
+          }
+        ],
+        "now": {
+          "playPlacement": "beforeCurrent",
+          "playlistPlay": "keep",
+          "resumeContext": false
+        }
+      }
+    },
+    {
+      "name": "A default nobody touched here is replaced without a word",
+      "shared": {
+        "resumeContext": true
+      },
+      "own": {},
+      "expected": {
+        "carry": null,
+        "replaced": [],
+        "now": {
+          "playPlacement": "beforeCurrent",
+          "playlistPlay": "keep",
+          "resumeContext": true
+        }
+      }
+    }
+  ]
+}

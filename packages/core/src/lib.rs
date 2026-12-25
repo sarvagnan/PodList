@@ -1,6 +1,6 @@
 //! Portable Rust core for PodList clients.
 //!
-//! `podlist-core` owns domain rules, local SQLite storage, protocol 12 sync,
+//! `podlist-core` owns domain rules, local SQLite storage, protocol 13 sync,
 //! playback orchestration, OS capability traits, and the session command/event
 //! actor. It intentionally has zero UI or OS-toolkit dependencies so desktop
 //! (GPUI) and future mobile (UniFFI) shells can share one core.

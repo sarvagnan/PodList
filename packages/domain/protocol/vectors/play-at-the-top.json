@@ -1,7 +1,7 @@
 {
   "name": "play-at-the-top",
   "description": "Play Now followed by a move to the front puts a new or existing Entry first and keeps it current; the other Entries keep their order and Positions.",
-  "protocolVersion": 12,
+  "protocolVersion": 13,
   "initial": {
     "playlists": [
       {

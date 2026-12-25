@@ -1,7 +1,7 @@
 {
   "name": "latest-listen-wins",
   "description": "Position reports resolve to the most recent listen regardless of arrival order.",
-  "protocolVersion": 12,
+  "protocolVersion": 13,
   "initial": {
     "playlists": [
       {

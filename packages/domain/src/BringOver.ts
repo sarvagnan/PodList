@@ -199,6 +199,10 @@ export function mapBringOver(
       case "SetFeedRefreshInterval":
       case "SetPlaybackSettings":
         return change
+      // A choice made on the server already stays, as when a Device updates. The source may
+      // have chosen more than once, so each of these carries what it chose last.
+      case "SetPlayChoices":
+        return { ...change, choices: source.state.playChoices ?? change.choices, ifUnset: true }
     }
   }
 

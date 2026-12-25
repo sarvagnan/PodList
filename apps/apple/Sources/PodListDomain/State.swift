@@ -8,13 +8,15 @@ public struct State: Codable, Equatable, Sendable {
     public var downloadRules: [DownloadRule]
     public var playbackSettings: PlaybackSettings
     public var audioSettings: AudioSettings?
+    /// How Play behaves on every Device; a missing choice was never made (protocol v13).
+    public var playChoices: PlayChoices?
     public var trash: [TrashedPlaylist]?
     public var trashDays: Int64?
     public var listeningLog: ListeningLog?
     /// How often every feed may be checked, in minutes; absent means 30 (protocol v8).
     public var feedRefreshMinutes: Int64?
 
-    public init(playlists: [Playlist], activePlaylistId: String, episodeStates: [String: EpisodeState], views: [View], downloadRules: [DownloadRule], playbackSettings: PlaybackSettings, trash: [TrashedPlaylist]? = nil, trashDays: Int64? = nil, listeningLog: ListeningLog? = nil, feedRefreshMinutes: Int64? = nil, audioSettings: AudioSettings? = nil) {
+    public init(playlists: [Playlist], activePlaylistId: String, episodeStates: [String: EpisodeState], views: [View], downloadRules: [DownloadRule], playbackSettings: PlaybackSettings, trash: [TrashedPlaylist]? = nil, trashDays: Int64? = nil, listeningLog: ListeningLog? = nil, feedRefreshMinutes: Int64? = nil, audioSettings: AudioSettings? = nil, playChoices: PlayChoices? = nil) {
         self.playlists = playlists
         self.activePlaylistId = activePlaylistId
         self.episodeStates = episodeStates
@@ -22,6 +24,7 @@ public struct State: Codable, Equatable, Sendable {
         self.downloadRules = downloadRules
         self.playbackSettings = playbackSettings
         self.audioSettings = audioSettings
+        self.playChoices = playChoices
         self.trash = trash
         self.trashDays = trashDays
         self.listeningLog = listeningLog
