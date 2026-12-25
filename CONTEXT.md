@@ -83,7 +83,7 @@ An Episode's membership in one Playlist. An Episode appears at most once per Pla
 _Avoid_: Item, slot, track
 
 **Play Now / Play Next / Play Last**:
-The three ways of adding an Episode to a Playlist (the Active Playlist unless another is chosen): just before the Cursor and start it, just after the Cursor, or at the end. A Device can put Play Now at the top of the Playlist instead, and has its own choice for Play in a Playlist's own list, which keeps the order unless chosen otherwise. If the Episode is already an Entry there, it is moved instead.
+The three ways of adding an Episode to a Playlist (the Active Playlist unless another is chosen): just before the Cursor and start it, just after the Cursor, or at the end. A setting can put Play Now at the top of the Playlist instead, and another says what Play in a Playlist's own list does, which keeps the order unless chosen otherwise. Both are shared by all Devices. If the Episode is already an Entry there, it is moved instead.
 _Avoid_: Enqueue, insert, append
 
 **Position**:
@@ -127,7 +127,7 @@ Where a deleted Playlist goes, together with its History and Listening Timeline,
 _Avoid_: Bin, recycle, archive
 
 **Playback Settings**:
-Speed, intro/outro skipping, volume boost and similar. Global defaults, optionally overridden per Subscription; never per Playlist. Changing speed in the player affects only the Episode playing now; the saved Playback Settings are changed only in settings.
+Speed, intro/outro skipping, volume boost and similar. Global defaults, optionally overridden per Subscription; never per Playlist. Changing speed in the player saves it for all podcasts, or for this podcast when that is chosen there.
 _Avoid_: Player preferences, audio settings
 
 ### Devices
@@ -135,6 +135,10 @@ _Avoid_: Player preferences, audio settings
 **Device**:
 One installation of the client (a browser, the desktop app, a phone). Download decisions are made per Device.
 _Avoid_: Client, machine
+
+**Playing Device**:
+The one Device that sound comes from, or that paused last with nothing taking over since. Other Devices can control it, or move playback to themselves, which pauses it. A Device that can't reach the server can play without knowing of another; when it can again, the latest press of Play decides.
+_Avoid_: Active device, session, host, Now playing
 
 **Standalone Device**:
 A Device with no server: it fetches feeds itself and holds its own Library, Playlists and Listening log. Connecting it to a server later offers to bring everything over.

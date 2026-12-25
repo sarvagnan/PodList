@@ -1,8 +1,8 @@
 # Playing across Devices
 
-**Status: proposal, 25 Dec 2026. Nothing here is built. The owner still has to settle the questions at the end.**
+**Status: agreed by the owner on 26 Dec 2026. Not built yet.**
 
-Tracked in `pod-apx.31.3` (move) and `pod-apx.31.4` (control).
+Tracked in `pod-apx.31.3` (move), `pod-apx.31.4` (control), `pod-apx.31.8` (live connection) and `pod-uijz` (shared settings).
 
 ## What happens today
 
@@ -86,7 +86,7 @@ Not included: volume from afar, two Devices playing in step, and waking a sleepi
 
 Most are already shared.
 
-| Setting | Now | Proposed |
+| Setting | Before | Agreed |
 | --- | --- | --- |
 | Speed, Skip intro, Skip outro, Volume boost | Shared | Shared |
 | Normalize volume, Enhance speech, Trim silence, Mono audio | Shared | Shared |
@@ -100,9 +100,9 @@ Most are already shared.
 
 When settings become shared, a choice someone changed from the default wins over one never touched. If two Devices were changed differently, the first to update wins and the other says what changed.
 
-## Questions for the owner
+## Decisions (owner, 26 Dec 2026)
 
-1. Press Play here while another Device plays: ask, or always move here? *Proposed: ask.*
-2. Both turn out to be playing after one was offline: does the latest press of Play win? *Proposed: yes.*
-3. Should the three settings above become shared? *Proposed: yes.*
-4. What does a speed picked in the player change? *Proposed: Android's way everywhere: all podcasts, with this podcast as the second choice.*
+1. Pressing Play here while another Device plays asks: Move here, or Control.
+2. When two Devices turn out to be playing after one was offline, the latest press of Play wins. The other place is offered as a jump.
+3. Play puts an Episode, Playing from a Playlist and Resume with context are shared.
+4. A speed picked in the player is saved for all podcasts, with this podcast as the second choice, on every client.
