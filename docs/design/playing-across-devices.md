@@ -1,6 +1,6 @@
 # Playing across Devices
 
-**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. The apps are not: [What an app has to do](#what-an-app-has-to-do).**
+**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. So are the Mac, iPhone and iPad apps: [in the Apple apps](#in-the-apple-apps). Every app follows [What an app has to do](#what-an-app-has-to-do).**
 
 Tracked in `pod-apx.31.3` (move), `pod-apx.31.4` (control), `pod-apx.31.8` (live connection) and `pod-uijz` (shared settings).
 
@@ -201,6 +201,23 @@ A question that is gone from the view was settled: close it.
 
 - "Play puts an Episode", "Playing from a Playlist" and "Resume with context": [the steps for the change to shared ones](../protocol/client-duties.md#play-choices-from-before-they-were-shared).
 - A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device does with it what a pick there does.
+
+## In the Apple apps
+
+How each screen looks is in [mac.md](mac.md#player-bar), [iphone.md](iphone.md#listening) and [ipad.md](ipad.md). These rules hold in all three, and in CarPlay as far as it uses the same player.
+
+- `PlayingDevice` is the host of the library's rules, and `PlaybackController` the only one that starts sound, in answer to `Start`. Rows, buttons, media keys, headphones, Siri, Shortcuts, widgets, controls, CarPlay, Spotlight, MCP and the command-line tool all end up there as a `Press`.
+- Without the shared library (Apple TV, or `useSharedLibrary` off) there is no `PlayingDevice`. Playing works as before.
+- **While another Device plays, only Play works here** until this Device controls it. Skip, seek, speed and sleep would otherwise change a player that nobody sees. The keys that can't show a question act on the Episode that is loaded here.
+- **The system's Now Playing display** stays empty of the other Device's Episode while it only plays there. While controlling, it shows that Episode, with “on Pixel” after the podcast's name. The system sends the media keys, the headphone buttons and the lock screen's buttons only to the app that says it plays, and those have to control the other Device. So the display is needed, and the name says where the sound is. This app makes no sound meanwhile, and iOS can still give the display to another app that does.
+- The question on Play is a system alert. If no window can show it, it isn't asked, and playback moves here.
+- `PlayEntry` that arrives from another Device (Play on Pixel) is recorded here as a pick, like any other Play.
+- An interruption, a route change and sleep pause the player. After a call or a wake, the app sends `WantsToResume` and waits for `Start`.
+- When the network comes back or a sync succeeds, the app says `OnScreen` again. That ends the library's growing wait between attempts, so the Device is back within seconds. It does so only while it is on screen.
+- The Mac is on screen from launch until it quits. iPhone and iPad are on screen while a scene is active, and stay connected while they play in the background.
+- All Apple apps register as the kind `desktop`. The wire has no kind for a phone or a tablet, so the other Devices choose the symbol from the name, which has “iPhone” or “iPad” in it unless the owner changed it.
+
+Not proven on a simulator: how long iOS keeps a paused app reachable, a certificate of one's own on real hardware, real calls, headphones and CarPlay.
 
 ## Playback settings
 
