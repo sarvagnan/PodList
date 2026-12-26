@@ -104,7 +104,7 @@ export const testDataLayer = (options: {
         filterEpisodes: () => unused,
         viewCounts: unused,
         episodeDetail: () => unused,
-        statsCatalogue: unused,
+        statsCatalogue: () => unused,
         episodeTitle: () => unused,
         playbackEpisode: (id) =>
           Effect.sync(() => {

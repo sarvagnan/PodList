@@ -9,7 +9,7 @@ import {
   Units
 } from "@podlist/domain"
 import { Duration, Effect, Layer, Option, Queue, Schema, Semaphore, SubscriptionRef } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { toPlayerChapter } from "../lib/chapters.ts"
@@ -133,6 +133,14 @@ const mergeListeningAmounts = (
   return merged
 }
 
+// A dropped stats read can be retried once without replaying earlier pages.
+// Cursor failures are handled separately, since they require a fresh snapshot.
+const retryDroppedRead = {
+  times: 1,
+  while: (error: unknown) =>
+    HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError"
+}
+
 const editSettleMillis = 150
 const keepaliveBytes = 64 * 1024
 
@@ -233,6 +241,7 @@ export const serverDataLayer = (options: {
       let knownOffline = !navigator.onLine
       let catalogueGeneration = 0
       const summaryCache = new Map<string, Reads.EpisodeSummary>()
+      let allStoredIds: ReadonlySet<string> | undefined
       let nextBatchId = 0
       type Pending = {
         readonly id: string
@@ -404,6 +413,7 @@ export const serverDataLayer = (options: {
         if (refreshCatalogue) {
           catalogueGeneration++
           summaryCache.clear()
+          allStoredIds = undefined
         }
         const changed = [
           ...(refreshCatalogue ? [catalogueKey] : []),
@@ -663,23 +673,64 @@ export const serverDataLayer = (options: {
           })
         )
       )
-      const stats = (kind: "podcasts" | "episodes") =>
-        Effect.tryPromise(async () => {
-          const read = new PagedRead((continuation) =>
-            Effect.runPromise(
-              client.reads.stats({
-                params: { kind },
-                query: { pageSize: 200, ...(continuation ? { continuation } : {}) }
-              })
-            )
-          )
-          let items = await read.read()
-          const { pageControls } = await import("./PagedRead.ts")
-          for (;;) {
-            const more = pageControls(items)?.more
-            if (!more) return items
-            items = await more()
+      const entryEpisodes = (ids: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const generation = catalogueGeneration
+          const missing = [...new Set(ids.filter((id) => !summaryCache.has(id)))]
+          const fetched = new Map<string, Reads.EpisodeSummary>()
+          for (let i = 0; i < missing.length; i += 200) {
+            const rows = yield* client.reads.summaries({
+              headers: readHeaders,
+              payload: new Reads.SummaryRequest({ ids: missing.slice(i, i + 200) })
+            })
+            for (const row of rows) {
+              fetched.set(row.id, row)
+              if (generation === catalogueGeneration) summaryCache.set(row.id, row)
+            }
           }
+          const result = new Map<string, Reads.EpisodeSummary>()
+          for (const id of ids) {
+            const row = summaryCache.get(id) ?? fetched.get(id)
+            if (row !== undefined) result.set(id, row)
+          }
+          return result
+        })
+      const statsPage = (kind: "podcasts" | "episodes", continuation?: string) =>
+        client.reads
+          .stats({
+            params: { kind },
+            query: { pageSize: 200, ...(continuation ? { continuation } : {}) }
+          })
+          .pipe(Effect.retry(retryDroppedRead))
+      const statsItems = (kind: "podcasts" | "episodes", first: Reads.StatsPage) =>
+        Effect.gen(function* () {
+          let page = first
+          const items = [...page.items]
+          while (page.continuation !== null) {
+            page = yield* statsPage(kind, page.continuation)
+            items.push(...page.items)
+          }
+          return items
+        })
+      const storedEpisodes = (playedIds: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          if (allStoredIds) return allStoredIds
+          const generation = catalogueGeneration
+          // One summary request needs no size probe. For larger histories the first
+          // ID page gives us the total and doubles as page one of the dense path.
+          // Summaries carry titles and artwork URLs, so prefer IDs near full coverage.
+          if (playedIds.length > 200) {
+            const first = yield* statsPage("episodes")
+            if (playedIds.length * 5 >= first.total) {
+              const rows = yield* statsItems("episodes", first)
+              const stored = new Set(rows.map((row) => row.id))
+              // A subsequent finish or Rewind must not page the same catalogue again.
+              if (generation === catalogueGeneration) allStoredIds = stored
+              return stored
+            }
+          }
+          const summaries = yield* entryEpisodes(playedIds).pipe(Effect.retry(retryDroppedRead))
+          return new Set(summaries.keys())
         })
       const episode = (id: string) => client.reads.episode({ params: { id } })
       return DataLayer.of({
@@ -697,28 +748,7 @@ export const serverDataLayer = (options: {
         },
         serverVersion: transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion),
         runInBackground,
-        entryEpisodes: (ids) =>
-          Effect.gen(function* () {
-            const generation = catalogueGeneration
-            const missing = [...new Set(ids.filter((id) => !summaryCache.has(id)))]
-            const fetched = new Map<string, Reads.EpisodeSummary>()
-            for (let i = 0; i < missing.length; i += 200) {
-              const rows = yield* client.reads.summaries({
-                headers: readHeaders,
-                payload: new Reads.SummaryRequest({ ids: missing.slice(i, i + 200) })
-              })
-              for (const row of rows) {
-                fetched.set(row.id, row)
-                if (generation === catalogueGeneration) summaryCache.set(row.id, row)
-              }
-            }
-            const result = new Map<string, Reads.EpisodeSummary>()
-            for (const id of ids) {
-              const row = summaryCache.get(id) ?? fetched.get(id)
-              if (row !== undefined) result.set(id, row)
-            }
-            return result
-          }),
+        entryEpisodes,
         subscriptions: Effect.tryPromise(() => subscriptions.read()),
         subscription: (id) =>
           client.reads
@@ -754,14 +784,21 @@ export const serverDataLayer = (options: {
             })),
             Effect.catchTag("ReadNotFound", () => Effect.succeed(null))
           ),
-        statsCatalogue: Effect.gen(function* () {
-          const podcasts = yield* stats("podcasts")
-          const episodes = yield* stats("episodes")
-          return {
-            podcasts: new Map(podcasts.map((p) => [p.id, p.title ?? ""])),
-            episodes: new Set(episodes.map((e) => e.id))
-          }
-        }),
+        statsCatalogue: (playedIds) =>
+          Effect.gen(function* () {
+            const podcasts = yield* statsItems("podcasts", yield* statsPage("podcasts"))
+            return {
+              podcasts: new Map(podcasts.map((p) => [p.id, p.title ?? ""])),
+              episodes: yield* storedEpisodes(playedIds)
+            }
+          }).pipe(
+            // Discard the entire partial result if a cursor changes between pages.
+            Effect.retry({
+              times: 2,
+              while: (error) =>
+                error instanceof Reads.ReadChanged || error instanceof Reads.InvalidContinuation
+            })
+          ),
         episodeTitle: (id) => {
           const cached = summaryCache.get(id)
           if (cached !== undefined) return Effect.succeed(cached.title)
