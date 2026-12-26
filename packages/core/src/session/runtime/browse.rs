@@ -384,6 +384,7 @@ impl SessionActor {
         let before = std::mem::take(&mut self.state);
         self.state = before.clone();
         self.reload_state_from_db();
+        self.state_came();
         if synced {
             self.busy = false;
         }

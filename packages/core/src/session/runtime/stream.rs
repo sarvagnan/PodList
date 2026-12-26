@@ -1,6 +1,7 @@
 //! A Playlist can arrive before its Episodes. Fetch only the requested track
 //! and leave the mirror and its cursor exclusively to catalogue sync.
 use super::{HttpTransport, PlayOrder, SessionActor, SyncTransport};
+use crate::domain::playing::wire::PlayingItem;
 use crate::domain::types::{Chapter, PlaybackSettingsOverride};
 use crate::storage::EpisodeDetail;
 use serde::Deserialize;
@@ -75,9 +76,10 @@ impl SessionActor {
             .and_then(|db| db.episode_detail(id).ok().flatten())
             .map(PlaybackDetail::from)
             .or_else(|| self.browse.detail.clone().filter(|d| d.id == id))
+            .or_else(|| self.across.detail(id).cloned())
     }
 
-    fn ask_detail(
+    pub(super) fn ask_detail(
         &self,
         id: String,
         done: impl FnOnce(&mut SessionActor, Option<PlaybackDetail>) + Send + 'static,
@@ -98,34 +100,29 @@ impl SessionActor {
         );
     }
 
-    pub(super) fn stream_pending(&self, id: String, playlist: String, order: PlayOrder) {
+    /// [`Self::play_detail`] once the server has described the Episode.
+    pub(super) fn play_when_described(
+        &self,
+        playlist: String,
+        order: Option<PlayOrder>,
+        item: PlayingItem,
+    ) {
         let request = self.play_request;
+        let id = item.episode_id.clone();
         let entry = self.has_entry(&playlist, &id);
         self.ask_detail(id.clone(), move |actor, track| {
-            if request != actor.play_request || (entry && !actor.has_entry(&playlist, &id)) {
-                return;
-            }
-            if let Some(track) = track {
-                actor.browse.detail = Some(track.clone());
-                actor.play_detail(track, playlist, order);
-            } else {
-                actor.emit_error(PENDING.into());
-            }
-        });
-    }
-
-    /// Resume the restored Episode once the server has described it.
-    pub(super) fn resume_pending(&self, id: String) {
-        let request = self.play_request;
-        self.ask_detail(id, move |actor, track| {
             if request != actor.play_request {
                 return;
             }
-            if let Some(track) = track {
-                actor.browse.detail = Some(track);
-                actor.handle_toggle();
+            actor.stop_waiting();
+            if entry && !actor.has_entry(&playlist, &id) {
+                actor.start_failed();
+            } else if let Some(track) = track {
+                actor.browse.detail = Some(track.clone());
+                actor.play_detail(track, playlist, order, &item);
             } else {
                 actor.emit_error(PENDING.into());
+                actor.start_failed();
             }
         });
     }

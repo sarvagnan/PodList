@@ -91,9 +91,9 @@ impl SessionActor {
     }
 
     fn playing_playlist_id(&self) -> String {
-        let key = &self.player.key;
-        if !key.is_empty() && self.state.playlists.iter().any(|p| &p.id == key) {
-            key.clone()
+        let (_, key) = self.shown_entry();
+        if !key.is_empty() && self.state.playlists.iter().any(|p| p.id == key) {
+            key
         } else {
             self.state.active_playlist_id.clone()
         }
@@ -126,7 +126,7 @@ impl SessionActor {
     /// Called after playback ticks: recompute only if a change was recorded or the
     /// playing Entry changed.
     pub(super) fn refresh_queues_after_tick(&mut self) {
-        let player = (self.player.id.clone(), self.player.key.clone());
+        let player = self.shown_entry();
         if self.queue.dirty || self.queue.player != player {
             self.refresh_queues(false);
             self.refresh_timeline(false);
@@ -135,7 +135,7 @@ impl SessionActor {
 
     pub(super) fn refresh_queues(&mut self, force: bool) {
         self.queue.dirty = false;
-        self.queue.player = (self.player.id.clone(), self.player.key.clone());
+        self.queue.player = self.shown_entry();
         for role in [TARGET, PLAYING] {
             self.emit_queue(role, force);
         }
@@ -240,7 +240,8 @@ impl SessionActor {
         let Some(playlist) = self.state.playlists.iter().find(|p| p.id == playlist_id) else {
             return;
         };
-        let playing = (self.player.key == playlist.id).then_some(self.player.id.as_str());
+        let (id, key) = self.shown_entry();
+        let playing = (key == playlist.id).then_some(id.as_str());
         let mut print = queue_fingerprint(&self.state, playlist, playing);
         print ^= self.queue.catalogue.rotate_left(17);
         print ^= u64::from(!self.queue.target.is_empty() && role == TARGET);
@@ -573,7 +574,7 @@ impl SessionActor {
 
     /// Rewind as one undoable step; Undo restores Positions, the Cursor, Played and
     /// takes the restored Entries back out.
-    pub(super) fn handle_rewind(&mut self, playlist_id: &str, to: i64) {
+    pub(super) fn rewind_now(&mut self, playlist_id: &str, to: i64) {
         if preview_rewind(&self.state, playlist_id, to, now_millis()).is_none() {
             return;
         }

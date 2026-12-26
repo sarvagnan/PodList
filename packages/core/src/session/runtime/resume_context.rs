@@ -1,6 +1,6 @@
 //! Resume with Context: after a longer pause, play again from a little earlier.
 //!
-//! The shell keeps the choice for this computer. How far to go back is the shared
+//! All Devices share the choice (`play_choices`). How far to go back is the shared
 //! policy in `podlist-audio`. A pause belongs to the loaded Entry and is forgotten
 //! by a seek, another load or the end, so only what was just heard is replayed.
 
@@ -23,6 +23,10 @@ pub(super) struct ResumeContext {
 }
 
 impl ResumeContext {
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
     pub fn set(&mut self, on: bool) {
         self.on = on;
         if !on {

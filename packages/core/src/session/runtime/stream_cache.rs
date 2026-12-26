@@ -11,6 +11,7 @@ use crate::domain::stream_policy::{
 };
 use crate::playback::AudioInput;
 use crate::playback::stream::{Prefetched, StreamCache, StreamControl, StreamRequest};
+use crate::storage::EpisodeDetail;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,21 +129,18 @@ impl SessionActor {
     pub(super) fn begin_stream(&mut self, episode_id: &str, input: AudioInput) -> AudioInput {
         self.stop_streams();
         let stored = self.stored_detail(episode_id);
-        let input = match (input, self.streams.cache.clone()) {
-            (AudioInput::RemoteUrl { url, hint, .. }, cache) => {
-                let bearer = self.audio_bearer(&url);
-                match cache {
-                    Some(cache) => {
-                        let updated_at = stored.as_ref().and_then(|d| d.episode.audio_updated_at);
-                        AudioInput::Stream {
-                            request: StreamRequest::new(url, bearer, updated_at, cache),
-                            hint,
-                        }
-                    }
-                    None => AudioInput::RemoteUrl { url, bearer, hint },
+        let input = match input {
+            AudioInput::RemoteUrl { url, hint, .. } => {
+                match self.stream_request(&url, stored.as_ref()) {
+                    Some(request) => AudioInput::Stream { request, hint },
+                    None => AudioInput::RemoteUrl {
+                        bearer: self.audio_bearer(&url),
+                        url,
+                        hint,
+                    },
                 }
             }
-            (input, _) => input,
+            input => input,
         };
         self.streams.playing = Some(Playing {
             episode_id: episode_id.to_owned(),
@@ -155,7 +153,42 @@ impl SessionActor {
         input
     }
 
-    fn stored_detail(&self, episode_id: &str) -> Option<crate::storage::EpisodeDetail> {
+    /// None without a cache.
+    fn stream_request(&self, url: &str, stored: Option<&EpisodeDetail>) -> Option<StreamRequest> {
+        Some(StreamRequest::new(
+            url.to_owned(),
+            self.audio_bearer(url),
+            stored.and_then(|d| d.episode.audio_updated_at),
+            self.streams.cache.clone()?,
+        ))
+    }
+
+    /// Fetches the audio around a place that may be played soon, whatever the connection
+    /// costs, because a person asked for it. Then tells `done` whether it can be played.
+    pub(super) fn get_ready(
+        &self,
+        episode_id: &str,
+        url: &str,
+        start: f64,
+        duration: Option<f64>,
+        cancelled: Arc<AtomicBool>,
+        done: impl FnOnce(&mut SessionActor, bool) + Send + 'static,
+    ) {
+        let request = self.stream_request(url, self.stored_detail(episode_id).as_ref());
+        self.spawn_task(
+            "podlist-get-ready",
+            move || {
+                request.is_none_or(|request| {
+                    // Some hosts can't give a part of a file. It is fetched when it plays.
+                    request.prefetch(start, duration, &cancelled) == Prefetched::Done
+                        || request.answers()
+                })
+            },
+            done,
+        );
+    }
+
+    fn stored_detail(&self, episode_id: &str) -> Option<EpisodeDetail> {
         self.db.as_ref()?.episode_detail(episode_id).ok().flatten()
     }
 

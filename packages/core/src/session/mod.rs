@@ -12,6 +12,7 @@ pub use feeds::{
 };
 pub use queue::{TimelineEvent, TimelineKind, timeline_events};
 
+use crate::domain::play_choices::PlayChoices;
 use crate::domain::types::{
     AudioChoices, AudioSettings, PlaybackSettings, PlaybackSettingsOverride, ResolvedAudioSettings,
     ViewFilter, ViewSort,
@@ -185,6 +186,65 @@ pub struct Player {
     pub error: String,
     /// The playing Episode's show notes as the feed gave them (HTML).
     pub notes: String,
+    /// Its Podcast, or empty while the Library doesn't have it.
+    pub podcast_id: String,
+    /// The speed this Podcast has of its own, which is the one it plays at.
+    pub podcast_speed: Option<f64>,
+    /// The speed of all other Podcasts.
+    pub all_speed: f64,
+    pub elsewhere: Elsewhere,
+}
+
+/// What another Device plays (docs/design/playing-across-devices.md). While [`Self::is_shown`],
+/// the rest of [`Player`] is about its Episode.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Elsewhere {
+    /// `playing`, `paused` (only while it is controlled), `lost`, `recent`, or empty.
+    pub status: String,
+    pub name: String,
+    pub phone: bool,
+    /// The buttons here work that Device.
+    pub controlling: bool,
+    pub can_control: bool,
+    /// It hasn't done yet what was asked.
+    pub waiting: bool,
+    /// When a `lost` Device was last heard, or a `recent` one played, in epoch milliseconds.
+    pub at: i64,
+    /// Playback is on its way here.
+    pub moving: bool,
+    pub question: Option<PlayQuestion>,
+    pub offer: Option<PlaceOffer>,
+}
+
+impl Elsewhere {
+    pub fn is_shown(&self) -> bool {
+        matches!(self.status.as_str(), "playing" | "paused" | "lost")
+    }
+
+    /// The player's buttons do something.
+    pub fn is_worked(&self) -> bool {
+        !self.is_shown() || self.controlling
+    }
+}
+
+/// Play was pressed here while another Device plays. Answered with `choose`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayQuestion {
+    pub name: String,
+    /// `moveHere` or `control`. Otherwise `playHere` or `playThere`.
+    pub same_episode: bool,
+    /// The Episode that was picked here.
+    pub title: String,
+}
+
+/// Another Device was further along. `jump` goes there, `dismissJump` doesn't.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaceOffer {
+    pub name: String,
+    pub position: f64,
 }
 
 /// Snapshot for the native GPUI Settings panel.
@@ -195,6 +255,10 @@ pub struct SettingsSnapshot {
     pub server_origin: String,
     pub paired: bool,
     pub playback: PlaybackSettings,
+    /// How Play behaves, with every choice present.
+    pub play: PlayChoices,
+    /// All Devices share `play`. With an older server it is this one's own.
+    pub play_shared: bool,
     pub audio: ResolvedAudioSettings,
     pub raw_audio: AudioSettings,
     pub feed_refresh_minutes: i64,
@@ -588,6 +652,9 @@ pub enum Event {
         error: String,
     },
     Player(Player),
+    /// The Play choices to keep on this Device and hand back with `ownPlayChoices` at the
+    /// next start: those that aren't shared with the other Devices yet.
+    OwnPlayChoices(PlayChoices),
     Notes {
         id: String,
         notes: String,
