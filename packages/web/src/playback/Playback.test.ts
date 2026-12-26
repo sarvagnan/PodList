@@ -1722,6 +1722,8 @@ describe("Playing across Devices", () => {
       server: {
         /** This Device plays now. */
         readonly plays: (device: unknown) => void
+        /** Another Device presses this for the Episode here. */
+        readonly press: (button: unknown) => void
         readonly asked: Array<Record<string, unknown>>
       }
     ) => Effect.Effect<void, unknown, Playback | SyncEngine | SqlClient.SqlClient>,
@@ -1729,6 +1731,7 @@ describe("Playing across Devices", () => {
   ) =>
     Effect.gen(function* () {
       const asked: Array<Record<string, unknown>> = []
+      const pressed: Array<unknown> = []
       const { fetch } = globalThis
       let current: unknown = options.first ?? null
       vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -1736,6 +1739,7 @@ describe("Playing across Devices", () => {
         const request = JSON.parse(init.body as string) as Record<string, unknown>
         asked.push(request)
         if (request._tag === "Take") current = device(true, { item: request.item })
+        const claimed = request._tag === "Claim" ? pressed.splice(0) : []
         const answer = {
           Take: {
             _tag: "Taken",
@@ -1747,7 +1751,7 @@ describe("Playing across Devices", () => {
           Announce: { _tag: "Announced", status: status(current) },
           Yield: { _tag: "Yielded", status: status(current) },
           Command: { _tag: "Accepted", status: status(current) },
-          Claim: { _tag: "Commands", commands: [], status: status(current) }
+          Claim: { _tag: "Commands", commands: claimed, status: status(current) }
         }[request._tag as string]
         return Response.json(answer)
       })
@@ -1782,7 +1786,11 @@ describe("Playing across Devices", () => {
               current = next
               link!.received(status(next))
             }
-            yield* test(fake, { plays, asked })
+            const press = (button: unknown) => {
+              pressed.push({ id: `c${++revision}`, episodeId: "e2", button, agoMillis: 0 })
+              link!.received(status(current, { commands: 1 }))
+            }
+            yield* test(fake, { plays, press, asked })
           }),
         {
           player: Player.of(player),
@@ -1951,6 +1959,30 @@ describe("Playing across Devices", () => {
           )
         }),
       { first: device(false) }
+    )
+  )
+
+  it.live("a speed from another Device is saved for what this Episode goes by", () =>
+    withServer((_fake, server) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* playback.play
+        yield* eventually(now, (n) => n?.playing === true)
+        // The server has heard that it plays here.
+        yield* eventually(
+          Effect.sync(() => server.asked.map((a) => a._tag)),
+          (asked) => asked.includes("Take")
+        )
+        yield* Effect.sleep("20 millis")
+        server.press({ _tag: "SetSpeed", speed: 2 })
+        yield* eventually(now, (n) => n?.speed === 2)
+        yield* eventually(state, (s) => s.playbackSettings.speed === 2)
+        expect((yield* now)?.ownSpeed).toBeNull()
+        yield* playback.setSpeed(1.25, "podcast")
+        server.press({ _tag: "SetSpeed", speed: 1.75 })
+        yield* eventually(now, (n) => n?.ownSpeed === 1.75 && n.speed === 1.75)
+        expect((yield* state).playbackSettings.speed).toBe(2)
+      })
     )
   )
 

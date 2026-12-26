@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
+use crate::domain::playing::wire::PlayingButton;
 use crate::domain::types::{Entry, Episode, Playlist, Subscription};
 use crate::playback::engine::PlaybackSnapshot;
 use std::collections::VecDeque;
@@ -366,6 +367,25 @@ fn play_from_here_keeps_the_order_whatever_rows_do() {
         .handle_command(Command::new("playlistPlay", "", "top", 0.0));
     h.press_play("c", "q");
     assert_eq!(h.order(), ("a b [c]".into(), 17.0));
+}
+
+#[test]
+fn a_speed_from_another_device_is_saved_for_what_the_episode_goes_by() {
+    let mut held = Held::new(Some(60));
+    held.press_play("a", "q");
+    let own = |held: &Held| {
+        let detail = held.actor.playback_detail("a").unwrap();
+        detail.playback_settings.speed
+    };
+    let speed = |speed| PlayingButton::SetSpeed { speed };
+    held.actor.work(speed(1.5));
+    assert_eq!(held.actor.state.playback_settings.speed, 1.5);
+    assert_eq!(own(&held), None);
+    held.actor.save_speed(1.25, across::SpeedFor::ThisPodcast);
+    held.actor.work(speed(2.0));
+    assert_eq!(held.actor.player.speed, 2.0);
+    assert_eq!(own(&held), Some(2.0));
+    assert_eq!(held.actor.state.playback_settings.speed, 1.5);
 }
 
 #[test]

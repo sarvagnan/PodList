@@ -1216,7 +1216,9 @@ export class Playback extends Context.Service<
         const saveSpeed = (speed: number, how: typeof speedFor) =>
           Effect.gen(function* () {
             const own = loaded?.override.speed
-            const podcast = how?.scope === "podcast" ? (loaded?.subscriptionId ?? null) : null
+            // Without a word on what it is for, from another Device: whichever this Episode goes by.
+            const scope = how?.scope ?? (own === undefined ? "all" : "podcast")
+            const podcast = scope === "podcast" ? (loaded?.subscriptionId ?? null) : null
             // Its own speed still applies to this podcast.
             if (podcast !== null || own === undefined) {
               savedSpeed = speed

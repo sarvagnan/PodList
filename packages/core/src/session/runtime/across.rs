@@ -62,12 +62,12 @@ const RETRY_LAST: u64 = 60;
 /// What the speed menu's pick is saved for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SpeedFor {
-    #[default]
     AllPodcasts,
     ThisPodcast,
     /// This Podcast goes back to the speed of all.
     NoLongerThisPodcast,
-    /// Whichever of the two what plays goes by, for a tool that has no menu to say more.
+    /// Whichever of the two what plays goes by, for another Device or a tool, which can't say more.
+    #[default]
     WhatPlays,
 }
 
@@ -794,7 +794,7 @@ impl SessionActor {
     }
 
     /// What a button does on this Device. None of them starts sound.
-    fn work(&mut self, button: PlayingButton) {
+    pub(super) fn work(&mut self, button: PlayingButton) {
         match button {
             PlayingButton::Play {} | PlayingButton::PlayEntry { .. } => {}
             PlayingButton::Pause {} => {

@@ -227,7 +227,7 @@ A question that is gone from the view was settled: close it.
 ### Settings
 
 - "Play puts an Episode", "Playing from a Playlist" and "Resume with context": [the steps for the change to shared ones](../protocol/client-duties.md#play-choices-from-before-they-were-shared).
-- A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device does with it what a pick there does. If the Podcast has a speed of its own there, that one stays, so nothing changes.
+- A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device saves it for the Podcast if that has a speed of its own, and otherwise for all.
 - The command-line tool, MCP and the desktop's menu bar can't ask what a speed is for. They change whichever one what is playing goes by.
 
 ### The GPUI desktop app
