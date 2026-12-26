@@ -250,6 +250,7 @@ try {
 
   // A second browser device: invitation, live socket, revocation.
   await owner.goto(origin + "/settings")
+  await owner.getByRole("tab", { name: "Server" }).click()
   await owner.getByText("Manage devices and server access").click()
   await owner.click("#invite button")
   await owner.waitForSelector("#share")
