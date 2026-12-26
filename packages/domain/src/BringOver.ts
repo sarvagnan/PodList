@@ -42,34 +42,6 @@ export const matchCatalogue = (source: Catalogue, destination: Catalogue) => {
   return { subscriptions, episodes }
 }
 
-export const previewBringOver = (source: BringOverSource, destination: Catalogue) => {
-  const { subscriptions, episodes } = matchCatalogue(source, destination)
-  const playlists = [
-    ...source.state.playlists,
-    ...(source.state.trash ?? []).map(({ playlist }) => playlist)
-  ]
-  const entries = playlists.flatMap((playlist) => playlist.entries)
-  const episodeStates = Object.values(source.state.episodeStates)
-  const listeningSeconds = Object.values(source.state.listeningLog ?? {}).reduce(
-    (total, day) => total + Object.values(day).reduce((seconds, amount) => seconds + amount, 0),
-    0
-  )
-  return {
-    addedSubscriptions: source.subscriptions.length - subscriptions.size,
-    mergedSubscriptions: subscriptions.size,
-    addedEpisodes: source.episodes.length - episodes.size,
-    mergedEpisodes: episodes.size,
-    playlists: playlists.filter((playlist) => !playlist.isDefault).length,
-    entries: entries.length,
-    positions: entries.filter((entry) => entry.position > 0).length,
-    played: episodeStates.filter((episode) => episode.played !== null).length,
-    starred: episodeStates.filter((episode) => episode.starred).length,
-    listeningSeconds,
-    views: source.state.views.length,
-    downloads: source.downloads.length
-  }
-}
-
 const requireMatch = <Id extends string>(ids: ReadonlyMap<Id, Id>, id: Id) => {
   const target = ids.get(id)
   if (target === undefined)
