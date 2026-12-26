@@ -92,6 +92,32 @@ test("Play puts an Episode at the top of the Playlist when Settings says so", as
   await expect.poll(active).toEqual(before)
 })
 
+test("a Play choice made on another Device counts for the rows already on screen", async ({
+  browser,
+  page
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${demo.base}/playlists/default`)
+  const play = page
+    .locator("main [role=row]")
+    .last()
+    .getByRole("button", { name: /^Play / })
+  await expect(play).toHaveAccessibleName(/ from here$/)
+  const other = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  try {
+    const settings = await other.newPage()
+    await settings.goto(`${demo.base}/settings?group=playback`)
+    const setting = settings.getByRole("combobox", { name: "Playing from a Playlist" })
+    await expect(setting).toHaveValue("keep")
+    await setting.selectOption("top")
+    await expect(play).not.toHaveAccessibleName(/ from here$/)
+    await setting.selectOption("keep")
+    await expect(play).toHaveAccessibleName(/ from here$/)
+  } finally {
+    await other.close()
+  }
+})
+
 test("Playing from a Playlist row moves the Entry when Settings says so", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/settings?group=playback`)

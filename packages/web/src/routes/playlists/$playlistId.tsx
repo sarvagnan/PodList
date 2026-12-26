@@ -459,6 +459,7 @@ function PlaylistDetail() {
                 canEdit,
                 wide,
                 playlist.name,
+                rowsMove,
                 id === playlist.cursor,
                 id === selected,
                 id === playlist.cursor && active,
