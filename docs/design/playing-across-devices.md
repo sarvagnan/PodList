@@ -249,9 +249,13 @@ How each screen looks is in [mac.md](mac.md#player-bar), [iphone.md](iphone.md#l
 - **The system's Now Playing display** stays empty of the other Device's Episode while it only plays there. While controlling, it shows that Episode, with “on Pixel” after the podcast's name. The system sends the media keys, the headphone buttons and the lock screen's buttons only to the app that says it plays, and those have to control the other Device. So the display is needed, and the name says where the sound is. This app makes no sound meanwhile, and iOS can still give the display to another app that does.
 - The question on Play is a system alert. If no window can show it, it isn't asked, and playback moves here.
 - `PlayEntry` that arrives from another Device (Play on Pixel) is recorded here as a pick, like any other Play.
-- An interruption, a route change and sleep pause the player. After a call or a wake, the app sends `WantsToResume` and waits for `Start`.
+- An interruption, a route change and sleep pause the player. After a call or a wake, the app sends `WantsToResume` and waits for `Start`. It doesn't if someone pressed Pause meanwhile, the headphones were pulled out, or playback moved away. iOS doesn't always say that a call or another app's sound ended, so one that never ended counts no more once playback goes on by hand, or another begins while it is silent here.
+- While controlling, the Play and Pause buttons and the system's display show what was pressed until the other Device has done it, or didn't answer.
+- When a pick can't be recorded after its `Start`, for example because the Entry is gone, the app says `StartFailed`, or that the Episode from before still plays.
+- For a change of server, `stop()` runs away from the main thread. The app carries out no effect after it, also none that it already has.
+- **An older server that was updated** is noticed at the first sync after launch, once an hour, and at once when the State brings shared Play choices. A choice in Settings asks the server right away. If it can't be reached, the choice waits, and it is recorded as one for all Devices when the server turns out to share them. So another Device's doesn't replace it.
 - When the network comes back or a sync succeeds, the app says `OnScreen` again. That ends the library's growing wait between attempts, so the Device is back within seconds. It does so only while it is on screen.
-- The Mac is on screen from launch until it quits. iPhone and iPad are on screen while a scene is active, and stay connected while they play in the background.
+- The Mac is on screen from launch until it quits. iPhone and iPad are on screen while any window is seen, and stay connected while they play in the background.
 - All Apple apps register as the kind `desktop`. The wire has no kind for a phone or a tablet, so the other Devices choose the symbol from the name, which has “iPhone” or “iPad” in it unless the owner changed it.
 
 Not proven on a simulator: how long iOS keeps a paused app reachable, a certificate of one's own on real hardware, real calls, headphones and CarPlay.

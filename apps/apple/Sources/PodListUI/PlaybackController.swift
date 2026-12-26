@@ -903,10 +903,10 @@ public final class PlaybackController {
         // The other Device gets 3 seconds to stop, and this one has to load.
         for step in 0..<600 {
             try await Task.sleep(for: .milliseconds(20))
-            // Play while it plays does nothing, and says nothing.
+            // Play while it plays does nothing, and says nothing. A message comes just after its view.
             if step > 50, !remote, playing.idle { break }
             if playing.lastMessage.count != said { throw AutomationFailure(playing.lastMessage.text) }
-            if remote ? playing.shown != shown && playing.there?.waiting != true : playing.carriedOut != done && playing.idle || error != nil { break }
+            if remote ? playing.shown != shown && playing.there?.waiting != true && playing.idle : playing.carriedOut != done && playing.idle || error != nil { break }
         }
         await settle()
     }

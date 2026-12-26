@@ -65,6 +65,7 @@ struct PodListPhoneApp: App {
         }
         .commands { PadCommands() }
         .onChange(of: scenePhase) { _, phase in
+            // Read in the App, this is the phase of all windows together: the background only once none is seen.
             // Keep the listening tail when the app leaves the screen.
             PodListSession.app.setOnScreen(phase != .background)
             if phase == .active { Task { await LibraryFocus.refresh() } }
