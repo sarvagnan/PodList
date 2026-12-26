@@ -64,7 +64,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         told()
     }
     func offers(_ episode: String, at position: Double) {
-        set { $0.offer = ["id": 2, "deviceId": "pixel", "name": $0.name, "episodeId": episode, "position": position] }
+        set { $0.offer = ["id": 2, "deviceId": "pixel", "name": $0.name, "episodeId": episode, "playlistId": "default", "position": position] }
         told()
     }
     /// The connection breaks, and what was known has expired.
@@ -173,7 +173,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         let here = hub.owner == "here"
         let device: Any = hub.owner == nil ? NSNull() : [
             "id": here ? "here" : "pixel", "name": here ? "iPhone" : hub.name, "kind": here ? "pwa" : "android", "here": here,
-            "takeover": hub.takeover, "state": hub.lost != nil && !here ? "lost" : hub.playing ? "playing" : "paused", "reachable": here || hub.lost == nil, "item": hub.item,
+            "takeover": hub.takeover, "press": hub.takeover + 100, "state": hub.lost != nil && !here ? "lost" : hub.playing ? "playing" : "paused", "reachable": here || hub.lost == nil, "item": hub.item,
             "itemAgoMillis": here ? 0 : hub.lost ?? 0, "heardAgoMillis": here ? 0 : hub.lost ?? 0, "problem": NSNull(), "handled": hub.handled] as Object
         return ["clock": hub.now, "revision": hub.revision, "device": device, "offer": hub.offer ?? NSNull(), "recent": hub.recent ?? NSNull(), "commands": hub.waiting.count]
     }
@@ -217,6 +217,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         case let .startFailed(needsClick): ["_tag": "StartFailed", "needsClick": needsClick]
         case let .yielded(item): ["_tag": "Yielded", "item": json(item)]
         case let .wantsToResume(reason): ["_tag": "WantsToResume", "reason": "\(reason)"]
+        case .outputLost: ["_tag": "OutputLost"]
         case let .wantsToRewind(playlist): ["_tag": "WantsToRewind", "playlistId": playlist]
         case .tick: ["_tag": "Tick"]
         }
@@ -256,7 +257,8 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         case "Abandon": return .abandon(id: (o["id"] as! NSNumber).uint64Value)
         case "PauseAndReport": return .pauseAndReport
         case "Do": return .do(button: button(o["button"] as! Object))
-        case "Rewind": return .rewind
+        case "Rewind": return .rewind(playlistId: o["playlistId"] as! String)
+        case "RewindDropped": return .rewindDropped(playlistId: o["playlistId"] as! String)
         case "Tell":
             let message = o["message"] as! Object, name = message["name"] as? String ?? ""
             let said: CorePlayingMessage = switch message["_tag"] as! String {
@@ -291,7 +293,8 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
             CorePlayingQuestion(name: $0["name"] as! String, sameEpisode: $0["sameEpisode"] as! Bool, here: item($0["here"]), there: item($0["there"]))
         }
         let offer = (o["offer"] as? Object).map {
-            CorePlayingOffer(id: ($0["id"] as! NSNumber).int64Value, name: $0["name"] as! String, episodeId: $0["episodeId"] as! String, position: $0["position"] as! Double)
+            CorePlayingOffer(id: ($0["id"] as! NSNumber).int64Value, name: $0["name"] as! String, episodeId: $0["episodeId"] as! String,
+                             playlistId: $0["playlistId"] as? String, position: $0["position"] as! Double)
         }
         return CorePlayingView(available: o["available"] as! Bool, bar: shown, question: question, moving: o["moving"] as! Bool, offer: offer)
     }
