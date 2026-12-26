@@ -277,75 +277,86 @@ pub fn row_play_changes(playlist: &Playlist, episode_id: &str, play: PlaylistPla
 
 pub fn add_many_changes(ids: &[String], playlist: &Playlist, placement: Placement) -> Vec<Change> {
     let mut seen = HashSet::new();
-    let unique: Vec<String> = ids
+    let unique: Vec<&str> = ids
         .iter()
-        .filter(|id| seen.insert((*id).clone()))
-        .cloned()
+        .map(String::as_str)
+        .filter(|&id| seen.insert(id))
         .collect();
-    let has_cursor = playlist
-        .cursor
-        .as_deref()
-        .is_some_and(|c| playlist.entries.iter().any(|e| e.episode_id == c));
-    let order: Vec<String> = if placement != Placement::Next {
-        unique.clone()
-    } else if has_cursor {
-        unique.iter().rev().cloned().collect()
-    } else {
-        let mut o = Vec::with_capacity(unique.len());
-        if let Some(first) = unique.first() {
-            o.push(first.clone());
+    if unique.is_empty() {
+        return Vec::new();
+    }
+
+    let mut order = unique.clone();
+    let check_order = match placement {
+        // Last always appends, even when it takes an existing Entry out first.
+        Placement::Last => false,
+        Placement::Next if unique.len() == 1 => false,
+        Placement::Next => {
+            let cursor = playlist
+                .cursor
+                .as_deref()
+                .filter(|&c| playlist.entries.iter().any(|e| e.episode_id == c));
+            // With no valid Cursor the first add establishes one. Reverse the
+            // remaining adds so each insertion after the Cursor is in order.
+            if cursor.is_some() {
+                order.reverse();
+            } else {
+                order[1..].reverse();
+            }
+            // Only adding the Cursor itself can move the insertion point.
+            cursor.is_some_and(|c| seen.contains(c))
         }
-        o.extend(unique.iter().skip(1).rev().cloned());
-        o
+        Placement::Now => true,
     };
 
     let mut changes: Vec<Change> = order
         .iter()
-        .map(|id| Change::AddEntry {
+        .map(|&id| Change::AddEntry {
             playlist_id: playlist.id.clone(),
-            episode_id: id.clone(),
+            episode_id: id.into(),
             placement,
         })
         .collect();
+    if !check_order {
+        return changes;
+    }
 
     let mut result = playlist.clone();
     for id in &order {
-        result = playlist::add_entry(&result, id, placement, 0).0;
+        playlist::add_entry_to(&mut result, id, placement, 0);
     }
-    let resulting_order: Vec<&str> = result
+    let resulting_order = result
         .entries
         .iter()
-        .filter(|e| seen.contains(&e.episode_id))
         .map(|e| e.episode_id.as_str())
-        .collect();
-    let wanted_order: Vec<&str> = unique.iter().map(String::as_str).collect();
-    if resulting_order != wanted_order
+        .filter(|id| seen.contains(id));
+    if resulting_order.ne(unique.iter().copied())
         && let Some(first_idx) = result
             .entries
             .iter()
-            .position(|e| seen.contains(&e.episode_id))
+            .position(|e| seen.contains(e.episode_id.as_str()))
     {
         let mut anchor = if first_idx > 0 {
             Some(result.entries[first_idx - 1].episode_id.clone())
         } else {
             None
         };
-        for id in &unique {
+        for &id in &unique {
             changes.push(Change::MoveEntry {
                 playlist_id: playlist.id.clone(),
-                episode_id: id.clone(),
+                episode_id: id.into(),
                 after: anchor,
             });
-            anchor = Some(id.clone());
+            anchor = Some(id.into());
         }
     }
 
     if placement == Placement::Now
-        && let Some(first) = unique.first()
+        && let Some(&first) = unique.first()
     {
         changes.push(Change::SetCursor {
             playlist_id: playlist.id.clone(),
-            episode_id: Some(first.clone()),
+            episode_id: Some(first.into()),
         });
     }
     changes
