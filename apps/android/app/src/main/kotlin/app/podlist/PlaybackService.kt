@@ -165,6 +165,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     /** The Episode that a seek on its way was meant for. */
     private var seekFor: String? = null
     private var pressedPlayAt = NotPressed
+    /** What a tap asked the other Device for, and when. */
+    private var askedThere: Pair<Boolean, Long>? = null
     /** A seek landed after Play was pressed, so the answer to that press has an older place. */
     private var seekAfterPress = false
     /** [CorePlayingEffect.Start] came, but no sound yet. */
@@ -825,7 +827,13 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         // A second tap can come before the answer to the first.
         val starting = SystemClock.elapsedRealtime() - pressedPlayAt < 500 && devices.view.value.question == null
         when {
-            there != null -> press(if (there.playing) CorePlayingButton.Pause else CorePlayingButton.Play)
+            there != null -> {
+                // Until it has answered, a second tap means the opposite of the first.
+                val now = SystemClock.elapsedRealtime()
+                val plays = askedThere?.takeIf { now - it.second < 2_000 }?.first ?: there.playing
+                askedThere = !plays to now
+                press(if (plays) CorePlayingButton.Pause else CorePlayingButton.Play)
+            }
             wanted() || starting || devices.view.value.moving -> press(CorePlayingButton.Pause)
             else -> pressPlay(canAsk = true)
         }

@@ -184,6 +184,8 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
 
         model.togglePlayback()
         await("pause") { last<CorePlayingEvent.Press>()?.button == CorePlayingButton.Pause }
+        model.togglePlayback()
+        await("the opposite, before the Mac has answered") { last<CorePlayingEvent.Press>()?.button == CorePlayingButton.Play }
         model.seek(40.0)
         await("seek") { last<CorePlayingEvent.Press>()?.button == CorePlayingButton.Seek(40.0) }
         assertTrue("Shown at once", position() in 40.0..42.0)
