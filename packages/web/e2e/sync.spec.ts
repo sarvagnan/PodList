@@ -142,24 +142,42 @@ test("failed edits stay optimistic, Retry keeps ids, and tab closure drops unsen
 test("a lost push response retries the same committed edit exactly once", async ({ page }) => {
   await open(page)
   const baseline = await (await fetch(`${demo.base}/api/sync/pull?since=0`)).json()
-  let lost = true
+  const storedStars = async () => {
+    const pulled = await (await fetch(`${demo.base}/api/sync/pull?since=${baseline.cursor}`)).json()
+    return pulled.operations.filter(
+      (operation: { change: { _tag: string } }) => operation.change._tag === "SetStar"
+    )
+  }
+  const submitted: string[] = []
   await page.route("**/api/sync/push", async (route) => {
-    if (lost) {
-      await route.fetch()
-      await route.abort()
-    } else await route.continue()
+    const { operations } = route.request().postDataJSON()
+    expect(operations).toHaveLength(1)
+    submitted.push(operations[0].id)
+    // A live notification of the commit can trigger another push before the actual click.
+    const clicked = await page.evaluate(() => performance.getEntriesByName("retry").length > 0)
+    if (clicked) return route.continue()
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    await route.abort()
   })
   await star(page).click()
   const pending = page.getByRole("status").filter({ hasText: "pending in this tab" }).first()
   await expect(pending).toBeVisible()
-  lost = false
-  await pending.getByRole("button", { name: "Retry" }).click()
-  await expect(pending).toBeHidden()
-  const pulled = await (await fetch(`${demo.base}/api/sync/pull?since=${baseline.cursor}`)).json()
-  const stars = pulled.operations.filter(
-    (operation: { change: { _tag: string } }) => operation.change._tag === "SetStar"
+  await expect(pending).toContainText("New edits need a connection")
+  expect(await storedStars()).toEqual([expect.objectContaining({ id: submitted[0] })])
+  const retry = pending.getByRole("button", { name: "Retry" })
+  await retry.evaluate((button) => {
+    button.addEventListener("click", () => performance.mark("retry"), { once: true })
+  })
+  const delivered = page.waitForResponse(
+    (response) => response.url().endsWith("/api/sync/push") && response.ok()
   )
-  expect(stars).toHaveLength(1)
+  await retry.click()
+  await delivered
+  await expect(pending).toBeHidden()
+  expect(submitted.length).toBeGreaterThanOrEqual(2)
+  expect(new Set(submitted).size).toBe(1)
+  expect(await storedStars()).toEqual([expect.objectContaining({ id: submitted[0] })])
 })
 
 test("polling catches native edits when WebSockets cannot connect", async ({ page }) => {
