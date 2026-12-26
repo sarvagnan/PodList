@@ -209,7 +209,7 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     pub fn health(&self, db: &LocalDatabase) -> Result<Health, SyncError> {
-        db.set_meta("serverProtocolVersion", &LEGACY_VERSION.to_string())?;
+        // What the Library knows stays until the answer: edits made meanwhile go by it.
         let text = self.transport.request("GET", "/api/health", None)?;
         let health: Health = serde_json::from_str(&text)?;
         if health.status != "ok" {

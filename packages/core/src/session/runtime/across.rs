@@ -1623,7 +1623,13 @@ impl SessionActor {
             return;
         }
         let unheard = self.unheard();
-        if unheard != PlayChoices::default() && self.choose_play(unheard) {
+        if unheard != PlayChoices::default() {
+            // The State can come before the server's version, and until then the change can't be
+            // recorded. It must not lose to what the State has: this is tried again with the version.
+            let heard = self.server.is_none() || self.across.version.is_some();
+            if !heard || !self.choose_play(unheard) {
+                return;
+            }
             self.set_unheard(&PlayChoices::default());
         }
         let waits = self.db.as_ref().and_then(|db| db.load_outbox().ok());
