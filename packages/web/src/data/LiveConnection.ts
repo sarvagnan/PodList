@@ -136,14 +136,14 @@ export class LiveConnection {
   /** Someone looks at the app or presses Play, so don't wait for a dead connection to break. */
   private wake() {
     if (this.stopped || this.socket === undefined) return
-    if (this.connected) {
-      if (Date.now() - this.heardAt < quiet) return
-      const silent = this.socket
-      silent.onmessage = null
-      silent.onclose = null
-      silent.close()
-      this.closed?.()
-    } else if (Date.now() - this.heardAt < 5_000) return
+    if (Date.now() - this.heardAt < (this.connected ? quiet : 5_000)) return
+    // What the old one still says must not be taken for the new one.
+    const old = this.socket
+    old.onmessage = null
+    old.onclose = null
+    old.onerror = null
+    old.close()
+    if (this.connected) this.closed?.()
     this.wait = 1_000
     clearTimeout(this.reconnectTimer)
     this.connect()
