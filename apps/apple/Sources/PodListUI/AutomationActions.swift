@@ -169,7 +169,6 @@ public final class AutomationActions {
             if let target { try await checkPlaylist(target) }
             let placement: Placement = name == "play_episode" ? .now : arguments["placement"]?.string == "next" ? .next : .last
             guard let result = await editor.add(ids, to: target, placement: placement, undoManager: undoManager) else { throw AutomationFailure(editor.error ?? "Could not add Episodes. Retry.") }
-            await player?.settle()
             if name == "play_episode", let error = player?.error { throw AutomationFailure(error) }
             return ["playlist_id": .string(result), "episode_ids": .array(ids.map(JSONValue.string)), "undo": .string(editor.undoTitle)]
         case "set_starred", "set_played":
