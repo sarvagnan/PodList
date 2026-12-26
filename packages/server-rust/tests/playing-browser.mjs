@@ -247,6 +247,12 @@ const shot = async (page, name) => {
 }
 const toast = (page, text) => page.getByText(text).first().waitFor()
 
+const cursorTo = ({ playlistId, episodeId }) =>
+  push([
+    { _tag: "SetActivePlaylist", playlistId },
+    { _tag: "SetCursor", playlistId, episodeId }
+  ])
+
 /** The shared Rust client, named Pixel, with a player that makes no sound. */
 const peer = async (name = "Pixel") => {
   const { code } = await access({ action: "invite" })
@@ -269,11 +275,7 @@ const peer = async (name = "Pixel") => {
     tell,
     /** As a person's pick there: it is recorded too. */
     play: async (item) => {
-      const { playlistId, episodeId } = item
-      await push([
-        { _tag: "SetActivePlaylist", playlistId },
-        { _tag: "SetCursor", playlistId, episodeId }
-      ])
+      await cursorTo(item)
       tell({ play: item })
     },
     press: (pressed, canAsk = true) =>
@@ -681,10 +683,13 @@ scenario("offer", async () => {
   // Both play without the server. Play was pressed here last, and Pixel was further along.
   const pixel = await peer()
   try {
-    await pixel.play(itemOf(1, 1500))
-    await shows(mac.page, "Playing on Pixel")
+    const item = itemOf(1, 1500)
+    await cursorTo(item)
+    await delay(1000)
     await stop()
-    await hidden(mac.page, "Playing on Pixel")
+    // The Mac doesn't hear of this place, or it would go on from there.
+    pixel.tell({ play: item })
+    await until("Pixel plays", () => pixel.state.playing)
     await button(mac.page, "Play").click()
     await plays(mac.page)
     assert(pixel.state.playing)
@@ -817,7 +822,8 @@ scenario("keyboard", async () => {
       phone.page.evaluate((name) => document.activeElement.textContent === name, name)
     )
   await focused("Move here")
-  await phone.page.keyboard.press("Tab")
+  // Safari goes to buttons with Option only.
+  await phone.page.keyboard.press(values.browser === "webkit" ? "Alt+Tab" : "Tab")
   await focused("Control")
   await phone.page.keyboard.press("Enter")
   await shows(phone.page, "Controlling Mac browser")
