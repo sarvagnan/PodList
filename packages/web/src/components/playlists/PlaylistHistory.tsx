@@ -32,17 +32,32 @@ import { EmptyState } from "../lists/ListRow.tsx"
 // and when), under date headings, newest first. Each Timeline moment can be rewound to
 // (CONTEXT.md › Rewind; docs/design/ui-layout.md › Playlist settings and Rewind).
 
-const clock = (millis: number) =>
-  new Date(millis).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+// Share formatters across rows, but pick up changes to the local time zone on each render.
+const makeClock = () => {
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" })
+  return (millis: number) => {
+    const date = new Date(millis)
+    return Number.isNaN(date.getTime()) ? date.toString() : time.format(date)
+  }
+}
 
-const dayOf = (millis: number) => {
-  const date = new Date(millis)
-  const today = new Date()
+const makeDayOf = () => {
+  const heading = new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short"
+  })
   const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
-  const days = Math.round((start(today) - start(date)) / 86_400_000)
-  if (days === 0) return "Today"
-  if (days === 1) return "Yesterday"
-  return date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })
+  const today = start(new Date())
+  return (millis: number) => {
+    const date = new Date(millis)
+    if (Number.isNaN(date.getTime())) return date.toString()
+    // Neighbouring local midnights can be 23 or 25 hours apart.
+    const days = Math.round((today - start(date)) / 86_400_000)
+    if (days === 0) return "Today"
+    if (days === 1) return "Yesterday"
+    return heading.format(date)
+  }
 }
 
 function ByDay<T>({
@@ -54,6 +69,7 @@ function ByDay<T>({
   readonly at: (item: T) => number
   readonly children: (item: T) => ReactNode
 }) {
+  const dayOf = makeDayOf()
   const days: Array<{ day: string; items: Array<T> }> = []
   for (const item of items) {
     const day = dayOf(at(item))
@@ -85,6 +101,7 @@ export function PlaylistHistory({ playlist }: { readonly playlist: Playlist.Play
       </EmptyState>
     )
   }
+  const clock = makeClock()
   return (
     <ByDay items={playlist.history} at={(h) => h.finishedAt}>
       {(h) => (
@@ -139,6 +156,7 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
       </EmptyState>
     )
   }
+  const clock = makeClock()
   const preview = asking ? previewRewind(state, playlist.id, momentOf(asking), Date.now()) : null
   const rewind = async (event: TimelineEvent) => {
     const to = momentOf(event)
@@ -165,61 +183,65 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
         yourself, stay as they are.
       </p>
       <ByDay items={events} at={momentOf}>
-        {(event) => (
-          <li
-            key={`${event._tag}-${event._tag === "Edited" ? event.kind : ""}-${event.episodeId}-${momentOf(event)}`}
-            className="group flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-b px-2 py-2 last:border-b-0"
-          >
-            <span className="w-12 shrink-0 text-small text-muted-foreground tabular-nums">
-              {clock(momentOf(event))}
-            </span>
-            {event._tag === "Finished" ? (
-              <HistoryIcon aria-hidden="true" className="size-4 shrink-0 text-positive" />
-            ) : event._tag === "Edited" ? (
-              editIcon[event.kind]
-            ) : (
-              <Play aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            )}
-            <span className="min-w-0 grow basis-[12rem]">
-              <span className="block text-row">
-                {event._tag === "Edited" ? (
-                  // Your own edits: kept by a Rewind, and said as yours.
-                  <>
-                    {editWords[event.kind][0]}
-                    <span className="font-medium">{title(event.episodeId)}</span>
-                    {editWords[event.kind][1]}
-                  </>
-                ) : (
-                  <>
-                    {event._tag === "Finished" ? "Finished " : "Listened to "}
-                    <span className="font-medium">{title(event.episodeId)}</span>
-                  </>
+        {(event) => {
+          const moment = momentOf(event)
+          const time = clock(moment)
+          return (
+            <li
+              key={`${event._tag}-${event._tag === "Edited" ? event.kind : ""}-${event.episodeId}-${moment}`}
+              className="group flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 border-b px-2 py-2 last:border-b-0"
+            >
+              <span className="w-12 shrink-0 text-small text-muted-foreground tabular-nums">
+                {time}
+              </span>
+              {event._tag === "Finished" ? (
+                <HistoryIcon aria-hidden="true" className="size-4 shrink-0 text-positive" />
+              ) : event._tag === "Edited" ? (
+                editIcon[event.kind]
+              ) : (
+                <Play aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 grow basis-[12rem]">
+                <span className="block text-row">
+                  {event._tag === "Edited" ? (
+                    // Your own edits: kept by a Rewind, and said as yours.
+                    <>
+                      {editWords[event.kind][0]}
+                      <span className="font-medium">{title(event.episodeId)}</span>
+                      {editWords[event.kind][1]}
+                    </>
+                  ) : (
+                    <>
+                      {event._tag === "Finished" ? "Finished " : "Listened to "}
+                      <span className="font-medium">{title(event.episodeId)}</span>
+                    </>
+                  )}
+                </span>
+                {event._tag === "Listened" && (
+                  <span className="block text-small text-muted-foreground tabular-nums">
+                    {/* A place in the Episode, said as one, so it doesn't read as a second clock
+                        beside the time of day; a listen that didn't move gives one place. */}
+                    {Math.round(event.to) === Math.round(event.from)
+                      ? `At ${formatTime(event.from)} in the Episode`
+                      : `${formatTime(event.from)} to ${formatTime(event.to)} in the Episode`}
+                    {event.end > event.start ? ` · until ${clock(event.end)}` : ""}
+                  </span>
                 )}
               </span>
-              {event._tag === "Listened" && (
-                <span className="block text-small text-muted-foreground tabular-nums">
-                  {/* A place in the Episode, said as one, so it doesn't read as a second clock
-                      beside the time of day; a listen that didn't move gives one place. */}
-                  {Math.round(event.to) === Math.round(event.from)
-                    ? `At ${formatTime(event.from)} in the Episode`
-                    : `${formatTime(event.from)} to ${formatTime(event.to)} in the Episode`}
-                  {event.end > event.start ? ` · until ${clock(event.end)}` : ""}
-                </span>
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={() => setAsking(event)}
-              // The visible words first (label in name), then which moment.
-              aria-label={`Rewind to here: ${clock(momentOf(event))}, ${title(event.episodeId)}`}
-              // Keep its space and Tab stop; touch has no hover to reveal it.
-              className="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-small font-medium text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:hover)]:opacity-0"
-            >
-              <RotateCcw aria-hidden="true" className="size-4" />
-              Rewind to here
-            </button>
-          </li>
-        )}
+              <button
+                type="button"
+                onClick={() => setAsking(event)}
+                // The visible words first (label in name), then which moment.
+                aria-label={`Rewind to here: ${time}, ${title(event.episodeId)}`}
+                // Keep its space and Tab stop; touch has no hover to reveal it.
+                className="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-small font-medium text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:hover)]:opacity-0"
+              >
+                <RotateCcw aria-hidden="true" className="size-4" />
+                Rewind to here
+              </button>
+            </li>
+          )
+        }}
       </ByDay>
       <ConfirmDialog
         open={asking !== null}
