@@ -769,6 +769,17 @@ export function buildPlayingDeviceVectors() {
     })
   )
   add(
+    "The app was killed while it played: after a restart Play starts at once, from its own place",
+    ...connected(status(1, mac({ id: "phone", name: "iPhone", reachable: false })), {
+      view: bar("Nothing")
+    }),
+    player(500, item("e", 95), false),
+    press(1_000, play, {
+      effects: [start(item("e", 95))],
+      requests: [take(1, item("e", 95), false)]
+    })
+  )
+  add(
     "An older server, or none: everything is as before",
     news(0, { _tag: "Connected" }),
     press(1_000, pick(item()), { effects: [start(item(), true)] }),

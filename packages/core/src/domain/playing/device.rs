@@ -625,10 +625,12 @@ impl PlayingRules {
         device.here || device.id == self.device_id
     }
 
-    /// The Playing Device, when that is not this app or tab.
+    /// The Playing Device, when that is not this app or tab. Nor one of this Device that is no
+    /// longer connected: the app was killed or the page reloaded, and nobody is left to move from.
     fn other(&self, at: i64) -> Option<&PlayingDevice> {
         let (status, _) = self.status.as_ref().filter(|_| self.informed(at))?;
-        status.device.as_ref().filter(|d| !d.here)
+        let gone = |d: &PlayingDevice| self.same_device(d) && !d.reachable;
+        status.device.as_ref().filter(|d| !d.here && !gone(d))
     }
 
     fn sounds_elsewhere(&self, at: i64) -> Option<&PlayingDevice> {
