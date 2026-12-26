@@ -59,7 +59,7 @@ An iPhone or iPad is reachable while it plays. iOS suspends the app soon after a
 | The other Device crashes, sleeps or runs out of battery | Becomes "lost" after 30 seconds, then Continue here |
 | A Mac wakes and wants to go on, but playback has moved | Stays paused |
 | A phone call or alarm ends after playback has moved | Stays paused |
-| A command arrives late | Dropped after 5 seconds. A Device must never start making noise minutes later |
+| A press arrives late | Dropped 5 seconds after it was made, wherever it waited. A Device must never start making noise minutes later |
 | A command meant for an earlier Episode | Refused, and the controls refresh |
 | Two Devices control the same one | Allowed. Commands are taken in order and both see the result |
 | A browser tab refuses to start sound | The controlling Device says that the browser needs a click |
@@ -79,25 +79,38 @@ The simplest safe behaviour, where the cases above left something open.
 | Case | Result |
 | --- | --- |
 | Playback moves away from a Device that isn't connected | Nobody waits for it. The move is done at once, and it hears of it when it comes back |
-| Play while the other Device is paused or lost | Plays here without a question. The same Episode goes on from the other's place if that one is lost or paused less than 2 minutes ago (by then it has synced). A place that the person chose, like a Chapter, stays that place |
+| Play while the other Device is paused or lost | Plays here without a question. A place that the person chose, like a Chapter, stays that place. Otherwise the newest place counts, see the next row |
+| Which place is the newest | What was heard here, a seek and a Rewind here count from that moment. The other Device's place counts if it is newer and it stopped less than 2 minutes ago: by then the Library here has synced. If the Library is behind by 20 seconds of audio or less, that is the same listening saved a little earlier, and the other place counts at any age. Continue here follows the same rule |
+| A question stands for a while, and the place of that Episode changes elsewhere meanwhile | The place from when Play was pressed counts. If the other Device got to that Episode itself, it goes on there |
+| A Device listened without a connection | The server takes the newer place from its synced Positions, so the bar and Continue here on every Device have it too. After a Rewind the Library's places count |
 | Another Device was further along, and this one won | Only the winner offers the jump, only for the same Episode, and only if the places are over a minute apart |
 | Two presses close together, and one Device was cut off meanwhile | It says whether Play was pressed there since it last held playback. If not, the order the server saw counts, not an age that a slow network made look younger |
-| A Device that played longest ago reconnects, and the winner has paused since | It still pauses. Only a new press of Play takes playback back |
+| A Device reconnects while it plays, and the winner has paused since | A Device that playback was moved away from pauses. Only a new press of Play takes playback back. One that never held playback goes on: nothing else plays then |
+| Play was pressed here before the server heard of a newer press elsewhere | The newer press wins, whichever arrives first. A Device tells the time of a press by the server's clock, so its own clock doesn't matter |
+| Play here, then Pause before the server has answered | It is told that this Device paused, also when the answer got lost |
+| An app crashed while it played and was opened again, or its tab was closed and another is open | Shown as paused after 5 seconds, not as playing or lost |
 | Another tab of the same browser plays | Moves here without a question, as now |
-| The app was killed while it played, or the page reloaded | Nobody is left to move from. Play starts at once, from where this Device had stored it |
+| The app was killed while it played, or the page reloaded | Nobody is left to move from. Play starts at once, at the newest place known here: the stored one, or up to 20 seconds further if the server had heard that |
 | A command arrives twice, or the answer to it gets lost | Each is given out once. A person can press again |
 | A Device takes long to fetch its commands | The time that took counts towards the 5 seconds |
-| The answer to a move takes over 10 seconds | Playback has moved here, but stays paused |
-| The audio takes over 30 seconds to get ready | The move is given up, and the other Device goes on |
+| The answer to a move takes over 5 seconds | The move is given up and says that the other Device didn't answer. If it had stopped by then, it stays paused |
+| The audio takes over 30 seconds to get ready | The move is given up, and the other Device goes on. Until then "moving" shows that it is on its way, and it can be cancelled. The 5 seconds of a press count from when the audio is ready |
 | The other Device goes on to its next Episode during a move | The next one is made ready here, then starts |
-| Playback moves to a third Device during a move | That one plays, this one says so |
+| Playback moves to a third Device during a move | That one plays, this one says so, also while the audio still gets ready here |
+| Another Episode is picked here during a move | It replaces the move without a question, and starts when the other Device has stopped |
+| A move is cancelled while the other Device stops | That one stays paused. What was loaded here stays loaded |
 | Play is pressed before the server has answered, just after launch | Plays here at once, as when offline. The latest press wins |
-| The connection breaks | What was known counts for another 10 seconds. After that this Device is offline and the feature hides |
+| The connection breaks | What was known counts for another 10 seconds. After that this Device is offline and the feature hides. The place it last heard of still counts, if it is the newest |
 | A phone call ends, and the server can't be reached | Goes on, as now: a phone without a network must not stay silent |
 | A computer wakes, and the server doesn't answer within 3 seconds | Stays paused |
 | A Device pauses and leaves the screen | Stays connected for a minute, so it can be started from afar for that long |
 | A Device from before version 13 plays | "Played on Pixel 2 minutes ago", for an hour. Its Positions are all that is known, so it can't be paused from here |
-| Rewind while the other Device plays that Playlist | This Device takes over, paused. Then it rewinds |
+| Rewind while the other Device plays that Playlist | This Device takes over, paused. Then it rewinds, after 4.5 seconds at most |
+| Play here while a Rewind waits for the other Device | Does nothing. The places change with the Rewind, so an older one would be saved again |
+| A jump or a Rewind here during a move | The jump does nothing: the place is only known when playback is here. A Rewind of that Playlist ends the move |
+| A Chapter of the same Episode is chosen while controlling | The other Device plays from there |
+| The server is put back to an older version | Noticed 5 seconds after connecting. From then on everything is as before, also after a wake |
+| An app quits, or changes its server, while playback is there | It says that it paused. It waits for that for 1 second at most |
 | More than 16 commands wait for a Device | The next is refused, as if it didn't answer |
 
 One consequence needs care when this is released. "Older apps go on working" holds for playing, but not for syncing: as soon as one Device has saved or carried over a Play choice, apps from before version 13 stop syncing until they are updated, and say so ([ADR 0014](../adr/0014-versioned-sync-and-safe-refusals.md)). That is the rule for every new operation. So release the apps together with the server.
@@ -116,6 +129,7 @@ How the parts fit:
 
 - `POST /api/playing` carries everything a Device says. The live connection only delivers, so it stays read-only with small limits. [Protocol](../protocol/README.md#the-playing-device).
 - [wire.rs](../../packages/core/src/domain/playing/wire.rs) has the messages, [hub.rs](../../packages/core/src/domain/playing/hub.rs) the server's rules and [device.rs](../../packages/core/src/domain/playing/device.rs) those of a client. None has a clock or a network, so [playing-device.json](../../packages/domain/protocol/playing-device.json) tests the client's in Rust, TypeScript, Swift and Kotlin.
+- [playing_together](../../packages/core/tests/playing_together) runs both sides with a pretend network, Library and clock: every case that went wrong once, and random people with three Devices.
 - [playing.rs](../../packages/core/src/sync/playing.rs) brings a client's rules the live connection, with the certificate check that HTTP uses. The web app has [its own](../../packages/web/src/platform/Playing.ts) around the same rules.
 - [Tests with two and three clients](../../packages/server-rust/tests/playing.rs) run against the real server over real sockets.
 
@@ -132,12 +146,12 @@ The library decides, the app plays. An app says what happened, and does what it 
 | Make it | `library.playing(server, deviceId, host)` on `CoreLibrary` | `PlayingClient::start(server, device_id, host)` in `podlist_core::sync` | `new PlayingClient({ core, deviceId, host })` in `platform/Playing.ts`, given to `serverDataLayer({ playing })` |
 | Say something | `playing.send(event)` | `client.send(event)` | `client.send(event)` |
 | Be told | `CorePlayingHost`: `perform(effect)`, `show(view)`, `syncWanted()` | `PlayingHost`, the same three | `perform(effect)`, `show(view)`. Changes of the Library already come through the data layer |
-| End it | `playing.stop()` | `client.stop()` | The data layer does |
+| End it | `playing.stop()`, or `finish(waitMillis)` when the app quits | `client.stop()`, or `finish(wait)` when the app quits | The data layer does |
 
 - One for the whole app, made when a profile opens. Stop it and make another when the server or the Device's id changes. `server` is none in Standalone.
 - `send` never blocks. The host is called on a thread of the library: hand each call to the main thread **in the same order**, and return. On the web, effects are carried out inside `send`, so a `Start` is still inside the click that asked for it.
 - `syncWanted`: run the ordinary sync now. If one is running, run another after it. Keep the timer as it is, for when there is no connection.
-- Before quitting: pause, send `Player` with `playing: false`, then `stop()`.
+- Before quitting: pause, send `Player` with `playing: false`, then `finish(wait)`. That tells the server, so it can block: usually for a moment, and `wait` at most (never over 5 seconds on Apple and Android). 2 to 3 seconds suit a slow network. It returns at once when playback isn't here. `stop()` is the same with 1 second at most, for a change of server. After either returns the host hears nothing more. Both may be called from within a call to the host, and then don't wait. On the web `stop()` never blocks, and it can be called on `pagehide` when the page isn't kept (`event.persisted` is false).
 
 ### Events to send
 
@@ -145,7 +159,7 @@ The library decides, the app plays. An app says what happened, and does what it 
 | --- | --- |
 | `OnScreen(visible)` | At launch, and when the app comes on screen or leaves it. Nothing connects before this or a press |
 | `Player(item, playing)` | Whenever the player changes: another Episode, play, pause, seek, speed, sleep timer, end. Every 10 seconds while it plays. At launch with the Episode that is loaded, paused. `playing` is what the listener wants, so it stays true while buffering. The next Episode of the Playlist starting by itself is only this |
-| `Press(button, canAsk, exact)` | A person works playback in any way. `Play` goes on with what is loaded, `PlayEntry(item)` plays something picked, with the place, speed and sleep timer it would have here. `canAsk` is false for headphones, media keys, the lock screen, the car, Siri, Shortcuts, MCP and the command line. `exact` is true when the person chose the place: a Chapter, a time in a link, a Timeline point |
+| `Press(button, canAsk, exact)` | A person works playback in any way. `Play` goes on with what is loaded, `PlayEntry(item)` plays something picked, with the place, speed and sleep timer it would have here. `canAsk` is false for headphones, media keys, the lock screen, the car, Siri, Shortcuts, MCP and the command line. `exact` is true when the person chose the place: a Chapter, a time in a link, a Timeline point. A seek or skip while paused is a press too: that is how the library knows that the place here is newer than another Device's |
 | `Choose(choice)` | A button of the bar or the question, see below |
 | `Prepared(id)`, `PrepareFailed(id)` | The answer to `Prepare` |
 | `StartFailed(needsClick)` | The sound of `Start` didn't come |
