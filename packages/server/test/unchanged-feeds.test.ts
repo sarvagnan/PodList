@@ -235,3 +235,86 @@ it.effect("revalidates after LRU eviction and records a permanent move on an ide
     })
   )
 )
+
+it.effect("a rolled-back refresh cannot replace a preview or seed the next check", () =>
+  run(({ library, sql, respond }) =>
+    Effect.gen(function* () {
+      yield* library.refresh("s")
+      const changed = xml
+        .replace("Night Shift Histories", "New show")
+        .replace("The night the bridge", "New episode")
+      respond(new Response(changed))
+      yield* library
+        .refresh("s")
+        .pipe(Effect.andThen(Effect.fail("rollback")), sql.withTransaction, Effect.flip)
+      expect((yield* library.readFeed(url)).title).toBe("Night Shift Histories")
+      // SQLite can reuse both rolled-back change numbers for different writes.
+      yield* sql`UPDATE subscription SET title = 'Intervening'`
+      yield* sql`UPDATE episode SET title = 'Intervening' WHERE guid = 'ns-0212'`
+      respond(new Response(changed))
+      expect(yield* library.refresh("s")).toEqual({ ...updated, changed: 1 })
+      expect((yield* library.readFeed(url)).title).toBe("New show")
+    })
+  )
+)
+
+it.effect("a partial response cannot publish a preview, validator or catalogue update", () =>
+  run(({ library, sql, respond }) =>
+    Effect.gen(function* () {
+      respond(new Response(xml, { headers: { etag: "good" } }))
+      yield* library.refresh("s")
+      const partial = xml.replace("Night Shift Histories", "Partial")
+      for (const response of [
+        new Response(partial, { status: 206 }),
+        new Response(partial, { headers: { "content-range": "bytes 0-200/300" } }),
+        new Response(partial, {
+          headers: { "content-encoding": "identity", "content-length": "10000" }
+        }),
+        new Response(partial, {
+          headers: { "content-length": String(Buffer.byteLength(partial) + 1) }
+        })
+      ]) {
+        respond(response)
+        expect((yield* library.refresh("s").pipe(Effect.flip))._tag).toBe("FeedError")
+      }
+      expect(yield* sql`SELECT etag, failures FROM feed_state`).toEqual([
+        { etag: "good", failures: 4 }
+      ])
+      expect(yield* sql`SELECT title FROM subscription`).toEqual([
+        { title: "Night Shift Histories" }
+      ])
+      expect((yield* library.readFeed(url)).title).toBe("Night Shift Histories")
+      // A decoded compressed body need not have the same size as the wire payload.
+      respond(
+        new Response(xml, { headers: { "content-encoding": "gzip", "content-length": "100" } })
+      )
+      expect(yield* library.refresh("s")).toEqual(updated)
+      expect(yield* sql`SELECT failures FROM feed_state`).toEqual([{ failures: 0 }])
+    })
+  )
+)
+
+it.effect("30-minute sweeps keep independent digests across more shows than the preview LRU", () =>
+  run(({ poller, sql, advance }) =>
+    Effect.gen(function* () {
+      for (let i = 0; i < 20; i++) {
+        yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+          VALUES (${"other" + i}, ${url + "?" + i}, 'Other', 0)`
+      }
+      expect((yield* poller.refreshAll).updated).toBe(21)
+      advance()
+      yield* sql`UPDATE episode SET description = 'edited' WHERE subscription_id = 's' AND guid = 'ns-0212'`
+      const parse = vi.spyOn(Parser, "parseFeed")
+      try {
+        expect((yield* poller.refreshAll).updated).toBe(21)
+        expect(parse).toHaveBeenCalledTimes(1)
+        expect(yield* sql`SELECT id FROM episode WHERE description = 'edited'`).toEqual([])
+        advance()
+        expect((yield* poller.refreshAll).updated).toBe(21)
+        expect(parse).toHaveBeenCalledTimes(1)
+      } finally {
+        parse.mockRestore()
+      }
+    })
+  )
+)
