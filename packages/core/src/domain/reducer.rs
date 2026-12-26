@@ -336,8 +336,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
         }
         Change::RecordListening { amounts } => {
             if !amounts.is_empty() {
-                let current = state.listening_log.take().unwrap_or_default();
-                state.listening_log = Some(listening::add(&current, amounts));
+                listening::add_in_place(state.listening_log.get_or_insert_default(), amounts);
             }
         }
         Change::ReportPosition {
@@ -350,8 +349,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             if let Some(amounts) = listening
                 && !amounts.is_empty()
             {
-                let current = state.listening_log.take().unwrap_or_default();
-                state.listening_log = Some(listening::add(&current, amounts));
+                listening::add_in_place(state.listening_log.get_or_insert_default(), amounts);
             }
             if let Some(p) = state.playlists.iter_mut().find(|p| p.id == *playlist_id) {
                 let Some(entry_index) = p.entries.iter().position(|e| e.episode_id == *episode_id)
