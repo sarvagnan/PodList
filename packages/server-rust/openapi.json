@@ -1766,6 +1766,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -1902,6 +1907,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -1933,12 +1939,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -2159,6 +2175,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -2295,6 +2316,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -2326,12 +2348,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -2454,6 +2486,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -2590,6 +2627,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -2621,12 +2659,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -2744,6 +2792,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -2880,6 +2933,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -2911,12 +2965,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -3034,6 +3098,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -3170,6 +3239,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -3201,12 +3271,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -3328,6 +3408,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -3464,6 +3549,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -3495,12 +3581,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -3893,6 +3989,11 @@
                                       "minimum": 0,
                                       "maximum": 9007199254740991
                                     },
+                                    "press": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
                                     "state": {
                                       "type": "string",
                                       "enum": ["playing", "paused", "lost"]
@@ -4029,6 +4130,7 @@
                                     "kind",
                                     "here",
                                     "takeover",
+                                    "press",
                                     "state",
                                     "reachable",
                                     "item",
@@ -4060,12 +4162,22 @@
                                     "episodeId": {
                                       "type": "string"
                                     },
+                                    "playlistId": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "position": {
                                       "type": "number",
                                       "minimum": 0
                                     }
                                   },
-                                  "required": ["id", "name", "episodeId", "position"],
+                                  "required": ["id", "name", "episodeId", "playlistId", "position"],
                                   "additionalProperties": false
                                 },
                                 {
@@ -5516,6 +5628,11 @@
                           "minimum": 0,
                           "maximum": 9007199254740991
                         },
+                        "press": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
                         "state": {
                           "type": "string",
                           "enum": ["playing", "paused", "lost"]
@@ -5652,6 +5769,7 @@
                         "kind",
                         "here",
                         "takeover",
+                        "press",
                         "state",
                         "reachable",
                         "item",
@@ -5683,12 +5801,22 @@
                         "episodeId": {
                           "type": "string"
                         },
+                        "playlistId": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "position": {
                           "type": "number",
                           "minimum": 0
                         }
                       },
-                      "required": ["id", "name", "episodeId", "position"],
+                      "required": ["id", "name", "episodeId", "playlistId", "position"],
                       "additionalProperties": true
                     },
                     {
