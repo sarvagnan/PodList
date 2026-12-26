@@ -10,8 +10,8 @@ import { useBackLayers } from "../../lib/backLayers.ts"
 import { wrapTab } from "../../lib/focusTrap.ts"
 import { replacedMessage } from "../../lib/playChoices.ts"
 import { formatTime } from "../../lib/time.ts"
-import type { PlayingChoice, PlayingMessage, PlayingOther } from "../../platform/Playing.ts"
-import { episodeSummarySeed } from "../../playback/Playback.ts"
+import type { PlayingChoice, PlayingOther } from "../../platform/Playing.ts"
+import { episodeSummarySeed, type Told } from "../../playback/Playback.ts"
 import { useNotice } from "../feedback/useConfirm.ts"
 
 // Playing across Devices (docs/design/playing-across-devices.md): what another Device plays, how
@@ -252,10 +252,12 @@ export function PlayQuestion() {
   )
 }
 
-const words = (message: PlayingMessage) => {
+const words = (message: Told["message"]) => {
   switch (message._tag) {
     case "Moved":
       return `Now playing on ${message.name}`
+    case "NotSaved":
+      return "This Episode doesn’t play, because the Playlist couldn’t be changed. Check the connection to your server."
     case "CannotPlayHere":
       return "This Episode can’t be played here"
     case "CannotPlayThere":

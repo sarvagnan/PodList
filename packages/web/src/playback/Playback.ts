@@ -116,7 +116,8 @@ export interface Picked {
 
 export interface Told {
   readonly id: number
-  readonly message: PlayingMessage
+  /** `NotSaved`: what was picked doesn't play, because the Playlist couldn't be changed. */
+  readonly message: PlayingMessage | { readonly _tag: "NotSaved" }
 }
 
 /** What another Device plays, for the player here to show. */
@@ -258,7 +259,8 @@ export class Playback extends Context.Service<
     readonly skip: (seconds: number) => Effect.Effect<void>
     /** Makes the Playlist active, puts its Cursor on the Entry and plays it. */
     readonly playEntry: (playlistId: string, episodeId: string) => Effect.Effect<void>
-    /** Plays an Episode that was picked. Null when it didn't play here: the person chose otherwise. */
+    /** Plays an Episode that was picked. Null when it doesn't play here: the person chose
+     * otherwise, or it couldn't be saved. */
     readonly pick: (pick: Pick) => Effect.Effect<Picked | null>
     /** Saves the speed for all podcasts, or for this one; null there goes back to that of all. */
     readonly setSpeed: (speed: number | null, scope?: "all" | "podcast") => Effect.Effect<void>
@@ -1073,7 +1075,7 @@ export class Playback extends Context.Service<
             yield* written
             if (!(yield* ready)) {
               const before = yield* SubscriptionRef.get(engine.state)
-              yield* recordPick(pick)
+              if (!(yield* recordPick(pick))) return null
               yield* follow("play")
               return { before, after: before, started: Effect.void }
             }
@@ -1090,12 +1092,21 @@ export class Playback extends Context.Service<
             const recorded = yield* Deferred.await(done)
             return recorded && { ...recorded, started }
           })
+        /** Whether it is saved. If not, as in a browser without a connection, it says so. */
         const recordPick = (pick: Pick) =>
           recordBatch(engine, function* (state) {
             for (const change of pick.changes?.(state) ?? []) state = yield change
             // Together with the Playlist, so that nobody sees one without a Cursor.
             yield* cursorOn(pick)(state)
-          })
+          }).pipe(
+            Effect.as(true),
+            Effect.catchCause((cause) =>
+              Effect.logError("A pick wasn't stored", cause).pipe(
+                Effect.andThen(say({ _tag: "NotSaved" })),
+                Effect.as(false)
+              )
+            )
+          )
 
         const pick = (request: Pick) =>
           Effect.gen(function* () {
@@ -1135,9 +1146,14 @@ export class Playback extends Context.Service<
                         playChoices.now().playPlacement
                       )
                   : () => [])
-              yield* recordPick({ ...entry, changes }).pipe(
-                Effect.catchCause((cause) => Effect.logError("A pick wasn't stored", cause))
-              )
+              if (!(yield* recordPick({ ...entry, changes }))) {
+                // Playing it anyway would lose it at the next Pause, when the Cursor counts again.
+                // So what was here stays, and nobody hears that the other one plays.
+                client.send({ _tag: "StartFailed", needsClick: false })
+                lastTold = null
+                if (mine) yield* Deferred.succeed(mine.done, null)
+                return Effect.void
+              }
               if (superseded !== null) yield* Deferred.succeed(superseded, null)
               if (mine) {
                 const after = yield* SubscriptionRef.get(engine.state)
@@ -1281,6 +1297,8 @@ export class Playback extends Context.Service<
           }
         }
 
+        const say = (message: Told["message"]) =>
+          SubscriptionRef.update(told, (last) => ({ id: (last?.id ?? 0) + 1, message }))
         const perform = (effect: PlayingEffect) => {
           switch (effect._tag) {
             case "Start":
@@ -1309,12 +1327,7 @@ export class Playback extends Context.Service<
               return
             }
             case "Tell":
-              run(
-                SubscriptionRef.update(told, (last) => ({
-                  id: (last?.id ?? 0) + 1,
-                  message: effect.message
-                }))
-              )
+              run(say(effect.message))
           }
         }
 
