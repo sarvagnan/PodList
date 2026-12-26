@@ -33,6 +33,8 @@ import UniformTypeIdentifiers
     var origin: URL? {
         didSet { if origin != oldValue { memory.removeAllObjects() } }
     }
+    /// The download of the audio at an address: pictures inside it are read from there, also offline.
+    var storedAudio: (@Sendable (String) async -> URL?)?
     private let directory: URL?
     private let publisher: any PublisherReader
     private let server: @Sendable (URL) async throws -> Data
@@ -238,6 +240,11 @@ import UniformTypeIdentifiers
             return .image(decoded)
         }
         guard !Task.isCancelled else { return .unavailable }
+        if let picture = PictureInAudio(url), let file = await storedAudio?(picture.audioURL),
+           let result = (try? picture.read(file)).flatMap({ Self.downscaleWithImage($0, to: size.rawValue) }) {
+            await store([size: result.data], for: url)
+            return .image(result.image)
+        }
         guard let origin else { return await standalone(url, size: size) }
         guard let address = Self.serverURL(origin, image: url, size: size),
               let data = try? await server(address),
@@ -305,7 +312,10 @@ import UniformTypeIdentifiers
         if let directory, let modified = try? file(directory, image: url, suffix: "failed")
             .resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
            Date().timeIntervalSince(modified) < failureRetry { return nil }
-        do { return try await publisher.read(url) }
+        do {
+            if let picture = PictureInAudio(url) { return try await picture.read(from: publisher) }
+            return try await publisher.read(url)
+        }
         catch is CancellationError { return nil }
         catch is URLError { return nil }
         catch {

@@ -16,7 +16,12 @@ private func id3Tag(version: UInt8 = 3) -> Data {
 @Test(arguments: try Fixtures.document("id3-chapters.json")["cases"].array)
 func sharedID3ChapterProbe(_ vector: JSON) throws {
     let data = try #require(Data(base64Encoded: vector["base64"].string))
-    #expect(try ID3Chapters.parse(data) == vector["chapters"].decode([Chapter].self))
+    // A tag that ends early isn't read at all: its Chapters wouldn't be all of them.
+    if vector["name"].string == "truncated CHAP" {
+        #expect(throws: (any Error).self) { try ID3Chapters.parse(data, audioURL: "https://publisher/audio.mp3") }
+        return
+    }
+    #expect(try ID3Chapters.parse(data, audioURL: "https://publisher/audio.mp3").chapters == vector["chapters"].decode([Chapter].self))
 }
 
 private struct ChapterTransport: SyncTransport {
@@ -71,10 +76,11 @@ private func chapterDatabase() async throws -> LocalDatabase {
     let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)
     #expect(chapters.map(\.start) == [0, 60])
     #expect(chapters.last?.artwork?.url == "https://publisher/art.png")
-    #expect(await publisher.reads.count == 1)
+    // The feed has no picture for it, so the audio was asked for its cover too.
+    #expect(await publisher.reads == ["https://publisher/chapters.json", "https://publisher/audio.mp3"])
     await publisher.setOffline(true)
     #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher) == chapters)
-    #expect(await publisher.reads.count == 1)
+    #expect(await publisher.reads.count == 2)
 }
 @Test func standaloneStreamedID3FallbackAndFailedLookupsRetry() async throws {
     let db = try await chapterDatabase(), publisher = PublisherChaptersFixture()
@@ -237,15 +243,15 @@ private actor TwoStageProbePublisher: PublisherReader {
     }
 }
 
-@Test func id3TagSizeParsesV23V24FooterAndRejectsUnsupportedHeaders() {
-    #expect(ID3Chapters.tagSize(Data("RIFF0000WAVE".utf8)) == nil)
-    #expect(ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, 10])) == nil) // v2.2 unsupported
-    #expect(ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 3, 0, 0x80, 0, 0, 0, 10])) == nil) // unsync flag unsupported
-    #expect(ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 3, 0, 0, 0x80, 0, 0, 10])) == nil) // invalid syncsafe MSB
+@Test func id3TagSizeParsesV23V24FooterAndRejectsUnsupportedHeaders() throws {
+    #expect(try ID3Chapters.tagSize(Data("RIFF0000WAVE".utf8)) == nil)
+    #expect(try ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, 10])) == nil) // v2.2 unsupported
+    #expect(try ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 3, 0, 0x80, 0, 0, 0, 10])) == nil) // unsync flag unsupported
+    #expect(try ID3Chapters.tagSize(Data([0x49, 0x44, 0x33, 3, 0, 0, 0x80, 0, 0, 10])) == nil) // invalid syncsafe MSB
     let small = id3Tag(version: 3)
-    #expect(ID3Chapters.tagSize(small) == small.count)
+    #expect(try ID3Chapters.tagSize(small) == small.count)
     let v4Footer = paddedID3Tag(version: 4, paddingBytes: 100, footer: true)
-    #expect(ID3Chapters.tagSize(v4Footer) == v4Footer.count)
+    #expect(try ID3Chapters.tagSize(v4Footer) == v4Footer.count)
 }
 
 @Test func twoStageID3ProbeFetchesExactRemainderForLargeTagAndCapsAtMax() async throws {
@@ -261,13 +267,94 @@ private actor TwoStageProbePublisher: PublisherReader {
         .init(offset: ID3Chapters.initialProbeBytes, length: largeTag.count - ID3Chapters.initialProbeBytes)
     ])
 
-    // Huge ID3 tag (> 512 KiB): Stage 2 is capped at ID3Chapters.probeBytes (512 KiB).
+    // Pictures make a tag of megabytes. All of it is read.
     let db2 = try await chapterDatabase()
-    let hugeTag = paddedID3Tag(version: 4, paddingBytes: 600_000)
+    let hugeTag = paddedID3Tag(version: 4, paddingBytes: 1_800_000)
     let hugePublisher = TwoStageProbePublisher(audio: hugeTag)
-    _ = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db2, publisher: hugePublisher)
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db2, publisher: hugePublisher).map(\.title) == ["Late Chapter"])
     #expect(await hugePublisher.requests == [
         .init(offset: 0, length: ID3Chapters.initialProbeBytes),
-        .init(offset: ID3Chapters.initialProbeBytes, length: ID3Chapters.probeBytes - ID3Chapters.initialProbeBytes)
+        .init(offset: ID3Chapters.initialProbeBytes, length: hugeTag.count - ID3Chapters.initialProbeBytes)
     ])
+
+    // Audio that ends inside its tag may have more Chapters than those before the end.
+    let db3 = try await chapterDatabase()
+    let cut = TwoStageProbePublisher(audio: hugeTag.prefix(900_000))
+    await #expect(throws: ChapterResolver.ChapterLookupFailure.self) {
+        try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db3, publisher: cut)
+    }
+    #expect(try await fetchedAt(db3) == .null)
+}
+
+/// A JPEG's start with this many pixels a side: enough to be taken for a picture.
+private func jpeg(side: Int, fill: UInt8) -> [UInt8] {
+    let size = [UInt8(side >> 8), UInt8(side & 255)]
+    return [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8] + size + size + [1, 0, 0] + [UInt8](repeating: fill, count: 700_000)
+}
+private func picturedTag() -> (audio: Data, cover: [UInt8], chapter: [UInt8]) {
+    func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
+    func frame(_ name: String, _ body: [UInt8]) -> [UInt8] { Array(name.utf8) + big(body.count) + [0, 0] + body }
+    func picture(_ kind: UInt8, _ image: [UInt8]) -> [UInt8] { frame("APIC", [0] + Array("image/jpeg".utf8) + [0, kind, 0] + image) }
+    func chapter(_ n: Int, _ more: [UInt8]) -> [UInt8] {
+        frame("CHAP", [99, 0] + big(n * 60_000) + [UInt8](repeating: 255, count: 12) + frame("TIT2", [3] + Array("Part \(n)".utf8)) + more)
+    }
+    let own = jpeg(side: 800, fill: 1), cover = jpeg(side: 1400, fill: 2)
+    let body = chapter(0, picture(0, own)) + chapter(1, []) + chapter(2, []) + picture(3, cover)
+    let size = [UInt8((body.count >> 21) & 127), UInt8((body.count >> 14) & 127), UInt8((body.count >> 7) & 127), UInt8(body.count & 127)]
+    return (Data(Array("ID3".utf8) + [3, 0, 0] + size + body), cover, own)
+}
+private func savedArtwork(_ db: LocalDatabase) async throws -> String? {
+    try await db.query("SELECT artwork_url FROM episode").first?["artwork_url"]?.string
+}
+
+@Test func playingFindsTheEpisodesAndChaptersPicturesInTheAudio() async throws {
+    let db = try await chapterDatabase(), tag = picturedTag(), publisher = TwoStageProbePublisher(audio: tag.audio)
+    // Part of the same tag, as the last version saved it.
+    try await db.execute("UPDATE episode SET chapters = '[{\"start\":0,\"title\":\"Part 0\",\"artwork\":null,\"url\":null}]', chapters_fetched_at = 1798300000000")
+    let chapters = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)
+    #expect(chapters.map(\.title) == ["Part 0", "Part 1", "Part 2"])
+    let cover = try #require(try await savedArtwork(db).flatMap(URL.init(string:)))
+    let own = try #require(chapters[0].artwork.flatMap { URL(string: $0.url) })
+    #expect(try await PictureInAudio(cover)?.read(from: publisher) == Data(tag.cover))
+    #expect(try await PictureInAudio(own)?.read(from: publisher) == Data(tag.chapter))
+    #expect(PictureInAudio(URL(string: "https://publisher/art.png")!) == nil)
+    let asked = await publisher.requests.count
+    _ = try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, publisher: publisher)
+    #expect(await publisher.requests.count == asked)
+}
+
+@Test func coversInDownloadsOutliveTheCatalogueUntilTheFeedHasItsOwn() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport(), tag = picturedTag()
+    let file = try storedFile(tag.audio); defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).count == 3)
+    #expect(await server.requests == 0)
+    let cover = try #require(try await savedArtwork(db))
+    #expect(try PictureInAudio(#require(URL(string: cover)))?.read(file) == Data(tag.cover))
+    // The server doesn't know of it.
+    let source = try await chapterDatabase().readCatalogueFixture()
+    try await db.upsertLibrary(subscriptions: source.subscriptions, episodes: source.episodes)
+    #expect(try await savedArtwork(db) == cover)
+    var fed = source.episodes[0]; fed.artwork = Artwork(url: "https://publisher/own.png")
+    try await db.upsertLibrary(subscriptions: [], episodes: [fed])
+    #expect(try await savedArtwork(db) == "https://publisher/own.png")
+    try await db.saveChapters([], artwork: Artwork(url: cover), episodeID: "e", fetchedAt: nil, chaptersURL: nil, audioURL: fed.audioUrl)
+    #expect(try await savedArtwork(db) == "https://publisher/own.png")
+}
+
+@Test func aConnectedDeviceAsksOnceForChaptersThatCameWithTheCatalogue() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    try await db.execute("UPDATE episode SET chapters = '[{\"start\":0,\"title\":\"Part\",\"artwork\":null,\"url\":null}]'")
+    // They may be those that an earlier server read from part of a tag. Without an answer they stay.
+    await server.set(offline: true, body: "")
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, transport: server).map(\.title) == ["Part"])
+    #expect(try await fetchedAt(db) == .null)
+    await server.set(body: #"[{"start":0,"title":"Whole","artwork":null,"url":null}]"#)
+    for _ in 0..<2 {
+        #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, transport: server).map(\.title) == ["Whole"])
+    }
+    #expect(await server.requests == 2)
+}
+
+@Test func theFirstChapterLookupMayTakeAsLongAsItsPublisher() {
+    #expect(HttpTransport.timeout(method: "GET", path: "/api/episodes/a%2Fb/chapters") == 40)
 }

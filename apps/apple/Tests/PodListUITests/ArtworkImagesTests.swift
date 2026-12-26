@@ -292,3 +292,18 @@ private let art = URL(string: "https://publisher.example/art.png")!
     #expect(request.value(forHTTPHeaderField: "Accept") == "image/avif, image/webp, image/*;q=0.8")
 }
 #endif
+
+@MainActor @Test func picturesInADownloadAreReadFromItAndNotAskedFor() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let image = opaquePNG(width: 1500, height: 1000), file = directory.appendingPathComponent("audio")
+    try (Data(count: 100) + image + Data(count: 100)).write(to: file)
+    let publisher = Publisher(.opaque)
+    let images = ArtworkImages(directory: directory, publisher: publisher, server: { _ in Issue.record("No server"); return Data() })
+    images.origin = URL(string: "https://server.example")
+    images.storedAudio = { $0 == "https://publisher.example/e.mp3" ? file : nil }
+    let url = try #require(URL(string: "https://publisher.example/e.mp3#podlist-picture=100-\(99 + image.count)"))
+    #expect(await images.image(url, size: .large)?.representations.first?.pixelsHigh == 512)
+    #expect(publisher.requests.count == 0)
+}

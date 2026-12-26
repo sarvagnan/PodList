@@ -961,8 +961,9 @@ public protocol CoreLibraryProtocol: AnyObject, Sendable {
      * one by now or the Episode is gone.
      *
      * Without `fetched_at` the chapters are saved, and the next lookup still asks again.
+     * `artwork_url` is the cover from inside the audio. It never replaces the feed's.
      */
-    func saveChapters(episodeId: String, chaptersJson: String, fetchedAt: Int64?, ifChaptersUrl: String?, ifAudioUrl: String) throws  -> Bool
+    func saveChapters(episodeId: String, chaptersJson: String, artworkUrl: String?, fetchedAt: Int64?, ifChaptersUrl: String?, ifAudioUrl: String) throws  -> Bool
 
     func saveStateJson(stateJson: String) throws
 
@@ -1358,12 +1359,14 @@ open func refreshStandaloneFeed(subscriptionId: String, force: Bool)throws  -> C
      * one by now or the Episode is gone.
      *
      * Without `fetched_at` the chapters are saved, and the next lookup still asks again.
+     * `artwork_url` is the cover from inside the audio. It never replaces the feed's.
      */
-open func saveChapters(episodeId: String, chaptersJson: String, fetchedAt: Int64?, ifChaptersUrl: String?, ifAudioUrl: String)throws  -> Bool  {
+open func saveChapters(episodeId: String, chaptersJson: String, artworkUrl: String?, fetchedAt: Int64?, ifChaptersUrl: String?, ifAudioUrl: String)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_method_corelibrary_save_chapters(self.uniffiClonePointer(),
         FfiConverterString.lower(episodeId),
         FfiConverterString.lower(chaptersJson),
+        FfiConverterOptionString.lower(artworkUrl),
         FfiConverterOptionInt64.lower(fetchedAt),
         FfiConverterOptionString.lower(ifChaptersUrl),
         FfiConverterString.lower(ifAudioUrl),$0
@@ -5103,6 +5106,87 @@ public func FfiConverterTypeCoreWalCheckpoint_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeCoreWalCheckpoint_lower(_ value: CoreWalCheckpoint) -> RustBuffer {
     return FfiConverterTypeCoreWalCheckpoint.lower(value)
+}
+
+
+/**
+ * Bytes of an audio file.
+ */
+public struct PictureInAudio {
+    public var audioUrl: String
+    public var offset: UInt64
+    public var length: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(audioUrl: String, offset: UInt64, length: UInt64) {
+        self.audioUrl = audioUrl
+        self.offset = offset
+        self.length = length
+    }
+}
+
+#if compiler(>=6)
+extension PictureInAudio: Sendable {}
+#endif
+
+
+extension PictureInAudio: Equatable, Hashable {
+    public static func ==(lhs: PictureInAudio, rhs: PictureInAudio) -> Bool {
+        if lhs.audioUrl != rhs.audioUrl {
+            return false
+        }
+        if lhs.offset != rhs.offset {
+            return false
+        }
+        if lhs.length != rhs.length {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(audioUrl)
+        hasher.combine(offset)
+        hasher.combine(length)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePictureInAudio: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PictureInAudio {
+        return
+            try PictureInAudio(
+                audioUrl: FfiConverterString.read(from: &buf),
+                offset: FfiConverterUInt64.read(from: &buf),
+                length: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PictureInAudio, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.audioUrl, into: &buf)
+        FfiConverterUInt64.write(value.offset, into: &buf)
+        FfiConverterUInt64.write(value.length, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePictureInAudio_lift(_ buf: RustBuffer) throws -> PictureInAudio {
+    return try FfiConverterTypePictureInAudio.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePictureInAudio_lower(_ value: PictureInAudio) -> RustBuffer {
+    return FfiConverterTypePictureInAudio.lower(value)
 }
 
 // Note that we don't yet support `indirect` for enums.
@@ -9309,6 +9393,30 @@ fileprivate struct FfiConverterOptionTypeCorePlayingQuestion: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePictureInAudio: FfiConverterRustBuffer {
+    typealias SwiftType = PictureInAudio?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePictureInAudio.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePictureInAudio.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeCoreFailureReason: FfiConverterRustBuffer {
     typealias SwiftType = CoreFailureReason?
 
@@ -9773,6 +9881,27 @@ public func coreChapterAtPositionJson(chaptersJson: String, position: Double?)th
     )
 })
 }
+/**
+ * Whether a chapter lookup saved at this time still answers. If not, it is made again at the next
+ * play.
+ */
+public func coreChapterLookupCounts(fetchedAt: Int64?) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_chapter_lookup_counts(
+        FfiConverterOptionInt64.lower(fetchedAt),$0
+    )
+})
+}
+/**
+ * What to save as the time of a chapter lookup made now, so that it counts.
+ */
+public func coreChapterLookupTime(now: Int64) -> Int64  {
+    return try!  FfiConverterInt64.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_chapter_lookup_time(
+        FfiConverterInt64.lower(now),$0
+    )
+})
+}
 public func coreCompileViewCountJson(inputJson: String, now: Int64, useFts5: Bool, allSubscribed: Bool)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_compile_view_count_json(
@@ -9810,8 +9939,12 @@ public func coreFoldMentions(text: String) -> String  {
     )
 })
 }
-public func coreId3TagSize(bytes: Data) -> UInt64?  {
-    return try!  FfiConverterOptionUInt64.lift(try! rustCall() {
+/**
+ * How long the tag is that audio starting with `bytes` has, if it has one. Fails for one that is
+ * too long to read.
+ */
+public func coreId3TagSize(bytes: Data)throws  -> UInt64?  {
+    return try  FfiConverterOptionUInt64.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_id3_tag_size(
         FfiConverterData.lower(bytes),$0
     )
@@ -9906,13 +10039,6 @@ public func coreParseFeedJson(xml: String)throws  -> String  {
     )
 })
 }
-public func coreParseId3ChaptersJson(bytes: Data)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
-    uniffi_podlist_core_ffi_fn_func_core_parse_id3_chapters_json(
-        FfiConverterData.lower(bytes),$0
-    )
-})
-}
 public func coreParseJsonChaptersJson(raw: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_parse_json_chapters_json(
@@ -9946,6 +10072,16 @@ public func coreParseServerAddress(input: String, allowInsecureLocalhost: Bool)t
     uniffi_podlist_core_ffi_fn_func_core_parse_server_address(
         FfiConverterString.lower(input),
         FfiConverterBool.lower(allowInsecureLocalhost),$0
+    )
+})
+}
+/**
+ * Where the picture at this artwork address is, if it is one inside an audio file.
+ */
+public func corePictureInAudio(url: String) -> PictureInAudio?  {
+    return try!  FfiConverterOptionTypePictureInAudio.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_picture_in_audio(
+        FfiConverterString.lower(url),$0
     )
 })
 }
@@ -10004,6 +10140,19 @@ public func corePlaybackSourceCandidatesJson(url: String, proxy: String?, boost:
 public func coreProtocolVersion() -> Int64  {
     return try!  FfiConverterInt64.lift(try! rustCall() {
     uniffi_podlist_core_ffi_fn_func_core_protocol_version($0
+    )
+})
+}
+/**
+ * What the tag at the start of the audio at `audio_url` says, as `{"chapters", "artwork"}`. Their
+ * pictures are addresses for [`core_picture_in_audio`]. Fails if `bytes` ends before the tag does:
+ * its chapters wouldn't be all of them. Audio without a tag has no chapters.
+ */
+public func coreReadId3TagJson(bytes: Data, audioUrl: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_read_id3_tag_json(
+        FfiConverterData.lower(bytes),
+        FfiConverterString.lower(audioUrl),$0
     )
 })
 }
@@ -10086,6 +10235,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_chapter_at_position_json() != 46484) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_chapter_lookup_counts() != 5824) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_chapter_lookup_time() != 39845) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_compile_view_count_json() != 13859) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10098,7 +10253,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_fold_mentions() != 42618) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size() != 56479) {
+    if (uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size() != 39476) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_inverse_changes_json() != 18091) {
@@ -10131,9 +10286,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_feed_json() != 10039) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_podlist_core_ffi_checksum_func_core_parse_id3_chapters_json() != 3251) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_json_chapters_json() != 18163) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10147,6 +10299,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_server_address() != 24433) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_picture_in_audio() != 1435) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_plain_show_notes() != 12859) {
@@ -10168,6 +10323,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_protocol_version() != 57339) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_read_id3_tag_json() != 17873) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_required_protocol_version() != 15169) {
@@ -10266,7 +10424,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_refresh_standalone_feed() != 64037) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_save_chapters() != 21869) {
+    if (uniffi_podlist_core_ffi_checksum_method_corelibrary_save_chapters() != 9743) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_corelibrary_save_state_json() != 17978) {

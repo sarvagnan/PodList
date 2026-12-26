@@ -5,16 +5,20 @@ import PodListDomain
 extension LocalDatabase {
     package nonisolated var isShared: Bool { shared != nil }
 
-    /// Saves nothing if the Episode has other audio or another chapter file by now.
-    func saveChapters(_ chapters: [Chapter], episodeID: String, fetchedAt: Int64?, chaptersURL: String?, audioURL: String?) throws {
+    /// Saves nothing if the Episode has other audio or another chapter file by now. `artwork` is a cover
+    /// from inside the audio, which never replaces the feed's.
+    func saveChapters(_ chapters: [Chapter], artwork: Artwork? = nil, episodeID: String, fetchedAt: Int64?, chaptersURL: String?, audioURL: String?) throws {
         let json = try ProtocolJSON.encode(chapters)
         guard let shared else {
-            return try execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ? AND chapters_url IS ? AND audio_url IS ?",
-                               [.text(json), .optional(fetchedAt), .text(episodeID), .optional(chaptersURL), .optional(audioURL)])
+            return try execute("""
+                UPDATE episode SET chapters = ?1, chapters_fetched_at = ?2,
+                    artwork_url = CASE WHEN ?6 IS NOT NULL AND (artwork_url IS NULL OR \(PictureInAudio.isOne("artwork_url"))) THEN ?6 ELSE artwork_url END
+                WHERE id = ?3 AND chapters_url IS ?4 AND audio_url IS ?5
+                """, [.text(json), .optional(fetchedAt), .text(episodeID), .optional(chaptersURL), .optional(audioURL), .optional(artwork?.url)])
         }
         guard !shared.isClosed else { throw SharedLibraryClosed() }
         guard let audioURL, try SharedLibrary.failures({
-            try shared.library.core.saveChapters(episodeId: episodeID, chaptersJson: json, fetchedAt: fetchedAt, ifChaptersUrl: chaptersURL, ifAudioUrl: audioURL)
+            try shared.library.core.saveChapters(episodeId: episodeID, chaptersJson: json, artworkUrl: artwork?.url, fetchedAt: fetchedAt, ifChaptersUrl: chaptersURL, ifAudioUrl: audioURL)
         }) else { return }
         // Only this Episode is read again. Rust's own commit doesn't say which one it was.
         try storage.publishEpisode(episodeID)

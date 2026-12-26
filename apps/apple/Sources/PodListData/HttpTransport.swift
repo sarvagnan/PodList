@@ -206,6 +206,9 @@ public struct HttpTransport: SyncTransport {
         case "/api/sync/pull", "/api/sync/push", "/api/library/changes", "/api/devices":
             // Give cold servers time to serve the first catalogue page, snapshot or write.
             return 10
+        case _ where route.hasPrefix("/api/episodes/") && route.hasSuffix("/chapters"):
+            // The first lookup of an Episode reads its audio at the publisher.
+            return 40
         case _ where method == "POST" && route.hasPrefix("/api/subscriptions/") && route.hasSuffix("/refresh"):
             // A single-feed refresh waits for its publisher.
             return 30

@@ -1495,17 +1495,18 @@ public final class PlaybackController {
     }
 
     /// Called when playback starts, never on a paused load: a lookup can reach the publisher. An
-    /// answer, even none, stands for this load; a failure is retried at the next play.
+    /// answer, even none, stands for this load; a failure is retried at the next play. It asks nobody
+    /// about an Episode with a saved answer.
     private func resolveChapters() {
-        guard let id = episodeID, episode?.chapters.isEmpty != false, chaptersLookup != id else { return }
+        guard let id = episodeID, chaptersLookup != id else { return }
         chaptersLookup = id
         let downloads = downloads, lookUp = lookUpChapters
         chaptersTask = Task { [weak self] in
             let stored = await downloads?.stored(id)
             do {
-                let chapters = try await lookUp(id, stored)
-                guard !chapters.isEmpty, !Task.isCancelled else { return }
-                self?.refresh()
+                _ = try await lookUp(id, stored)
+                // Without Chapters it may have a cover.
+                if !Task.isCancelled { self?.refresh() }
             } catch {
                 if self?.chaptersLookup == id { self?.chaptersLookup = nil }
             }

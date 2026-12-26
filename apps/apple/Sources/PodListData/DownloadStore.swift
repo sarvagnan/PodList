@@ -80,6 +80,15 @@ public actor DownloadStore {
         guard let status = manifest.statuses[id], status.phase == .stored else { return nil }
         return files.stored(id, bytes: status.received)
     }
+    /// The download of this audio.
+    public func stored(audio: String, in database: LocalDatabase) async -> URL? {
+        let ids = manifest.statuses.filter { $0.value.phase == .stored }.map(\.key)
+        guard !ids.isEmpty, let json = try? ProtocolJSON.encode(ids) else { return nil }
+        let id = try? await database.episodeStore.read { db in
+            try db.read("SELECT id FROM episode WHERE id IN (SELECT value FROM json_each(?)) AND audio_url = ?", [.text(json), .text(audio)]) { $0.text(0)! }.first
+        }
+        return (id ?? nil).flatMap(stored)
+    }
     public func bringOverDownloads() -> [BringOverDownload] {
         manifest.statuses.sorted { $0.key < $1.key }.compactMap { id, status in
             guard status.phase == .stored, files.stored(id, bytes: status.received) != nil else { return nil }

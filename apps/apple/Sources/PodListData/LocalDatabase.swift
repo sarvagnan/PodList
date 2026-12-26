@@ -607,6 +607,12 @@ public actor LocalDatabase {
                     cached.removeValue(forKey: e.id)
                 }
                 let title = Mentions.fold(e.title)
+                // The server never learns of a cover that this Device found in a download.
+                let artwork = """
+                    coalesce(excluded.artwork_url, CASE WHEN episode.audio_url = excluded.audio_url
+                        AND episode.audio_updated_at IS excluded.audio_updated_at
+                        AND \(PictureInAudio.isOne("episode.artwork_url")) THEN episode.artwork_url END)
+                    """
                 try storage.execute("""
                     INSERT INTO episode (id, subscription_id, guid, title, title_folded, published, duration, audio_url,
                         artwork_url, chapters, audio_updated_at, website_url, description)
@@ -615,14 +621,14 @@ public actor LocalDatabase {
                         subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title,
                         title_folded = excluded.title_folded, published = excluded.published, duration = excluded.duration,
                         description = '', description_folded = '',
-                        audio_url = excluded.audio_url, artwork_url = excluded.artwork_url, chapters = excluded.chapters,
+                        audio_url = excluded.audio_url, artwork_url = \(artwork), chapters = excluded.chapters,
                         audio_updated_at = excluded.audio_updated_at, website_url = CASE WHEN ?13 THEN excluded.website_url ELSE episode.website_url END,
                         chapters_fetched_at = CASE WHEN episode.audio_url = excluded.audio_url
                             AND episode.audio_updated_at IS excluded.audio_updated_at THEN episode.chapters_fetched_at END
                     WHERE episode.subscription_id IS NOT excluded.subscription_id OR episode.guid IS NOT excluded.guid
                         OR episode.title IS NOT excluded.title OR episode.title_folded IS NOT excluded.title_folded
                         OR episode.published IS NOT excluded.published OR episode.duration IS NOT excluded.duration
-                        OR episode.audio_url IS NOT excluded.audio_url OR episode.artwork_url IS NOT excluded.artwork_url
+                        OR episode.audio_url IS NOT excluded.audio_url OR episode.artwork_url IS NOT \(artwork)
                         OR episode.chapters IS NOT excluded.chapters OR episode.audio_updated_at IS NOT excluded.audio_updated_at
                         OR (?13 AND episode.website_url IS NOT excluded.website_url)
                     """, [

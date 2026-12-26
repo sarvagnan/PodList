@@ -686,6 +686,7 @@ public final class ApplicationModel {
             try await downloads.start()
         }
         guard generation == token else { return }
+        if let downloads { ArtworkImages.shared.storedAudio = { await downloads.stored(audio: $0, in: db) } }
         if let address, let client {
             bringOverJob = try await db.bringOverJob()
             bringOver = BringOver(destination: db, transport: transportFactory(address), sync: client,
@@ -1352,8 +1353,7 @@ public final class ApplicationModel {
             var found = false
             for id in ids {
                 guard let file = await downloads.stored(id) else { continue }
-                let chapters = try? await ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: file)
-                found = found || chapters?.isEmpty == false
+                found = await (try? ChapterResolver.resolve(episodeID: id, origin: origin, database: database, stored: file)) != nil || found
             }
             guard found, let self, self.generation == token else { return }
             self.playback?.refresh()
@@ -1613,7 +1613,7 @@ public final class ApplicationModel {
         syncTask?.cancel(); monitor?.cancel(); takeBackWatch?.cancel(); takeBackWatch = nil
         syncTask = nil; syncSchedule = SyncSchedule(); monitor = nil; lastLibraryPageReload = nil
         store.currentOrigin = nil
-        database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil
+        database = nil; client = nil; library = nil; libraryEditing = nil; origin = nil; ArtworkImages.shared.origin = nil; ArtworkImages.shared.storedAudio = nil
         bringOver = nil; bringOverSource = nil; acceptingBringOver = false; bringOverPreview = nil; bringOverJob = nil; bringOverError = nil; bringOverAvailable = false
         connecting = false; syncing = false; connectionError = nil; libraryRecovery = nil; keptLibraryFiles = []; syncError = nil; compatibilityFailure = nil; lastSync = nil
         resetFeedRefresh(); feedRefreshIssue = nil; feedRefreshStatus = nil
