@@ -1,6 +1,7 @@
 import { ArtworkRules } from "@podlist/domain"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import fixture from "../../../domain/protocol/artwork.json"
+import { initCoreWasm } from "../platform/CoreWasm.ts"
 import {
   chapterAt,
   nextChapterStart,
@@ -37,4 +38,31 @@ it.each(fixture.cases)("$name", (v) => {
   expect(v.position === null ? catalogue : playingArtwork(chapters, v.position, catalogue)).toBe(
     v.expected
   )
+})
+
+it("matches core at exact starts, ties and out-of-order starts without calling it on playback", async () => {
+  const core = await initCoreWasm()
+  const source = [10, 30, 10, 20].map((start, i) => ({
+    start,
+    title: `C${i}`,
+    artwork: { url: `image-${i}.jpg` },
+    url: null
+  }))
+  const player = source.map(toPlayerChapter)
+  const positions = [9.9, 10, 19.99, 20, 30]
+  const expected = positions.map((p) => core.chapterAtPosition(source, p)?.artwork.url ?? null)
+  const lookup = vi.spyOn(core, "chapterAtPosition")
+  try {
+    expect(positions.map((p) => playingArtwork(player, p, null))).toEqual(expected)
+    expect(lookup).not.toHaveBeenCalled()
+  } finally {
+    lookup.mockRestore()
+  }
+})
+
+it("uses catalogue art when the current Chapter has an empty artwork URL", () => {
+  const empty = [{ start: 0, title: "Opening", artworkUrl: "" }]
+  expect(playingArtwork(empty, 0, "cover.jpg")).toBe("cover.jpg")
+  expect(playingArtwork(empty, 0, null)).toBeNull()
+  expect(playingArtwork([], 0, "")).toBe("")
 })
