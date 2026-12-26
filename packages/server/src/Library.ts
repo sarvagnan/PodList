@@ -49,6 +49,7 @@ const redirectStatuses = new Set([301, 302, 303, 307, 308])
 const permanentRedirectStatuses = new Set([301, 308])
 const feedCacheTtlMs = 5 * 60_000
 const feedCacheMaxEntries = 16
+const digestMaxEntries = 1024
 
 /** Validates that a feed or redirect address uses HTTP(S) without embedded credentials. */
 const parseFeedUrl = (feedUrl: string, subscriptionId: string) =>
@@ -153,12 +154,42 @@ const readBoundedText = (
 }
 
 interface CachedFeed {
-  readonly feed: ParsedFeed
+  // An identical poll can refill this short-lived cache without parsing until previewed.
+  readonly feed: ParsedFeed | string
   readonly etag: string | null
   readonly lastModified: string | null
   readonly resolvedUrl: string | null
   readonly cachedAt: number
 }
+
+interface FeedRevision {
+  readonly subscription: number | null
+  readonly latestEpisode: number | null
+  readonly episodes: number
+}
+
+// Malformed XML can produce text that doesn't round-trip through SQLite. Such
+// episodes may still compare different on a second pass with the exact same body.
+const roundTrips = (row: object) =>
+  Object.values(row).every(
+    (field: unknown) => typeof field !== "string" || (field.isWellFormed() && !field.includes("\0"))
+  )
+
+const putRecent = <A>(cache: Map<string, A>, limit: number, key: string, entry: A) => {
+  cache.delete(key)
+  if (cache.size >= limit) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, entry)
+}
+
+const parse = (body: string, subscriptionId: string) =>
+  Effect.try({
+    try: () => parseFeed(body),
+    catch: (e) =>
+      new FeedError({ subscriptionId, message: e instanceof Error ? e.message : String(e) })
+  })
 
 export class SubscriptionNotFound extends Data.TaggedError("SubscriptionNotFound")<{
   readonly subscriptionId: string
@@ -226,29 +257,37 @@ export class Library extends Context.Service<
       const sql = yield* SqlClient.SqlClient
       const http = yield* HttpClient.HttpClient
       const feedCache = new Map<string, CachedFeed>()
+      // Independent of the five-minute preview LRU: scheduled checks are at least 30m apart.
+      const stored = new Map<string, { digest: string; revision: FeedRevision }>()
 
-      const getCachedFeed = (feedUrl: string): CachedFeed | undefined => {
-        const entry = feedCache.get(feedUrl)
-        if (entry === undefined) return undefined
-        const now = Date.now()
-        if (now < entry.cachedAt || now - entry.cachedAt >= feedCacheTtlMs) {
-          feedCache.delete(feedUrl)
-          return undefined
-        }
-        // Refresh LRU position.
-        feedCache.delete(feedUrl)
-        feedCache.set(feedUrl, entry)
-        return entry
-      }
+      // The triggers cover all catalogue writers, including direct stores and bring-over.
+      // New/edited rows raise the maximum, while removals can leave it unchanged.
+      const revision = (id: string) =>
+        sql<FeedRevision>`SELECT
+          (SELECT seq FROM catalogue_change WHERE kind = 'subscription' AND row_id = ${id}) AS subscription,
+          max(c.seq) AS latestEpisode, count(*) AS episodes
+          FROM episode e LEFT JOIN catalogue_change c ON c.kind = 'episode' AND c.row_id = e.id
+          WHERE e.subscription_id = ${id}`.pipe(
+          Effect.map(([row]) => row),
+          Effect.orDie
+        )
 
-      const putCachedFeed = (feedUrl: string, entry: CachedFeed) => {
-        feedCache.delete(feedUrl)
-        if (feedCache.size >= feedCacheMaxEntries) {
-          const oldest = feedCache.keys().next().value
-          if (oldest !== undefined) feedCache.delete(oldest)
-        }
-        feedCache.set(feedUrl, entry)
-      }
+      const getCachedFeed = (feedUrl: string) =>
+        Effect.gen(function* () {
+          const entry = feedCache.get(feedUrl)
+          if (entry === undefined) return undefined
+          const now = Date.now()
+          if (now < entry.cachedAt || now - entry.cachedAt >= feedCacheTtlMs) {
+            feedCache.delete(feedUrl)
+            return undefined
+          }
+          // Only previously parsed, successfully stored bodies are deferred.
+          const feed =
+            typeof entry.feed === "string" ? yield* parse(entry.feed, feedUrl) : entry.feed
+          const parsed = { ...entry, feed }
+          putRecent(feedCache, feedCacheMaxEntries, feedUrl, parsed)
+          return parsed
+        })
 
       const executeWithRedirects = (
         address: string,
@@ -296,7 +335,7 @@ export class Library extends Context.Service<
           )
         )
 
-      const store = (subscriptionId: string, feed: ParsedFeed) =>
+      const reconcile = (subscriptionId: string, feed: ParsedFeed) =>
         Effect.gen(function* () {
           yield* sql`UPDATE subscription SET
               title = ${feed.title},
@@ -311,7 +350,7 @@ export class Library extends Context.Service<
               website_url IS NOT ${feed.link})`
 
           if (feed.episodes.length === 0) {
-            return { added: 0, changed: 0 }
+            return { added: 0, changed: 0, unique: true }
           }
 
           // Load only matching episodes by guid first (indexed), then fetch lightweight
@@ -553,18 +592,33 @@ export class Library extends Context.Service<
             }
           }
 
-          return { added, changed }
+          return { added, changed, unique: uniqueGuids.length === feed.episodes.length }
+        })
+
+      const persist = (subscriptionId: string, feed: ParsedFeed, track = false) =>
+        Effect.gen(function* () {
+          const { added, changed, unique } = yield* reconcile(subscriptionId, feed)
+          // Conflicting duplicate GUIDs can replay real changes on every check.
+          // Capture the revision inside this transaction so a later writer can't be missed.
+          const snapshot =
+            track && unique && roundTrips(feed) && feed.episodes.every(roundTrips)
+              ? yield* revision(subscriptionId)
+              : undefined
+          return { counts: { added, changed }, snapshot }
         }).pipe(
           sql.withTransaction,
-          Effect.tap(({ added, changed }) =>
+          Effect.tap(({ counts: { added, changed } }) =>
             added > 0 || changed > 0 ? Effect.sync(() => LibraryCursor.notify(sql)) : Effect.void
           ),
           Effect.orDie
         )
 
+      const store = (subscriptionId: string, feed: ParsedFeed) =>
+        Effect.map(persist(subscriptionId, feed), ({ counts }) => counts)
+
       const readFeed = (feedUrl: string) =>
         Effect.gen(function* () {
-          const cached = getCachedFeed(feedUrl)
+          const cached = yield* getCachedFeed(feedUrl)
           if (cached !== undefined) return cached.feed
           const fail = (message: string) => new FeedError({ subscriptionId: feedUrl, message })
           const { response, permanentUrl } = yield* executeWithRedirects(feedUrl, feedUrl, {})
@@ -573,11 +627,8 @@ export class Library extends Context.Service<
             return yield* fail(`Feed answered HTTP ${response.status}`)
           }
           const body = yield* readBoundedText(response, feedSizeLimit, feedUrl)
-          const feed = yield* Effect.try({
-            try: () => parseFeed(body),
-            catch: (e) => fail(e instanceof Error ? e.message : String(e))
-          })
-          putCachedFeed(feedUrl, {
+          const feed = yield* parse(body, feedUrl)
+          putRecent(feedCache, feedCacheMaxEntries, feedUrl, {
             feed,
             etag: response.headers.etag ?? null,
             lastModified: response.headers["last-modified"] ?? null,
@@ -589,7 +640,6 @@ export class Library extends Context.Service<
 
       const refresh = (subscriptionId: string, options?: RefreshOptions) =>
         Effect.gen(function* () {
-          const fail = (message: string) => new FeedError({ subscriptionId, message })
           const [subscription] = yield* sql<{ feed_url: string }>`
             SELECT feed_url FROM subscription WHERE id = ${subscriptionId}`.pipe(Effect.orDie)
           if (subscription === undefined) return yield* new SubscriptionNotFound({ subscriptionId })
@@ -624,7 +674,7 @@ export class Library extends Context.Service<
             )
 
           if (options?.useCache === true) {
-            const cached = getCachedFeed(subscription.feed_url)
+            const cached = yield* getCachedFeed(subscription.feed_url)
             if (cached !== undefined) {
               const counts = yield* store(subscriptionId, cached.feed)
               const resolvedUrl =
@@ -672,15 +722,32 @@ export class Library extends Context.Service<
             })
           }
           const body = yield* readBoundedText(response, feedSizeLimit, subscriptionId)
-          const feed = yield* Effect.try({
-            try: () => parseFeed(body),
-            catch: (e) => fail(e instanceof Error ? e.message : String(e))
-          })
-          const counts = yield* store(subscriptionId, feed)
+          // Never learn from a transaction the caller could still roll back.
+          const track =
+            response.status === 200 &&
+            Option.isNone(yield* Effect.serviceOption(sql.transactionService))
+          const digest = track ? createHash("sha256").update(body).digest("hex") : undefined
+          const previous = stored.get(subscriptionId)
+          const current =
+            previous && previous.digest === digest ? yield* revision(subscriptionId) : undefined
+          const unchanged =
+            current !== undefined &&
+            previous !== undefined &&
+            current.subscription === previous.revision.subscription &&
+            current.latestEpisode === previous.revision.latestEpisode &&
+            current.episodes === previous.revision.episodes
+          const feed = unchanged ? body : yield* parse(body, subscriptionId)
+          const { counts, snapshot } =
+            typeof feed === "string"
+              ? { counts: { added: 0, changed: 0 }, snapshot: current }
+              : yield* persist(subscriptionId, feed, track)
           const etag = response.headers.etag ?? null
           const lastModified = response.headers["last-modified"] ?? null
           yield* remember(etag, lastModified, nextResolvedUrl, now)
-          putCachedFeed(subscription.feed_url, {
+          if (digest !== undefined && snapshot !== undefined) {
+            putRecent(stored, digestMaxEntries, subscriptionId, { digest, revision: snapshot })
+          }
+          putRecent(feedCache, feedCacheMaxEntries, subscription.feed_url, {
             feed,
             etag,
             lastModified,
