@@ -39,6 +39,7 @@ switch_to() {
   mv -Tf "$app/current.$commit.next" "$app/current"
 }
 
+# Waits for release $1, which must speak protocol $2. "any" is for going back to a release from before the last change.
 healthy() {
   local i
   for ((i=0; i<30; i++)); do
@@ -48,8 +49,9 @@ try:
     h = json.load(sys.stdin)
 except ValueError:
     sys.exit(1)
-sys.exit(not (h.get("release") == sys.argv[1] and h.get("status") == "ok" and h.get("protocolVersion") == 12))
-' "$1"; then
+sys.exit(not (h.get("release") == sys.argv[1] and h.get("status") == "ok"
+    and sys.argv[2] in ("any", str(h.get("protocolVersion")))))
+' "$1" "$2"; then
       [[ $(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' "$base/api/live/cursors") == 401 ]] || return 1
       curl --max-time 5 -fsS "$base/devices" | cmp - "$app/releases/$1/packages/server/devices/index.html" || return 1
       return 0
@@ -69,7 +71,7 @@ rollback() {
       echo "Rolling back to $previous" >&2
       switch_to "$previous"
       sudo -n systemctl restart podlist
-      healthy "$previous" || fail "Rollback health check failed. Inspect podlist.service."
+      healthy "$previous" any || fail "Rollback health check failed. Inspect podlist.service."
     fi
   fi
   # Leave the failed candidate out of the release namespace for a retry.
@@ -78,7 +80,8 @@ rollback() {
 }
 
 activate() {
-  local digest=$1 expected=$2
+  local digest=$1 expected=$2 protocol=$3
+  [[ $protocol =~ ^[0-9]+$ ]] || fail "Expected the protocol version"
   [[ $previous == "$expected" ]] || fail "Active release changed during upload"
   [[ -d $incoming && ! -L $incoming ]] || fail "Missing staging directory"
   cd "$incoming"
@@ -103,7 +106,7 @@ activate() {
   trap 'exit 1' HUP INT TERM
   switch_to "$commit"
   sudo -n systemctl restart podlist
-  healthy "$commit" || fail "Release, protocol, pairing or Devices check failed"
+  healthy "$commit" "$protocol" || fail "Release, protocol, pairing or Devices check failed"
   trap - EXIT HUP INT TERM
   echo "Release $commit is live ($engine)."
 
@@ -130,7 +133,7 @@ main() {
   else
     incoming=$3
     [[ $incoming =~ ^/opt/podlist/releases/\.incoming\.[a-zA-Z0-9]{8}$ ]] || fail "Invalid staging path"
-    activate "$4" "$5"
+    activate "$4" "$5" "$6"
   fi
 }
 main "$@" </dev/null

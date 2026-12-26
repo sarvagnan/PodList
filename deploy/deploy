@@ -22,6 +22,9 @@ commit=$(git rev-parse HEAD | cut -c1-12)
 engine=${PODLIST_ENGINE:-rust}
 [[ $engine == rust || $engine == node ]] || { echo "Expected rust or node" >&2; exit 1; }
 
+protocol=$(sed -n 's/^export const version = \([0-9][0-9]*\)$/\1/p' packages/domain/src/Protocol.ts)
+[[ $protocol =~ ^[0-9]+$ ]] || { echo "No protocol version in packages/domain/src/Protocol.ts" >&2; exit 1; }
+
 pnpm install --frozen-lockfile
 pnpm check
 pnpm --filter @podlist/web build
@@ -81,5 +84,5 @@ echo "Copying $engine release $commit to $host"
 # The remote checks the digest before granting execute permission.
 rsync -a -e 'ssh -o BatchMode=yes' --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r \
   "$stage/" "$host:$incoming/"
-remote "$incoming" "$digest" "$previous"
+remote "$incoming" "$digest" "$previous" "$protocol"
 incoming=

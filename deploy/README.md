@@ -77,7 +77,7 @@ restart, rollback, retry and release retention. It never connects to the deploy 
    sets execute permission and checks the Linux loader. It refuses to overwrite
    existing releases. Node deployments install dependencies with pnpm instead.
 4. Activation switches the symlink and restarts the service. It checks the
-   release, protocol 12, rejection of unpaired cursor requests and the Devices
+   release, its protocol version, rejection of unpaired cursor requests and the Devices
    page. Failed restarts or checks trigger a switch back to the previous release
    and another health check. First installation has no previous release.
 5. Retention keeps the five newest releases plus the active release, immediate

@@ -10,7 +10,8 @@ docker buildx build --platform linux/amd64 --load -t podlist-deploy-test:local -
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3 util-linux rsync
 EOF
-docker run -i --rm --platform linux/amd64 --network none \
+protocol=$(sed -n 's/^export const version = \([0-9][0-9]*\)$/\1/p' packages/domain/src/Protocol.ts)
+docker run -i --rm --platform linux/amd64 --network none -e protocol="$protocol" \
   -v "$work:/fixture:ro" -v "$PWD/deploy/activate:/activate:ro" \
   podlist-deploy-test:local bash -seu <<'TEST'
 app=/opt/podlist
@@ -59,25 +60,29 @@ a=aaaaaaaaaaaa b=bbbbbbbbbbbb
 reject node "$a" prepare
 prepare "$a"
 [[ ! -x $incoming/bin/podlist-server ]]
-reject rust "$a" "$incoming" "${digest//[0-9a-f]/0}" "$previous"
+reject rust "$a" "$incoming" "${digest//[0-9a-f]/0}" "$previous" "$protocol"
 [[ ! -e /tmp/restarts ]]
-remote rust "$a" "$incoming" "$digest" "$previous"
+remote rust "$a" "$incoming" "$digest" "$previous" "$protocol"
 [[ -x $app/current/bin/podlist-server && -d $app/releases/285e263207bc && ! -d $app/releases/100000000001 ]]
 reject rust "$a" prepare
 prepare "$b"
-reject rust "$b" "$incoming" "$digest" none
+reject rust "$b" "$incoming" "$digest" none "$protocol"
 echo broken >"$incoming/packages/server/devices/index.html"
-reject rust "$b" "$incoming" "$digest" "$previous"
+reject rust "$b" "$incoming" "$digest" "$previous" "$protocol"
 [[ $(readlink "$app/current") == "$app/releases/$a" ]]
 [[ $(cat /tmp/restarts) == "$(printf '%s\n' "$a" "$b" "$a")" ]]
 curl -fsS http://127.0.0.1:8787/api/health | grep -q "$a"
+# A server that speaks another protocol than the release should goes back.
+prepare "$b"
+reject rust "$b" "$incoming" "$digest" "$previous" $((protocol + 1))
+[[ $(readlink "$app/current") == "$app/releases/$a" ]]
 prepare "$b"
 touch /tmp/fail-once
-reject rust "$b" "$incoming" "$digest" "$previous"
+reject rust "$b" "$incoming" "$digest" "$previous" "$protocol"
 [[ $(readlink "$app/current") == "$app/releases/$a" && ! -e /tmp/fail-once ]]
 curl -fsS http://127.0.0.1:8787/api/health | grep -q "$a"
 prepare "$b"
-remote rust "$b" "$incoming" "$digest" "$previous"
+remote rust "$b" "$incoming" "$digest" "$previous" "$protocol"
 [[ $(readlink "$app/current") == "$app/releases/$b" && -d $app/releases/$a ]]
 echo "PASS: staging, mode and digest checks, retention, rollback and retry"
 TEST
