@@ -1,5 +1,5 @@
-//! Lucide icons (ISC, see assets/icons/LICENSE-lucide), the set the web and
-//! Electron clients use, embedded so the app needs no asset files at run time.
+//! Lucide icons (ISC, see assets/icons/LICENSE-lucide), the set the web
+//! client uses, embedded so the app needs no asset files at run time.
 //! Regenerate the SVGs from `lucide-react` with the same names.
 
 use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};

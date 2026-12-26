@@ -35,17 +35,6 @@ export const toPlayerChapter = (c: {
   readonly artwork: { readonly url: string } | null
 }): PlayerChapter => ({ start: c.start, title: c.title, artworkUrl: c.artwork?.url ?? null })
 
-/** Chapters as the local catalogue stores them (JSON). */
-export const fromStoredChapters = (json: string): ReadonlyArray<PlayerChapter> => {
-  try {
-    return (JSON.parse(json) as ReadonlyArray<Parameters<typeof toPlayerChapter>[0]>).map(
-      toPlayerChapter
-    )
-  } catch {
-    return []
-  }
-}
-
 export const playingArtwork = (
   chapters: ReadonlyArray<PlayerChapter>,
   position: number,

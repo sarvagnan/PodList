@@ -1,4 +1,5 @@
-// Reduce only measured rounds. Dry runs have iteration 0.
+// Reduce only measured rounds. Dry runs have iteration 0. Older result files also hold
+// runs of the removed Electron app.
 import { readFileSync } from "node:fs"
 import assert from "node:assert/strict"
 const rows = readFileSync(
@@ -16,9 +17,11 @@ function median(values) {
   return (s[Math.floor(n / 2)] + s[Math.floor((n - 1) / 2)]) / 2
 }
 const summary = {}
-for (const name of ["gpui", "native", "electron"]) {
+const names = ["gpui", "native", "electron"].filter((name) => rows.some((r) => r.name === name))
+assert(names.length)
+for (const name of names) {
   const samples = rows.filter((row) => row.name === name)
-  assert(samples.length >= 3 && samples.length === rows.length / 3)
+  assert(samples.length >= 3 && samples.length === rows.length / names.length)
   assert.equal(new Set(samples.map((s) => s.iteration)).size, samples.length)
   const ms = sorted(samples.flatMap((row) => row.ms))
   const measures = {

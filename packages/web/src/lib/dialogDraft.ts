@@ -76,9 +76,8 @@ export const storeDialogDraft = (draft: DialogDraft | null, storageKey = key): b
   }
 }
 
-/** Recover the open typed draft across tab closure; the origin (and Electron’s server
- * partition) scopes it (DATA-01, WDATA-01).
- * Write at each edit, before React renders, as the typed-edit journal does (DATA-01). */
+/** Recover the open typed draft across tab closure; the origin scopes it
+ * (DATA-01, WDATA-01). Write at each edit, before React renders (DATA-01). */
 export function useDialogDraft<K extends DialogDraft["kind"]>(
   initial: { readonly kind: K } & Extract<DialogDraft, { readonly kind: K }>,
   storageKey = key

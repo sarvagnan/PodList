@@ -1,10 +1,11 @@
 import { episodeSwipe } from "../../lib/remembered.ts"
 import type { SwipeAction, SwipeDirection } from "../../lib/swipeActions.ts"
 import { isSwipeBlocked, resolveSwipeCommand, swipeCommands } from "./episodeSwipeCommands.ts"
-import { horizontal, intentDistance, type TrackpadScroll, trackpadSwipe } from "./trackpadSwipe.ts"
 
 const commitDistance = 84
 const browserEdge = 24
+const intentDistance = 10
+const horizontal = (x: number, y: number) => Math.abs(x) > Math.abs(y) * 1.2
 
 type Command = NonNullable<ReturnType<typeof resolveSwipeCommand>>
 type Reveal = (
@@ -18,6 +19,9 @@ type Reveal = (
 
 type Swipe = ReturnType<typeof startSwipe>
 
+const ignored =
+  "input, select, textarea, [contenteditable], [data-episode-swipe-ignore], button, label"
+
 const directionOf = (offset: number): SwipeDirection => (offset > 0 ? "right" : "left")
 
 function startSwipe(
@@ -30,9 +34,9 @@ function startSwipe(
   const visual = reveal(row, direction, command)
   let armed = false
   return {
-    move(offset: number, hasHorizontalIntent = true) {
+    move(offset: number) {
       const distance = directionOf(offset) === direction ? Math.abs(offset) : 0
-      armed = hasHorizontalIntent && distance >= commitDistance
+      armed = distance >= commitDistance
       visual.move(Math.min(distance, 140) * (direction === "right" ? 1 : -1), armed)
     },
     end(commit: boolean) {
@@ -46,22 +50,13 @@ function startSwipe(
 }
 
 /** Swipe offsets never update React state. */
-export function listenForEpisodeSwipes(
-  root: HTMLElement,
-  {
-    reveal,
-    onTrackpadScroll
-  }: {
-    reveal: Reveal
-    onTrackpadScroll?: (listener: (sample: TrackpadScroll) => void) => () => void
-  }
-) {
+export function listenForEpisodeSwipes(root: HTMLElement, { reveal }: { reveal: Reveal }) {
   const listeners = new AbortController()
   const passive = { passive: true, capture: true, signal: listeners.signal }
   let finger: { id: number; row: HTMLElement; x: number; y: number; swipe?: Swipe } | undefined
   let blockTouchClick = false
 
-  const rowFor = (target: EventTarget | null, ignored: string) => {
+  const rowFor = (target: EventTarget | null) => {
     if (!(target instanceof Element) || target.closest(ignored)) return
     const row = target.closest<HTMLElement>("[data-episode-swipe-row]")
     if (row && root.contains(row) && !isSwipeBlocked(row)) return row
@@ -75,29 +70,6 @@ export function listenForEpisodeSwipes(
     if (command) return startSwipe(row, direction, choice, command, reveal)
   }
 
-  const sharedIgnore = "input, select, textarea, [contenteditable], [data-episode-swipe-ignore]"
-  const hasSelectedText = () => window.getSelection()?.isCollapsed === false
-  const trackpad =
-    onTrackpadScroll &&
-    trackpadSwipe((x, y) => rowFor(document.elementFromPoint(x, y), sharedIgnore), begin)
-  const detachTrackpad =
-    trackpad &&
-    onTrackpadScroll?.((sample) => {
-      if (finger || ((sample.phase === "began" || sample.phase === "ended") && hasSelectedText()))
-        trackpad.cancel()
-      else trackpad.scroll(sample)
-    })
-  if (trackpad) {
-    for (const event of ["blur", "pointerdown", "dragstart", "contextmenu"])
-      window.addEventListener(event, trackpad.cancel, passive)
-    document.addEventListener(
-      "selectionchange",
-      () => {
-        if (hasSelectedText()) trackpad.cancel()
-      },
-      passive
-    )
-  }
   const finishTouch = (commit: boolean) => {
     const active = finger?.swipe
     finger = undefined
@@ -111,7 +83,7 @@ export function listenForEpisodeSwipes(
       if (event.pointerType !== "touch" || !event.isPrimary) return
       const x = event.clientX
       if (x < browserEdge || x > window.innerWidth - browserEdge) return
-      const row = rowFor(event.target, `${sharedIgnore}, button, label`)
+      const row = rowFor(event.target)
       if (row === undefined) return
       finger = { id: event.pointerId, row, x, y: event.clientY }
     },
@@ -165,8 +137,6 @@ export function listenForEpisodeSwipes(
   window.addEventListener("blur", () => finishTouch(false), passive)
   return () => {
     listeners.abort()
-    detachTrackpad?.()
-    trackpad?.cancel()
     finishTouch(false)
   }
 }

@@ -1,17 +1,13 @@
 import { Protocol } from "@podlist/domain"
 import { useEffect, useState } from "react"
-import { desktopStandalone } from "../../lib/desktopSession.ts"
-import { inMacApp } from "../../lib/share.ts"
 
 /**
  * Says so when this copy of PodList and the server speak different sync protocols, which
- * happens when the Mac app (a bundled copy) or a cached web app is older than the server,
- * or the server older than the app. Syncing waits until they match.
+ * happens when a cached web app is older than the server, or the server older than the app. Syncing waits until they match.
  */
 export function VersionNotice() {
   const [server, setServer] = useState<number | null>(null)
   useEffect(() => {
-    if (desktopStandalone) return
     let cancelled = false
     fetch("/api/health")
       .then((r) => (r.ok ? r.json() : null))
@@ -35,12 +31,10 @@ export function VersionNotice() {
     >
       <span className="min-w-0 flex-1">
         {appOlder
-          ? inMacApp
-            ? "Your server has a newer PodList. Update this app with pnpm desktop:install to keep syncing."
-            : "A newer PodList is on your server. Reload to update."
+          ? "A newer PodList is on your server. Reload to update."
           : "This PodList is newer than your server. Deploy the latest PodList to keep syncing."}
       </span>
-      {appOlder && !inMacApp && (
+      {appOlder && (
         <button
           type="button"
           onClick={() => window.location.reload()}

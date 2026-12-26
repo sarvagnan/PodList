@@ -5,7 +5,7 @@ import { spawn, execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { tools as desktopTools } from "../../packages/desktop/src/automation/handler.ts"
+import { tools as expectedTools } from "./automation-tools.mjs"
 import { startDemo } from "../../packages/web/ui-flows/demo.mjs"
 
 const target = join(import.meta.dirname, "target")
@@ -45,17 +45,10 @@ function checkAutomation() {
   const tools = responses.find((r) => r.id === 1)?.result?.tools
   assert.deepEqual(
     tools.map((t) => t.name),
-    desktopTools.map((t) => t.name)
+    expectedTools.map((t) => t.name)
   )
-  for (const [i, desktop] of desktopTools.entries()) {
-    const schema = structuredClone(tools[i].inputSchema)
-    // As in the native Mac client, play_episode also accepts an optional Playlist.
-    if (desktop.name === "play_episode") {
-      assert.deepEqual(schema.properties.playlist_id, { type: "string", minLength: 1 })
-      delete schema.properties.playlist_id
-    }
-    assert.deepEqual(schema, desktop.inputSchema, desktop.name)
-  }
+  for (const [i, expected] of expectedTools.entries())
+    assert.deepEqual(tools[i].inputSchema, expected.inputSchema, expected.name)
   assert.match(JSON.stringify(responses.find((r) => r.id === 2)?.result), /On my Mac/)
   // CLI-only actions never cross the MCP listener.
   assert.equal(responses.find((r) => r.id === 3)?.error?.code, -32602)

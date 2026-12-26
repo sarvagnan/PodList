@@ -9,7 +9,7 @@ import { expect, type Page } from "@playwright/test"
 import { startDemo } from "../../ui-flows/demo.mjs"
 
 // A podcast host whose audio can stall, drop or disappear, and a PodList server that is
-// subscribed to it. Shared by the browser and Electron recovery tests. All of it is local.
+// subscribed to it. Shared by the browser recovery tests. All of it is local.
 
 export const seconds = 120
 const frame = Buffer.alloc(288)

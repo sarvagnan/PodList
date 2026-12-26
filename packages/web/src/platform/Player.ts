@@ -1,4 +1,3 @@
-import { downloadGain } from "./DownloadAnalysis.ts"
 import { ContextReplay } from "./ContextReplay.ts"
 import { playChoices } from "../lib/playChoices.ts"
 import { PlaybackSession } from "@podlist/domain"
@@ -73,7 +72,6 @@ export type RemoteCommand =
   | "forward"
   | "previous"
   | "next"
-  | "stop"
   | { readonly seekTo: number }
 
 /** As the `Failed` event, for a failure that `play` was still waiting on. */
@@ -173,9 +171,6 @@ export class Player extends Context.Service<
           restoreRate()
           worklet?.port.postMessage({ reset: true, seek, sequence: ++sequence }, [])
         }
-        // Web Audio quanta carry no source timestamp. Anchor to the actual
-        // media clock on starts, seeks, rate changes and periodic updates.
-        let syncGain: (() => void) | undefined
         const connectTiming = (node: AudioWorkletNode, ctx: AudioContext) => {
           node.port.onmessage = ({ data }) => {
             if (
@@ -219,7 +214,6 @@ export class Player extends Context.Service<
           opened = false
           endTold = false
           promised = null
-          syncGain = undefined
           cleanup()
           audio.pause()
           audio.removeAttribute("src")
@@ -386,20 +380,6 @@ export class Player extends Context.Service<
                   }
                   worklet = node
                   connectTiming(node, ctx)
-                  void downloadGain(candidate.url)?.then((gains) => {
-                    if (!gains || node !== worklet || audio !== element) return
-                    node.port.postMessage({ gains }, [])
-                    syncGain = () =>
-                      node.port.postMessage(
-                        {
-                          position: element.currentTime,
-                          clock: ctx.currentTime,
-                          rate: element.paused || element.seeking ? 0 : element.playbackRate
-                        },
-                        []
-                      )
-                    syncGain()
-                  })
                   node.onprocessorerror = bypass
                   node.port.postMessage(track?.effects ?? effects, [])
                   node.connect(ctx.destination)
@@ -446,7 +426,6 @@ export class Player extends Context.Service<
             [
               "playing",
               () => {
-                syncGain?.()
                 if (wanted) armTimer()
                 resetTiming()
                 opened = true
@@ -457,7 +436,6 @@ export class Player extends Context.Service<
             [
               "pause",
               () => {
-                syncGain?.()
                 resetTiming()
                 // It already plays again, or it is the end, which says so itself.
                 if (!element.paused || element.ended) return
@@ -472,7 +450,6 @@ export class Player extends Context.Service<
               "seeking",
               () => {
                 resetTiming(true)
-                syncGain?.()
                 if (wanted) armTimer()
               }
             ],
@@ -487,11 +464,9 @@ export class Player extends Context.Service<
             [
               "seeked",
               () => {
-                syncGain?.()
                 tell()
               }
             ],
-            ["ratechange", () => syncGain?.()],
             [
               "progress",
               () => {
@@ -513,7 +488,6 @@ export class Player extends Context.Service<
             [
               "timeupdate",
               () => {
-                syncGain?.()
                 if (!element.seeking && Math.abs(element.currentTime - waitsAt) > 0.05) {
                   clearTimer()
                   if (Math.abs(element.currentTime - lostAt) > 1) lostSince = null
@@ -617,7 +591,6 @@ export class Player extends Context.Service<
           ["previoustrack", "previous"],
           ["nexttrack", "next"]
         ]
-        if (import.meta.env.MODE === "desktop") actions.push(["stop", "stop"])
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             for (const [action, command] of actions) {

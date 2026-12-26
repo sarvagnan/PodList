@@ -16,7 +16,7 @@ The [Android app](../../apps/android/README.md#build-and-test) now adapts to pho
 
 The [Android search upgrade](../../apps/android/README.md#search-index-upgrade) now keeps large pre-index Libraries searchable during a resumable background rebuild. On an API 36 emulator, opening a million-Episode database took 4–6 ms across three runs, down from 48.6 seconds. Validate foreground use with playback, sync and low storage on physical hardware under `pod-6jf.2`. The [Mac release timing checks](../../apps/apple/README.md#release-timing-check-on-16-december-2026) distinguish keyboard readiness from sheet presentation. Navigation and Inspector response remain open under `pod-xyp` and `pod-apx.5.148`.
 
-Mac and Android automated tests cover the latest playback, swipe and chapter fixes. Mac release checks still include real publisher transfers, sleep and wake, VoiceOver and media keys. Keep the Web upgrade from an installed PWA behind its separate real-device and HTTPS proxy checks (`pod-apx.2`). Electron packaging and other Apple targets are outside v1.
+Mac and Android automated tests cover the latest playback, swipe and chapter fixes. Mac release checks still include real publisher transfers, sleep and wake, VoiceOver and media keys. Keep the Web upgrade from an installed PWA behind its separate real-device and HTTPS proxy checks (`pod-apx.2`). Other Apple targets are outside v1.
 
 ## What we're building
 
@@ -26,10 +26,10 @@ The table describes the intended clients and integrations. The phases below reco
 |---|---|---|---|---|
 | Android | Kotlin, Compose, Material 3, Media3 | Phones, foldables, tablets, desktop windows, Android Auto | Yes | Media3 and app shortcuts, then exported intents, then AppFunctions |
 | macOS, iOS, iPadOS | One SwiftUI codebase | iPhones including the foldable Duo, iPads, Mac windows, CarPlay | Yes | App Intents on all three; MCP server on macOS |
-| Windows, Linux, other desktops | Electron (existing React screens) | Desktop windows | Yes, as today | MCP server |
+| Windows, Linux, other desktops | Rust and [GPUI](../../apps/gpui/README.md) | Desktop windows | Yes | MCP server and command-line tool |
 | Web | Existing React screens over server APIs | Any browser window | No, online only | None |
 
-Electron also keeps running on the Mac. There we recommend the native app, but nothing stops anyone using Electron.
+GPUI also runs on the Mac. There we recommend the native app. Until 26 December 2026 the plan had Electron in this row ([ADR 0018](../adr/0018-gpui-replaces-electron.md)).
 
 **Minimum versions** (current release plus the number back that the owner chose; reviewed when a new major version ships):
 
@@ -153,7 +153,7 @@ Each new size gets its layout document, mock-ups and regrade.
 
 ### 4. Web client goes online-only
 
-- A data-layer seam in `packages/web`: today's local SQLite for Electron, server-backed for web. Everything in `app/data.ts` and `SyncEngine` moves behind it.
+- A data-layer seam in `packages/web` with server-backed reads. Everything in `app/data.ts` moves behind it.
 - New server read APIs. The server can run the same View compiler, so these are small: Views, filters, counts, Episode detail, stats, State.
 - Live updates from the server so open tabs stay current.
 - Many tabs, with Play in one stopping the others (`BroadcastChannel`).
@@ -161,13 +161,13 @@ Each new size gets its layout document, mock-ups and regrade.
 
 The online client is implemented. Rollout still requires validating migration of pending offline work from the old PWA (`pod-apx.2`).
 
-### 5. Electron for other desktops
+### 5. GPUI for other desktops
 
-Windows and Linux packaging, and the MCP server. The local data layer stays, and the macOS build carries on.
+Windows and Linux packages, and the MCP server. [GPUI](../../apps/gpui/README.md) has both and replaces Electron ([ADR 0018](../adr/0018-gpui-replaces-electron.md)). Checking them on real Windows and Linux machines is separate work (`pod-apx.45`).
 
 ## Risks
 
-- **Three UI codebases.** Every future feature is built up to three times, and each platform's layout document has to be kept current.
+- **Four UI codebases.** Every future feature is built up to four times, and each platform's layout document has to be kept current.
 - **Rule drift between languages.** Vector coverage is the defence, which is why phase 0 comes first.
 - **Scale.** Two full native apps, each across many screen sizes, are far more work than anything done so far on this project.
 - **The tailnet.** Native apps reach the server over Tailscale as the PWA does (ADR 0004), so Tailscale is needed on each device for sync.

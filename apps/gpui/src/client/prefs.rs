@@ -1,7 +1,7 @@
 //! Window presentation preferences kept on this computer, outside Library
-//! State and sync, like Electron's app config: appearance, text size and the
-//! two side panes. Also whether this computer may load audio ahead, and how Play
-//! behaves here until its devices share that.
+//! State and sync: appearance, text size and the two side panes. Also whether
+//! this computer may load audio ahead, and how Play behaves here until its
+//! devices share that.
 
 use super::settings::SettingsGroup;
 use podlist_core::domain::edit_history::{PlayPlacement, PlaylistPlay};

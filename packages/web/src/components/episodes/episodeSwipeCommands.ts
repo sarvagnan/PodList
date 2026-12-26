@@ -1,15 +1,4 @@
-import {
-  ArrowDownToLine,
-  Check,
-  ListPlus,
-  type LucideIcon,
-  Play,
-  Square,
-  Star,
-  StarOff,
-  Undo2,
-  X
-} from "lucide-react"
+import { Check, ListPlus, type LucideIcon, Play, Star, StarOff, Undo2 } from "lucide-react"
 import type { Ref } from "react"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
 import type { SwipeAction } from "../../lib/swipeActions.ts"
@@ -21,10 +10,7 @@ const effects = {
   unstar: ["star", StarOff],
   played: ["played", Check],
   unplayed: ["played", Undo2],
-  add: ["add", ListPlus],
-  download: ["download", ArrowDownToLine],
-  stopDownload: ["download", Square],
-  removeDownload: ["download", X]
+  add: ["add", ListPlus]
 } as const satisfies Record<string, readonly [SwipeAction, LucideIcon]>
 
 export type SwipeEffect = keyof typeof effects

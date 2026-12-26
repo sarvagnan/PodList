@@ -5,8 +5,7 @@ export const listScrollSelector = "[data-list-scroll]"
 
 /** The browser's list column takes over scrolling when the sidebar is visible. */
 export function useListScroll() {
-  const wide = useMinWidth("44rem")
-  return import.meta.env.MODE !== "desktop" && wide
+  return useMinWidth("44rem")
 }
 
 const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "])
@@ -16,7 +15,6 @@ const keyboardControls =
 /** Let the central list take the document's scroll keys without moving keyboard focus. */
 export function useListScrollKeys(main: RefObject<HTMLElement | null>) {
   useEffect(() => {
-    if (import.meta.env.MODE === "desktop") return
     const onKey = (event: KeyboardEvent) => {
       const { key, target } = event
       if (

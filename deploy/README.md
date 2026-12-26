@@ -163,16 +163,7 @@ incus exec incusos:podlist -- sh -c 'systemctl stop podlist && cp /srv/podlist/b
 The volume's daily snapshots are the second line of defence:
 `incus storage volume snapshot list incusos:local podlist-data`.
 
-## Mac app
+## Desktop apps
 
-`pnpm desktop:install` (from the repo root, on the Mac) pulls `main` and installs
-dependencies. It builds the web app and `PodList.app` (unsigned, for this Mac) with its
-own copy of the web app inside, and copies it into `/Applications`. Quit PodList first if
-it's open. Run it again after pulling UI changes: the Mac app doesn't load the UI from
-the server.
-
-On first launch it asks for the server address
-(`podlist.<your-tailnet>.ts.net`) and checks that it answers. PodList › Change Server…
-switches later, and each server keeps its own Library on the Mac.
-`pnpm --filter @podlist/desktop build:app` builds into `packages/desktop/out/` without
-installing.
+The [Mac app](../apps/apple/README.md) and the [GPUI app](../apps/gpui/README.md) are built from
+their own folders. Neither takes its UI from the server.

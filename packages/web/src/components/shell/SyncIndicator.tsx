@@ -1,21 +1,17 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import { CloudOff } from "lucide-react"
-import { localClient } from "#client"
 import { retrySyncAtom, syncStatusAtom } from "../../app/runtime.ts"
 import { serverUnavailable } from "../../lib/connectionMessage.ts"
-import { desktopStandalone } from "../../lib/desktopSession.ts"
 import { useOnline } from "../../lib/useOnline.ts"
 
 export function SyncIndicator({ variant }: { readonly variant: "phone" | "desktop" }) {
   const status = AsyncResult.getOrElse(useAtomValue(syncStatusAtom), () => null)
   const retry = useAtomSet(retrySyncAtom)
   const online = useOnline()
-  if (desktopStandalone) return null
   const unreachable = !online || (status?.error ?? null) !== null
   const pending = status?.pending ?? 0
-  const showing = unreachable || (!localClient && pending > 0)
-  if (localClient && !showing) return null
+  const showing = unreachable || pending > 0
   const title = status?.syncBlocked
     ? status.error
     : unreachable
@@ -24,10 +20,8 @@ export function SyncIndicator({ variant }: { readonly variant: "phone" | "deskto
         : "Offline"
       : "Saving changes…"
   const detail = status?.syncBlocked
-    ? `${localClient ? "Local edits are kept." : "Pending edits stay in this tab. Keep it open until they sync."} Sync is paused. Update, then retry.`
-    : localClient
-      ? `${pending > 0 ? `${pending} ${pending === 1 ? "change is" : "changes are"} kept. ` : "Edits are kept. "}${pending === 1 ? "It’ll" : "They’ll"} sync when your server is reachable. ${online ? "Episodes can stream directly or play from downloads." : "Downloaded Episodes still play."} Searching and adding podcasts need the server.`
-      : `${pending ? `${pending} ${pending === 1 ? "change is" : "changes are"} pending in this tab. Closing it drops unsent changes. ` : ""}${unreachable ? "New edits need a connection to your server." : ""}`
+    ? "Pending edits stay in this tab. Keep it open until they sync. Sync is paused. Update, then retry."
+    : `${pending ? `${pending} ${pending === 1 ? "change is" : "changes are"} pending in this tab. Closing it drops unsent changes. ` : ""}${unreachable ? "New edits need a connection to your server." : ""}`
   // Web writes briefly show a status. Reserve its row while idle, and keep the
   // changing pending count off the visual line so wrapping cannot move the player/toast.
   return (
@@ -45,15 +39,13 @@ export function SyncIndicator({ variant }: { readonly variant: "phone" | "deskto
       <div className={unreachable ? undefined : "flex flex-1 items-center justify-between gap-2"}>
         <span className="block font-semibold text-foreground">{title}</span>
         <span className={unreachable ? undefined : "sr-only"}>{detail}</span>
-        {!localClient && (
-          <button
-            type="button"
-            onClick={() => retry()}
-            className="ml-2 rounded px-2 py-1 font-semibold text-primary underline"
-          >
-            Retry
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => retry()}
+          className="ml-2 rounded px-2 py-1 font-semibold text-primary underline"
+        >
+          Retry
+        </button>
       </div>
     </div>
   )

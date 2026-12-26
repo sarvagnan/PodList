@@ -4,15 +4,12 @@ import { useEffect, useState } from "react"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import { wrapTab } from "../../lib/focusTrap.ts"
 
-// The keyboard shortcuts reference (KEY-08): opens on Cmd/Ctrl-/, from the sidebar, and
-// from Help in the Mac app, all through one event. A modifier, so it can't fire while
-// typing or by accident (WKEY-02).
+// The keyboard shortcuts reference (KEY-08): opens on Cmd/Ctrl-/ and from the sidebar,
+// through one event. A modifier, so it can't fire while typing or by accident (WKEY-02).
 
 export const openShortcuts = () => document.dispatchEvent(new CustomEvent("podlist:shortcuts"))
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
-const desktopBuild = import.meta.env.MODE === "desktop"
-const macApp = typeof navigator !== "undefined" && navigator.userAgent.includes("Electron")
 const cmd = mac ? "⌘" : "Ctrl+"
 
 const groups: ReadonlyArray<{
@@ -63,30 +60,7 @@ const groups: ReadonlyArray<{
       ["Space, ↑ ↓, Space", "Pick up, move and drop a Playlist reorder handle"],
       ["↑ ↓ on a handle", "Move an Up next Entry one place"]
     ]
-  },
-  ...(macApp
-    ? [
-        {
-          title: "Mac app",
-          keys: [
-            ["⌘1 ⌘2 ⌘3", "Views, Playlists or Library"],
-            ["⌘N", "New Playlist"],
-            ["⇧⌘N", "New View"],
-            ["⇧⌘A", "Add podcasts"],
-            ["⌘[ ⌘]", "Back or forward"],
-            ["⌘← ⌘→", "Back 15 or forward 30 seconds"],
-            ["⌥⌘← ⌥⌘→", "Previous or next Chapter"],
-            ...(desktopBuild
-              ? ([
-                  ["⌥⌘I", "Show or hide the Episode Inspector"],
-                  ["⌃⌘S", "Show or hide the Sidebar"]
-                ] as const)
-              : []),
-            ["⌘W", "Close the window"]
-          ] as const
-        }
-      ]
-    : [])
+  }
 ]
 
 const typing = (el: Element | null) =>

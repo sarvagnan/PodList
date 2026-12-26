@@ -1,6 +1,6 @@
-# Web and Electron layout (v1)
+# Web layout (v1)
 
-The selected web and Electron presentation. Shared behaviour is authoritative in [product-behaviour.md](product-behaviour.md); repeated behaviour below only supplies context for the unchanged layout decisions. These are not native layout requirements.
+The selected web presentation. Shared behaviour is authoritative in [product-behaviour.md](product-behaviour.md); repeated behaviour below only supplies context for the unchanged layout decisions. These are not native layout requirements.
 
 Chosen from three mocked variants: **A — Two halves** (Views and Playlists as equal halves), over **B — Player first** (Playlists as a card deck, Views summoned) and **C — Columns** (every View and Playlist side by side). A mirrors the domain: finding (Views) and listening (Playlists) are peers. Navigation between Views and between Playlists is always a **list**, never a row of capsules.
 
@@ -83,7 +83,7 @@ Show notes keep safe links. Links open in a new tab with noopener and noreferrer
 
 Dark theme. Global Playback Settings (a Settings screen, pod-g1v.7).
 
-**Settings** uses the [shared groups](product-behaviour.md#settings-and-listening-stats). At 44rem and wider they are tabs beside each other, and the last one opened is remembered on this Device. Narrower windows list the groups and each opens a page with Back to Settings. `/settings?group=playlists` opens a group directly; the ids are playback, playlists, appearance, server, automation and help. Appearance is hidden in a browser without touch, where it would be empty. Automation is Electron only.
+**Settings** uses the [shared groups](product-behaviour.md#settings-and-listening-stats). At 44rem and wider they are tabs beside each other, and the last one opened is remembered on this Device. Narrower windows list the groups and each opens a page with Back to Settings. `/settings?group=playlists` opens a group directly; the ids are playback, playlists, appearance, server and help. Appearance is hidden in a browser without touch, where it would be empty.
 
 ## Reconciliation with the current product
 
@@ -95,50 +95,7 @@ Inter and Space Grotesk, a light appearance and the dark player remain web choic
 
 ## Getting started
 
-Getting started appears only on the screen the app opens to, not on other Views. It is a skippable introduction with three numbered points: adding podcasts, what Views do and what Playlists hold. The wording stays visible, with no completed states, check marks or “(done)” labels. It hides once the loaded Library has a Subscription, after any open Add flow closes; subscribing never closes that flow or clears its input. Settings can reopen it until dismissed, even with Subscriptions. Loading preserves the last visibility decision and never counts as an empty Library. On wide screens, the card sits below the first View’s title; on narrow screens it sits on the opening Views overview. Other empty Views show **Add podcasts** when the Library is empty, or the existing empty-View wording otherwise. Electron shares this presentation.
-
-## Electron automation
-
-The owner settled these choices on 11 Nov 2026. The Mac app is the reference.
-Electron Settings has an Automation section. Enable MCP server is off by default.
-The setting stays in this computer's app config. It is not part of Library State or sync.
-The warning says: “Any app running as this user on this computer can then read the Library and control playback”.
-When enabled, the section shows the bridge command and a copyable MCP client config.
-The config contains `command` and `args` only. Open PodList before starting a client.
-
-Turning MCP on starts the listener immediately. Turning it off closes connections and
-removes the endpoint. Closing the window while MCP is enabled hides it and keeps the
-Library and player alive. Reopening PodList shows that window. Quit stops MCP and keeps
-the preference for next time. A disabled launch removes stale sockets without taking
-another instance's lock. No TCP port is opened.
-
-macOS and Linux use `mcp.sock` in Electron's user-data directory. That directory has
-mode 0700 and the socket has mode 0600. The listener and bridge check peer user ids.
-A file lock prevents two listeners from replacing one another. Windows uses a local
-named pipe with a protected DACL granting access only to the current token's user SID.
-The pipe rejects remote clients. Its name is derived from the user-data directory.
-
-Each package includes a native `podlist-mcp` executable, or `podlist-mcp.exe` on Windows,
-in Electron's resources directory. It is both the transport helper and the stdio bridge.
-It needs no separate Node installation. Settings supplies `--socket` and the endpoint.
-The bridge reserves stdout for newline-delimited JSON-RPC and sends diagnostics to stderr.
-It explains when the app is not running or MCP is off, and when PodList closes the connection.
-The development bridge is built by `pnpm --filter @podlist/desktop build:mcp`.
-Packaging builds it for the host OS and architecture with C++17. Windows uses MSVC
-and a static C runtime. macOS and Linux use the platform C++ compiler. Cross-compilation
-is not supported. `build:app` packages the host platform; `--install` is macOS only.
-
-The 15 tool names, descriptions, input schemas and result shapes match the Mac.
-Only stateless MCP 2026-07-28 is supported. Every request carries protocol version and
-client capabilities in `_meta`. Discovery and the name-sorted catalog use a five-minute
-private cache hint. Results have `resultType: "complete"`. `initialize` and other versions
-receive error -32022 with the sole supported version. There is no ping handler.
-
-Actions use the renderer's existing local DataLayer and Playback controller. They work
-with the cached Library while the server is offline. Edits enter the same named Undo
-history as UI edits, including Play Now. Agents cannot change connections, Empty Trash,
-Delete Playlist or Unsubscribe. Lists use the UI's View and text matching rules, preserve
-Playlist Entry order and Positions, and return up to 200 rows per page, 100 by default.
+Getting started appears only on the screen the app opens to, not on other Views. It is a skippable introduction with three numbered points: adding podcasts, what Views do and what Playlists hold. The wording stays visible, with no completed states, check marks or “(done)” labels. It hides once the loaded Library has a Subscription, after any open Add flow closes; subscribing never closes that flow or clears its input. Settings can reopen it until dismissed, even with Subscriptions. Loading preserves the last visibility decision and never counts as an empty Library. On wide screens, the card sits below the first View’s title; on narrow screens it sits on the opening Views overview. Other empty Views show **Add podcasts** when the Library is empty, or the existing empty-View wording otherwise.
 
 ## OPML import (12 Nov 2026)
 
@@ -146,4 +103,4 @@ Choose or drop a file to select it. Show its name, podcast count and how many ar
 
 Show “Importing 12 of 40” and each podcast’s result: Added, Already in the Library, or Failed with a reason. Retry failed podcasts. Skip duplicates. Import and export live in Settings. Keep the Choose a file… button.
 
-Leaving Settings does not stop importing. Keep progress and results in Library. Say to keep the tab open. Warn before leaving during import. Closing the tab stops it. Importing the same file again finishes the rest. Electron keeps importing while its app runs; after quitting, import the same file again.
+Leaving Settings does not stop importing. Keep progress and results in Library. Say to keep the tab open. Warn before leaving during import. Closing the tab stops it. Importing the same file again finishes the rest.

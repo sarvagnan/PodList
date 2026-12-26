@@ -18,7 +18,6 @@ const matches: Record<string, ReadonlyArray<typeof rice>> = {
   market: [rice, market]
 }
 
-vi.mock("#client", () => ({ localClient: false }))
 vi.mock("../app/hooks.ts", () => ({ useCanEdit: () => true }))
 vi.mock("../app/data.ts", () => ({
   filterEpisodesAtom: (query: string) => query
@@ -30,13 +29,8 @@ vi.mock("@effect/atom-react", () => ({
     return AsyncResult.success(matches[filter.text ?? ""] ?? [])
   }
 }))
-vi.mock("../components/shell/DesktopPanes.tsx", () => ({ desktopBuild: true }))
 vi.mock("../components/episodes/BulkBar.tsx", () => ({ BulkBar: () => null }))
 vi.mock("../components/episodes/EpisodeDetail.tsx", () => ({ EpisodeDetail: () => null }))
-vi.mock("../components/episodes/DesktopEpisodeInspector.tsx", () => ({
-  DesktopEpisodeInspector: ({ selected }: { selected?: string }) =>
-    selected ? createElement("aside", null, selected) : null
-}))
 vi.mock("../components/episodes/EpisodeList.tsx", () => ({
   EpisodeList: ({ episodes }: { episodes: ReadonlyArray<typeof rice> }) =>
     createElement(
@@ -121,14 +115,4 @@ it("restores the address on Back and clears the results before removing q", asyn
   expect(history.location.search).toBe("?q=rice")
   await advance(300)
   expect(history.location.search).toBe("")
-})
-
-it("clears a desktop selection when the new results exclude it", async () => {
-  const history = await render("/search?q=market&episode=market")
-  expect(host.querySelector("aside")?.textContent).toBe(market.id)
-  await type("rice")
-  await advance(250)
-  expect(titles()).toEqual([rice.title])
-  expect(host.querySelector("aside")).toBeNull()
-  expect(history.location.search).toBe("?q=market")
 })

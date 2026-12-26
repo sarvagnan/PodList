@@ -4,8 +4,7 @@ import { X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { drawerAtom } from "../../app/drawer.ts"
 import { feedRefreshAtom } from "../../app/feedRefresh.ts"
-import { FeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
+import { FeedRefreshStatus } from "../library/FeedRefreshStatus.tsx"
 
 /**
  * Confirmations with Undo, just above the player: where the eye already is after acting
@@ -44,10 +43,7 @@ export function Toasts() {
   }, [])
   // While a toast shows, focused rows scroll clear of it too, not just of the player.
   const showing = !modal && toasts.some((toast) => !toast.limited)
-  const refreshing = useAtomValue(
-    feedRefreshAtom,
-    (status) => !desktopBuild && status.kind !== "idle"
-  )
+  const refreshing = useAtomValue(feedRefreshAtom, (status) => status.kind !== "idle")
   const feedbackSpace = (showing ? 5 : 0) + (!modal && refreshing ? 5 : 0)
   useEffect(() => {
     document.documentElement.style.setProperty("--toast-space", `${feedbackSpace}rem`)
@@ -64,11 +60,9 @@ export function Toasts() {
             : "fixed inset-x-3 bottom-[calc(var(--bottom-stack,10.5rem)+0.5rem)] z-[60] mx-auto h-0 max-w-md md:right-auto md:bottom-[max(112px,calc(var(--desktop-player,0px)+8px))] md:left-[256px] md:mx-0 md:w-[min(26rem,calc(100vw-288px))]"
         }
       >
-        {!desktopBuild && (
-          <FeedRefreshStatus
-            className={`surface-dark absolute inset-x-0 flex items-center gap-2 rounded-xl py-1.5 pr-1.5 pl-4 text-row text-player-foreground shadow-lg ${showing ? "bottom-20" : "bottom-0"} ${inDrawer ? "border border-white/25 bg-player-track" : "bg-player"}`}
-          />
-        )}
+        <FeedRefreshStatus
+          className={`surface-dark absolute inset-x-0 flex items-center gap-2 rounded-xl py-1.5 pr-1.5 pl-4 text-row text-player-foreground shadow-lg ${showing ? "bottom-20" : "bottom-0"} ${inDrawer ? "border border-white/25 bg-player-track" : "bg-player"}`}
+        />
         {/* Replacements clear the previous toast immediately so two Undo buttons never coexist. */}
         {(() => {
           const visible = toasts.filter((toast) => !toast.limited)

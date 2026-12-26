@@ -1,12 +1,12 @@
-import { type Library as LibraryApi, PodListApi, type Subscriptions, Sync } from "@podlist/api"
+import { PodListApi, Sync } from "@podlist/api"
 import { type Device, type Library, Operation, Protocol } from "@podlist/domain"
 import { Context, Effect, Layer, Schema } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import { getCoreWasm } from "../platform/CoreWasm.ts"
 
-// How the sync engine reaches the server. The web build talks to the same origin
-// (the server also serves the app); tests substitute an in-memory server.
+// How the client reaches the server's sync API: the same origin, as the server also serves
+// the app. Tests substitute an in-memory server.
 
 export class Offline extends Error {
   override readonly name = "Offline"
@@ -31,31 +31,15 @@ export class Transport extends Context.Service<
   {
     readonly serverVersion?: Effect.Effect<number, Offline>
     readonly invalidateServerVersion?: Effect.Effect<void>
-    readonly bringOverCatalogue?: (
-      payload: Subscriptions.BringOverRequest
-    ) => Effect.Effect<void, Offline>
     readonly registerDevice: (device: Device.Device) => Effect.Effect<void, Offline>
     readonly push: (
       operations: ReadonlyArray<Operation.Operation>
     ) => Effect.Effect<Sync.PushResponse, Offline>
     readonly pull: (since: number) => Effect.Effect<Sync.PullResponse, Offline>
-    readonly catalogue: (since: number) => Effect.Effect<LibraryApi.CatalogueChanges, Offline>
-    readonly catalogueText?: (since: number) => Effect.Effect<string, Offline>
     /** An Episode's Chapters; the server resolves and caches them on first request. */
     readonly chapters: (episodeId: string) => Effect.Effect<ReadonlyArray<Library.Chapter>, Offline>
   }
 >()("@podlist/web/Transport") {
-  static readonly layerStandalone = Layer.succeed(
-    Transport,
-    Transport.of({
-      registerDevice: () => Effect.fail(new Offline("This is a Standalone Device.")),
-      push: () => Effect.fail(new Offline("This is a Standalone Device.")),
-      pull: () => Effect.fail(new Offline("This is a Standalone Device.")),
-      catalogue: () => Effect.fail(new Offline("This is a Standalone Device.")),
-      chapters: () => Effect.succeed([])
-    })
-  )
-
   static readonly layerHttp = (baseUrl: string) =>
     Layer.effect(
       Transport,
@@ -155,16 +139,6 @@ export class Transport extends Context.Service<
         return Transport.of({
           serverVersion,
           invalidateServerVersion,
-          bringOverCatalogue: (payload) =>
-            client.subscriptions.bringOver({ payload }).pipe(
-              Effect.asVoid,
-              Effect.mapError(
-                () =>
-                  new Offline(
-                    "Could not bring over the catalogue. Check that your PodList server is up to date and try again."
-                  )
-              )
-            ),
           registerDevice: (device) =>
             client.sync
               .registerDevice({ payload: device })
@@ -207,25 +181,6 @@ export class Transport extends Context.Service<
                 Effect.mapError(offline)
               )
             }),
-          catalogue: (since) =>
-            client.library
-              .changes({
-                query: { since },
-                headers: { [Protocol.versionHeader]: String(Protocol.version) }
-              })
-              .pipe(Effect.mapError(offline)),
-          catalogueText: (since) =>
-            client.library
-              .changes({
-                query: { since },
-                headers: { [Protocol.versionHeader]: String(Protocol.version) },
-                responseMode: "response-only"
-              })
-              .pipe(
-                Effect.flatMap(HttpClientResponse.filterStatus((status) => status === 200)),
-                Effect.flatMap((response) => response.text),
-                Effect.mapError(offline)
-              ),
           chapters: (id) =>
             client.library.chapters({ params: { id } }).pipe(Effect.mapError(offline))
         })

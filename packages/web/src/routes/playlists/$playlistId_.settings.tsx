@@ -1,9 +1,10 @@
+import { useAtomSet } from "@effect/atom-react"
 import { Operation, State } from "@podlist/domain"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { Trash2 } from "lucide-react"
 import { useAppState } from "../../app/hooks.ts"
-import { useJournaledRecord } from "../../app/journal.ts"
+import { recordAtom } from "../../app/runtime.ts"
 import { useConfirm } from "../../components/feedback/useConfirm.ts"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
 import { RenameableName } from "../../components/lists/RenameableName.tsx"
@@ -23,8 +24,7 @@ const change = Schema.decodeUnknownSync(Operation.Change)
 function PlaylistSettings() {
   const { playlistId } = Route.useParams()
   const state = useAppState()
-  // Typed: journaled until recorded, so closing the page at once can't lose it (DATA-01).
-  const record = useJournaledRecord()
+  const record = useAtomSet(recordAtom, { mode: "promise" })
   const { remove } = usePlaylistActions()
   const confirm = useConfirm()
   const playlist = state?.playlists.find((p) => p.id === playlistId)

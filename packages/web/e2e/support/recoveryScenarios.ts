@@ -10,7 +10,7 @@ import {
   type RigOptions
 } from "./recovery.ts"
 
-// What the player has to do on a bad connection, the same in every browser and in Electron.
+// What the player has to do on a bad connection, the same in every browser.
 // They handle one very differently by themselves.
 
 interface Scenario {
@@ -165,7 +165,7 @@ export const scenarios: ReadonlyArray<Scenario> = [
       await reaches(page, 3)
       rig.host.replaceFirstAudio()
       await rig.refresh()
-      // The desktop app may only look once a minute.
+      // Look for changes now.
       await page.evaluate(() => window.dispatchEvent(new Event("online")))
       await expect
         .poll(() => rig.host.requests.some((r) => r.direct && r.path === "/0-new.mp3"))

@@ -254,9 +254,6 @@ export class Playback extends Context.Service<
     readonly beforeRewind: (playlistId: string) => Effect.Effect<boolean>
     readonly play: Effect.Effect<void>
     readonly pause: Effect.Effect<void>
-    readonly stop?: Effect.Effect<void>
-    /** Pause and durably report the Position and any accrued listening. */
-    readonly flush?: Effect.Effect<void>
     readonly toggle: Effect.Effect<void>
     /** After a playback error: loads the Entry again where it was and plays. */
     readonly retry: Effect.Effect<void>
@@ -279,9 +276,6 @@ export class Playback extends Context.Service<
   static readonly layer = (options: {
     /** The server proxy: fallback, or first when Volume Boost needs CORS (ADR 0009). */
     readonly audioUrl: (episodeId: string) => string
-    readonly publisherAudioUrl?: (url: string) => string
-    /** The Episode's audio stored on this Device, if any: played instead of streaming. */
-    readonly localAudio?: (episodeId: string) => Effect.Effect<string | null>
     /** Where the lock screen fetches a feed image from; the image itself by default. */
     readonly artworkUrl?: (url: string) => string
     /** Where the playback decisions come from; the app's `core.wasm` by default. */
@@ -298,17 +292,10 @@ export class Playback extends Context.Service<
         const scope = yield* Effect.scope
         const lockScreenArt = (url: string | null) =>
           url === null ? null : (options.artworkUrl?.(url) ?? url)
-        const sources = (episodeId: string, host: string | null) =>
-          Effect.gen(function* () {
-            const downloaded = options.localAudio ? yield* options.localAudio(episodeId) : null
-            if (options.publisherAudioUrl) {
-              const published = host ? options.publisherAudioUrl(host) : null
-              // An empty audio source must never leave the previous Entry loaded.
-              return { url: downloaded ?? published ?? "data:audio/mpeg," }
-            }
-            const fallback = options.audioUrl(episodeId)
-            return { url: downloaded ?? host ?? fallback, proxyUrl: fallback }
-          })
+        const sources = (episodeId: string, host: string | null) => {
+          const fallback = options.audioUrl(episodeId)
+          return { url: host ?? fallback, proxyUrl: fallback }
+        }
 
         /** What the contract doesn't know about the Entry it holds. */
         interface Loaded extends EntryRef {
@@ -735,7 +722,7 @@ export class Playback extends Context.Service<
               skipOutro: settings.skipOutro,
               audioUrl,
               track: {
-                ...(yield* sources(entry.episodeId, audioUrl)),
+                ...sources(entry.episodeId, audioUrl),
                 effects,
                 volumeBoost: effects.volumeBoost,
                 title: info.title,
@@ -1433,12 +1420,6 @@ export class Playback extends Context.Service<
           })
 
         const pause = Effect.flatten(press({ _tag: "Pause" }))
-        const flush = give({ _tag: "Pause" }).pipe(Effect.andThen(written))
-        // Keeps the Entry, but lets go of its audio.
-        const stop = Effect.gen(function* () {
-          yield* flush
-          if (status !== null) yield* player.stop?.(status.position) ?? Effect.void
-        }).pipe(loading.withPermits(1))
 
         /** `to` gets the Position after every input before this one. */
         const move = (to: (position: number) => number) =>
@@ -1588,8 +1569,6 @@ export class Playback extends Context.Service<
                   ? send({ _tag: "Pause" })
                   : Effect.asVoid(askToPlay({ canAsk: false }))
               }
-              case "stop":
-                return stop
               case "back":
                 return send({ _tag: "Skip", seconds: -backSeconds })
               case "forward":
@@ -1636,7 +1615,7 @@ export class Playback extends Context.Service<
         )
 
         // A fresh Device can receive its State before the catalogue: fill in the loaded
-        // Entry's details once the Episode arrives, and Chapters stored once its download lands.
+        // Entry's details once the Episode arrives, and Chapters once they are found.
         const refreshLoaded = (catalogue: boolean) =>
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
@@ -1668,7 +1647,7 @@ export class Playback extends Context.Service<
             const next: Loaded = {
               ...found.next,
               skipOutro: before.skipOutro,
-              // The source it has stays, also when a download could take over.
+              // The source it has stays.
               ...(replaced
                 ? {}
                 : { audioUrl: before.audioUrl, track: { ...before.track, ...track } })
@@ -1751,7 +1730,7 @@ export class Playback extends Context.Service<
 
         const lookAgain = Effect.gen(function* () {
           if (loaded === null || (status?.failure ?? null) === null) return
-          // Its download may have come or gone, and the host's URL may have changed.
+          // The host's URL may have changed.
           const { next } = yield* look(loaded)
           yield* swapAudio(next, false)
         })
@@ -1784,8 +1763,6 @@ export class Playback extends Context.Service<
           beforeRewind,
           play,
           pause,
-          stop,
-          flush,
           toggle,
           retry,
           recover,

@@ -1,12 +1,10 @@
-import { useAtomSet, useAtomValue } from "@effect/atom-react"
+import { useAtomValue } from "@effect/atom-react"
 import { useNavigate } from "@tanstack/react-router"
 import { useVirtualizer, useWindowVirtualizer } from "@tanstack/react-virtual"
-import { AsyncResult } from "effect/reactivity"
 import { useCallback, useLayoutEffect, useRef, useState } from "react"
 import type { ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
 import { nextLastPlaylist, useAppStateValue, useCanEdit } from "../../app/hooks.ts"
-import { downloadAtom, downloadsAtom } from "../../app/runtime.ts"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
 import { listScrollSelector } from "../../lib/listScroll.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
@@ -15,7 +13,6 @@ import type { usePagedItems } from "../../lib/usePagedItems.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
 import { useCopyEpisodeLink } from "../feedback/useCopyLink.ts"
 import { ListContinuation } from "../lists/ListContinuation.tsx"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { EpisodeRow } from "./EpisodeRow.tsx"
 import { useEpisodeActions } from "./useEpisodeActions.ts"
 
@@ -58,12 +55,10 @@ export function EpisodeList({
   const episodeStates = useAppStateValue((s) => s?.episodeStates)
   const targetId = useAppStateValue((s) => nextLastPlaylist(s, chosen)?.id)
   const targetName = useAppStateValue((s) => nextLastPlaylist(s, chosen)?.name)
-  const downloads = AsyncResult.getOrElse(useAtomValue(downloadsAtom), () => undefined)
   const canEdit = useCanEdit()
   const wide = useMinWidth("64rem")
   const navigate = useNavigate()
   const act = useEpisodeActions()
-  const runDownload = useAtomSet(downloadAtom)
 
   // Row handlers use the latest committed list and callbacks. The action hook's
   // callback can change when it confirms a command with a toast.
@@ -74,29 +69,17 @@ export function EpisodeList({
   const actOnEpisode = useCallback((action: EpisodeAction) => currentList.current.act(action), [])
   const openEpisode = useCallback(
     (episodeId: string) => {
-      if (desktopBuild || wide) currentList.current.onOpen(episodeId)
+      if (wide) currentList.current.onOpen(episodeId)
       else void navigate({ to: "/episodes/$episodeId", params: { episodeId } })
     },
     [navigate, wide]
   )
-  const dragEpisodes = useCallback((episodeId: string) => {
-    const { episodes, checked } = currentList.current
-    return checked.has(episodeId)
-      ? episodes.filter((episode) => checked.has(episode.id)).map((episode) => episode.id)
-      : [episodeId]
-  }, [])
-
   const listRef = useRef<HTMLDivElement>(null)
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
   const [scrollMargin, setScrollMargin] = useState(0)
-  const browserPanel = !desktopBuild && wide
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return
-    if (desktopBuild) {
-      setScrollMargin(list.offsetTop)
-      return
-    }
     const scroller = list.closest<HTMLElement>(listScrollSelector)
     setScroller(scroller)
     const measure = () => {
@@ -127,7 +110,7 @@ export function EpisodeList({
       observer.disconnect()
       window.removeEventListener("resize", measure)
     }
-  }, [listScroll, browserPanel])
+  }, [listScroll, wide])
   const options = {
     count: episodes.length,
     estimateSize: () => rowHeight,
@@ -164,10 +147,9 @@ export function EpisodeList({
       else if (id !== undefined) void copyLink(id)
     },
     // With an Episode open beside the list, the arrows carry it along (LIST-07).
-    onRowMove: (index, extending) => {
-      if (desktopBuild && extending) return
+    onRowMove: (index) => {
       const id = episodes[index]?.id
-      if ((desktopBuild || selected !== undefined) && id !== undefined && id !== selected)
+      if (selected !== undefined && id !== undefined && id !== selected)
         onOpen(id, { replace: true })
     }
   })
@@ -223,7 +205,7 @@ export function EpisodeList({
               data-row={item.index}
               data-before-selected={beforeSelected ? "" : undefined}
               aria-rowindex={item.index + 1}
-              aria-selected={ticked || (desktopBuild && checked.size === 0 && opened)}
+              aria-selected={ticked}
               aria-current={opened ? "true" : undefined}
               className="absolute inset-x-0 top-0 [contain:layout_style]"
               style={{
@@ -234,14 +216,11 @@ export function EpisodeList({
                 {...episode}
                 starred={episodeState?.starred ?? episode.starred}
                 played={episodeState ? episodeState.played != null : episode.played}
-                downloadStatus={downloads?.get(episode.id)}
                 targetId={targetId}
                 targetName={targetName}
                 canEdit={canEdit}
                 wide={wide}
                 act={actOnEpisode}
-                runDownload={runDownload}
-                dragEpisodes={dragEpisodes}
                 checked={ticked}
                 onCheck={tick}
                 selected={opened}

@@ -1,25 +1,13 @@
 import { Menu } from "@base-ui/react/menu"
-import { Check } from "lucide-react"
 import type * as React from "react"
-import {
-  cloneElement,
-  type ReactElement,
-  type ReactNode,
-  useEffect,
-  useId,
-  useRef,
-  useState
-} from "react"
+import { cloneElement, type ReactElement, type ReactNode, useRef, useState } from "react"
 import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
-import { inMacApp } from "../../lib/share.ts"
 import { useCopyLink } from "../feedback/useCopyLink.ts"
 import { episodeSwipeRef, type SwipeEffect } from "../episodes/episodeSwipeCommands.ts"
 
 // A row's right-click menu, described once: a Base UI menu in a desktop browser (mounted
-// lazily on contextmenu so scrolling rows carry zero Floating UI overhead), a native menu
-// in the Mac app (packages/desktop/src/main.ts reads data-row-menu and sends the chosen
-// label back as "podlist:row-menu"), and on the phone the browser's own long-press menu,
-// which keeps links working.
+// lazily on contextmenu so scrolling rows carry zero Floating UI overhead), and on the
+// phone the browser's own long-press menu, which keeps links working.
 
 export type RowCommand =
   | {
@@ -27,8 +15,6 @@ export type RowCommand =
       readonly run: () => void
       /** The effect this command has when chosen by an Episode swipe. */
       readonly swipe?: SwipeEffect
-      /** A choice that is on or off (shown with a tick). */
-      readonly checked?: boolean
     }
   | { readonly separator: true }
 
@@ -43,26 +29,12 @@ export interface RowMenuProps {
   readonly wide: boolean
   /** Space-separated swipe choices supported on this row, used by touch-action CSS. */
   readonly swipe?: string | undefined
-  /** The row's page in the app: adds Copy Link, a link to the PodList server (and in the
-   * Mac app, Open in Browser). No "Open in New Tab": PodList runs in one tab at a time, so
-   * a second would only offer to take over. The browser's own menu on a title link still
-   * has it. */
+  /** The row's page in the app: adds Copy Link, a link to the PodList server. No "Open in
+   * New Tab": the browser's own menu on a title link has it. */
   readonly link?: string
   /** The row element; the menu opens from anywhere in it. */
   readonly render: ReactElement<Record<string, unknown>>
   readonly children: ReactNode
-}
-
-/** What the Mac app reads for its native menu (data-row-menu). */
-export interface NativeRowMenu {
-  readonly id: string
-  /** The commands, with null for a separator. */
-  readonly items: ReadonlyArray<{
-    readonly label: string
-    readonly checked?: boolean
-    readonly enabled?: boolean
-  } | null>
-  readonly link?: string
 }
 
 const allowed = (canEdit: boolean, command: string) => canEdit || /^(Open|Copy)/.test(command)
@@ -89,7 +61,7 @@ export function RowMenuItems({
     "separator" in command ? (
       // oxlint-disable-next-line react/no-array-index-key -- Separators have no identity of their own.
       <Menu.Separator key={`separator-${index}`} className="my-1 h-px bg-border" />
-    ) : command.checked === undefined ? (
+    ) : (
       <Menu.Item
         key={command.label}
         disabled={!allowed(canEdit, command.label)}
@@ -98,23 +70,6 @@ export function RowMenuItems({
       >
         {command.label}
       </Menu.Item>
-    ) : (
-      <Menu.CheckboxItem
-        key={command.label}
-        checked={command.checked}
-        disabled={!canEdit}
-        onCheckedChange={command.run}
-        // A choice made from a right-click menu is the whole errand: the menu goes.
-        closeOnClick
-        className={`${itemClass} gap-2 pl-2`}
-      >
-        <span className="grid w-4 place-items-center">
-          <Menu.CheckboxItemIndicator>
-            <Check aria-hidden="true" className="size-4" />
-          </Menu.CheckboxItemIndicator>
-        </span>
-        {command.label}
-      </Menu.CheckboxItem>
     )
   )
 }
@@ -215,27 +170,9 @@ function WideRowMenu({ commands, canEdit, link, render, children }: Omit<RowMenu
 }
 
 export function RowMenu({ commands, canEdit, wide, swipe, link, render, children }: RowMenuProps) {
-  const id = useId()
-  // The Mac app's menu answers with a label; run that command as it is now.
+  // Swipes run the commands as they are now.
   const current = useRef(commands)
   current.current = commands
-  useEffect(() => {
-    if (!inMacApp) return
-    const onChoose = (event: Event) => {
-      const chosen = (event as CustomEvent<{ id: string; label: string }>).detail
-      if (chosen.id !== id) return
-      for (const command of resolveRowCommands(current.current)) {
-        if (
-          "label" in command &&
-          command.label === chosen.label &&
-          (command.checked === undefined ? allowed(canEdit, command.label) : canEdit)
-        )
-          command.run()
-      }
-    }
-    document.addEventListener("podlist:row-menu", onChoose)
-    return () => document.removeEventListener("podlist:row-menu", onChoose)
-  }, [id, canEdit])
 
   const surface =
     swipe && canEdit
@@ -248,23 +185,6 @@ export function RowMenu({ commands, canEdit, wide, swipe, link, render, children
         })
       : render
 
-  if (inMacApp) {
-    const resolved = resolveRowCommands(commands)
-    const native: NativeRowMenu = {
-      id,
-      items: resolved.map((c) =>
-        "separator" in c
-          ? null
-          : {
-              label: c.label,
-              enabled: c.checked === undefined ? allowed(canEdit, c.label) : canEdit,
-              ...(c.checked === undefined ? {} : { checked: c.checked })
-            }
-      ),
-      ...(link === undefined ? {} : { link })
-    }
-    return cloneElement(surface, { "data-row-menu": JSON.stringify(native) }, children)
-  }
   if (!wide) return cloneElement(surface, {}, children)
   return (
     <WideRowMenu

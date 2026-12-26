@@ -15,11 +15,7 @@ class PodcastEffects extends AudioWorkletProcessor {
     this.right = new Float32Array(this.dsp.memory.buffer, this.dsp.channel(1), 2048)
     this.settings = settings
     this.port.onmessage = ({ data }) => {
-      if (data.gains) {
-        this.gains = data.gains
-      } else if (data.position !== undefined) {
-        this.anchor = data
-      } else if (data === "seek" || data.reset) {
+      if (data === "seek" || data.reset) {
         this.sequence = data.sequence ?? 0
         if (data === "seek" || data.seek) this.dsp.configure(sampleRate)
         else this.dsp.reset_timing()
@@ -30,13 +26,6 @@ class PodcastEffects extends AudioWorkletProcessor {
       } else if (typeof data.detect === "boolean") this.detect = data.detect
       else this.settings = data
     }
-  }
-
-  gainAt(seconds) {
-    const x = seconds * 10
-    const i = Math.floor(x)
-    const first = this.gains[i]
-    return first + ((this.gains[i + 1] ?? first) - first) * (x - i)
   }
 
   process(inputs, outputs) {
@@ -79,13 +68,6 @@ class PodcastEffects extends AudioWorkletProcessor {
       return true
     }
     const speech = enhanceSpeech === "strong" ? 2 : enhanceSpeech === "light" ? 1 : 0
-    if (normalizeVolume && this.gains && this.anchor) {
-      const { position, clock, rate } = this.anchor
-      const start = position + Math.max(0, currentTime - clock) * rate
-      const from = this.gainAt(start)
-      const to = this.gainAt(start + (n * rate) / sampleRate)
-      if (Number.isFinite(from)) this.dsp.ramp(from, Number.isFinite(to) ? to : from, n)
-    }
     this.dsp.process(n, normalizeVolume, speech, monoAudio, volumeBoost)
     for (let i = 0; i < n; ++i) {
       output[0][i] = this.left[i]

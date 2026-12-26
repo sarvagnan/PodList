@@ -1,6 +1,5 @@
-import { RegistryContext, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
+import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Link, Outlet, useRouter, useRouterState } from "@tanstack/react-router"
-import { AsyncResult } from "effect/reactivity"
 import {
   AudioLines,
   Filter,
@@ -16,12 +15,10 @@ import {
 } from "lucide-react"
 import {
   type ComponentType,
-  type CSSProperties,
   lazy,
   memo,
   Suspense,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -36,14 +33,8 @@ import {
   useShown,
   useSidebarState
 } from "../../app/hooks.ts"
-import { useReplayJournal } from "../../app/journal.ts"
 import { isControlled } from "../../app/playing.ts"
-import {
-  backgroundSyncAtom,
-  flushPlaybackAtom,
-  nowPlayingAtom,
-  playbackAtom
-} from "../../app/runtime.ts"
+import { backgroundSyncAtom, playbackAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import { cameFrom, sectionOf } from "../../lib/cameFrom.ts"
 import {
@@ -57,14 +48,12 @@ import { useListScrollKeys } from "../../lib/listScroll.ts"
 import { useAnyMenuOpen } from "../../lib/menuLayer.ts"
 import { singleKeyShortcuts } from "../../lib/remembered.ts"
 import { leftFrom, selectorFor } from "../../lib/returnFocus.ts"
-import { inMacApp } from "../../lib/share.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
 import { backSeconds, forwardSeconds } from "../../playback/Playback.ts"
 import { EpisodeSwipes } from "../episodes/EpisodeSwipes.tsx"
 import { Tip } from "../feedback/Tip.tsx"
 import { Toasts } from "../feedback/Toasts.tsx"
 import { UndoShortcut } from "../feedback/UndoShortcut.tsx"
-import { FeedRefreshStatus } from "../library/DesktopFeedRefresh.tsx"
 import { PullToRefresh } from "../library/PullToRefresh.tsx"
 import { PlayerMenus } from "../player/PlayerMenus.tsx"
 import { Scrubber } from "../player/Scrubber.tsx"
@@ -76,17 +65,9 @@ import {
 } from "../player/Elsewhere.tsx"
 import { SkipIcon } from "../player/SkipIcon.tsx"
 import { usePlaybackProblem } from "../player/usePlaybackProblem.ts"
-import { useEpisodeDrop } from "../playlists/useEpisodeDrop.ts"
 import { useViewActions } from "../views/useViewActions.ts"
 import { Artwork } from "./Artwork.tsx"
-import {
-  DesktopPanes,
-  DesktopPaneToolbar,
-  DesktopSidebar,
-  desktopBuild,
-  useDesktopPanes
-} from "./DesktopPanes.tsx"
-import { FirstRun, showGettingStarted } from "./FirstRun.tsx"
+import { FirstRun } from "./FirstRun.tsx"
 import { SyncIndicator } from "./SyncIndicator.tsx"
 import { VersionNotice } from "./VersionNotice.tsx"
 
@@ -121,25 +102,9 @@ const LazyRestoreDialog = lazy(() =>
 const LazyNewPlaylistDialog = lazy(() =>
   import("../playlists/NewPlaylistDialog.tsx").then((m) => ({ default: m.NewPlaylistDialog }))
 )
-const LazyAutomation = lazy(() =>
-  import("../../automation/Automation.tsx").then((m) => ({ default: m.Automation }))
-)
-const DesktopMainNotices =
-  import.meta.env.MODE === "desktop"
-    ? lazy(() =>
-        import("./DesktopShellExtras.tsx").then((m) => ({ default: m.DesktopMainNotices }))
-      )
-    : null
-const DesktopShellOverlays =
-  import.meta.env.MODE === "desktop"
-    ? lazy(() =>
-        import("./DesktopShellExtras.tsx").then((m) => ({ default: m.DesktopShellOverlays }))
-      )
-    : null
 
 const openShortcuts = () => document.dispatchEvent(new CustomEvent("podlist:shortcuts"))
-const openNewPlaylist = () =>
-  document.dispatchEvent(new CustomEvent("podlist:command", { detail: "newPlaylist" }))
+const openNewPlaylist = () => document.dispatchEvent(new CustomEvent("podlist:new-playlist"))
 
 const isTypingTarget = (el: Element | null) =>
   el instanceof HTMLElement &&
@@ -225,8 +190,6 @@ function ShortcutsSlot() {
 
 function NewPlaylistSlot() {
   const canEdit = useCanEdit()
-  const { create: createView } = useViewActions()
-  const router = useRouter()
   const [mounted, setMounted] = useState(false)
   const [newPlaylist, setNewPlaylist] = useState(false)
   const openedFrom = useRef<Element | null>(null)
@@ -242,22 +205,17 @@ function NewPlaylistSlot() {
     ]
     return candidates.find((el) => el.getClientRects().length > 0) ?? true
   }, [])
-  // The Mac app's File and Help menus, plus Sidebar's New Playlist button (survives narrow resize).
+  // The Sidebar's New Playlist button; the dialog survives a resize that hides the Sidebar.
   useEffect(() => {
-    const onCommand = (event: Event) => {
-      const command = (event as CustomEvent<string>).detail
-      if (!canEdit && (command === "newPlaylist" || command === "newView")) return
-      if (command === "newPlaylist") {
-        openedFrom.current = document.activeElement
-        setMounted(true)
-        setNewPlaylist(true)
-      }
-      if (command === "newView") void createView()
-      if (command === "gettingStarted") showGettingStarted((to) => router.navigate({ to }))
+    const onNewPlaylist = () => {
+      if (!canEdit) return
+      openedFrom.current = document.activeElement
+      setMounted(true)
+      setNewPlaylist(true)
     }
-    document.addEventListener("podlist:command", onCommand)
-    return () => document.removeEventListener("podlist:command", onCommand)
-  }, [createView, router, canEdit])
+    document.addEventListener("podlist:new-playlist", onNewPlaylist)
+    return () => document.removeEventListener("podlist:new-playlist", onNewPlaylist)
+  }, [canEdit])
   if (!mounted) return null
   return (
     <Suspense fallback={null}>
@@ -593,7 +551,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
     <section
       aria-label="Now playing"
       ref={desktopBar}
-      className={`surface-dark @container fixed inset-x-3.5 bottom-3 z-10 rounded-2xl border border-player-track bg-player px-3.5 py-2 text-player-foreground shadow-lg forced-colors:border-[CanvasText] ${desktopBuild ? "block" : "hidden md:block"}`}
+      className="surface-dark @container fixed inset-x-3.5 bottom-3 z-10 hidden rounded-2xl border border-player-track bg-player px-3.5 py-2 text-player-foreground shadow-lg md:block forced-colors:border-[CanvasText]"
     >
       <ElsewhereLine className="mb-1.5 pl-1" />
       <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 @min-[44rem]:grid-cols-[14.75rem_minmax(0,1fr)_14.75rem]">
@@ -698,8 +656,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
 /** Mounts only the active responsive NowPlaying bar so phone and desktop never both tick. */
 function ResponsiveNowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const wide = useMinWidth("44rem")
-  if (variant === "phone") return desktopBuild || wide ? null : <NowPlaying variant="phone" />
-  return desktopBuild || wide ? <NowPlaying variant="desktop" /> : null
+  if (variant === "phone") return wide ? null : <NowPlaying variant="phone" />
+  return wide ? <NowPlaying variant="desktop" /> : null
 }
 
 /** Placeholder rows while the Library loads, so headings never sit over nothing (FLOW-06). */
@@ -718,7 +676,6 @@ function SidebarSkeleton() {
 
 const Sidebar = memo(function Sidebar() {
   const canEdit = useCanEdit()
-  const episodeDrop = useEpisodeDrop(desktopBuild && canEdit)
   const playingPlaylistId = usePlayingPlaylistId()
   const sidebar = useSidebarState()
   const { create: createView } = useViewActions()
@@ -739,7 +696,7 @@ const Sidebar = memo(function Sidebar() {
   return (
     <nav
       aria-label="Library and lists"
-      className={`sticky top-0 h-[calc(100dvh-max(96px,var(--desktop-player,0px)))] shrink-0 scroll-pb-2 flex-col gap-0.5 overflow-y-auto border-r px-3 pt-5 pb-2 [@media(max-height:48rem)]:gap-0 [@media(max-height:48rem)]:pt-3 [&>*]:shrink-0 ${desktopBuild ? "flex w-full" : "hidden w-56 md:flex"}`}
+      className="sticky top-0 hidden h-[calc(100dvh-max(96px,var(--desktop-player,0px)))] w-56 shrink-0 scroll-pb-2 flex-col gap-0.5 overflow-y-auto border-r px-3 pt-5 pb-2 md:flex [@media(max-height:48rem)]:gap-0 [@media(max-height:48rem)]:pt-3 [&>*]:shrink-0"
     >
       <p className="px-2.5 pb-2 font-heading text-lg font-semibold">PodList</p>
       <Link
@@ -806,8 +763,7 @@ const Sidebar = memo(function Sidebar() {
             key={p.id}
             to="/playlists/$playlistId"
             params={{ playlistId: p.id }}
-            {...episodeDrop(p.id)}
-            className={`${link}${held(`/playlists/${p.id}`)} data-[episode-drop=over]:bg-accent data-[episode-drop=over]:outline-2 data-[episode-drop=over]:outline-primary`}
+            className={`${link}${held(`/playlists/${p.id}`)}`}
           >
             <span className="flex min-w-0 items-center gap-2">
               <span className="truncate">{p.name}</span>
@@ -939,7 +895,6 @@ function MenuBackLayer() {
 /** A file dropped anywhere but a drop area must not open in place of the app (DRAG-01). */
 function useStrayDropGuard() {
   useEffect(() => {
-    if (desktopBuild) return
     const guard = (event: DragEvent) => {
       if (!event.dataTransfer?.types.includes("Files")) return
       const target = event.target instanceof Element ? event.target : null
@@ -975,7 +930,7 @@ function useFocusOnNavigation() {
       if (event.fromLocation === undefined || event.pathChanged) return
       const before = event.fromLocation.search as { episode?: unknown; edit?: unknown }
       const after = event.toLocation.search as { episode?: unknown; edit?: unknown }
-      if ((desktopBuild || before.episode === after.episode) && before.edit === after.edit) return
+      if (before.episode === after.episode && before.edit === after.edit) return
       let tries = 30
       const settle = () => {
         const active = document.activeElement
@@ -1031,122 +986,9 @@ function useFocusOnNavigation() {
   }, [router])
 }
 
-/** The Mac app's Controls menu: play/pause, skips and Chapters, sent as an event. */
-function DesktopMenuControls() {
-  const registry = useContext(RegistryContext)
-  const control = useAtomSet(playbackAtom)
-  const setDrawer = useAtomSet(drawerAtom)
-  useAtomMount(nowPlayingAtom)
-  useEffect(() => {
-    const onControl = (event: Event) => {
-      if (!(event instanceof CustomEvent) || typeof event.detail !== "string") return
-      const command: string = event.detail
-      if (command === "toggle") return control({ _tag: "toggle" })
-      if (command === "stop") {
-        if (!document.querySelector('[data-sheet="dialog"], [role="alertdialog"]'))
-          control({ _tag: "stop" })
-        return
-      }
-      const playing = AsyncResult.getOrElse(registry.get(nowPlayingAtom), () => null)
-      if (playing === null) return
-      if (command === "nowPlaying") return setDrawer({ open: true, stack: [] })
-      if (command.startsWith("speed:")) {
-        const speed = Number(command.slice(6))
-        if (Number.isFinite(speed) && speed >= 0.5 && speed <= 3)
-          control({ _tag: "setSpeed", speed })
-        return
-      }
-      if (command.startsWith("sleep:")) {
-        const when = command.slice(6)
-        if (when === "off") return control({ _tag: "setSleep", sleep: null })
-        if (when === "episode")
-          return control({ _tag: "setSleep", sleep: { _tag: "EndOfEpisode" } })
-        if (when === "chapter")
-          return control({ _tag: "setSleep", sleep: { _tag: "EndOfChapter" } })
-        const minutes = Number(when)
-        if (Number.isSafeInteger(minutes) && minutes >= 5 && minutes <= 120)
-          control({ _tag: "setSleep", sleep: { _tag: "Minutes", minutes } })
-        return
-      }
-      const seek = (seconds: number | null) =>
-        seconds !== null && control({ _tag: "seek", seconds })
-      switch (command) {
-        case "back":
-          return control({ _tag: "skip", seconds: -backSeconds })
-        case "forward":
-          return control({ _tag: "skip", seconds: forwardSeconds })
-        case "previousChapter":
-          return seek(previousChapterStart(playing.chapters, playing.position))
-        case "nextChapter":
-          return seek(nextChapterStart(playing.chapters, playing.position))
-      }
-    }
-    document.addEventListener("podlist:control", onControl)
-    // The Mac app's ⌘← ⌘→ (skips) and ⌥⌘← ⌥⌘→ (Chapters), which its menu shows but
-    // leaves to the page, so text fields keep them for the caret (BROWSER-07).
-    const onKey = (event: KeyboardEvent) => {
-      const commandKey = /Mac/.test(navigator.platform)
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey
-      if (!inMacApp || !commandKey || event.shiftKey) return
-      if (event.key === "." && !event.altKey) {
-        if (!document.querySelector('[data-sheet="dialog"], [role="alertdialog"]')) {
-          event.preventDefault()
-          control({ _tag: "stop" })
-        }
-        return
-      }
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
-      const target = event.target as HTMLElement
-      if (target.closest("input, textarea, select, [contenteditable]")) return
-      event.preventDefault()
-      const left = event.key === "ArrowLeft"
-      const command = event.altKey
-        ? left
-          ? "previousChapter"
-          : "nextChapter"
-        : left
-          ? "back"
-          : "forward"
-      document.dispatchEvent(new CustomEvent("podlist:control", { detail: command }))
-    }
-    document.addEventListener("keydown", onKey)
-    return () => {
-      document.removeEventListener("podlist:control", onControl)
-      document.removeEventListener("keydown", onKey)
-    }
-  }, [control, registry, setDrawer])
-  return null
-}
-
-/** Cmd/Ctrl-K: Search, from anywhere. Also the Mac app's Go menu ("podlist:go"). */
+/** Cmd-K or "/": Search, from anywhere. */
 function useSearchKey() {
   const router = useRouter()
-  useEffect(() => {
-    const focusSearch = (scoped: boolean) => {
-      const field = scoped
-        ? document.querySelector<HTMLInputElement>("main [data-context-search]")
-        : null
-      if (field) field.focus()
-      else if (router.state.location.pathname === "/search")
-        document.querySelector<HTMLInputElement>('main input[type="search"]')?.focus()
-      else void router.navigate({ to: "/search" })
-    }
-    const command = (event: Event) => {
-      if ((event as CustomEvent<string>).detail === "find") focusSearch(true)
-    }
-    const go = (event: Event) => {
-      const to = (event as CustomEvent<string>).detail
-      if (to === "/search") focusSearch(false)
-      else void router.navigate({ to })
-    }
-    document.addEventListener("podlist:go", go)
-    document.addEventListener("podlist:command", command)
-    return () => {
-      document.removeEventListener("podlist:go", go)
-      document.removeEventListener("podlist:command", command)
-    }
-  }, [router])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // ⌘K on a Mac; elsewhere Ctrl+K is the browser's own (BROWSER-05). "/" everywhere,
@@ -1210,59 +1052,17 @@ function usePlayPauseKey() {
 
 function EditRegion() {
   const canEdit = useCanEdit()
-  const panes = useDesktopPanes()
   return (
     <fieldset disabled={!canEdit} className="min-w-0 border-0 p-0 m-0">
-      {panes ? (
-        <div
-          className="grid items-start"
-          style={{
-            gridTemplateColumns: panes.visible
-              ? `minmax(0, 1fr) min(${panes.panes.inspectorWidth}px, calc(100vw - var(--desktop-sidebar-width) - 452px))`
-              : "minmax(0, 1fr)"
-          }}
-        >
-          <div className="min-w-0">
-            <Outlet />
-          </div>
-          <div ref={panes.setHost} className="contents" />
-        </div>
-      ) : (
-        <Outlet />
-      )}
+      <Outlet />
     </fieldset>
   )
 }
 
 export function AppShell() {
-  return desktopBuild ? (
-    <DesktopPanes>
-      <Shell />
-    </DesktopPanes>
-  ) : (
-    <Shell />
-  )
-}
-
-function Shell() {
-  const panes = useDesktopPanes()
   const main = useRef<HTMLElement>(null)
-  const sidebarWidth = panes?.panes.sidebar
-    ? panes.visible
-      ? `min(${panes.panes.sidebarWidth}px, calc(100vw - 715px))`
-      : `${panes.panes.sidebarWidth}px`
-    : "0px"
   useAtomMount(backgroundSyncAtom)
-  const flushPlayback = useAtomSet(flushPlaybackAtom, { mode: "promise" })
-  useEffect(() => {
-    if (!desktopBuild) return
-    window.podlistFlushPlayback = () => flushPlayback()
-    return () => {
-      delete window.podlistFlushPlayback
-    }
-  }, [flushPlayback])
   useFocusOnNavigation()
-  useReplayJournal()
   useStrayDropGuard()
   useListScrollKeys(main)
   usePlayPauseKey()
@@ -1280,70 +1080,41 @@ function Shell() {
     return () => observer.disconnect()
   }, [])
   return (
-    <div
-      className="flex min-h-dvh"
-      style={panes ? ({ "--desktop-sidebar-width": sidebarWidth } as CSSProperties) : undefined}
-    >
+    <div className="flex min-h-dvh">
       <a
         href="#main"
         className="fixed top-2 left-2 z-50 -translate-y-20 rounded-lg bg-card px-4 py-2.5 text-row font-semibold shadow focus:translate-y-0"
       >
         Skip to content
       </a>
-      {panes ? (
-        <DesktopSidebar>
-          <Sidebar />
-        </DesktopSidebar>
-      ) : (
-        <ResponsiveSidebar />
-      )}
+      <ResponsiveSidebar />
       <main
         ref={main}
         id="main"
         tabIndex={-1}
-        className={`min-w-0 flex-1 outline-none ${panes ? "pb-[max(112px,var(--desktop-player,0px))]" : "pb-[calc(11rem+var(--toast-space,0px))] md:pb-[calc(max(112px,var(--desktop-player,0px))+var(--toast-space,0px))]"}`}
+        className="min-w-0 flex-1 pb-[calc(11rem+var(--toast-space,0px))] outline-none md:pb-[calc(max(112px,var(--desktop-player,0px))+var(--toast-space,0px))]"
       >
         <EpisodeSwipes root={main} />
         <PullToRefresh root={main} />
-        {panes && <DesktopPaneToolbar />}
         <VersionNotice />
         <FirstRun />
-        {DesktopMainNotices && (
-          <Suspense fallback={null}>
-            <DesktopMainNotices />
-          </Suspense>
-        )}
-        {desktopBuild && <FeedRefreshStatus />}
         <EditRegion />
       </main>
-      {!panes && (
-        <div ref={bottomStack} className="fixed inset-x-0 bottom-0 z-10 bg-background md:hidden">
-          <SyncIndicator variant="phone" />
-          <ResponsiveNowPlaying variant="phone" />
-          <BottomTabs />
-        </div>
-      )}
+      <div ref={bottomStack} className="fixed inset-x-0 bottom-0 z-10 bg-background md:hidden">
+        <SyncIndicator variant="phone" />
+        <ResponsiveNowPlaying variant="phone" />
+        <BottomTabs />
+      </div>
       <ResponsiveNowPlaying variant="desktop" />
       <MenuBackLayer />
-      {desktopBuild && <DesktopMenuControls />}
       <NowPlayingDrawerSlot />
       <PlayQuestion />
       <PlayingNotices />
       <Toasts />
       <UndoShortcut />
-      {window.podlistApp?.automation && (
-        <Suspense fallback={null}>
-          <LazyAutomation />
-        </Suspense>
-      )}
       <ShortcutsSlot />
       <NewPlaylistSlot />
       <RestoreDialogSlot />
-      {DesktopShellOverlays && (
-        <Suspense fallback={null}>
-          <DesktopShellOverlays />
-        </Suspense>
-      )}
     </div>
   )
 }

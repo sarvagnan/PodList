@@ -1,20 +1,20 @@
 #!/bin/bash
 # Opens PodList against a local server holding a synthetic library, or your own
 # subscriptions from an OPML file.
-#   open-benchmark.sh [mac|electron|gpui|both|all] [10000|100000|path/to/file.opml]
+#   open-benchmark.sh [mac|gpui|both] [10000|100000|path/to/file.opml]
 # Defaults: mac, 10000. Each synthetic run starts the apps on empty data folders in
 # /private/tmp, so your real PodList data is never touched. With an OPML file, the
 # first run fetches every feed (a few minutes) into opml-library/; later runs reuse
-# it, and the apps keep their own data between runs. Delete opml-library/ to start over. Use "both" for Mac + Electron,
-# or "all" to sync all three clients with the same server. Quit all to stop it.
+# it, and the apps keep their own data between runs. Delete opml-library/ to start over.
+# "both" (or "all") syncs the two apps with the same server. Quit them to stop it.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 here="$repo/podlist-grading/try-mac"
 gpui="$repo/apps/gpui/target/PodList GPUI Try.app"
 which="${1:-mac}"
 size="${2:-10000}"
-usage="Usage: $0 [mac|electron|gpui|both|all] [10000|100000|path/to/file.opml]"
-case "$which" in mac|electron|gpui|both|all) ;; *) echo "$usage" >&2; exit 2 ;; esac
+usage="Usage: $0 [mac|gpui|both] [10000|100000|path/to/file.opml]"
+case "$which" in mac|gpui|both) ;; all) which=both ;; *) echo "$usage" >&2; exit 2 ;; esac
 if [ -f "$size" ]; then
     opml="$(cd "$(dirname "$size")" && pwd)/$(basename "$size")"
     size=opml
@@ -23,7 +23,7 @@ else
 fi
 
 case "$which" in
-    gpui|all)
+    gpui|both)
         if [ ! -x "$gpui/Contents/MacOS/podlist" ]; then
             "$repo/apps/gpui/build.sh" --try
         fi
@@ -84,20 +84,10 @@ open_swift_client() {
     echo "Opening $(basename "$2") with $data"
 }
 case "$which" in
-    mac|both|all) open_swift_client mac "$here/PodList Benchmark.app" ;;
+    mac|both) open_swift_client mac "$here/PodList Benchmark.app" ;;
 esac
 case "$which" in
-    electron|both|all)
-        data="$(profile electron)"
-        # Electron-hosted terminals can set this flag, which runs Node instead of the app.
-        env -u ELECTRON_RUN_AS_NODE PODLIST_URL="$origin" PODLIST_USER_DATA="$data" \
-            "$here/PodList Electron.app/Contents/MacOS/PodList" &
-        apps+=($!)
-        echo "Opening PodList Electron with $data"
-        ;;
-esac
-case "$which" in
-    gpui|all) open_swift_client gpui "$gpui" ;;
+    gpui|both) open_swift_client gpui "$gpui" ;;
 esac
 echo "Each app syncs the library first. Quit them to stop the server."
 status=0

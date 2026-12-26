@@ -1,6 +1,6 @@
 # Product behaviour
 
-The shared product decisions for every client. [CONTEXT.md](../../CONTEXT.md) defines the domain language and rules; [client duties](../protocol/client-duties.md) specifies synchronization, playback and downloads. Presentation belongs in [web-layout.md](web-layout.md) for web and Electron and in each native platform's chosen layout document. Android's first design round is a proposal, not an agreed layout.
+The shared product decisions for every client. [CONTEXT.md](../../CONTEXT.md) defines the domain language and rules; [client duties](../protocol/client-duties.md) specifies synchronization, playback and downloads. Presentation belongs in [web-layout.md](web-layout.md) for web and in each native platform's chosen layout document. Android's first design round is a proposal, not an agreed layout.
 
 ## Two equal halves
 

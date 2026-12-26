@@ -1,7 +1,6 @@
 import type { State, ViewQuery } from "@podlist/domain"
 import { Effect, Stream } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
-import { localClient } from "#client"
 import {
   catalogueKey,
   DataLayer,
@@ -160,7 +159,7 @@ const stateReadyAtom = Atom.make((get) => AsyncResult.isSuccess(get(stateAtom)))
 // Every query includes orphaned Entries and reports Played and Starred facts.
 // Only in-progress membership depends on the Position crossing zero.
 const libraryRows = [catalogueKey, entryMembershipKey, episodeFactsKey]
-const viewRows = localClient ? libraryRows : [...libraryRows, viewsKey]
+const viewRows = [...libraryRows, viewsKey]
 const progressRevision = runtime
   .atom(Effect.flatMap(DataLayer, () => Effect.sync(() => ({}))))
   .pipe(Atom.withReactivity([progressMembershipKey]))
@@ -173,14 +172,6 @@ const relativeDateRevision = runtime.atom(Stream.tick("15 seconds").pipe(Stream.
 export const viewEpisodesAtom = Atom.family((viewId: string) =>
   runtime
     .atom((get) => {
-      if (localClient) {
-        const view = get(viewAtom(viewId))
-        if (view?.filter.played === "inProgress") get(progressRevision)
-        if (view?.filter.published?._tag === "LastDays") get(relativeDateRevision)
-        return view
-          ? Effect.flatMap(DataLayer, (data) => data.viewEpisodes(viewId))
-          : Effect.succeed([])
-      }
       if (get(viewInProgressAtom(viewId))) get(progressRevision)
       if (get(viewRelativeDateAtom(viewId))) get(relativeDateRevision)
       return get(stateReadyAtom)
@@ -211,15 +202,6 @@ export const filterEpisodesAtom = Atom.family(
 /** How many Episodes each View matches, including its limit. */
 export const viewCountsAtom = runtime
   .atom((get) => {
-    if (localClient) {
-      const views = get(viewsAtom)
-      if (views?.some((view) => view.filter.played === "inProgress")) get(progressRevision)
-      if (views?.some((view) => view.filter.published?._tag === "LastDays"))
-        get(relativeDateRevision)
-      return views
-        ? Effect.flatMap(DataLayer, (data) => data.viewCounts)
-        : Effect.succeed(new Map<string, number>())
-    }
     if (get(anyViewInProgressAtom)) get(progressRevision)
     if (get(anyViewRelativeDateAtom)) get(relativeDateRevision)
     return get(stateReadyAtom)
@@ -233,7 +215,7 @@ export const episodeDetailAtom = Atom.family((episodeId: string) =>
     .atom(Effect.flatMap(DataLayer, (data) => data.episodeDetail(episodeId)))
     // Hover/focus warms this same atom. Keep it briefly after leaving the row so the
     // panel reuses the pending request or result, without retaining the whole Library.
-    // Chapters found by playback, or from a landed download, refresh it.
+    // Chapters found by playback refresh it.
     .pipe(
       Atom.withReactivity([catalogueKey, storedChaptersKey(episodeId)]),
       Atom.setIdleTTL("30 seconds")
@@ -244,22 +226,3 @@ export const episodeDetailAtom = Atom.family((episodeId: string) =>
 export const statsCatalogueAtom = runtime
   .atom(Effect.flatMap(DataLayer, (data) => data.statsCatalogue))
   .pipe(Atom.withReactivity([catalogueKey]))
-
-const emptyContextualMatches: Atom.Atom<AsyncResult.AsyncResult<Set<string>, unknown>> =
-  Atom.readable(() => AsyncResult.success(new Set<string>()))
-
-/** A contextual filter intersects its result with the list, retaining order and View limit. */
-export const contextualEpisodesAtom = Atom.family(
-  (text: string): Atom.Atom<AsyncResult.AsyncResult<Set<string>, unknown>> =>
-    text
-      ? runtime
-          .atom(
-            Effect.flatMap(DataLayer, (data) =>
-              data
-                .filterEpisodes({ filter: { text }, limit: null, sort: "publishedDesc" })
-                .pipe(Effect.map((rows) => new Set(rows.map((row) => row.id))))
-            )
-          )
-          .pipe(Atom.withReactivity([catalogueKey]), Atom.setIdleTTL("10 seconds"))
-      : emptyContextualMatches
-)

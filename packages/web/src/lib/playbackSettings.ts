@@ -17,18 +17,3 @@ export const effectiveSettings = (
   skipOutro: override.skipOutro ?? global.skipOutro,
   volumeBoost: override.volumeBoost ?? global.volumeBoost
 })
-
-/** Overrides as the local catalogue stores them (JSON); anything unreadable is ignored. */
-export const storedOverride = (json: string | null): PlaybackSettings.PlaybackSettingsOverride => {
-  try {
-    const value = JSON.parse(json ?? "{}") as Record<string, unknown>
-    return {
-      ...(typeof value.speed === "number" ? { speed: value.speed } : {}),
-      ...(typeof value.skipIntro === "number" ? { skipIntro: value.skipIntro } : {}),
-      ...(typeof value.skipOutro === "number" ? { skipOutro: value.skipOutro } : {}),
-      ...(typeof value.volumeBoost === "boolean" ? { volumeBoost: value.volumeBoost } : {})
-    } as PlaybackSettings.PlaybackSettingsOverride
-  } catch {
-    return {}
-  }
-}

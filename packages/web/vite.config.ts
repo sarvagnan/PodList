@@ -65,33 +65,28 @@ const isSqlModule = (id: string) =>
   /node_modules[\\/](?:@effect[\\/]sql|@effect[\\/]wa-sqlite)/.test(id) ||
   /node_modules[\\/]effect[\\/].*[\\/]sql(?:[\\/]|\.[mc]?js$)/.test(id)
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig({
   plugins: [
     tanstackRouter({ target: "react", autoCodeSplitting: true }),
     react(),
     tailwindcss(),
-    ...(mode === "desktop"
-      ? []
-      : [
-          {
-            name: "retire-pwa",
-            generateBundle() {
-              this.emitFile({
-                type: "asset",
-                fileName: "sw.js",
-                source: `// Wait for old controlled pages to close before activating. skipWaiting would
+    {
+      name: "retire-pwa",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "sw.js",
+          source: `// Wait for old controlled pages to close before activating. skipWaiting would
 // trigger the old vite-pwa autoUpdate listener to reload and lose its JS tail.
 // Then pass through to the network; the new page carries over local changes
 // before unregistering and clearing caches.
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));`
-              })
-            }
-          } satisfies Plugin,
-          precompressAssets()
-        ])
+        })
+      }
+    },
+    precompressAssets()
   ],
   build: {
-    outDir: mode === "desktop" ? "dist-desktop" : "dist",
     rolldownOptions: {
       treeshake: {
         moduleSideEffects(id) {
@@ -130,7 +125,7 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
               name: "vendor-base-ui",
               priority: 20,
               test: (id) =>
-                /node_modules[\\/](?:@base-ui[\\/](?:react|utils)|@floating-ui[\\/]|@babel[\\/]runtime|reselect|use-sync-external-store|tabbable)[\\/]/.test(
+                /node_modules[\\/](?:@base-ui[\\/](?:react|utils)|@floating-ui[\\/][^\\/]+|@babel[\\/]runtime|reselect|use-sync-external-store|tabbable)[\\/]/.test(
                   id
                 ) && !/[\\/]drawer[\\/]/.test(id)
             },
@@ -148,13 +143,7 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
   },
   resolve: {
     alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
-      "#client": fileURLToPath(
-        new URL(
-          mode === "desktop" ? "./src/data/DesktopClient.tsx" : "./src/data/WebClient.tsx",
-          import.meta.url
-        )
-      )
+      "@": fileURLToPath(new URL("./src", import.meta.url))
     }
   }
-}))
+})

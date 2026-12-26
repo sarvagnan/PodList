@@ -38,15 +38,12 @@ const keyColumns: { readonly [K in keyof Rows]: ReadonlyArray<string> } = {
 }
 
 /** The stored State, or the initial State when nothing has been stored yet. */
-type DecodeRows = (rows: Sql.StoredStateRows) => Effect.Effect<State.State>
-const decodeRowsSync: DecodeRows = (rows) => Effect.sync(() => Sql.rowsToState(rows))
-
-export const load = (defaults: PlaybackSettings, decodeRows = decodeRowsSync) =>
+export const load = (defaults: PlaybackSettings) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const setting = yield* sql<Rows["setting"][number]>`SELECT key, value FROM setting`
     if (!setting.some((s) => s.key === "activePlaylistId")) return State.initial(defaults)
-    return yield* decodeRows({
+    return Sql.rowsToState({
       setting,
       playlist: yield* sql<Rows["playlist"][number]>`SELECT id, ordinal, doc FROM playlist`,
       view: yield* sql<Rows["view"][number]>`SELECT id, ordinal, doc FROM view`,
@@ -55,19 +52,6 @@ export const load = (defaults: PlaybackSettings, decodeRows = decodeRowsSync) =>
       download_rule: yield* sql<Rows["download_rule"][number]>`
         SELECT subscription_id, device_id, mode, keep_at_most, since FROM download_rule`
     })
-  })
-
-/** Like `load`, but writes the initial State first when nothing is stored yet. */
-export const ensure = (defaults: PlaybackSettings, decodeRows = decodeRowsSync) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    const stored = yield* sql<{
-      key: string
-    }>`SELECT key FROM setting WHERE key = 'activePlaylistId'`
-    if (stored.length > 0) return yield* load(defaults, decodeRows)
-    const initial = State.initial(defaults)
-    yield* save(null, initial)
-    return initial
   })
 
 /**
@@ -100,14 +84,6 @@ export const save = (before: State.State | null, after: State.State) =>
     yield* sql.afterCommit(Effect.sync(() => bumpWriteVersion(sql)))
   })
 
-/** Query dependencies of the rows changed by an optimistic write or sync. */
-export interface QueryChanges {
-  readonly played: boolean
-  readonly episodeFacts: boolean
-  readonly entries: boolean
-  readonly progress: boolean
-}
-
 function* rowBatches<A>(rows: ReadonlyArray<A>): Generator<readonly [A, ...A[]]> {
   for (let offset = 0; offset < rows.length; offset += 128) {
     const [first, ...rest] = rows.slice(offset, offset + 128)
@@ -131,8 +107,6 @@ export const saveChanges = (
         }
       })
 
-    let entries = false
-    let progress = false
     if (before.playlists !== after.playlists) {
       const old = new Map(before.playlists.map((p, index) => [p.id, { p, index }]))
       const playlists: Rows["playlist"][number][] = []
@@ -152,23 +126,18 @@ export const saveChanges = (
           if (e === previous[i]) continue
           const from = shifted.get(e.episodeId)
           shifted.delete(e.episodeId)
-          if (from === undefined) entries = true
-          const wasInProgress = (from?.e.position ?? 0) > 0
-          if (wasInProgress !== e.position > 0) progress = true
           if (from?.i !== i || from.e.position !== e.position) {
             indexRows.push(Sql.entryRow(p.id, e, i))
           }
         }
         if (shifted.size > 0) {
-          entries = true
           for (const batch of rowBatches([...shifted.keys()])) {
             yield* sql`DELETE FROM entry_index WHERE playlist_id = ${p.id}
               AND episode_id IN ${sql.in(batch)}`
           }
         }
       }
-      for (const [id, { p }] of old) {
-        entries ||= p.entries.length > 0
+      for (const id of old.keys()) {
         yield* sql`DELETE FROM entry_index WHERE playlist_id = ${id}`
         yield* sql`DELETE FROM playlist WHERE id = ${id}`
       }
@@ -190,8 +159,6 @@ export const saveChanges = (
       yield* upsert("view", views)
     }
 
-    let played = false
-    let episodeFacts = false
     if (before.episodeStates !== after.episodeStates) {
       const ids = new Set<string>()
       if (changes === undefined || changes.some((c) => c._tag === "Rewind")) {
@@ -209,8 +176,6 @@ export const saveChanges = (
         const old = Object.hasOwn(before.episodeStates, id) ? before.episodeStates[id] : undefined
         const next = Object.hasOwn(after.episodeStates, id) ? after.episodeStates[id] : undefined
         if (old === next) continue
-        played ||= (old?.played != null) !== (next?.played != null)
-        episodeFacts ||= (old?.starred === true) !== (next?.starred === true)
         if (next) rows.push(Sql.episodeStateRow(next))
         else removed.push(id)
       }
@@ -246,12 +211,6 @@ export const saveChanges = (
     }
 
     yield* sql.afterCommit(Effect.sync(() => bumpWriteVersion(sql)))
-    return {
-      played,
-      episodeFacts: played || episodeFacts,
-      entries,
-      progress
-    } satisfies QueryChanges
   })
 
 /** The Library's synced feed check interval in minutes, read without loading the whole State. */

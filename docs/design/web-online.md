@@ -3,7 +3,8 @@
 Phase 4 of [the platform plan](../plans/platform-clients.md), under `pod-apx.2`.
 [ADR 0011](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md) sets the split.
 Milestones 1–4 are implemented. Web uses server reads and in-memory pending edits.
-Electron keeps local SQLite. This change has not been deployed.
+This change has not been deployed. Electron, which kept local SQLite behind the same seam, was removed on
+26 December 2026 ([ADR 0018](../adr/0018-gpui-replaces-electron.md)).
 
 ## Seam
 
@@ -19,9 +20,7 @@ The service returns domain values, Maps and Sets. It exposes no SQL.
   `runInBackground`. Status includes pending edits, last sync, errors and readiness.
 - Library updates invalidate `catalogueKey`. State changes refresh dependent atoms.
 
-`LocalDataLayer.ts` holds the local queries. It delegates writes, State and lifecycle
-to `SyncEngine`. The engine keeps the durable outbox, confirmed State, cursors and
-sync scheduler. `LocalClient.ts` composes SQLite, sync, downloads and Download Rules.
+`ServerDataLayer.ts` is the one implementation. `runtime.ts` composes it with the player.
 
 ## Server reads
 
@@ -48,7 +47,7 @@ The generated contract is `packages/domain/protocol/openapi.json`.
 Views, filters and Search run `ViewQuery.compile` against the shared SQLite schema.
 There is no second filter evaluator. Library visibility, Mentions, Published ordering,
 LastDays and View limits keep their local rules. Counts include the View's limit.
-Every shared View vector is compared with local SQLite and the HTTP results.
+The server compares every shared View vector with the HTTP results.
 
 Decided (owner, 11 Nov 2026): long lists use bounded pages and stable continuations.
 Pages default to 100 items and allow 1–200. A response includes `total`, `cursors`
@@ -123,7 +122,7 @@ accept it alongside `pwa`, `desktop` and `android`. Protocol version stays 4; no
 Operation or reducer changes were made. The web adapter stores the opaque profile
 id and next sequence in IndexedDB. Read/write transactions serialize allocations
 across tabs. Sequence reservations commit before an Operation is sent. A crash may
-leave a gap. It cannot reuse a sequence. Electron keeps its own Device.
+leave a gap. It cannot reuse a sequence.
 
 Decided (owner, 11 Nov 2026): failed edits stay in the tab with visible retry.
 Use stable operation ids with `/api/sync/push`. Its `acknowledged` array reports all
@@ -137,7 +136,6 @@ user edits are disabled while known offline. There is no durable outbox. A
 `beforeunload` warning protects departures with unsent edits. Leaving still drops
 them. Normal web typed edits record directly into this memory. The startup
 carry-over recovers the old browser journal before the online app opens.
-Electron still persists before returning.
 
 Playback keeps the shared Position, Played and Listening rules. A web report is
 accepted into tab memory before its measured amounts are cleared. Reports can keep
@@ -150,10 +148,8 @@ flushes. Other Devices stay independent. The web tab lock is removed.
 
 ## Build split
 
-Vite selects `WebClient` for web and `DesktopClient` for `--mode desktop`. Normal web
-startup excludes SQLite, OPFS downloads, Download Rules and `TabGate`. Returning
-PWA profiles lazy-load SQLite solely for the one-time carry-over described below.
-Download controls and offline promises are hidden. Icons and navigation stay.
+There is one build, `packages/web/dist`. Normal startup excludes SQLite. Returning PWA profiles lazy-load SQLite solely for the one-time carry-over described below.
+There are no download controls or offline promises.
 There is no install manifest, precache or service worker registration. A retirement
 script at the old `/sw.js` path waits for existing controlled pages to close, then
 takes control without a fetch handler. The next launch reaches the online build.
@@ -163,17 +159,10 @@ an old page may still hold unreported playback in memory. The new startup gate
 unregisters the old worker and clears app caches after safe carry-over, including
 profiles with no old database.
 
-Electron keeps the React screens, `LocalClient`, SQLite, downloads and sync.
-Its private `app://podlist` origin and server bridge stay. Keep its database lock
-while its OPFS database needs one. Select adapters at build time; web only loads
-the local database reader when recovering an old installation. Desktop output is
-`packages/web/dist-desktop`; web output stays `packages/web/dist`. The desktop
-packaging script selects its own build.
-
 Pull down from the top of Podcasts, a podcast, or a View to run **Refresh All Feeds**.
-Touch shows a pull indicator and commits on release. In Chromium browsers and Electron,
+Touch shows a pull indicator and commits on release. In Chromium browsers,
 a new trackpad gesture toward the top can refresh once it crosses the threshold. Feeds
-are checked when due. Both builds show progress, the result, Cancel and Retry.
+are checked when due. The page shows progress, the result, Cancel and Retry.
 
 Decided (standing rule): every deployment needs owner approval. No deploy was run.
 

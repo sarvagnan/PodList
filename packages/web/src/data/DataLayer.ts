@@ -4,11 +4,11 @@ import type { PlayerChapter } from "../lib/chapters.ts"
 import type { PlayingLink } from "../platform/Playing.ts"
 import type { Offline } from "../sync/Transport.ts"
 
-/** Invalidated after Library metadata changes, for both local and server-backed readers. */
+/** Invalidated after Library metadata changes. */
 export const catalogueKey = "catalogue"
 export const playedKey = "local:played"
 export const episodeFactsKey = "local:episode-facts"
-/** Invalidated when an Episode's Chapters are found, by playback or from a download: its own
+/** Invalidated when an Episode's Chapters are found by playback: its own
  * key refreshes its detail, and the shared key tells the player. */
 export const chaptersKey = "chapters"
 export const storedChaptersKey = (episodeId: string) => `${chaptersKey}:${episodeId}`
@@ -127,7 +127,7 @@ export interface DataStatus {
   readonly error: string | null
   /** State and Library have loaded at least once, including in an earlier session. */
   readonly ready: boolean
-  /** Web user edits need a reachable server. Local adapters always allow edits. */
+  /** Edits need a reachable server. */
   readonly writable?: boolean
 }
 
@@ -138,7 +138,7 @@ export class DataLayer extends Context.Service<
     readonly state: SubscriptionRef.SubscriptionRef<State.State>
     readonly status: SubscriptionRef.SubscriptionRef<DataStatus>
     readonly deviceId: string
-    /** Accepts an edit. The local adapter persists it before returning. */
+    /** Accepts an edit. */
     readonly record: (change: Operation.Change) => Effect.Effect<void>
     readonly recordBatch?: RecordBatch
     readonly sync: Effect.Effect<void, Offline>
@@ -156,19 +156,10 @@ export class DataLayer extends Context.Service<
     readonly filterEpisodes: (
       input: ViewQuery.ViewQueryInput
     ) => Effect.Effect<ReadonlyArray<ViewEpisode>, unknown>
-    readonly episodePage?: (
-      source: string | ViewQuery.ViewQueryInput,
-      offset: number,
-      limit: number
-    ) => Effect.Effect<
-      { readonly items: ReadonlyArray<ViewEpisode>; readonly total: number },
-      unknown
-    >
     readonly viewCounts: Effect.Effect<Map<string, number>, unknown>
     /** The Episode alone: what a row's hover warms and the pane shows first. */
     readonly episodeDetail: (id: string) => Effect.Effect<EpisodeDetail | null, unknown>
     readonly statsCatalogue: Effect.Effect<StatsCatalogue, unknown>
-    readonly hasLibraryEpisode?: (id: string) => Effect.Effect<boolean, unknown>
     readonly episodeTitle: (id: string) => Effect.Effect<string | undefined, unknown>
     readonly playbackEpisode: (id: string) => Effect.Effect<PlaybackEpisode>
     /** Resolve Chapters for the open pane and the player, apart from the Episode read. They

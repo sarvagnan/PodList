@@ -1,7 +1,7 @@
 import { Opml } from "@podlist/domain"
 import { getCoreWasm } from "../platform/CoreWasm.ts"
 
-export interface ImportPodcast {
+interface ImportPodcast {
   readonly feedUrl: string
   readonly title: string
   readonly result: "pending" | "added" | "already in the Library" | "failed"
@@ -14,7 +14,7 @@ export interface ImportState {
   readonly error?: string | undefined
 }
 
-export function readOpml(xml: string): ReadonlyArray<ImportPodcast> {
+function readOpml(xml: string): ReadonlyArray<ImportPodcast> {
   const core = getCoreWasm()
   if (core) {
     return core.parseOpmlXml(xml).map((podcast) => ({ ...podcast, result: "pending" }))
@@ -55,38 +55,25 @@ export class OpmlImport {
     file: Pick<File, "name" | "size" | "arrayBuffer">,
     known: () => Promise<ReadonlySet<string>>
   ) {
-    await this.selectFiles([file], known)
-  }
-  async selectFiles(
-    files: ReadonlyArray<Pick<File, "name" | "size" | "arrayBuffer">>,
-    known: () => Promise<ReadonlySet<string>>,
-    parse: (
-      text: string
-    ) => ReadonlyArray<ImportPodcast> | Promise<ReadonlyArray<ImportPodcast>> = readOpml
-  ) {
-    if (this.state.phase === "running" || !files.length) return
-    const name = files.length === 1 ? (files[0]?.name ?? "") : `${files.length} OPML files`
+    if (this.state.phase === "running") return
+    const { name } = file
     const generation = ++this.generation
     this.update({ name, podcasts: [], phase: "reading" })
     try {
-      if (files.some((file) => file.size > Opml.sizeLimit)) throw new Error(Opml.sizeMessage)
-      if (files.reduce((bytes, file) => bytes + file.size, 0) > Opml.sizeLimit)
-        throw new Error("Choose OPML files totalling at most 8 MiB.")
+      if (file.size > Opml.sizeLimit) throw new Error(Opml.sizeMessage)
       const podcasts = new Map<string, ImportPodcast>()
       const core = getCoreWasm()
-      for (const file of files) {
-        const bytes = new Uint8Array(await file.arrayBuffer())
-        let xml: string
-        if (core) {
-          xml = core.decodeOpml(bytes)
-        } else {
-          const decoded = Opml.decode(bytes)
-          if ("error" in decoded) throw new Error(decoded.error)
-          xml = decoded.text
-        }
-        for (const podcast of await parse(xml)) {
-          if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
-        }
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let xml: string
+      if (core) {
+        xml = core.decodeOpml(bytes)
+      } else {
+        const decoded = Opml.decode(bytes)
+        if ("error" in decoded) throw new Error(decoded.error)
+        xml = decoded.text
+      }
+      for (const podcast of readOpml(xml)) {
+        if (!podcasts.has(podcast.feedUrl)) podcasts.set(podcast.feedUrl, podcast)
       }
       const existing = await known()
       if (generation !== this.generation) return
@@ -105,8 +92,7 @@ export class OpmlImport {
   async run(
     known: () => Promise<ReadonlySet<string>>,
     subscribe: (feed: string) => Promise<unknown>,
-    retry = false,
-    refresh?: () => Promise<unknown>
+    retry = false
   ) {
     if (retry ? this.state.phase !== "finished" : this.state.phase !== "ready") return
     const targets = new Set(
@@ -129,12 +115,6 @@ export class OpmlImport {
     }
     window.addEventListener("beforeunload", warn)
     const podcasts = [...this.state.podcasts]
-    let progress: ReturnType<typeof setTimeout> | undefined
-    const publishProgress = () => {
-      clearTimeout(progress)
-      progress = undefined
-      this.update({ ...this.state, podcasts: [...podcasts] })
-    }
     try {
       const existing = new Set(await known())
       for (const [index, podcast] of podcasts.entries()) {
@@ -151,17 +131,9 @@ export class OpmlImport {
           }
         }
         podcasts[index] = result
-        if (refresh) progress ??= setTimeout(publishProgress, 100)
-        else publishProgress()
+        this.update({ ...this.state, podcasts: [...podcasts] })
       }
-      if (progress !== undefined) publishProgress()
-      if (
-        refresh &&
-        podcasts.some((podcast) => podcast.result === "added" && targets.has(podcast.feedUrl))
-      )
-        await refresh().catch(() => {})
     } catch (error) {
-      if (progress !== undefined) publishProgress()
       this.update({
         ...this.state,
         podcasts: podcasts.map((p) =>

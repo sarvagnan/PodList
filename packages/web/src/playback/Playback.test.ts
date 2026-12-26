@@ -5,7 +5,6 @@ import {
   Operation,
   PlaybackSession,
   PlaybackSettings,
-  Protocol,
   type State,
   Units
 } from "@podlist/domain"
@@ -21,13 +20,10 @@ import {
   SubscriptionRef
 } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
-import { SqlClient } from "effect/sql"
 import listeningContract from "../../../domain/protocol/listening.json"
 import playbackContract from "../../../domain/protocol/playback-sessions.json"
-import { chaptersFound, chaptersKey, DataLayer } from "../data/DataLayer.ts"
-import { LocalDataLayer } from "../data/LocalDataLayer.ts"
+import { catalogueKey, chaptersFound, chaptersKey, DataLayer } from "../data/DataLayer.ts"
 import { type CoreWasmClient, initCoreWasm } from "../platform/CoreWasm.ts"
-import * as LocalDb from "../platform/LocalDb.ts"
 import {
   Player,
   PlayError,
@@ -38,10 +34,9 @@ import {
 } from "../platform/Player.ts"
 import type { PlayingChoice, PlayingLink } from "../platform/Playing.ts"
 import { silentWav } from "../platform/testAudio.ts"
-import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
-import { catalogueKey, SyncEngine } from "../sync/SyncEngine.ts"
-import { Offline, Transport } from "../sync/Transport.ts"
+import { Offline } from "../sync/Transport.ts"
 import { listenedDays, Playback, seedEpisodeSummaries } from "./Playback.ts"
+import { TestData, testDataLayer } from "./testData.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
   speed: 1.5,
@@ -50,13 +45,15 @@ const defaults = new PlaybackSettings.PlaybackSettings({
   volumeBoost: false
 })
 
-const offline = Transport.of({
-  registerDevice: () => Effect.fail(new Offline("offline")),
-  push: () => Effect.fail(new Offline("offline")),
-  pull: () => Effect.fail(new Offline("offline")),
-  catalogue: () => Effect.fail(new Offline("offline")),
-  chapters: () => Effect.fail(new Offline("offline"))
-})
+type ChapterLookup = Parameters<typeof testDataLayer>[0]["chapters"]
+const offline: ChapterLookup = () => Effect.fail(new Offline("offline"))
+
+/** The Library as a pull brings it. */
+const arrive = (all: ReadonlyArray<Library.Episode> = episodes) =>
+  Effect.map(TestData, (data) => {
+    data.subscriptions.set(subscription.id, subscription)
+    for (const episode of all) data.episodes.set(episode.id, episode)
+  })
 
 /** A Player that records what it is asked to do; the test plays the audio element's part. */
 const makeFakePlayer = Effect.gen(function* () {
@@ -185,10 +182,10 @@ const eventually = <A, E, R>(read: Effect.Effect<A, E, R>, check: (a: A) => bool
 const withDevice = <A, E>(
   test: (
     fake: Effect.Success<typeof makeFakePlayer>
-  ) => Effect.Effect<A, E, Playback | SyncEngine | SqlClient.SqlClient | Reactivity.Reactivity>,
+  ) => Effect.Effect<A, E, Playback | TestData | Reactivity.Reactivity>,
   options: {
     readonly catalogue?: boolean
-    readonly transport?: typeof offline
+    readonly chapters?: ChapterLookup
     readonly record?: (
       record: (change: Operation.Change) => Effect.Effect<void>
     ) => (change: Operation.Change) => Effect.Effect<void>
@@ -220,20 +217,15 @@ const withDevice = <A, E>(
               ...(options.connectPlaying ? { connectPlaying: options.connectPlaying } : {})
             })
           )
-        ).pipe(Layer.provide(LocalDataLayer))
+        )
       ),
-      Layer.provideMerge(SyncEngine.layer({ defaults, deviceName: "test" })),
-      Layer.provideMerge(LocalDb.layerMemory),
+      Layer.provideMerge(testDataLayer({ defaults, chapters: options.chapters ?? offline })),
       Layer.provideMerge(Reactivity.layer),
-      Layer.provide(Layer.succeed(Player, options.player ?? fake.player)),
-      Layer.provide(Layer.succeed(Transport, options.transport ?? offline))
+      Layer.provide(Layer.succeed(Player, options.player ?? fake.player))
     )
     return yield* Effect.gen(function* () {
-      if (options.catalogue ?? true) {
-        yield* upsertSubscriptions([subscription])
-        yield* upsertEpisodes(options.episodes ?? episodes)
-      }
-      const engine = yield* SyncEngine
+      if (options.catalogue ?? true) yield* arrive(options.episodes)
+      const engine = yield* TestData
       yield* engine.record(add("default", "e1"))
       yield* engine.record(add("default", "e2"))
       yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e2" }))
@@ -254,18 +246,16 @@ const now = Effect.gen(function* () {
   return yield* SubscriptionRef.get((yield* Playback).now)
 })
 const state = Effect.gen(function* () {
-  return yield* SubscriptionRef.get((yield* SyncEngine).state)
+  return yield* SubscriptionRef.get((yield* TestData).state)
 })
 
 /** The changes this Device recorded, in order. */
 const recorded = (tag: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    const rows = yield* sql<{ operation: string }>`SELECT operation FROM outbox ORDER BY seq`
-    return rows
-      .map((row): Record<string, unknown> => JSON.parse(row.operation).change)
+  Effect.map(TestData, ({ changes }) =>
+    changes
+      .map((c) => Schema.encodeSync(Operation.Change)(c) as Record<string, unknown>)
       .filter((c) => c._tag === tag)
-  })
+  )
 
 const playbackClock = (real: Clock.Clock, at: () => number): Clock.Clock => ({
   ...real,
@@ -286,12 +276,11 @@ describe("Playback", () => {
         const clock = playbackClock(real, () => at)
         yield* withDevice((fake) =>
           Effect.gen(function* () {
-            const engine = yield* SyncEngine
+            const engine = yield* TestData
             const playback = yield* Playback
-            const sql = yield* SqlClient.SqlClient
             yield* eventually(now, (n) => n?.episodeId === "e2")
             for (const step of session.steps) {
-              const [before] = yield* sql<{ seq: number }>`SELECT MAX(seq) AS seq FROM outbox`
+              const before = engine.changes.length
               at = base + step.at
               switch (step.action) {
                 case "play":
@@ -332,15 +321,13 @@ describe("Playback", () => {
                 default:
                   throw new Error(step.action)
               }
-              const reported = sql<{ operation: string }>`
-                  SELECT operation FROM outbox WHERE seq > ${before?.seq ?? 0} ORDER BY seq`.pipe(
-                Effect.map((rows) =>
-                  rows
-                    .map((row) => JSON.parse(row.operation).change._tag)
-                    .filter((tag) =>
-                      ["ReportPosition", "RecordListening", "MarkPlayed"].includes(tag)
-                    )
-                )
+              const reported = Effect.sync(() =>
+                engine.changes
+                  .slice(before)
+                  .map((c) => c._tag)
+                  .filter((tag) =>
+                    ["ReportPosition", "RecordListening", "MarkPlayed"].includes(tag)
+                  )
               )
               yield* eventually(reported, (tags) => tags.length >= step.reports.length)
               // Nothing may follow either.
@@ -383,7 +370,7 @@ describe("Playback", () => {
         return yield* withDevice((fake) =>
           Effect.gen(function* () {
             const playback = yield* Playback
-            const engine = yield* SyncEngine
+            const engine = yield* TestData
             yield* engine.record(
               change({
                 _tag: "SetClearOnPlayed",
@@ -453,7 +440,7 @@ describe("Playback", () => {
   it.live("logs audio after the Played threshold without moving a reset Entry", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* engine.record(
           change({ _tag: "SetClearOnPlayed", playlistId: "default", clearOnPlayed: false })
@@ -498,8 +485,7 @@ describe("Playback", () => {
       (fake) =>
         Effect.gen(function* () {
           yield* eventually(now, (n) => n?.title === "")
-          yield* upsertSubscriptions([subscription])
-          yield* upsertEpisodes(episodes)
+          yield* arrive()
           yield* Reactivity.invalidate([catalogueKey])
           const filled = yield* eventually(now, (n) => n?.title === "Episode e2")
           expect(filled).toMatchObject({ podcast: "Deep Field", duration: 60 })
@@ -532,7 +518,7 @@ describe("Playback", () => {
   it.live("Play from here makes the Playlist active, moves its Cursor and plays", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* eventually(now, (n) => n?.episodeId === "e2")
         yield* engine.record(
@@ -583,7 +569,7 @@ describe("Playback", () => {
         yield* withDevice((fake) =>
           Effect.gen(function* () {
             const playback = yield* Playback
-            const engine = yield* SyncEngine
+            const engine = yield* TestData
             if (action === "remove") {
               yield* engine.record(
                 change({ _tag: "RemoveEntry", playlistId: "default", episodeId: "e1" })
@@ -626,27 +612,24 @@ describe("Playback", () => {
 
   const chapterLookups = (answers: Array<"offline" | ReadonlyArray<string>>) => {
     const asked: Array<string> = []
-    const transport = Transport.of({
-      ...offline,
-      chapters: (id) =>
-        Effect.suspend(() => {
-          asked.push(id)
-          const answer = answers[Math.min(asked.length, answers.length) - 1]!
-          return answer === "offline"
-            ? Effect.fail(new Offline("offline"))
-            : Effect.succeed(
-                answer.map((title, i) =>
-                  Schema.decodeUnknownSync(Library.Chapter)({
-                    start: i * 95,
-                    title,
-                    artwork: null,
-                    url: null
-                  })
-                )
+    const chapters: ChapterLookup = (id) =>
+      Effect.suspend(() => {
+        asked.push(id)
+        const answer = answers[Math.min(asked.length, answers.length) - 1]!
+        return answer === "offline"
+          ? Effect.fail(new Offline("offline"))
+          : Effect.succeed(
+              answer.map((title, i) =>
+                Schema.decodeUnknownSync(Library.Chapter)({
+                  start: i * 95,
+                  title,
+                  artwork: null,
+                  url: null
+                })
               )
-        })
-    })
-    return { asked, transport }
+            )
+      })
+    return { asked, chapters }
   }
   const settle = Effect.sleep("30 millis")
 
@@ -667,7 +650,7 @@ describe("Playback", () => {
           ])
           expect(server.asked).toEqual(["e2"])
         }),
-      { transport: server.transport }
+      { chapters: server.chapters }
     )
   })
 
@@ -700,7 +683,7 @@ describe("Playback", () => {
           yield* settle
           expect(server.asked).toEqual(["e2", "e2"])
         }),
-      { transport: server.transport }
+      { chapters: server.chapters }
     )
   })
 
@@ -712,20 +695,19 @@ describe("Playback", () => {
         return withDevice(
           (fake) =>
             Effect.gen(function* () {
-              const sql = yield* SqlClient.SqlClient
+              const library = yield* TestData
               const playback = yield* Playback
               yield* eventually(now, (n) => n?.episodeId === "e2")
               yield* playback.play
               yield* eventually(now, (n) => n?.chapters[0]?.title === "Original")
               fake.position(played ? 580 : 100, 600)
               if (played) yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
-              yield* sql`UPDATE episode SET audio_url = 'https://cdn.test/new.mp3',
-              chapters = '[]', chapters_fetched_at = NULL WHERE id = 'e2'`
+              library.setEpisode("e2", { audioUrl: "https://cdn.test/new.mp3", chapters: [] })
               yield* Reactivity.invalidate([catalogueKey])
               yield* eventually(now, (n) => n?.chapters[0]?.title === "Updated")
               expect(server.asked).toEqual(["e2", "e2"])
             }),
-          { transport: server.transport }
+          { chapters: server.chapters }
         )
       }
     )
@@ -736,14 +718,13 @@ describe("Playback", () => {
     return withDevice(
       (fake) =>
         Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient
+          const library = yield* TestData
           const playback = yield* Playback
           yield* eventually(now, (n) => n?.episodeId === "e2")
           yield* playback.play
           yield* eventually(now, (n) => n?.chapters[0]?.title === "Original")
           yield* playback.pause
-          yield* sql`UPDATE episode SET audio_url = 'https://cdn.test/new.mp3',
-            chapters = '[]', chapters_fetched_at = NULL WHERE id = 'e2'`
+          library.setEpisode("e2", { audioUrl: "https://cdn.test/new.mp3", chapters: [] })
           yield* Reactivity.invalidate([catalogueKey])
           yield* eventually(
             Effect.sync(() => fake.loads.length),
@@ -758,23 +739,29 @@ describe("Playback", () => {
           )
           expect((yield* now)?.chapters).toEqual([])
         }),
-      { transport: server.transport }
+      { chapters: server.chapters }
     )
   })
 
-  it.live("shows Chapters stored for the loaded Episode when its download lands", () =>
+  it.live("shows Chapters of the loaded Episode when they are found elsewhere", () =>
     withDevice(() =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient
+        const library = yield* TestData
         const reactivity = yield* Reactivity.Reactivity
         yield* eventually(now, (n) => n?.episodeId === "e2")
-        // What the download watcher does when e2's file holds Chapters.
-        yield* sql`UPDATE episode SET chapters = ${JSON.stringify([
-          { start: 0, title: "From the file", artwork: null, url: null }
-        ])} WHERE id = 'e2'`
+        library.setEpisode("e2", {
+          chapters: [
+            Schema.decodeUnknownSync(Library.Chapter)({
+              start: 0,
+              title: "Found",
+              artwork: null,
+              url: null
+            })
+          ]
+        })
         yield* reactivity.invalidate(chaptersFound("e2"))
         const loaded = yield* eventually(now, (n) => (n?.chapters.length ?? 0) > 0)
-        expect(loaded?.chapters.map((c) => c.title)).toEqual(["From the file"])
+        expect(loaded?.chapters.map((c) => c.title)).toEqual(["Found"])
       })
     )
   )
@@ -782,7 +769,7 @@ describe("Playback", () => {
   it.live("moves a paused player to a later listen from another Device", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         yield* eventually(now, (n) => n?.episodeId === "e2" && n.position === 20)
         // As a sync would bring it: another Device listened on to 5:00 just now.
         yield* engine.record(
@@ -813,8 +800,8 @@ describe("Playback", () => {
         (fake) =>
           Effect.gen(function* () {
             const playback = yield* Playback
-            const engine = yield* SyncEngine
-            const sql = yield* SqlClient.SqlClient
+            const engine = yield* TestData
+            const library = yield* TestData
             const listened = Effect.map(state, (s) =>
               Object.values(s.listeningLog ?? {})
                 .flatMap(Object.values)
@@ -868,13 +855,13 @@ describe("Playback", () => {
             yield* eventually(listened, (seconds) => seconds === 9)
 
             // 570 of 600 seconds: Played from 30 seconds in.
-            yield* sql`UPDATE subscription SET played_threshold = 570`
+            library.setSubscriptions({ playedThreshold: Units.Seconds.make(570) })
             yield* Reactivity.invalidate([catalogueKey, chaptersKey])
             yield* Effect.sleep("30 millis")
             expect(yield* recorded("MarkPlayed")).toHaveLength(0)
             yield* hear(2000, 31)
             yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
-            yield* sql`UPDATE subscription SET played_threshold = 560`
+            library.setSubscriptions({ playedThreshold: Units.Seconds.make(560) })
             yield* Reactivity.invalidate([catalogueKey, chaptersKey])
             yield* Effect.sleep("30 millis")
             yield* hear(2000, 33)
@@ -892,7 +879,7 @@ describe("Playback", () => {
               sleep: { _tag: "EndOfChapter", at: 95 }
             })
           }),
-        { transport: server.transport }
+        { chapters: server.chapters }
       ).pipe(
         Effect.provideService(
           Clock.Clock,
@@ -920,7 +907,7 @@ describe("Playback", () => {
   it.live("follows a Cursor moved elsewhere while paused, but not while playing", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* eventually(now, (n) => n?.episodeId === "e2")
         yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" }))
@@ -941,7 +928,7 @@ describe("Playback", () => {
   it.live("finishing an Entry marks it Played from its Playlist and plays the next one", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" }))
         yield* eventually(now, (n) => n?.episodeId === "e1")
@@ -987,7 +974,7 @@ describe("Playback", () => {
   it.live("a Playlist that keeps Entries resets the finished one to the start", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* engine.record(
           change({ _tag: "CreatePlaylist", playlistId: "keep", name: "Keep", clearOnPlayed: false })
@@ -1019,9 +1006,9 @@ describe("Playback", () => {
   it.live("skips the intro and plays at the podcast's own speed", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
-        const sql = yield* SqlClient.SqlClient
+        const library = yield* TestData
         yield* eventually(now, (n) => n?.episodeId === "e2")
         yield* engine.record(
           change({
@@ -1029,7 +1016,7 @@ describe("Playback", () => {
             settings: { speed: 1.5, skipIntro: 30, skipOutro: 0, volumeBoost: false }
           })
         )
-        yield* sql`UPDATE subscription SET playback_settings = '{"speed":2}' WHERE id = 's'`
+        library.setSubscriptions({ playbackSettings: { speed: 2 } })
         yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" }))
         const loaded = yield* eventually(now, (n) => n?.episodeId === "e1")
         expect(fake.loads.at(-1)?.startAt).toBe(30)
@@ -1040,11 +1027,7 @@ describe("Playback", () => {
         expect(fake.rates.at(-1)).toBe(2)
         expect((yield* now)?.speed).toBe(2)
         expect((yield* state).playbackSettings.speed).toBe(1.25)
-        const own = sql<{ playback_settings: string }>`
-          SELECT playback_settings FROM subscription WHERE id = 's'`.pipe(
-          Effect.map(([row]) => JSON.parse(row?.playback_settings ?? "{}"))
-        )
-        expect(yield* own).toEqual({ speed: 2 })
+        expect(library.subscriptions.get("s")?.playbackSettings).toEqual({ speed: 2 })
         yield* playback.setSpeed(1.75, "podcast")
         expect((yield* now)?.speed).toBe(1.75)
         expect((yield* now)?.ownSpeed).toBe(1.75)
@@ -1067,7 +1050,7 @@ describe("Playback", () => {
     () =>
       withDevice((fake) =>
         Effect.gen(function* () {
-          const engine = yield* SyncEngine
+          const engine = yield* TestData
           const playback = yield* Playback
           yield* eventually(now, (n) => n?.episodeId === "e2")
           yield* playback.setSpeed(1.75)
@@ -1095,7 +1078,7 @@ describe("Playback", () => {
   it.live("skips the outro: the last seconds end the Episode and the next one plays", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* engine.record(
           change({
@@ -1117,7 +1100,7 @@ describe("Playback", () => {
   it.live("a sleep timer for the end of the Episode stops before the next one", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
-        const engine = yield* SyncEngine
+        const engine = yield* TestData
         const playback = yield* Playback
         yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" }))
         yield* eventually(now, (n) => n?.episodeId === "e1")
@@ -1155,11 +1138,8 @@ describe("Playback", () => {
         const fake = yield* makeFakePlayer
         const releaseB = yield* Deferred.make<void>()
         const bLookupStarted = yield* Deferred.make<void>()
-        const baseLayer = LocalDataLayer.pipe(
-          Layer.provideMerge(SyncEngine.layer({ defaults, deviceName: "test" })),
-          Layer.provideMerge(LocalDb.layerMemory),
-          Layer.provideMerge(Reactivity.layer),
-          Layer.provide(Layer.succeed(Transport, offline))
+        const baseLayer = testDataLayer({ defaults, chapters: offline }).pipe(
+          Layer.provideMerge(Reactivity.layer)
         )
         const delayedData = Layer.effect(
           DataLayer,
@@ -1182,8 +1162,7 @@ describe("Playback", () => {
         }).pipe(Layer.provideMerge(delayedData), Layer.provide(Layer.succeed(Player, fake.player)))
 
         yield* Effect.gen(function* () {
-          yield* upsertSubscriptions([subscription])
-          yield* upsertEpisodes(episodes)
+          yield* arrive()
           seedEpisodeSummaries(
             new Map([
               [
@@ -1198,7 +1177,7 @@ describe("Playback", () => {
               ]
             ])
           )
-          const engine = yield* SyncEngine
+          const engine = yield* TestData
           const playback = yield* Playback
           yield* engine.record(add("default", "e1"))
           yield* engine.record(add("default", "e2"))
@@ -1291,7 +1270,7 @@ describe("Playback", () => {
     return withDevice(
       (fake) =>
         Effect.gen(function* () {
-          const engine = yield* SyncEngine
+          const engine = yield* TestData
           const playback = yield* Playback
           yield* engine.record(
             change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" })
@@ -1370,13 +1349,14 @@ describe("Playback", () => {
           expect(fake.asked.at(-1)).toMatch(/^pause/)
           expect((yield* now)?.playing).toBe(false)
           yield* playback.seek(90)
-          const flushed = yield* Effect.forkChild(playback.flush!)
           yield* settled
-          expect(flushed.pollUnsafe()).toBeUndefined()
+          const positions = Effect.map(recorded("ReportPosition"), (reports) =>
+            reports.map((c) => c.position)
+          )
+          expect(yield* positions).toEqual([20])
           yield* Deferred.succeed(release, undefined)
-          yield* Fiber.join(flushed)
-          const positions = (yield* recorded("ReportPosition")).map((c) => c.position)
-          expect(positions).toEqual([20, 30, 90])
+          yield* eventually(positions, (stored) => stored.length === 3)
+          expect(yield* positions).toEqual([20, 30, 90])
         }),
       {
         record: (record) => (c) =>
@@ -1426,7 +1406,7 @@ describe("Playback", () => {
       () =>
         withDevice((fake) =>
           Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient
+            const library = yield* TestData
             const playback = yield* Playback
             yield* eventually(now, (n) => n?.episodeId === "e2")
             yield* playback.play
@@ -1437,7 +1417,7 @@ describe("Playback", () => {
             yield* playback.setSpeed(2)
             yield* playback.setSleep({ _tag: "EndOfEpisode" })
             const { command } = fake.audio
-            yield* sql`UPDATE episode SET audio_url = 'https://cdn.test/new.mp3' WHERE id = 'e2'`
+            library.setEpisode("e2", { audioUrl: "https://cdn.test/new.mp3" })
             yield* Reactivity.invalidate(chaptersFound("e2"))
             yield* eventually(
               Effect.sync(() => fake.loads.length),
@@ -1524,7 +1504,7 @@ describe("Playback", () => {
           expect((yield* now)?.sleep).toBeNull()
           expect(fake.asked.at(-1)).toMatch(/^pause/)
         }),
-      { transport: server.transport }
+      { chapters: server.chapters }
     )
   })
 
@@ -1565,7 +1545,7 @@ describe("Playback", () => {
 describe("Playback of real audio", () => {
   const withAudio = <A, E>(
     seconds: number,
-    test: Effect.Effect<A, E, Playback | SyncEngine | SqlClient.SqlClient | Reactivity.Reactivity>
+    test: Effect.Effect<A, E, Playback | TestData | Reactivity.Reactivity>
   ) => {
     const urls = [silentWav(seconds), silentWav(seconds)]
     return Effect.gen(function* () {
@@ -1573,11 +1553,11 @@ describe("Playback of real audio", () => {
       return yield* withDevice(
         () =>
           Effect.gen(function* () {
-            const engine = yield* SyncEngine
-            const sql = yield* SqlClient.SqlClient
+            const engine = yield* TestData
+            const library = yield* TestData
             yield* eventually(now, (n) => n?.episodeId === "e2")
             // Only the very end counts as finished: these Episodes are short.
-            yield* sql`UPDATE subscription SET played_threshold = 0`
+            library.setSubscriptions({ playedThreshold: Units.Seconds.make(0) })
             yield* engine.record(
               change({
                 _tag: "ReportPosition",
@@ -1591,8 +1571,6 @@ describe("Playback of real audio", () => {
           }),
         {
           player,
-          // Audio settings need a server that knows them.
-          transport: Transport.of({ ...offline, serverVersion: Effect.succeed(Protocol.version) }),
           episodes: episodes.map((e, i) => ({ ...e, duration: null, audioUrl: urls[i] ?? "" }))
         }
       )
@@ -1603,7 +1581,7 @@ describe("Playback of real audio", () => {
   }
   const effects = (settings: object) =>
     Effect.gen(function* () {
-      const engine = yield* SyncEngine
+      const engine = yield* TestData
       yield* engine.record(change({ _tag: "SetAudioSettings", subscriptionId: null, settings }))
     })
 
@@ -1733,11 +1711,7 @@ describe("Playing across Devices", () => {
         readonly press: (button: unknown) => void
         readonly asked: Array<Record<string, unknown>>
       }
-    ) => Effect.Effect<
-      void,
-      unknown,
-      Playback | SyncEngine | SqlClient.SqlClient | Reactivity.Reactivity
-    >,
+    ) => Effect.Effect<void, unknown, Playback | TestData | Reactivity.Reactivity>,
     options: {
       readonly first?: unknown
       readonly prepared?: boolean
@@ -2036,11 +2010,11 @@ describe("Playing across Devices", () => {
           (asked) => asked.includes("Take")
         )
         yield* Effect.sleep("20 millis")
-        const sql = yield* SqlClient.SqlClient
+        const library = yield* TestData
         // As it comes with the catalogue.
-        const saved = (settings: object) =>
+        const saved = (settings: PlaybackSettings.PlaybackSettingsOverride) =>
           Effect.gen(function* () {
-            yield* sql`UPDATE subscription SET playback_settings = ${JSON.stringify(settings)}`
+            library.setSubscriptions({ playbackSettings: settings })
             yield* Reactivity.invalidate([catalogueKey])
           })
         yield* saved({ speed: 1.25 })

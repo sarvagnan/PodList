@@ -41,7 +41,7 @@ Two problems at the edge of the engine were also ours:
 
 The full-disk message in pod-ya2s.59 is about wording, not speed.
 
-**In the browser there is nothing to fix today.** `packages/core-wasm` is built [without the storage feature](../../packages/core-wasm/Cargo.toml) and saves nothing. The web client is [online-only](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md). Only Electron still keeps SQLite on OPFS, through [a separate build](../../packages/web/src/platform/localDbWorker.ts). The spike measured 0.5–22 ms per View query at 20,000 Episodes on an Android emulator (pod-q65.3). Nothing was measured there at 100,000 or 1,000,000.
+**In the browser there is nothing to fix today.** `packages/core-wasm` is built [without the storage feature](../../packages/core-wasm/Cargo.toml) and saves nothing. The web client is [online-only](../adr/0011-a-client-per-platform-and-an-online-only-web-client.md). It opens SQLite on OPFS only once, to [send what an old installed PWA still holds](../../packages/web/src/platform/localDbWorker.ts). The spike measured 0.5–22 ms per View query at 20,000 Episodes on an Android emulator (pod-q65.3). Nothing was measured there at 100,000 or 1,000,000.
 
 ### What is still slow
 

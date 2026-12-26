@@ -5,7 +5,7 @@ import type { DataLayer } from "../data/DataLayer.ts"
 import { ownPlayChoices } from "./remembered.ts"
 
 // How Play behaves is the same on every Device: it comes from the State (protocol v13). With an
-// older server, and in the desktop app, this Device's own choice counts, as it did before.
+// older server, this Device's own choice counts, as it did before.
 // `docs/protocol/client-duties.md` has the steps for taking over a choice made here earlier.
 
 type Choices = Required<PlayChoices.PlayChoices>

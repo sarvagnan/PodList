@@ -16,7 +16,6 @@ node_modules/
 .svelte-kit/
 build/
 dist/
-dist-desktop/
 coverage/
 test-results/
 playwright-report/
@@ -30,9 +29,6 @@ packages/server/data/
 
 # Vitest browser-mode attachments
 .vitest/
-
-# Packaged Mac app
-packages/desktop/out/
 
 # Agent worktrees
 .claude/worktrees/

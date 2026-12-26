@@ -7,7 +7,7 @@
 | Rust WSOLA | The [production scaler](../../packages/audio/src/time_scale.rs), file decoder and playback worker | cpal and a sound device. The worker used its muted virtual clock |
 | Android Sonic | `SonicAudioProcessor` from the Media3 1.11.2 package the app ships, on the host JVM | `DefaultAudioSink`, `AudioTrack`, a device or an emulator |
 | Apple time-domain | AVFoundation's `.timeDomain` algorithm through `AVAssetReader` | `AVPlayer`, which the app uses |
-| Browser | A media element in headless Chromium 158 with audio output disabled, captured in an AudioWorklet in real time | Safari, Firefox and the Electron build |
+| Browser | A media element in headless Chromium 158 with audio output disabled, captured in an AudioWorklet in real time | Safari and Firefox |
 
 ## GPUI speed fix and remaining limits
 
@@ -153,7 +153,7 @@ For a blind comparison, play `listening/listen.m3u8` in that folder at a fixed v
 - Rust through cpal.
 - AVPlayer speed changes, seeks and buffering, and whether its output matches `AVAssetReader`.
 - Android sink and `AudioTrack` buffering, on-device speed changes and seeks, and manufacturer audio processing.
-- Safari, Firefox and Electron.
+- Safari and Firefox.
 - Network streaming with any of these speed paths.
 - Real speech recordings, music and listener preference. The blind pairs are unrated.
 

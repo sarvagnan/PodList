@@ -4,7 +4,7 @@ import { deferredWrite } from "./deferredWrite.ts"
 import { scrollEntry } from "./overlayScroll.ts"
 
 // Back, Forward and reload return a list to where it was scrolled (BROWSER-01, DATA-06).
-// Lists fill in from the local database after the screen renders, so the position is
+// Lists fill in after the screen renders, so the position is
 // restored once the list says it is ready, which the router's own restoration can't wait
 // for. Positions are kept per history entry, for this tab only.
 
@@ -113,7 +113,7 @@ const restore = (entry: string, target: Window | HTMLElement, settled: () => voi
   }
   // Phone lists first paint with estimated row heights. The virtualizer can
   // shift the window when ResizeObserver reports the real heights after paint.
-  const waitForMeasurement = target === window && import.meta.env.MODE !== "desktop"
+  const waitForMeasurement = target === window
   let attempts = 0
   let frame = 0
   const stop = () => {

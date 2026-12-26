@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest"
-import { showNotes, showNotesText } from "./showNotes.ts"
+import { showNotes } from "./showNotes.ts"
+
+const showNotesText = (html: string) =>
+  showNotes(html).map((parts) => parts.map((part) => part.text).join(""))
 
 describe("show notes", () => {
   it("keeps the text and paragraphs of feed HTML, and nothing else", () => {

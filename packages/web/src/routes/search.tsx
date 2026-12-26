@@ -3,18 +3,14 @@ import { createFileRoute, useRouter } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, Search as SearchIcon, X } from "lucide-react"
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react"
-import { localClient } from "#client"
 import { filterEpisodesAtom } from "../app/data.ts"
 import { useCanEdit } from "../app/hooks.ts"
 import { BulkBar } from "../components/episodes/BulkBar.tsx"
-import { DesktopEpisodeInspector } from "../components/episodes/DesktopEpisodeInspector.tsx"
 import { DetailColumn } from "../components/episodes/DetailColumn.tsx"
 import { EpisodeDetail } from "../components/episodes/EpisodeDetail.tsx"
 import { EpisodeList } from "../components/episodes/EpisodeList.tsx"
 import { EmptyState } from "../components/lists/ListRow.tsx"
-import { desktopBuild } from "../components/shell/DesktopPanes.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
-import { useDesktopListSelection } from "../components/shell/useDesktopListSelection.ts"
 import { SaveSearchDialog } from "../components/views/SaveSearchDialog.tsx"
 import { ViewFormFields } from "../components/views/ViewForm.tsx"
 import { searchRefineOpen } from "../lib/remembered.ts"
@@ -188,7 +184,7 @@ export const Route = createFileRoute("/search")({
 function SearchPage() {
   const canEdit = useCanEdit()
   const search = Route.useSearch()
-  const { q = "", episode: requestedSelection } = search
+  const { q = "", episode: selected } = search
   const navigate = Route.useNavigate()
   const router = useRouter()
   const id = useId()
@@ -210,14 +206,14 @@ function SearchPage() {
   const words = text.trim()
   const [debouncedWords, setDebouncedWords] = useState(words)
   useEffect(() => {
-    if (localClient || words === "" || words === q) {
+    if (words === "" || words === q) {
       setDebouncedWords(words)
       return
     }
     const timer = setTimeout(() => setDebouncedWords(words), 250)
     return () => clearTimeout(timer)
   }, [words, q])
-  const effectiveWords = localClient || words === "" || words === q ? words : debouncedWords
+  const effectiveWords = words === "" || words === q ? words : debouncedWords
   const resultWords = useDeferredValue(effectiveWords)
   const refinement = useMemo(
     () =>
@@ -293,39 +289,10 @@ function SearchPage() {
   const settled = AsyncResult.isSuccess(result) && !AsyncResult.isWaiting(result)
   const paging = usePagedItems(resultsActive ? AsyncResult.getOrElse(result, () => []) : [])
   const episodes = paging.items
-  const {
-    selected,
-    invalid: invalidSelection,
-    forget
-  } = useDesktopListSelection(
-    "search",
-    requestedSelection,
-    (episode) =>
-      !active ||
-      (words === resultWords &&
-        settled &&
-        !paging.more &&
-        !episodes.some((item) => item.id === episode))
-  )
-  const checkedEpisodes = useMemo(() => {
-    if (!desktopBuild || checked.size === 0) return checked
-    const next = new Set<string>()
-    for (const episode of episodes) if (checked.has(episode.id)) next.add(episode.id)
-    return next
-  }, [episodes, checked])
   const selectedSummary = useMemo(
     () => (selected ? episodes.find((e) => e.id === selected) : undefined),
     [episodes, selected]
   )
-  useEffect(() => {
-    if (invalidSelection)
-      void navigate({ search: ({ episode: _, ...rest }) => rest, replace: true })
-  }, [invalidSelection, navigate])
-  const clearSelection = () => {
-    forget()
-    setCheckedState(new Set())
-    if (selected) void navigate({ search: ({ episode: _, ...rest }) => rest, replace: true })
-  }
 
   // The address follows the words a moment after typing stops, so Back and reload keep them.
   useEffect(() => {
@@ -366,10 +333,9 @@ function SearchPage() {
   const form = <ViewFormFields data={formDraft} onChange={refine} unsaved />
   const onOpenEpisode = useCallback(
     (episodeId: string, how?: { readonly replace: boolean }) => {
-      if (desktopBuild) setCheckedState(new Set())
       return navigate({
         search: (previous) => ({ ...previous, episode: episodeId }),
-        replace: how?.replace ?? desktopBuild
+        replace: how?.replace ?? false
       })
     },
     [navigate]
@@ -383,7 +349,7 @@ function SearchPage() {
   const count = `${paging.total} ${paging.total === 1 ? "Episode" : "Episodes"}`
   return (
     <>
-      <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_400px]">
         <div
           className="min-w-0"
           data-search-results-query={resultsActive && settled ? resultWords : undefined}
@@ -395,11 +361,8 @@ function SearchPage() {
               // Keep the title and toolbar in one row without moving results on selection (APPEAR-11).
               <div className="min-w-0 flex-1 overflow-x-auto">
                 <div className="flex min-h-[max(48px,2.75rem)] min-w-full w-max items-center justify-end">
-                  {checkedEpisodes.size > 0 ? (
-                    <BulkBar
-                      selected={[...checkedEpisodes]}
-                      onClear={() => setCheckedState(new Set())}
-                    />
+                  {checked.size > 0 ? (
+                    <BulkBar selected={[...checked]} onClear={() => setCheckedState(new Set())} />
                   ) : (
                     <button
                       type="button"
@@ -444,7 +407,7 @@ function SearchPage() {
               Every word must appear in the title, the show notes or the podcast’s name.
             </p>
             {/* Narrow screens: the rest of the View form, folded under the field. */}
-            {(!wide || desktopBuild) && (
+            {!wide && (
               <div className="mt-2">
                 <button
                   type="button"
@@ -486,46 +449,37 @@ function SearchPage() {
               ready={ready}
               selected={selected}
               onOpen={onOpenEpisode}
-              checked={checkedEpisodes}
+              checked={checked}
               setChecked={setChecked}
             />
           )}
         </div>
-        {desktopBuild ? (
-          <DesktopEpisodeInspector
-            selected={selected}
-            episodes={episodes}
-            checked={checkedEpisodes}
-            clearSelection={clearSelection}
-          />
-        ) : (
-          <DetailColumn
-            label={selected ? "Episode" : "Refine"}
-            openOnNarrow={!!selected}
-            onClose={() => void navigate({ search: ({ episode: _, ...rest }) => rest })}
-          >
-            {selected ? (
-              <>
-                <div className="flex justify-end px-3">
-                  <button
-                    type="button"
-                    aria-label="Close Episode"
-                    onClick={() => void navigate({ search: ({ episode: _, ...rest }) => rest })}
-                    className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
-                  >
-                    <X aria-hidden="true" className="size-5" />
-                  </button>
-                </div>
-                <EpisodeDetail episodeId={selected} summary={selectedSummary} />
-              </>
-            ) : (
-              <div className="px-4 pt-2">
-                <h2 className="pb-3 font-heading text-xl font-semibold">Refine</h2>
-                {form}
+        <DetailColumn
+          label={selected ? "Episode" : "Refine"}
+          openOnNarrow={!!selected}
+          onClose={() => void navigate({ search: ({ episode: _, ...rest }) => rest })}
+        >
+          {selected ? (
+            <>
+              <div className="flex justify-end px-3">
+                <button
+                  type="button"
+                  aria-label="Close Episode"
+                  onClick={() => void navigate({ search: ({ episode: _, ...rest }) => rest })}
+                  className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
+                >
+                  <X aria-hidden="true" className="size-5" />
+                </button>
               </div>
-            )}
-          </DetailColumn>
-        )}
+              <EpisodeDetail episodeId={selected} summary={selectedSummary} />
+            </>
+          ) : (
+            <div className="px-4 pt-2">
+              <h2 className="pb-3 font-heading text-xl font-semibold">Refine</h2>
+              {form}
+            </div>
+          )}
+        </DetailColumn>
       </div>
       {saving && <SaveSearchDialog view={draft} open={saving} onOpenChange={setSaving} />}
     </>

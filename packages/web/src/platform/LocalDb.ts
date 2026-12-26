@@ -3,11 +3,10 @@ import * as SqliteMigrator from "@effect/sql-sqlite-wasm/SqliteMigrator"
 import { Sql } from "@podlist/domain"
 import { Context, Effect, Exit, Layer, Schedule, Scope } from "effect"
 import { Migrator, SqlClient } from "effect/sql"
-import { LocalWork } from "./LocalWork.ts"
 
-// The LocalDb seam (ADR 0007): the app talks to `effect/sql`'s SqlClient, migrated to
-// the schema shared with the server. On the web it is SQLite (WASM) in a worker, on
-// OPFS (ADR 0005). A native shell provides SqlClient from native SQLite instead.
+// The database of the old installed web app: SQLite (WASM) in a worker, on OPFS (ADR 0005).
+// Today's web client keeps nothing in it. `upgrade/PwaCarryOver.ts` opens it once, to send
+// what it still holds to the server.
 
 /** Shared offline-client SQL. Swift and Kotlin audit this record against SharedSchema. */
 const sharedClientMigrations = {
@@ -32,74 +31,10 @@ const sharedClientMigrations = {
   })
 }
 
-/** Electron's download queue. Apple uses a manifest and Android uses WorkManager. */
-const desktopMigrations = {
-  "0003_download_requests": Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    yield* sql`CREATE TABLE download_request (
-      episode_id TEXT PRIMARY KEY,
-      manual INTEGER NOT NULL,
-      failure TEXT
-    )`
-  })
-}
-
-// Keep the existing ledger and IDs so deployed profiles retain their queued downloads.
-// Shared and desktop migration IDs are unique within this ledger.
-const clientMigrations = Migrator.fromRecord({ ...sharedClientMigrations, ...desktopMigrations })
-
-/** Web/Electron-only SQLite covering & partial indexes (outside sharedClientMigrations). */
-const webPerfMigrations = Migrator.fromRecord({
-  "0001_performance_indexes": Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    const statements = [
-      "CREATE INDEX IF NOT EXISTS episode_sub_pub_covering ON episode (subscription_id, published DESC, id, duration)",
-      "CREATE INDEX IF NOT EXISTS episode_pub_covering ON episode (published DESC, id, subscription_id, duration)",
-      "CREATE INDEX IF NOT EXISTS episode_duration_id ON episode (duration, id)",
-      "CREATE INDEX IF NOT EXISTS episode_state_covering ON episode_state (episode_id, played_at, starred)",
-      "CREATE INDEX IF NOT EXISTS episode_state_starred ON episode_state (episode_id) WHERE starred = 1",
-      "CREATE INDEX IF NOT EXISTS episode_state_played ON episode_state (episode_id) WHERE played_at IS NOT NULL",
-      "CREATE INDEX IF NOT EXISTS entry_index_in_progress ON entry_index (episode_id) WHERE position > 0"
-    ]
-    for (const statement of statements) {
-      yield* sql.unsafe(statement)
-    }
-    yield* sql.unsafe("PRAGMA optimize")
-  })
-})
-
-/** Electron's Standalone schema. Native Devices have their own Device migration history. */
-const standaloneMigrations = Migrator.fromRecord({
-  "0001_standalone_operations": Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    yield* sql`CREATE TABLE local_operation (
-      seq INTEGER PRIMARY KEY,
-      operation TEXT NOT NULL
-    )`
-  }),
-  "0002_publisher_feeds": Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    yield* sql`ALTER TABLE subscription ADD COLUMN website_url TEXT`
-    yield* sql`ALTER TABLE episode ADD COLUMN website_url TEXT`
-    yield* sql`CREATE TABLE feed_state (
-      subscription_id TEXT PRIMARY KEY REFERENCES subscription (id),
-      etag TEXT,
-      last_modified TEXT,
-      checked_at INTEGER NOT NULL,
-      failures INTEGER NOT NULL DEFAULT 0
-    )`
-  }),
-  "0003_retry_empty_chapters": Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    // An empty JSON response used to be final; allow the new audio fallback once.
-    yield* sql`UPDATE episode SET chapters_fetched_at = NULL WHERE chapters = '[]'`
-  })
-})
-
 /**
- * SQLite in a worker, opened with retries: OPFS access handles from a just-closed
- * worker (or from the tab that handed over with "Use here") are released
- * asynchronously, so the first attempt can find the database still locked.
+ * SQLite in a worker, opened with retries: OPFS access handles from a just-closed worker (or
+ * from the old app's last tab) are released asynchronously, so the first attempt can find the
+ * database still locked.
  */
 export const clientWithRetry = (databaseName: string) =>
   Layer.effectContext(
@@ -173,7 +108,7 @@ export const clientWithRetry = (databaseName: string) =>
       const { client, scope } = yield* attempt.pipe(
         Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 12 })
       )
-      // The one that worked lives as long as the app's runtime.
+      // The one that worked lives as long as the layer.
       yield* Effect.addFinalizer((exit) => Scope.close(scope, exit))
       return Context.make(SqliteClient.SqliteClient, client).pipe(
         Context.add(SqlClient.SqlClient, client)
@@ -181,59 +116,14 @@ export const clientWithRetry = (databaseName: string) =>
     })
   )
 
-const catalogueMigrations = Layer.mergeAll(
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const worker = yield* Effect.serviceOption(LocalWork)
-      const loader =
-        worker._tag === "Some"
-          ? Sql.makeMigrationLoader((text) =>
-              worker.value.run({ task: "fold", text }).pipe(Effect.orDie)
-            )
-          : Sql.migrationLoader
-      return SqliteMigrator.layer({ loader })
-    })
-  ),
-  SqliteMigrator.layer({ loader: clientMigrations, table: "client_migrations" })
-)
-
-const indexedMigrations = SqliteMigrator.layer({
-  loader: webPerfMigrations,
-  table: "web_perf_migrations"
-}).pipe(Layer.provideMerge(catalogueMigrations))
-
-const configureMemoryPragmas = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    yield* sql.unsafe("PRAGMA synchronous = NORMAL")
-    yield* sql.unsafe("PRAGMA temp_store = MEMORY")
-    yield* sql.unsafe("PRAGMA cache_size = -32000")
-    yield* sql.unsafe("PRAGMA analysis_limit = 400")
+const migrations = Layer.mergeAll(
+  SqliteMigrator.layer({ loader: Sql.migrationLoader }),
+  SqliteMigrator.layer({
+    loader: Migrator.fromRecord(sharedClientMigrations),
+    table: "client_migrations"
   })
 )
 
-// The feed columns build on the shared catalogue and only exist in Standalone.
-const migrations = (standalone: boolean) =>
-  standalone
-    ? SqliteMigrator.layer({
-        loader: standaloneMigrations,
-        table: "standalone_migrations"
-      }).pipe(Layer.provideMerge(indexedMigrations))
-    : indexedMigrations
-
-export const layerWeb = (databaseName = "podlist.db", standalone = false) =>
-  migrations(standalone).pipe(Layer.provideMerge(clientWithRetry(databaseName)))
-
-/**
- * The same schema in an in-memory SQLite on the current thread: for tests of logic that
- * doesn't depend on OPFS persistence (OPFS allows one open pool per origin at a time).
- */
-export const layerMemory = migrations(false).pipe(
-  Layer.provideMerge(configureMemoryPragmas),
-  Layer.provideMerge(SqliteClient.layerMemory({}))
-)
-
-export const layerMemoryStandalone = migrations(true).pipe(
-  Layer.provideMerge(configureMemoryPragmas),
-  Layer.provideMerge(SqliteClient.layerMemory({}))
-)
+/** The database as the old app made it, for tests of the upgrade. */
+export const layerWeb = (databaseName: string) =>
+  migrations.pipe(Layer.provideMerge(clientWithRetry(databaseName)))

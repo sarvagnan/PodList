@@ -14,7 +14,6 @@ import {
 import { type ReactNode, useState } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState } from "../../app/hooks.ts"
-import { restoredEntriesAtom } from "../../app/restoredEntries.ts"
 import { beforeRewindAtom, recordAtom } from "../../app/runtime.ts"
 import { formatTime } from "../../lib/time.ts"
 import {
@@ -28,7 +27,6 @@ import {
 import { ConfirmDialog } from "../feedback/ConfirmDialog.tsx"
 import { useConfirm } from "../feedback/useConfirm.ts"
 import { EmptyState } from "../lists/ListRow.tsx"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
 // A Playlist's History (Entries it finished) and Listening Timeline (what it was playing
 // and when), under date headings, newest first. Each Timeline moment can be rewound to
@@ -78,15 +76,7 @@ function ByDay<T>({
   )
 }
 
-export function PlaylistHistory({
-  playlist,
-  onSelect,
-  selected
-}: {
-  readonly playlist: Playlist.Playlist
-  readonly onSelect?: ((episodeId: string) => void) | undefined
-  readonly selected?: string | undefined
-}) {
+export function PlaylistHistory({ playlist }: { readonly playlist: Playlist.Playlist }) {
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   if (playlist.history.length === 0) {
     return (
@@ -108,25 +98,7 @@ export function PlaylistHistory({
           <Link
             to="/episodes/$episodeId"
             params={{ episodeId: h.episodeId }}
-            data-episode-title={onSelect ? h.episodeId : undefined}
-            aria-current={selected === h.episodeId ? "true" : undefined}
-            onClick={
-              onSelect
-                ? (event) => {
-                    if (
-                      event.button !== 0 ||
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.shiftKey ||
-                      event.altKey
-                    )
-                      return
-                    event.preventDefault()
-                    onSelect(h.episodeId)
-                  }
-                : undefined
-            }
-            className={`min-w-0 flex-1 truncate text-row font-medium hover:underline ${selected === h.episodeId ? "text-primary" : ""}`}
+            className="min-w-0 flex-1 truncate text-row font-medium hover:underline"
           >
             {episodes.get(h.episodeId)?.title ?? "Episode unavailable"}
           </Link>
@@ -156,7 +128,6 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
   const record = useAtomSet(recordAtom, { mode: "promise" })
   const stopElsewhere = useAtomSet(beforeRewindAtom, { mode: "promise" })
   const confirm = useConfirm()
-  const offerRestored = useAtomSet(restoredEntriesAtom)
   const [asking, setAsking] = useState<TimelineEvent | null>(null)
   const events = timelineEvents(playlist)
   const title = (id: string) => episodes.get(id)?.title ?? "Episode unavailable"
@@ -176,17 +147,10 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
     if (before === null) return
     const done = previewRewind(before, playlist.id, to, Date.now())
     if (done === null) return
-    const origin = location.pathname + location.search + location.hash
     await record(rewindChange(playlist.id, to))
-    const restored =
-      desktopBuild && done.restored.length
-        ? [{ playlistId: playlist.id, episodeIds: done.restored }]
-        : undefined
-    if (restored) offerRestored({ entries: restored, origin })
     const step = {
       message: `Rewound ${playlist.name} to ${clock(to)}`,
-      undo: undoRewind(before, done.after, playlist.id, Date.now()),
-      ...(restored ? { restored } : {})
+      undo: undoRewind(before, done.after, playlist.id, Date.now())
     }
     confirm(step, async () => {
       await record(rewindChange(playlist.id, to))

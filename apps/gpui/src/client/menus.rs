@@ -1,6 +1,5 @@
 //! Cross-platform native application menus, their key bindings and the file
-//! picker helpers. The structure and accelerators follow the Electron shell's
-//! menu (`packages/desktop/src/main.ts`), using ⌘ on macOS and Ctrl elsewhere.
+//! picker helpers. Accelerators use ⌘ on macOS and Ctrl elsewhere.
 //! Bindings live in the `Library` key context, which the main window drops
 //! while a text field is being edited so typing never triggers a command.
 

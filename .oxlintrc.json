@@ -68,7 +68,6 @@
   },
   "ignorePatterns": [
     "dist/",
-    "dist-desktop/",
     "/prototype/",
     "/.beads/",
     "/.agents/",

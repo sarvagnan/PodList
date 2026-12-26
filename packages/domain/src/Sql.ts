@@ -119,62 +119,52 @@ export const migrations: ReadonlyArray<Migration> = [
 ]
 
 /** Runs the shared migrations with any `effect/sql` SQLite driver (server or browser). */
-export const makeMigrationLoader = (
-  fold?: (text: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>
-) =>
-  Migrator.fromRecord(
-    Object.fromEntries(
-      migrations.map((m) => [
-        `${String(m.id).padStart(4, "0")}_${m.name}`,
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient
-          for (const statement of m.statements) yield* sql.unsafe(statement)
-          if (m.id === 4) yield* backfillMentionsWith(fold)
-        })
-      ])
-    )
+export const migrationLoader = Migrator.fromRecord(
+  Object.fromEntries(
+    migrations.map((m) => [
+      `${String(m.id).padStart(4, "0")}_${m.name}`,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        for (const statement of m.statements) yield* sql.unsafe(statement)
+        if (m.id === 4) yield* backfillMentions
+      })
+    ])
   )
+)
 
 // Runs inside migration 4's transaction, before its journal entry is committed.
 // Bounded batches avoid loading a large Library's show notes into memory at once.
-const backfillMentionsWith = (
-  fold: (text: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>> = (text) =>
-    Effect.sync(() => text.map(Mentions.fold))
-) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient
-    for (const table of ["subscription", "episode"] as const) {
-      let after: string | null = null
-      for (;;) {
-        const rows: ReadonlyArray<{ id: string; title: string; description?: string }> =
-          yield* sql.unsafe<{ id: string; title: string; description?: string }>(
-            `SELECT id, title${table === "episode" ? ", description" : ""} FROM ${table} ${after === null ? "" : "WHERE id > ?"} ORDER BY id LIMIT 128`,
-            after === null ? [] : [after]
-          )
-        if (rows.length === 0) break
-        const isEpisode = table === "episode"
-        const folded = yield* fold(
-          rows.flatMap((row) => (isEpisode ? [row.title, row.description ?? ""] : [row.title]))
+const backfillMentions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  for (const table of ["subscription", "episode"] as const) {
+    let after: string | null = null
+    for (;;) {
+      const rows: ReadonlyArray<{ id: string; title: string; description?: string }> =
+        yield* sql.unsafe<{ id: string; title: string; description?: string }>(
+          `SELECT id, title${table === "episode" ? ", description" : ""} FROM ${table} ${after === null ? "" : "WHERE id > ?"} ORDER BY id LIMIT 128`,
+          after === null ? [] : [after]
         )
-        const columns = isEpisode ? "id, title_folded, description_folded" : "id, title_folded"
-        const values = rows.map(() => (isEpisode ? "(?, ?, ?)" : "(?, ?)")).join(", ")
-        const params = rows.flatMap((row, i) =>
-          isEpisode ? [row.id, folded[i * 2], folded[i * 2 + 1]] : [row.id, folded[i]]
-        )
-        yield* sql.unsafe(
-          `WITH folded(${columns}) AS (VALUES ${values})
+      if (rows.length === 0) break
+      const isEpisode = table === "episode"
+      const folded = rows
+        .flatMap((row) => (isEpisode ? [row.title, row.description ?? ""] : [row.title]))
+        .map(Mentions.fold)
+      const columns = isEpisode ? "id, title_folded, description_folded" : "id, title_folded"
+      const values = rows.map(() => (isEpisode ? "(?, ?, ?)" : "(?, ?)")).join(", ")
+      const params = rows.flatMap((row, i) =>
+        isEpisode ? [row.id, folded[i * 2], folded[i * 2 + 1]] : [row.id, folded[i]]
+      )
+      yield* sql.unsafe(
+        `WITH folded(${columns}) AS (VALUES ${values})
          UPDATE ${table} SET title_folded = folded.title_folded
          ${isEpisode ? ", description_folded = folded.description_folded" : ""}
          FROM folded WHERE ${table}.id = folded.id`,
-          params
-        )
-        after = rows.at(-1)?.id ?? after
-      }
+        params
+      )
+      after = rows.at(-1)?.id ?? after
     }
-  })
-
-export const migrationLoader = makeMigrationLoader()
-export const backfillMentions = backfillMentionsWith()
+  }
+})
 
 // ---------- State <-> rows ----------
 

@@ -1,7 +1,6 @@
-"""Guest-side process memory sampler for the two response timing modes."""
+"""Guest-side process memory sampler for the response timing mode."""
 
 import ctypes
-import json
 import os
 import statistics
 import subprocess
@@ -40,7 +39,7 @@ class Process:
     command: str
 
 
-def process_tree(bundle, main_pid=None):
+def process_tree(bundle):
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
     libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
     path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE on macOS
@@ -58,10 +57,7 @@ def process_tree(bundle, main_pid=None):
         processes[pid] = Process(pid, parent, os.fsdecode(path.value) if length > 0 else "", command)
 
     # Have roots from the exact app bundle, even for XPC services spawned by launchd.
-    # The Electron launch PID also anchors descendants whose executable is elsewhere.
     included = {pid for pid, process in processes.items() if process.path.startswith(bundle + "/")}
-    if main_pid is not None and main_pid in processes:
-        included.add(main_pid)
     while True:
         children = {pid for pid, process in processes.items() if process.parent in included}
         if children <= included:
@@ -70,20 +66,18 @@ def process_tree(bundle, main_pid=None):
     return [processes[pid] for pid in sorted(included)]
 
 
-def sample(bundle, main_pid):
+def sample(bundle):
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
     libproc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(RusageInfo)]
     rows = []
-    for process in process_tree(bundle, main_pid):
+    for process in process_tree(bundle):
         usage = RusageInfo()
         if libproc.proc_pid_rusage(process.pid, RUSAGE_INFO_V0, ctypes.byref(usage)) == 0:
             counts = (usage.physical_footprint, usage.resident_size)
         else:
             counts = None
-        # A Chromium utility process can share an executable name with other process types.
         name = Path(process.path).name if process.path else process.command
-        role = next((word for word in process.command.split() if word.startswith("--type=")), "")
-        rows.append((process.pid, process.parent, name, role, counts))
+        rows.append((process.pid, process.parent, name, counts))
     return rows
 
 
@@ -99,7 +93,7 @@ def usage_text(counts):
     return f"footprint={counts[0] / MIB:.1f} MiB, RSS={counts[1] / MIB:.1f} MiB"
 
 
-def write_report(out, mode, baseline, samples):
+def write_report(out, baseline, samples):
     valid = [counts for _, rows in samples if (counts := totals(rows)) is not None]
     median = tuple(map(statistics.median, zip(*valid))) if valid else None
     peak = tuple(map(max, zip(*valid))) if valid else None
@@ -108,16 +102,12 @@ def write_report(out, mode, baseline, samples):
         "Method: macOS libproc proc_pid_rusage (RUSAGE_INFO_V0), physical footprint and RSS in MiB.",
         "Totals sum the per-process counters. RSS can count shared pages in more than one process.",
         "Includes processes in the app bundle (including launchd-hosted XPC) and their descendants.",
-        "Excludes the XCUITest runner, Playwright driver, sampler, demo server and shared macOS services.",
+        "Excludes the XCUITest runner, sampler, demo server and shared macOS services.",
         "The guest settles before launch. The launch sample is taken when the app is ready for timing.",
         f"During the timing loop (including warm-ups), samples are targeted every {INTERVAL} s.",
-        "Native accessibility is active for XCUITest. Electron has an active DevTools automation connection.",
-        "Both may inflate memory. Sampling can also perturb responsiveness timings.",
-        (
-            "Native sampling is gated by the timing activity and the report attachment in the XCUITest log."
-            if mode == "timings"
-            else "Electron sampling is gated by the readiness and completion markers from the Playwright driver."
-        ),
+        "Accessibility is active for XCUITest, which may inflate memory.",
+        "Sampling can also perturb responsiveness timings.",
+        "Sampling is gated by the timing activity and the report attachment in the XCUITest log.",
         "",
         f"Launch settled: {usage_text(totals(baseline or []))}",
         f"Timing median: {usage_text(median)}",
@@ -127,9 +117,9 @@ def write_report(out, mode, baseline, samples):
     ]
 
     def breakdown(title, rows):
-        lines.extend([f"{title}: {usage_text(totals(rows))}", "PID\tPPID\tProcess\tType\tMemory"])
-        for pid, parent, name, role, counts in rows:
-            lines.append(f"{pid}\t{parent}\t{name}\t{role}\t{usage_text(counts)}")
+        lines.extend([f"{title}: {usage_text(totals(rows))}", "PID\tPPID\tProcess\tMemory"])
+        for pid, parent, name, counts in rows:
+            lines.append(f"{pid}\t{parent}\t{name}\t{usage_text(counts)}")
         lines.append("")
 
     if baseline is not None:
@@ -139,12 +129,9 @@ def write_report(out, mode, baseline, samples):
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def collect(run, mode):
+def collect(run):
     stop = run / "memory-stop"
     log = run / "xcodebuild-guest.log"
-    ready = run / "memory-electron-ready.json"
-    done = run / "memory-electron-done"
-    native = mode == "timings"
 
     begin = b"begin response timing runs"
     end = (b"light--timings.txt", b"testtimingslight]' passed", b"testtimingslight]' failed")
@@ -152,7 +139,7 @@ def collect(run, mode):
     offset = 0
     tail = b""
 
-    def read_native_markers():
+    def read_markers():
         nonlocal offset, tail
         # Read appended output only. Retain enough bytes for a partial marker at EOF.
         with log.open("rb") as stream:
@@ -166,41 +153,31 @@ def collect(run, mode):
     samples = []
     try:
         while not stop.exists():
-            if native:
-                read_native_markers()
-                if begin in seen:
-                    bundle, main_pid = os.path.realpath(run / "light/PodList.app"), None
-                    break
-            elif ready.exists():
-                launch = json.loads(ready.read_text())
-                bundle, main_pid = os.path.realpath(launch["bundle"]), launch["pid"]
+            read_markers()
+            if begin in seen:
+                bundle = os.path.realpath(run / "light/PodList.app")
                 break
             time.sleep(0.1)
         else:
             return
 
         started = time.monotonic()
-        baseline = sample(bundle, main_pid)
-        if not native:
-            (run / "memory-electron-ack").touch()
+        baseline = sample(bundle)
 
         next_sample = started + INTERVAL
         while not stop.exists():
-            if native:
-                read_native_markers()
-                if seen.intersection(end):
-                    break
-            elif done.exists():
+            read_markers()
+            if seen.intersection(end):
                 break
             now = time.monotonic()
             if now >= next_sample:
-                samples.append((now - started, sample(bundle, main_pid)))
+                samples.append((now - started, sample(bundle)))
                 next_sample = now + INTERVAL
             else:
                 time.sleep(min(next_sample - now, 0.25))
     finally:
-        write_report(run / "memory.txt", mode, baseline, samples)
+        write_report(run / "memory.txt", baseline, samples)
 
 
 if __name__ == "__main__":
-    collect(Path(sys.argv[1]), sys.argv[2])
+    collect(Path(sys.argv[1]))

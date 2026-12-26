@@ -1,7 +1,7 @@
-import { Device, DownloadPlanner, State } from "@podlist/domain"
+import { Device, DownloadPlanner, State } from "../src/index.ts"
 import { Schema } from "effect"
 import { expect, it } from "vitest"
-import fixture from "../../../domain/protocol/downloads.json"
+import fixture from "../protocol/downloads.json" with { type: "json" }
 
 it.each(fixture.cases)("$name", ({ rule, expected }) => {
   const entries = DownloadPlanner.activeEntries(

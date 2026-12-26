@@ -1,6 +1,5 @@
 // Always launch against an ephemeral, seeded server, even for interactive use.
 import { spawn, execFileSync } from "node:child_process"
-import { createRequire } from "node:module"
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,7 +17,7 @@ if (
   !Number.isInteger(count) ||
   count < 1
 )
-  throw new Error("Expected demo, audible, verify, smoke, bench [pairs] or playing [pairs]")
+  throw new Error("Expected demo, audible, verify, smoke, bench [runs] or playing [runs]")
 
 // Snapshot the whole living tree. The server and the driver are siblings or ancestors.
 function usage(pid) {
@@ -43,8 +42,7 @@ function usage(pid) {
   return { rssMiB, cpuMs, processes: tree.size }
 }
 
-async function trial(kind, base, verification, shared) {
-  const electron = kind === "electron"
+async function trial(base, verification, shared) {
   const profile = mkdtempSync(join(tmpdir(), "podlist-gpui-"))
   try {
     const env = {
@@ -53,8 +51,6 @@ async function trial(kind, base, verification, shared) {
       PODLIST_USER_DATA: profile,
       PODLIST_HIDDEN_WINDOW: "1"
     }
-    delete env.ELECTRON_RUN_AS_NODE
-    delete env.PODLIST_WEB_ROOT
     delete env.PODLIST_GPUI_SAMPLE
     delete env.PODLIST_GPUI_PLAYING
     if (mode === "playing") env.PODLIST_GPUI_PLAYING = "1"
@@ -65,18 +61,13 @@ async function trial(kind, base, verification, shared) {
       env.PODLIST_GPUI_SAMPLE = join(profile, "demo.wav")
       makeSample(env.PODLIST_GPUI_SAMPLE)
     }
-    const exe = electron
-      ? createRequire(new URL("../../packages/desktop/package.json", import.meta.url))("electron")
-      : binary
-    const args = electron
-      ? [join(dir, "electron.mjs")]
-      : [
-          new URL(base).port,
-          ...(interactive ? [] : verification ? ["--verify-" + verification] : ["--bench"]),
-          ...(mode === "playing" ? ["--playing"] : [])
-        ]
+    const args = [
+      new URL(base).port,
+      ...(interactive ? [] : verification ? ["--verify-" + verification] : ["--bench"]),
+      ...(mode === "playing" ? ["--playing"] : [])
+    ]
     const start = performance.now()
-    const child = spawn(exe, args, {
+    const child = spawn(binary, args, {
       env,
       stdio: ["ignore", "pipe", "inherit"],
       timeout: interactive ? 0 : 30000
@@ -85,7 +76,7 @@ async function trial(kind, base, verification, shared) {
       child.on("error", reject)
       child.on("close", (code, signal) => resolve(code ?? signal))
     })
-    const data = { kind }
+    const data = { kind: "gpui" }
     for await (const line of createInterface({ input: child.stdout })) {
       if (line.startsWith("VERIFIED ")) {
         data.verified = true
@@ -99,7 +90,7 @@ async function trial(kind, base, verification, shared) {
       if (line.startsWith("RESULT ")) Object.assign(data, JSON.parse(line.slice(7)))
     }
     const code = await ended
-    if (code !== 0) throw new Error(kind + " exited " + code)
+    if (code !== 0) throw new Error("gpui exited " + code)
     if (interactive) return
     if (verification) {
       if (!data.verified) throw new Error("Verification failed")
@@ -112,10 +103,9 @@ async function trial(kind, base, verification, shared) {
       !data.readbackStart ||
       !data.readbackEnd ||
       data.layout?.length !== 40 ||
-      data.capture?.length !== 12 ||
-      (electron && data.before.processes < 3)
+      data.capture?.length !== 12
     )
-      throw new Error("Incomplete " + kind + " trial")
+      throw new Error("Incomplete gpui trial")
     console.log(JSON.stringify(data))
     return data
   } finally {
@@ -132,50 +122,44 @@ async function withDemo(run) {
     await demo.stopped
   }
 }
-if (interactive) await withDemo((base) => trial("gpui", base))
+if (interactive) await withDemo((base) => trial(base))
 else if (mode === "verify") {
   const state = mkdtempSync(join(tmpdir(), "podlist-gpui-restart-"))
   try {
-    await withDemo((base) => trial("gpui", base, "write", state))
-    await withDemo((base) => trial("gpui", base, "read", state))
-    await withDemo((base) => trial("gpui", base, "sample"))
+    await withDemo((base) => trial(base, "write", state))
+    await withDemo((base) => trial(base, "read", state))
+    await withDemo((base) => trial(base, "sample"))
   } finally {
     rmSync(state, { recursive: true, force: true })
   }
 } else {
   const results = []
-  const compare = async (base) => {
-    for (let i = 0; i < (mode === "smoke" ? 1 : count); i++) {
-      for (const kind of i % 2 === 0 ? ["gpui", "electron"] : ["electron", "gpui"]) {
-        results.push(base ? await trial(kind, base) : await withDemo((url) => trial(kind, url)))
-      }
+  const measure = async (base) => {
+    for (let i = 0; i < (mode === "smoke" ? 1 : count); i++)
+      results.push(base ? await trial(base) : await withDemo((url) => trial(url)))
+  }
+  if (mode === "playing") await measure()
+  else await withDemo(measure)
+  const stats = (samples) => {
+    const v = samples.sort((a, b) => a - b)
+    const p = (q) => v[Math.ceil(v.length * q) - 1]
+    return { n: v.length, median: (p(0.5) + v[Math.floor(v.length / 2)]) / 2, p95: p(0.95) }
+  }
+  const summary = {
+    kind: "gpui",
+    startup: stats(results.map((r) => r.startupMs)),
+    rss: stats(results.map((r) => r.before.rssMiB)),
+    rssAfter: stats(results.map((r) => r.after.rssMiB)),
+    cpuMs: stats(results.map((r) => r.after.cpuMs - r.before.cpuMs)),
+    readbackCpuMs: stats(results.map((r) => r.readbackEnd.cpuMs - r.readbackStart.cpuMs)),
+    readbackRss: stats(results.map((r) => r.readbackEnd.rssMiB))
+  }
+  for (const phase of ["layout", "capture"]) {
+    const all = results.flatMap((r) => r[phase])
+    summary[phase] = {
+      jump: stats(all.filter((_, i) => i % 4 < 2)),
+      near: stats(all.filter((_, i) => i % 4 >= 2))
     }
   }
-  if (mode === "playing") await compare()
-  else await withDemo(compare)
-  for (const kind of ["gpui", "electron"]) {
-    const runs = results.filter((r) => r.kind === kind)
-    const stats = (samples) => {
-      const v = samples.sort((a, b) => a - b)
-      const p = (q) => v[Math.ceil(v.length * q) - 1]
-      return { n: v.length, median: (p(0.5) + v[Math.floor(v.length / 2)]) / 2, p95: p(0.95) }
-    }
-    const summary = {
-      kind,
-      startup: stats(runs.map((r) => r.startupMs)),
-      rss: stats(runs.map((r) => r.before.rssMiB)),
-      rssAfter: stats(runs.map((r) => r.after.rssMiB)),
-      cpuMs: stats(runs.map((r) => r.after.cpuMs - r.before.cpuMs)),
-      readbackCpuMs: stats(runs.map((r) => r.readbackEnd.cpuMs - r.readbackStart.cpuMs)),
-      readbackRss: stats(runs.map((r) => r.readbackEnd.rssMiB))
-    }
-    for (const phase of ["layout", "capture"]) {
-      const all = runs.flatMap((r) => r[phase])
-      summary[phase] = {
-        jump: stats(all.filter((_, i) => i % 4 < 2)),
-        near: stats(all.filter((_, i) => i % 4 >= 2))
-      }
-    }
-    console.log(JSON.stringify(summary))
-  }
+  console.log(JSON.stringify(summary))
 }

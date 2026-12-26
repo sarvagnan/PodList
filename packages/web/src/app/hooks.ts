@@ -6,7 +6,7 @@ import { nextLastTargetAtom } from "./episodeActions.ts"
 import { shownAtom, workedAtom } from "./playing.ts"
 import { stateAtom, syncStatusAtom } from "./runtime.ts"
 
-/** The user State, or null until the local database has loaded. */
+/** The user State, or null until it has loaded. */
 export const useAppState = () => AsyncResult.getOrElse(useAtomValue(stateAtom), () => null)
 
 /** Subscribe to a narrow derived slice of State so unrelated edits do not re-render callers. */
@@ -100,7 +100,7 @@ export function useNextLastTarget() {
   return nextLastPlaylist(useAppState(), useAtomValue(nextLastTargetAtom))
 }
 
-/** Local clients allow offline edits. Web waits for State and server reachability. */
+/** Edits wait for State and a reachable server. */
 export const useCanEdit = () => {
   const status = AsyncResult.getOrElse(useAtomValue(syncStatusAtom), () => null)
   return status?.writable === undefined ? true : status.ready && status.writable
