@@ -89,8 +89,11 @@ public final class PlayingDevice {
         stop()
     }
 
+    /// Nothing reaches the player after this. The server still hears that it paused, which can take a
+    /// second, so that doesn't hold up the main thread either.
     func stop() {
-        link?.stop(); link = nil
+        if let link { Task.detached { link.stop() } }
+        link = nil
         ask(nil)
         reading?.cancel(); ticking?.cancel(); ticking = nil
         drop(); rewinds.forEach { $0.resume() }; rewinds = []
@@ -367,7 +370,7 @@ public final class PlayingDevice {
     }
 
     private func carryOut(_ effect: CorePlayingEffect) async {
-        guard let player else { return }
+        guard link != nil, let player else { return }
         switch effect {
         case let .prepare(id, item): player.prepare(id, item)
         case let .start(item, picked):

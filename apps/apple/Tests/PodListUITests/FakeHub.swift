@@ -37,6 +37,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
     private let host: any CorePlayingHost
     private let clock: FakePlayerClock
     private var state = Hub()
+    var stopTakes = 0.0
 
     init(host: any CorePlayingHost, clock: FakePlayerClock) { self.host = host; self.clock = clock }
 
@@ -86,6 +87,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
     var commands: [Object] { state.requests.filter { $0["_tag"] as? String == "Command" }.map { $0["button"] as! Object } }
     var events: [CorePlayingEvent] { state.events }
     var finished: Bool { state.finished }
+    var stopped: Bool { state.stopped }
     var owner: String? { state.owner }
     var playing: Bool { state.playing }
     var item: Object { state.item }
@@ -96,7 +98,11 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         set { $0.events.append(event) }
         step(["event": Self.json(event)])
     }
-    func stop() { set { $0.stopped = true } }
+    /// Called away from the main thread. The real one waits up to a second for the server.
+    func stop() {
+        if stopTakes > 0 { Thread.sleep(forTimeInterval: stopTakes) }
+        DispatchQueue.main.async { self.set { $0.stopped = true } }
+    }
     func finish(waitMillis: UInt32) { set { $0.finished = !$0.stopped; $0.stopped = true } }
 
     // MARK: Rules and server

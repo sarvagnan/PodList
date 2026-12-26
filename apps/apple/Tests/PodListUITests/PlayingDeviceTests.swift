@@ -587,4 +587,27 @@ struct PlayingDeviceTests {
         #expect(bench.sounding.isEmpty)
         await bench.player.shutdown()
     }
+
+    // MARK: Another server, and failures
+
+    @Test func anotherServerDoesNotWaitForTheOldOne() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.stopTakes = 1
+        let start = ContinuousClock.now
+        bench.player.join(nil)
+        #expect(start.duration(to: .now) < .milliseconds(500))
+        for _ in 0..<200 where !bench.hub.stopped { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(bench.hub.stopped)
+        await bench.player.shutdown()
+    }
+
+    @Test func aStartFromTheOldConnectionPlaysNothing() async throws {
+        let bench = try await PlayingBench()
+        bench.player.play()
+        // After the main thread got the Start, and before it was carried out.
+        DispatchQueue.main.async { MainActor.assumeIsolated { bench.player.join(nil) } }
+        await bench.settle()
+        #expect(bench.player.playing == nil && bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
 }
