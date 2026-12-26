@@ -678,3 +678,245 @@ it.effect(
     }).pipe(Effect.provide(server.layer), Effect.scoped)
   }
 )
+
+describe("Listening stats catalogue", () => {
+  const interruptedBody = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("Connection closed during body read"))
+        }
+      }),
+      { headers: { "content-type": "application/json" } }
+    )
+  const page = (
+    ids: string[],
+    total = ids.length,
+    continuation: string | null = null,
+    library = 1
+  ) =>
+    Response.json({
+      items: ids.map((id) => ({ id, title: id === "former" ? "Past show" : null })),
+      total,
+      continuation,
+      cursors: { state: 1, library }
+    })
+
+  it.effect(
+    "keeps former titles, skips empty histories and forgets deleted summaries on refresh",
+    () => {
+      const server = setup()
+      const calls: string[] = []
+      let deleted = false
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init)
+        const url = new URL(request.url)
+        calls.push(url.pathname)
+        if (url.pathname === "/api/live/cursors") return Response.json({ state: 1, library: 1 })
+        if (url.pathname.endsWith("/stats/podcasts")) {
+          return url.searchParams.has("continuation")
+            ? page(["former"], 2)
+            : page(["current"], 2, "next")
+        }
+        expect(url.pathname).toBe("/api/reads/episodes")
+        expect(await request.json()).toEqual({ ids: ["stored", "gone"] })
+        return Response.json(
+          deleted
+            ? []
+            : [
+                {
+                  id: "stored",
+                  title: "Old",
+                  podcast: "Past show",
+                  duration: null,
+                  artworkUrl: null
+                }
+              ]
+        )
+      }
+      return Effect.gen(function* () {
+        const data = yield* DataLayer
+        const empty = yield* data.statsCatalogue([])
+        expect(empty.podcasts.get("former")).toBe("Past show")
+        expect(empty.episodes.size).toBe(0)
+        expect(calls).toEqual(["/api/reads/stats/podcasts", "/api/reads/stats/podcasts"])
+        const read = data.statsCatalogue(["stored", "gone"])
+        expect((yield* read).episodes).toEqual(new Set(["stored"]))
+        deleted = true
+        yield* data.sync // first sync advances the catalogue generation
+        expect((yield* read).episodes.size).toBe(0)
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(server.layer))
+    }
+  )
+
+  it.effect(
+    "bounds sparse batches and retries only missing summaries after a dropped request",
+    () => {
+      const server = setup()
+      const played = Array.from({ length: 401 }, (_, i) => String(i))
+      const sizes: number[] = []
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init)
+        const url = new URL(request.url)
+        if (url.pathname === "/api/live/cursors") return Response.json({ state: 1, library: 1 })
+        if (url.pathname.endsWith("/stats/podcasts")) return page([])
+        if (url.pathname.endsWith("/stats/episodes")) {
+          expect(url.searchParams.has("continuation")).toBe(false)
+          return page(["other"], 10_000, "unused")
+        }
+        const { ids } = (await request.json()) as { ids: string[] }
+        sizes.push(ids.length)
+        if (sizes.length === 2) throw new TypeError("Connection dropped")
+        if (sizes.length === 4) return interruptedBody()
+        return Response.json(
+          ids.map((id) => ({ id, title: id, podcast: "Show", duration: null, artworkUrl: null }))
+        )
+      }
+      return Effect.gen(function* () {
+        const data = yield* DataLayer
+        const read = data.statsCatalogue(played)
+        expect((yield* read).episodes).toEqual(new Set(played))
+        expect(sizes).toEqual([200, 200, 200, 1, 1])
+        expect((yield* read).episodes).toEqual(new Set(played))
+        expect(sizes).toHaveLength(5)
+        // A stats read must not retain the summaries in the playlist cache.
+        yield* data.entryEpisodes(["0"])
+        expect(sizes).toHaveLength(6)
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(server.layer))
+    }
+  )
+
+  it.effect.each(["ReadChanged", "InvalidContinuation"])(
+    "restarts dense reads after %s without mixing pages",
+    (_tag) => {
+      const server = setup()
+      const played = Array.from({ length: 201 }, (_, i) => String(i))
+      let attempts = 0
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const url = new URL(new Request(input, init).url)
+        if (url.pathname.endsWith("/stats/podcasts")) return page([])
+        expect(url.pathname).toBe("/api/reads/stats/episodes")
+        const token = url.searchParams.get("continuation")
+        if (token === "old")
+          return Response.json({ _tag }, { status: _tag === "ReadChanged" ? 409 : 400 })
+        if (token === "new") return page(["200"], 201)
+        attempts++
+        return attempts === 1
+          ? page(["removed"], 201, "old")
+          : page(played.slice(0, 200), 201, "new")
+      }
+      return Effect.gen(function* () {
+        const data = yield* DataLayer
+        expect((yield* data.statsCatalogue(played)).episodes).toEqual(new Set(played))
+        expect((yield* data.statsCatalogue(["200"])).episodes.has("200")).toBe(true)
+        expect(attempts).toBe(2)
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(server.layer))
+    }
+  )
+
+  it.effect(
+    "discards stale summaries and titles, then rechecks missing IDs when the catalogue changes",
+    () => {
+      const server = setup()
+      let library = 1
+      const requested: string[][] = []
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init)
+        const url = new URL(request.url)
+        if (url.pathname.endsWith("/stats/podcasts"))
+          return page([String(library)], 1, null, library)
+        if (url.pathname === "/api/live/cursors") return Response.json({ state: 1, library })
+        const { ids } = (await request.json()) as { ids: string[] }
+        requested.push(ids)
+        const exists = library !== 2
+        if (library === 1) library = 2
+        return Response.json(
+          exists
+            ? [{ id: "episode", title: "Title", podcast: "Show", duration: null, artworkUrl: null }]
+            : []
+        )
+      }
+      return Effect.gen(function* () {
+        const data = yield* DataLayer
+        const read = data.statsCatalogue(["episode"])
+        const refreshed = yield* read
+        expect([...refreshed.podcasts.keys()]).toEqual(["2"])
+        expect(refreshed.episodes.size).toBe(0)
+        expect((yield* read).episodes.size).toBe(0)
+        expect(requested).toHaveLength(2)
+        library++
+        expect((yield* read).episodes.has("episode")).toBe(true)
+        expect(requested).toHaveLength(3)
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(server.layer))
+    }
+  )
+
+  it.effect("rejects mixed dense pages and expires cached IDs on a newer podcast cursor", () => {
+    const server = setup()
+    const played = Array.from({ length: 201 }, (_, i) => String(i))
+    let library = 1
+    let walks = 0
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(new Request(input, init).url)
+      if (url.pathname.endsWith("/stats/podcasts")) return page([String(library)], 1, null, library)
+      expect(url.pathname).toBe("/api/reads/stats/episodes")
+      walks++
+      if (library === 1) library++
+      return page([String(library)], 1, null, library)
+    }
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      const read = data.statsCatalogue(played)
+      const first = yield* read
+      expect([...first.podcasts.keys()]).toEqual(["2"])
+      expect(first.episodes).toEqual(new Set(["2"]))
+      yield* read
+      expect(walks).toBe(2)
+      library++
+      expect((yield* read).episodes).toEqual(new Set(["3"]))
+      expect(walks).toBe(3)
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(server.layer))
+  })
+
+  it.effect(
+    "restarts a read invalidated by sync even when the announced cursor stays equal",
+    () => {
+      const server = setup()
+      return Effect.gen(function* () {
+        const data = yield* DataLayer
+        let batches = 0
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          const url = new URL(new Request(input, init).url)
+          if (url.pathname.endsWith("/stats/podcasts")) return page([])
+          if (url.pathname === "/api/live/cursors") return Response.json({ state: 1, library: 1 })
+          if (++batches === 1) {
+            await Effect.runPromise(data.sync)
+            return Response.json([
+              { id: "removed", title: "Old", podcast: "Show", duration: null, artworkUrl: null }
+            ])
+          }
+          return Response.json([])
+        }
+        const result = yield* data
+          .statsCatalogue(["removed"])
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
+        expect(result.episodes.size).toBe(0)
+        expect(batches).toBe(2)
+      }).pipe(Effect.provide(server.layer))
+    }
+  )
+
+  it.effect("limits repeated body failures to one retry", () => {
+    const server = setup()
+    let calls = 0
+    const fetch: typeof globalThis.fetch = async () => {
+      calls++
+      return interruptedBody()
+    }
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      expect((yield* Effect.exit(data.statsCatalogue([])))._tag).toBe("Failure")
+      expect(calls).toBe(2)
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.provide(server.layer))
+  })
+})
