@@ -30,6 +30,8 @@ export default defineConfig({
   webServer: {
     command: `node ui-flows/test-server.mjs ${port}`,
     url: `http://127.0.0.1:${port}`,
+    // It builds the app first, which takes over a minute on a busy computer.
+    timeout: 240_000,
     reuseExistingServer: false
   }
 })
