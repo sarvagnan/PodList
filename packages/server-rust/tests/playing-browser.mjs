@@ -434,7 +434,9 @@ scenario("ask", async () => {
   await phone.page.keyboard.press("Space")
   await dialog(phone.page).getByRole("heading", { name: "Playing on Mac browser" }).waitFor()
   await shot(phone.page, "02-question-same-episode-narrow")
-  assert.equal(await phone.page.evaluate(() => document.activeElement.textContent), "Move here")
+  await until("the focus on it", () =>
+    phone.page.evaluate(() => document.activeElement.textContent === "Move here")
+  )
   await phone.page.keyboard.press("Escape")
   await dialog(phone.page).waitFor({ state: "hidden" })
   assert(await sounds(mac.page))
@@ -806,10 +808,13 @@ scenario("speed", async () => {
 })
 
 scenario("podcast-speed", async () => {
+  const { episodeId } = itemOf(1)
+  await cursorTo(itemOf(1))
+  await shows(mac.page, "The long life of a shipping container")
   await button(mac.page, "Play").click()
   await plays(mac.page)
   const own = async () => {
-    const at = `${origin}/api/reads/episodes/${library.playlists[0].cursor}`
+    const at = `${origin}/api/reads/episodes/${episodeId}`
     const headers = { "x-podlist-protocol-version": "13" }
     return (await admin.request.get(at, { headers })).json()
   }
@@ -828,9 +833,9 @@ scenario("podcast-speed", async () => {
     .first()
     .click()
   await phone.page.getByRole("button", { name: /^Speed/ }).click()
-  await phone.page.getByRole("menuitemradio", { name: "1.75×" }).click()
-  await until("the new speed", async () => (await sounds(mac.page))?.rate === 1.75)
-  await until("saved for the podcast", async () => (await own()).override.speed === 1.75)
+  await phone.page.getByRole("menuitemradio", { name: "1.2×" }).click()
+  await until("the new speed", async () => (await sounds(mac.page))?.rate === 1.2)
+  await until("saved for the podcast", async () => (await own()).override.speed === 1.2)
   assert.equal((await state()).playbackSettings.speed, all)
   await phone.page.keyboard.press("Escape")
   await phone.page.getByRole("button", { name: "Close Now Playing" }).click()
@@ -839,12 +844,13 @@ scenario("podcast-speed", async () => {
 })
 
 scenario("offline-pick", async () => {
+  await cursorTo(itemOf(1))
   const line = await cuttable()
   const guest = await device("Android phone", { viewport: { width: 390, height: 844 } })
   await guest.page.goto(`${line.origin}/playlists/default`)
   const { cursor } = (await state()).playlists[0]
   // Not the one that is loaded.
-  const row = guest.page.getByRole("button", { name: / from here$/ }).first()
+  const row = guest.page.getByRole("button", { name: /^Play The quiet edge/ })
   await row.waitFor()
   // The moment that the page notices. After that, the buttons of the rows are off.
   await row.evaluate((row) => {
