@@ -17,8 +17,13 @@ struct PlayChoicesTests {
             self.version = version
             state = State.initial(); state.playChoices = choices
         }
-        func update(to version: Int) { self.version = version }
+        /// `choices` are another Device's.
+        func update(to version: Int, choices: PlayChoices? = nil) { self.version = version; if let choices { state.playChoices = choices } }
+        var asked = 0, offline = false
+        func cut(_ offline: Bool) { self.offline = offline }
         func request(method: String, path: String, body: String?) async throws -> String {
+            if path == "/api/health" { asked += 1 }
+            if offline { throw URLError(.notConnectedToInternet) }
             switch path {
             case "/api/health": return #"{"status":"ok","protocolVersion":\#(version)}"#
             case "/api/devices": return body!
@@ -43,6 +48,14 @@ struct PlayChoicesTests {
         await app.connect()
         return app
     }
+
+    /// Launches again with the same Library.
+    private func relaunched(_ server: Server, _ db: LocalDatabase, _ defaults: UserDefaults) -> ApplicationModel {
+        let store = MemoryConnectionStore(); store.currentOrigin = "https://example.com"
+        return ApplicationModel(store: store, automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in server }, defaults: defaults)
+    }
+    private func until(_ met: () async -> Bool) async throws { for _ in 0..<200 where await !met() { try await Task.sleep(for: .milliseconds(5)) } }
+    private static let others = PlayChoices(playPlacement: .beforeCurrent, playlistPlay: .top)
 
     @Test func aChoiceMadeHereIsCarriedOverOnce() async throws {
         let defaults = Self.defaults()
@@ -108,5 +121,70 @@ struct PlayChoicesTests {
         await app.sync()
         #expect(await server.pushed == [.setPlayChoices(choices: PlayChoices(resumeContext: true), ifUnset: false)])
         app.disconnect()
+    }
+
+    // MARK: The server is updated while this app knows the older one
+
+    @Test func anUpdateIsNoticedAtTheNextLaunch() async throws {
+        let db = try LocalDatabase(path: ":memory:"), server = Server(version: 12), defaults = Self.defaults()
+        let before = relaunched(server, db, defaults)
+        await before.start()
+        #expect(before.playChoices.scope == .thisDevice)
+        await before.sync(); await before.sync()
+        #expect(await server.asked == 1, "once, and not at every sync")
+        await before.shutdownPlayback()
+        await server.update(to: 13)
+        let after = relaunched(server, db, defaults)
+        await after.start()
+        #expect(after.playChoices.scope == .allDevices)
+        #expect(after.playChoices.help("Help.") == "Help. The same on all your devices.")
+        await after.shutdownPlayback()
+    }
+
+    @Test func anotherDevicesChoiceShowsThatTheServerWasUpdated() async throws {
+        let server = Server(version: 12), app = try await connected(server, Self.defaults())
+        await server.update(to: 13, choices: Self.others)
+        await app.sync()
+        #expect(app.playChoices.scope == .allDevices && app.playChoices.playlistPlay == .top)
+        // The version is known for edits, too.
+        app.choose(PlayChoices(playlistPlay: .keep))
+        try await until { app.playChoices.playlistPlay == .keep }
+        await app.sync()
+        #expect(await server.pushed == [.setPlayChoices(choices: PlayChoices(playlistPlay: .keep), ifUnset: false)])
+        app.disconnect()
+    }
+
+    @Test func aChoiceMadeBeforeTheUpdateIsNoticedCountsForAllDevices() async throws {
+        let defaults = Self.defaults(), server = Server(version: 12), app = try await connected(server, defaults)
+        await server.update(to: 13, choices: Self.others)
+        app.choose(PlayChoices(playPlacement: .top))
+        #expect(app.playChoices.placement == .top)
+        try await until { app.playChoices.scope == .allDevices && app.playChoices.own == PlayChoices() }
+        #expect(app.playChoices.placement == .top)
+        await app.sync(); await app.sync()
+        #expect(await server.pushed == [.setPlayChoices(choices: PlayChoices(playPlacement: .top), ifUnset: false)])
+        #expect(app.playChoices.placement == .top && app.playChoices.playlistPlay == .top && app.editing?.status == nil)
+        app.disconnect()
+    }
+
+    /// The choice waits for the server, also when the app is quit meanwhile. One from before stays one that can lose.
+    @Test func aChoiceMadeOfflineBeforeTheUpdateIsNoticedIsKept() async throws {
+        let db = try LocalDatabase(path: ":memory:"), server = Server(version: 12), defaults = Self.defaults()
+        defaults.set("keep", forKey: PlaylistPlay.preference)
+        let before = relaunched(server, db, defaults)
+        await before.start()
+        await server.update(to: 13, choices: Self.others); await server.cut(true)
+        before.choose(PlayChoices(playPlacement: .top))
+        await before.sync()
+        #expect(before.playChoices.placement == .top)
+        await before.shutdownPlayback()
+        await server.cut(false)
+        let after = relaunched(server, db, defaults)
+        await after.start()
+        #expect(after.playChoices.placement == .top)
+        await after.sync(); await after.sync()
+        #expect(await server.pushed == [.setPlayChoices(choices: PlayChoices(playPlacement: .top), ifUnset: false)])
+        #expect(after.playChoices.placement == .top && after.playChoices.playlistPlay == .top && after.playChoices.own == PlayChoices())
+        await after.shutdownPlayback()
     }
 }

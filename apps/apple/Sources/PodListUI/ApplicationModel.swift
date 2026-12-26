@@ -653,6 +653,8 @@ public final class ApplicationModel {
         libraryRevision = initial.revision
         lastLibraryPageReload = nil
         library = prepared
+        // Connecting has just asked. Opening a paired Library hasn't.
+        versionAskedAt = checkedClient == nil ? nil : .now
         #if PODLIST_STATE_BENCH
         StateBenchmarkTrace.current?.visible()
         #endif
@@ -1519,35 +1521,59 @@ public final class ApplicationModel {
     }
 
     @ObservationIgnored private var knownServerVersion = SyncProtocol.legacyVersion
-    @ObservationIgnored private var versionAskedAt = ContinuousClock.now
+    /// When the server was last asked, since this Library was opened.
+    @ObservationIgnored private var versionAskedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var settlingChoices: Task<Void, Never>?
     private func updatePlayChoices(_ version: Int?) {
         if let version { knownServerVersion = version }
         guard let library else { return }
+        // Only a server that shares these can have sent some.
+        if library.state.playChoices != nil { knownServerVersion = max(knownServerVersion, PlayChoicesModel.firstVersion) }
         playChoices.update(library.state.playChoices, scope: isStandalone ? .standalone
             : knownServerVersion >= PlayChoicesModel.firstVersion ? .allDevices : .thisDevice)
     }
 
     /// Carries over what was chosen here before these choices were shared. Only after a complete sync:
-    /// before that, this Device can't know what the others chose.
-    private func settlePlayChoices(token: UUID) async {
-        guard let database, let editing else { return }
-        if !isStandalone, knownServerVersion < PlayChoicesModel.firstVersion {
-            // The version is stored only by requests that need it. The server may have been updated since.
-            guard playChoices.own != PlayChoices() || versionAskedAt.duration(to: .now) > .seconds(3600) else { return }
-            versionAskedAt = .now
-            _ = try? await client?.health()
-            guard generation == token, let version = try? await serverVersion(of: database), generation == token else { return }
+    /// before that, this Device can't know what the others chose. What was chosen since the server was
+    /// last asked doesn't wait for that (`synced` is false), because it counts for all Devices.
+    private func settlePlayChoices(token: UUID, synced: Bool = true) async {
+        let earlier = settlingChoices
+        let settling = Task { await earlier?.value; await carryPlayChoices(token: token, synced: synced) }
+        settlingChoices = settling
+        await settling.value
+    }
+
+    private func carryPlayChoices(token: UUID, synced: Bool) async {
+        guard generation == token, let database, let editing else { return }
+        if !isStandalone {
+            guard var version = try? await serverVersion(of: database), generation == token else { return }
+            if version < PlayChoicesModel.firstVersion {
+                // The version is stored only by requests that need it. The server may have been updated since.
+                let asked = versionAskedAt.map { $0.duration(to: .now) < .seconds(3600) } ?? false
+                guard !asked || playChoices.own != PlayChoices() || library?.state.playChoices != nil else { return }
+                guard let answer = try? await client?.health().protocolVersion, generation == token else { return }
+                versionAskedAt = .now
+                version = answer
+            }
+            guard version >= PlayChoicesModel.firstVersion else { playChoices.serverIsOlder(); return }
             updatePlayChoices(version)
-            guard version >= PlayChoicesModel.firstVersion else { return }
         }
-        let own = playChoices.own
-        guard own != PlayChoices(), generation == token else { return }
         do {
+            let at = Int64(Date().timeIntervalSince1970 * 1000), chosen = playChoices.chosen
+            if chosen != PlayChoices() {
+                try await database.recordAll([.setPlayChoices(choices: chosen, ifUnset: false)], at: at)
+                await reloadLocalState()
+                guard generation == token else { return }
+                if playChoices.chosen == chosen { playChoices.forget(chosen) }
+                requestSync()
+            }
+            let own = playChoices.own
+            guard synced, own != PlayChoices() else { return }
             let waits = try await database.outbox().contains { if case .setPlayChoices = $0.change { true } else { false } }
             guard isStandalone || !waits, generation == token else { return }
             let settled = try PlayChoices.settle(shared: library?.state.playChoices, own: own)
             if let carry = settled.carry {
-                try await database.recordAll([.setPlayChoices(choices: carry, ifUnset: true)], at: Int64(Date().timeIntervalSince1970 * 1000))
+                try await database.recordAll([.setPlayChoices(choices: carry, ifUnset: true)], at: at)
                 await reloadLocalState()
                 guard generation == token else { return }
                 requestSync()
@@ -1562,7 +1588,11 @@ public final class ApplicationModel {
     /// A change in Settings.
     func choose(_ choices: PlayChoices) {
         guard library != nil, let editing, playChoices.scope == .allDevices || playChoices.scope == .standalone else {
-            playChoices.keepHere(choices)
+            // The server may have been updated since it was last asked. While a paired Library opens, nobody knows yet.
+            let paired = library != nil || store.currentOrigin.map { $0 != "standalone" } ?? false
+            playChoices.keepHere(choices, asking: paired)
+            let token = generation
+            if library != nil { Task { await settlePlayChoices(token: token, synced: false) } }
             return
         }
         Task {
