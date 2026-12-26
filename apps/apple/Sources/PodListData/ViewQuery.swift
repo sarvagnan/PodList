@@ -68,8 +68,15 @@ public enum ViewQuery {
         let order = ordering(sort)
         let source: String
         if edits != nil {
+            // Start with stored stars and local additions. UNION avoids repeating an
+            // already starred Episode. The overlaid predicate still removes unstars.
+            let episodes = filter.starred == true ? """
+                (SELECT episode_id FROM episode_state INDEXED BY episode_starred WHERE starred = 1
+                 UNION SELECT id FROM local WHERE starred = 1) candidates
+                CROSS JOIN episode e ON e.id = candidates.episode_id
+                """ : "episode e"
             source = """
-                episode e JOIN subscription s ON s.id = e.subscription_id
+                \(episodes) JOIN subscription s ON s.id = e.subscription_id
                 LEFT JOIN episode_state st ON st.episode_id = e.id
                 LEFT JOIN local ON local.id = e.id
                 """
