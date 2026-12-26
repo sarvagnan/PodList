@@ -185,15 +185,6 @@ describe("Player source fallback", () => {
       expect(fake.elements.at(-1)?.currentTime).toBe(45)
     }).pipe(Effect.provide(fake.layer))
   })
-  it.live("keeps a stored download first even when boost is enabled", () => {
-    const fake = fixture(() => false)
-    return Effect.gen(function* () {
-      const player = yield* Player
-      yield* player.load({ ...track, url: "blob:download", volumeBoost: true })
-      yield* player.play
-      expect(fake.elements.at(-1)?.src).toBe("blob:download")
-    }).pipe(Effect.provide(fake.layer))
-  })
 })
 
 describe("Player (<audio> + Media Session)", () => {

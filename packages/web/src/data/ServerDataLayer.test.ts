@@ -83,7 +83,6 @@ const setup = (serverVersion?: number) => {
         )
       }),
     ...(serverVersion === undefined ? {} : { serverVersion: Effect.succeed(serverVersion) }),
-    catalogue: () => Effect.die("Web must never pull the local Library"),
     chapters: () =>
       Effect.sync(() => {
         chapterRequests++

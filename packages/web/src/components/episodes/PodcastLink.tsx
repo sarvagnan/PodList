@@ -1,5 +1,4 @@
 import { type HistoryState, Link } from "@tanstack/react-router"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -11,11 +10,11 @@ export const podcastLocation = (subscriptionId: string) => ({
   to: "/library/$subscriptionId" as const,
   params: { subscriptionId },
   search: {},
-  // A second click on the same podcast still clears a new contextual search.
+  // Each click is a step of its own in the history, also on the podcast’s own page.
   state: (previous: HistoryState) => ({ podcastLink: (previous.podcastLink ?? 0) + 1 })
 })
 
-/** The Library's Subscription page is also the local destination in Electron. */
+/** A podcast’s name, leading to its Subscription page. */
 export function PodcastLink({
   podcast,
   subscriptionId,
@@ -28,8 +27,6 @@ export function PodcastLink({
   readonly onOpen?: ((subscriptionId: string) => void) | undefined
 }) {
   if (subscriptionId === undefined) return podcast
-  // A separate touch target above the stretched episode link, including short names.
-  const touchTarget = inRow && !desktopBuild
   return (
     <Link
       {...podcastLocation(subscriptionId)}
@@ -48,9 +45,10 @@ export function PodcastLink({
         event.preventDefault()
         onOpen(subscriptionId)
       }}
-      className={`${inRow ? "relative z-10 " : ""}${touchTarget ? "max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:max-w-full max-md:items-center max-md:align-middle " : ""}${inRow ? "hover:underline focus-visible:underline" : "underline"} underline-offset-2`}
+      // In a row: a separate touch target above the stretched Episode link, including short names.
+      className={`${inRow ? "relative z-10 hover:underline focus-visible:underline max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:max-w-full max-md:items-center max-md:align-middle" : "underline"} underline-offset-2`}
     >
-      {touchTarget ? <span className="max-md:truncate">{podcast}</span> : podcast}
+      {inRow ? <span className="max-md:truncate">{podcast}</span> : podcast}
     </Link>
   )
 }

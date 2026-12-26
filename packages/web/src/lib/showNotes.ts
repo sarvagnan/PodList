@@ -517,6 +517,3 @@ export const showNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> 
   notesCache.set(html, parsed)
   return parsed
 }
-
-export const showNotesText = (html: string): ReadonlyArray<string> =>
-  showNotes(html).map((parts) => parts.map((part) => part.text).join(""))

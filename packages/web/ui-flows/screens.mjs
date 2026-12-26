@@ -1,4 +1,4 @@
-// Shared screen walks for web flows and hidden Electron captures. No launch side effects.
+// Screen walks for the web flows. No launch side effects.
 export const holdMillis = 2000
 
 export const settle = async (page) => {
@@ -130,24 +130,6 @@ export const createFlows = (Recorder, goto = (page, path) => page.goto(path)) =>
         await p.waitForTimeout(holdMillis + 500)
         await settle(p)
       }
-    })
-  },
-
-  /** A second tab offers to take over the local database. */
-  "second tab": async (rec, context) => {
-    await goto(rec.page, "/views")
-    await rec.page.locator("main h1").waitFor()
-    const second = await context.newPage()
-    const other = new Recorder(second, "second tab", rec.width)
-    await other.step("open in a second tab", (p) => goto(p, "/views"), {
-      wait: (p) => p.getByRole("button", { name: "Use here" }).waitFor()
-    })
-    await other.step("use here", (p) => p.getByRole("button", { name: "Use here" }).click(), {
-      wait: (p) => p.locator("main h1").waitFor()
-    })
-    await rec.step("first tab after takeover", null, {
-      caused: false,
-      wait: (p) => p.getByRole("button", { name: "Use here" }).waitFor()
     })
   }
 })

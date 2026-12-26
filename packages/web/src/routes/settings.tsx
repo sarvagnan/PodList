@@ -11,20 +11,15 @@ import {
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { ChevronRight } from "lucide-react"
-import { useEffect, useId, useRef, useState } from "react"
-import { localClient } from "#client"
+import { useId, useState } from "react"
 import { useAppState } from "../app/hooks.ts"
 import { recordAtom } from "../app/runtime.ts"
-import { AutomationSettings } from "../automation/AutomationSettings.tsx"
-import { FeedRefreshSettings } from "../components/library/DesktopFeedRefresh.tsx"
 import { ExportOpml } from "../components/library/ExportOpml.tsx"
+import { FeedRefreshInterval } from "../components/library/FeedRefreshInterval.tsx"
 import { OpmlFlow } from "../components/library/OpmlFlow.tsx"
 import { LoadingRows } from "../components/lists/ListRow.tsx"
 import { AudioFields } from "../components/library/AudioFields.tsx"
 import { fieldControl, SettingsRow } from "../components/lists/SettingsRow.tsx"
-import { DesktopAppearanceSettings } from "../components/shell/DesktopAppearanceSettings.tsx"
-import { DesktopConnectionSettings } from "../components/shell/DesktopConnectionSettings.tsx"
-import { desktopBuild } from "../components/shell/DesktopPanes.tsx"
 import { showGettingStarted } from "../components/shell/FirstRun.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
 import { playChoices, usePlayChoices } from "../lib/playChoices.ts"
@@ -50,18 +45,12 @@ import { useMinWidth } from "../lib/useWide.ts"
 
 export const Route = createFileRoute("/settings")({
   component: SettingsScreen,
-  validateSearch: (
-    search: Record<string, unknown>
-  ): { readonly group?: SettingsGroup; readonly opml?: true } => ({
-    ...(isSettingsGroup(search.group) ? { group: search.group } : {}),
-    ...(desktopBuild && search.opml === true ? { opml: true as const } : {})
-  })
+  validateSearch: (search: Record<string, unknown>): { readonly group?: SettingsGroup } =>
+    isSettingsGroup(search.group) ? { group: search.group } : {}
 })
 
 const change = Schema.decodeUnknownSync(Operation.Change)
-const speeds = desktopBuild
-  ? [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
-  : [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
+const speeds = [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
 const skips = [0, 15, 30, 45, 60, 90, 120]
 const trashDays = [7, 14, 30, 60, 90]
 
@@ -81,13 +70,11 @@ function SwipeSetting({ direction }: { readonly direction: SwipeDirection }) {
         }}
         className={fieldControl}
       >
-        {Object.entries(swipeChoices)
-          .filter(([value]) => value !== "download" || localClient)
-          .map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
+        {Object.entries(swipeChoices).map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
       </select>
     </SettingsRow>
   )
@@ -98,22 +85,14 @@ const card = "rounded-xl border bg-card"
 const rowLink =
   "flex min-h-14 items-center justify-between gap-3 border-b px-4 py-2.5 text-row font-medium last:border-b-0 hover:bg-secondary"
 
-const swipes = () => hasTouchInput() || window.podlistApp?.onTrackpadScroll !== undefined
-
 function SettingsScreen() {
   const state = useAppState()
   const wide = useMinWidth("44rem")
   const navigate = useNavigate()
-  const { group, opml } = Route.useSearch()
+  const { group } = Route.useSearch()
   if (state === null) return <LoadingRows label="Loading settings" />
-  const groups = availableGroups({
-    theme: window.podlistApp?.appearance !== undefined,
-    swipes: swipes(),
-    automation: window.podlistApp?.automation !== undefined
-  })
-  // Opening an OPML file from the system lands on its preview.
-  const asked = opml ? "playlists" : group
-  const open = groups.find((candidate) => candidate === asked)
+  const groups = availableGroups({ swipes: hasTouchInput() })
+  const open = groups.find((candidate) => candidate === group)
   const width = "max-w-[704px] px-5 pb-10 md:px-8"
 
   if (!wide) {
@@ -122,7 +101,7 @@ function SettingsScreen() {
         <>
           <PageHeader title={settingsGroups[open]} back={{ to: "/settings", label: "Settings" }} />
           <div className={width}>
-            <GroupPane group={open} state={state} focusOpml={opml === true} />
+            <GroupPane group={open} state={state} />
           </div>
         </>
       )
@@ -173,9 +152,7 @@ function SettingsScreen() {
           </Tabs.List>
           {groups.map((item) => (
             <Tabs.Panel key={item} value={item}>
-              {item === active && (
-                <GroupPane group={item} state={state} focusOpml={opml === true} />
-              )}
+              {item === active && <GroupPane group={item} state={state} />}
             </Tabs.Panel>
           ))}
         </Tabs.Root>
@@ -186,24 +163,20 @@ function SettingsScreen() {
 
 function GroupPane({
   group,
-  state,
-  focusOpml
+  state
 }: {
   readonly group: SettingsGroup
   readonly state: State.State
-  readonly focusOpml: boolean
 }) {
   switch (group) {
     case "playback":
       return <PlaybackPane state={state} />
     case "playlists":
-      return <PlaylistsPane state={state} focusOpml={focusOpml} />
+      return <PlaylistsPane state={state} />
     case "appearance":
       return <AppearancePane />
     case "server":
       return <ServerPane />
-    case "automation":
-      return <AutomationSettings />
     case "help":
       return <HelpPane />
   }
@@ -220,10 +193,6 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
   // With an older server they are this Device’s own.
   const here = playChoices.shared() ? "" : " On this Device."
   const settings = state.playbackSettings
-  const availableSpeeds =
-    desktopBuild && !speeds.includes(settings.speed)
-      ? [...speeds, settings.speed].sort((a, b) => a - b)
-      : speeds
   const set = (patch: Partial<PlaybackSettings.PlaybackSettings>) =>
     record(
       change({
@@ -283,7 +252,7 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
             onChange={(event) => set({ speed: Number(event.target.value) })}
             className={fieldControl}
           >
-            {availableSpeeds.map((s) => (
+            {speeds.map((s) => (
               <option key={s} value={s}>
                 {s}×
               </option>
@@ -373,19 +342,9 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
   )
 }
 
-function PlaylistsPane({
-  state,
-  focusOpml
-}: {
-  readonly state: State.State
-  readonly focusOpml: boolean
-}) {
+function PlaylistsPane({ state }: { readonly state: State.State }) {
   const record = useAtomSet(recordAtom)
   const id = useId()
-  const section = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (focusOpml) section.current?.focus()
-  }, [focusOpml])
   return (
     <div className="space-y-6">
       <div className={card}>
@@ -405,16 +364,12 @@ function PlaylistsPane({
             ))}
           </select>
         </SettingsRow>
-        <FeedRefreshSettings
+        <FeedRefreshInterval
           minutes={State.feedRefreshMinutesOf(state)}
           onChange={(minutes) => record(change({ _tag: "SetFeedRefreshInterval", minutes }))}
         />
       </div>
-      <section
-        aria-label="OPML import and export"
-        ref={section}
-        tabIndex={desktopBuild ? -1 : undefined}
-      >
+      <section aria-label="OPML import and export">
         <h2 className={heading}>Import and export (OPML)</h2>
         <OpmlFlow />
         <ExportOpml />
@@ -426,25 +381,19 @@ function PlaylistsPane({
 function AppearancePane() {
   const id = useId()
   return (
-    <div className="space-y-6">
-      <DesktopAppearanceSettings />
-      {swipes() && (
-        <section aria-labelledby={`${id}-swipes`}>
-          <h2 id={`${id}-swipes`} className={heading}>
-            Episode swipes
-          </h2>
-          <div className={card}>
-            <SwipeSetting direction="right" />
-            <SwipeSetting direction="left" />
-          </div>
-        </section>
-      )}
-    </div>
+    <section aria-labelledby={`${id}-swipes`}>
+      <h2 id={`${id}-swipes`} className={heading}>
+        Episode swipes
+      </h2>
+      <div className={card}>
+        <SwipeSetting direction="right" />
+        <SwipeSetting direction="left" />
+      </div>
+    </section>
   )
 }
 
 function ServerPane() {
-  if (desktopBuild) return <DesktopConnectionSettings />
   return (
     <div className={card}>
       <a className={`${rowLink} text-primary`} href="/devices">

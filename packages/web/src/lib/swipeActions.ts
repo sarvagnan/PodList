@@ -3,7 +3,6 @@ export const swipeChoices = {
   star: "Star",
   played: "Mark Played",
   add: "Add to Playlist",
-  download: "Download",
   none: "None"
 } as const
 

@@ -38,7 +38,7 @@ const core = {
       .getByRole("navigation", { name: "Sections" })
       .or(page.getByRole("navigation", { name: "Library and lists" })),
   player: (page) => page.getByRole("region", { name: "Now playing" }),
-  mainAction: (page) => page.getByRole("button", { name: /^(Play this|Use here)$/ })
+  mainAction: (page) => page.getByRole("button", { name: "Play this" })
 }
 
 const rows = []

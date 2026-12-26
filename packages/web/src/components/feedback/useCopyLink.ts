@@ -9,9 +9,9 @@ import { episodeLink, shareLink } from "../../lib/share.ts"
 export function useCopyText() {
   const toasts = Toast.useToastManager()
   const copy = useCallback(
-    async (text: () => Promise<string> | string, what: string): Promise<void> => {
+    async (text: () => string, what: string): Promise<void> => {
       try {
-        await navigator.clipboard.writeText(await text())
+        await navigator.clipboard.writeText(text())
         toasts.add({ description: `${what} copied`, timeout: 3000 })
       } catch {
         const toast = toasts.add({
@@ -46,10 +46,7 @@ export function useCopyEpisodeLink() {
     (episodeId: string | ReadonlyArray<string>) => {
       const ids = typeof episodeId === "string" ? [episodeId] : episodeId
       // Copy every ticked Episode, in list order, including virtual rows (EDIT-02).
-      return copy(
-        async () => (await Promise.all(ids.map(episodeLink))).join("\n"),
-        ids.length === 1 ? "Link" : "Links"
-      )
+      return copy(() => ids.map(episodeLink).join("\n"), ids.length === 1 ? "Link" : "Links")
     },
     [copy]
   )

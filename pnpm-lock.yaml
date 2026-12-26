@@ -277,9 +277,6 @@ importers:
       '@podlist/domain':
         specifier: workspace:*
         version: link:../domain
-      '@podlist/feeds':
-        specifier: workspace:*
-        version: link:../feeds
       '@tanstack/react-router':
         specifier: 1.170.46
         version: 1.170.46(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

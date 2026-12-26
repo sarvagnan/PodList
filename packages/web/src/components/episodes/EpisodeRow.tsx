@@ -1,16 +1,13 @@
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
-import { ArrowDownToLine, Check, ListEnd, ListStart, Play, Plus, Star } from "lucide-react"
+import { Check, ListEnd, ListStart, Play, Plus, Star } from "lucide-react"
 import type * as React from "react"
 import { memo, type ReactNode, useContext, useEffect, useRef, useState } from "react"
-import { localClient } from "#client"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
-import { type DownloadCommand, stateAtom } from "../../app/runtime.ts"
-import type { DownloadStatus } from "../../downloads/DownloadService.ts"
+import { stateAtom } from "../../app/runtime.ts"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
-import { episodeDragSource } from "../../lib/episodeDrag.ts"
 import { nextLastTarget } from "../../lib/remembered.ts"
 import { formatLength, formatPublished } from "../../lib/time.ts"
 import { Tip } from "../feedback/Tip.tsx"
@@ -18,9 +15,7 @@ import { GridCell } from "../lists/Grid.tsx"
 import { MoreMenu } from "../lists/MoreMenu.tsx"
 import { type RowCommand, RowMenu } from "../lists/RowMenu.tsx"
 import { Artwork } from "../shell/Artwork.tsx"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
-import { DownloadButton } from "./DownloadButton.tsx"
 import { PodcastLink } from "./PodcastLink.tsx"
 import { episodeToggleCommands } from "./episodeSwipeCommands.ts"
 
@@ -66,7 +61,7 @@ const plainClick = (event: React.MouseEvent) =>
 /**
  * One Episode in a View, a row of the View's grid (lib/rowGrid.ts). Phone: Add (a sheet
  * to choose the Playlist) then Play. Desktop: Next, Last, Add to…, Star, Played,
- * Download, and Play last of all (docs/design/ui-layout.md); all but Play show on hover,
+ * and Play last of all (docs/design/ui-layout.md); all but Play show on hover,
  * focus or selection, so the list reads as titles. Their states show in the facts line.
  */
 export const EpisodeRow = memo(function EpisodeRow({
@@ -79,29 +74,23 @@ export const EpisodeRow = memo(function EpisodeRow({
   duration,
   starred,
   played,
-  downloadStatus,
   targetId,
   targetName,
   canEdit,
   wide,
   act,
-  runDownload,
   onOpen,
   selected,
   beforeSelected = false,
   checked,
   onCheck,
-  showPodcast,
-  dragEpisodes
+  showPodcast
 }: ViewEpisode & {
-  readonly downloadStatus: DownloadStatus | undefined
   readonly targetId: string | undefined
   readonly targetName: string | undefined
   readonly canEdit: boolean
   readonly wide: boolean
   readonly act: (action: EpisodeAction) => Promise<void>
-  readonly runDownload: (command: DownloadCommand) => void
-  readonly dragEpisodes: (episodeId: string) => ReadonlyArray<string>
   /** Off on a podcast's own page, whose title already names it. */
   readonly showPodcast: boolean
   /** Wide screens show the Episode beside the list. */
@@ -145,7 +134,6 @@ export const EpisodeRow = memo(function EpisodeRow({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a recycled row must release the old Episode.
     [registry, id]
   )
-  const downloaded = downloadStatus?._tag === "Stored"
   const [adding, setAdding] = useState(false)
   const [creating, setCreating] = useState(false)
   // Ticked rows stay quiet: the bulk bar acts on them.
@@ -194,36 +182,10 @@ export const EpisodeRow = memo(function EpisodeRow({
     },
     { separator: true },
     ...episodeToggleCommands(id, starred, played, act),
-    // Download, as the row's own button offers it, so the menu has the row's every command.
-    ...(localClient
-      ? [
-          downloaded
-            ? {
-                label: "Remove Download",
-                swipe: "removeDownload" as const,
-                run: () => runDownload({ _tag: "remove", episodeId: id })
-              }
-            : downloadStatus?._tag === "Downloading"
-              ? {
-                  label: "Stop Download",
-                  swipe: "stopDownload" as const,
-                  run: () => runDownload({ _tag: "cancel", episodeId: id })
-                }
-              : {
-                  label: "Download",
-                  swipe: "download" as const,
-                  run: () => runDownload({ _tag: "download", episodeId: id })
-                }
-        ]
-      : []),
     { separator: true },
     {
-      label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
-      run: () => {
-        onOpen(id)
-        if (desktopBuild)
-          document.dispatchEvent(new CustomEvent("podlist:command", { detail: "showInspector" }))
-      }
+      label: "Open Episode",
+      run: () => onOpen(id)
     }
   ]
   const link = `/episodes/${id}`
@@ -260,12 +222,11 @@ export const EpisodeRow = memo(function EpisodeRow({
           <Link
             to="/episodes/$episodeId"
             params={{ episodeId: id }}
-            {...(desktopBuild ? episodeDragSource(() => dragEpisodes(id)) : {})}
             data-cell="title"
             tabIndex={-1}
             data-episode-title={id}
             onClick={(event) => {
-              if (plainClick(event) && (desktopBuild || wide)) {
+              if (plainClick(event) && wide) {
                 event.preventDefault()
                 onOpen(id)
               }
@@ -273,7 +234,7 @@ export const EpisodeRow = memo(function EpisodeRow({
             // Phone: stretched over the row, so the whole row opens the Episode (controls sit
             // above). Desktop: just the title, so it keeps the browser's link menu and text
             // can be selected; the row opens the Episode from its empty space instead.
-            className={`line-clamp-3 text-row leading-snug font-medium ${desktopBuild ? "" : "after:absolute after:inset-0 after:content-[''] lg:after:hidden"} hover:underline ${played ? "text-muted-foreground" : ""} ${selected ? "text-primary" : ""}`}
+            className={`line-clamp-3 text-row leading-snug font-medium after:absolute after:inset-0 after:content-[''] lg:after:hidden hover:underline ${played ? "text-muted-foreground" : ""} ${selected ? "text-primary" : ""}`}
           >
             {title}
           </Link>
@@ -293,14 +254,6 @@ export const EpisodeRow = memo(function EpisodeRow({
                 <Star
                   aria-label="Starred"
                   className="inline size-3.5 align-[-2px] fill-star text-star"
-                />{" "}
-              </>
-            )}
-            {downloaded && (
-              <>
-                <ArrowDownToLine
-                  aria-label="Downloaded"
-                  className="inline size-3.5 align-[-2px] text-foreground"
                 />{" "}
               </>
             )}
@@ -379,22 +332,6 @@ export const EpisodeRow = memo(function EpisodeRow({
             >
               <Check aria-hidden="true" className="size-[18px]" />
             </IconButton>
-            <DownloadButton
-              episodeId={id}
-              status={downloadStatus}
-              run={runDownload}
-              renderButton={({ icon, label, pressed, onClick, buttonProps }) => (
-                <IconButton
-                  label={label}
-                  pressed={pressed}
-                  {...(onClick ? { onClick } : {})}
-                  {...(buttonProps ? { buttonProps } : {})}
-                  className={pressed ? "text-foreground" : ""}
-                >
-                  {icon}
-                </IconButton>
-              )}
-            />
           </div>
           <span role="presentation" className="ml-2 flex">
             {play}
@@ -424,7 +361,7 @@ export const EpisodeRow = memo(function EpisodeRow({
   )
   // Desktop: a click in the row's empty space opens the Episode, as the title does.
   const onRowClick = (event: React.MouseEvent) => {
-    if ((!wide && !desktopBuild) || !plainClick(event)) return
+    if (!wide || !plainClick(event)) return
     if ((event.target as Element).closest("a, button, input, label, select")) return
     if (window.getSelection()?.isCollapsed === false) return
     onOpen(id)
@@ -435,7 +372,7 @@ export const EpisodeRow = memo(function EpisodeRow({
   }
   return (
     <RowMenu
-      swipe={localClient ? "play star played add download" : "play star played add"}
+      swipe="play star played add"
       commands={commands}
       canEdit={canEdit}
       wide={wide}

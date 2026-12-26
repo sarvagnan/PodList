@@ -31,11 +31,6 @@ vi.mock("../../app/episodeActions.ts", async () => {
   return { undoStackAtom, redoStackAtom, undoAtom }
 })
 
-vi.mock("../../app/restoredEntries.ts", async () => {
-  const { Atom } = await import("effect/reactivity")
-  return { restoredEntriesAtom: Atom.make(null).pipe(Atom.keepAlive) }
-})
-
 import { undoStackAtom } from "../../app/episodeActions.ts"
 import { confirmToastTimeout, useConfirm, useUndoRedo } from "./useConfirm.ts"
 

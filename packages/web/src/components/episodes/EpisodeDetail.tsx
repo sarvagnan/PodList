@@ -3,14 +3,13 @@ import type { Playlist } from "@podlist/domain"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { Check, ListEnd, ListStart, Pause, Play, Plus, Share, Star } from "lucide-react"
-import type * as React from "react"
 import { memo, type ReactNode, useMemo, useState } from "react"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
 import { nextLastPlaylist, useAppState, useCanEdit, useNowPlayingValue } from "../../app/hooks.ts"
-import { downloadAtom, playbackAtom } from "../../app/runtime.ts"
+import { playbackAtom } from "../../app/runtime.ts"
 import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
-import { feedAddress } from "../../lib/podListLink.ts"
+import { feedAddress } from "../../lib/feedAddress.ts"
 import { episodeLink } from "../../lib/share.ts"
 import { type NotePart, showNotes } from "../../lib/showNotes.ts"
 import { formatLength, formatPublished, formatTime } from "../../lib/time.ts"
@@ -19,7 +18,6 @@ import type { NowPlaying } from "../../playback/Playback.ts"
 import { useCopyEpisodeLink } from "../feedback/useCopyLink.ts"
 import { Artwork } from "../shell/Artwork.tsx"
 import { AddToPlaylist } from "./AddToPlaylist.tsx"
-import { DownloadButton, useDownloadStatus } from "./DownloadButton.tsx"
 import { PodcastLink } from "./PodcastLink.tsx"
 import { useEpisodeActions } from "./useEpisodeActions.ts"
 
@@ -58,15 +56,13 @@ function Action({
   pressed,
   onClick,
   className,
-  children,
-  buttonProps
+  children
 }: {
   readonly label: string
   readonly pressed?: boolean
   readonly onClick?: () => void
   readonly className: string
   readonly children: ReactNode
-  readonly buttonProps?: React.ComponentProps<"button">
 }) {
   const canEdit = useCanEdit()
   return (
@@ -74,9 +70,8 @@ function Action({
       type="button"
       disabled={!canEdit && label !== "Pause" && label !== "Play"}
       data-action=""
-      {...buttonProps}
-      aria-pressed={buttonProps ? undefined : pressed}
-      onClick={onClick ?? buttonProps?.onClick}
+      aria-pressed={pressed}
+      onClick={onClick}
       // The phone's five share one row (Play in the middle); wider panels keep 80 px each.
       // A column in rem, so it widens with the label as text grows (WTYPE-02).
       className={`flex w-[4.25rem] max-w-full flex-col items-center gap-1.5 text-center text-small font-medium break-words ${className}`}
@@ -176,8 +171,6 @@ export const EpisodeDetail = memo(function EpisodeDetail({
   const notes = useMemo(() => showNotes(description), [description])
   const act = useEpisodeActions()
   const control = useAtomSet(playbackAtom)
-  const downloadStatus = useDownloadStatus(episodeId)
-  const runDownload = useAtomSet(downloadAtom)
   const [adding, setAdding] = useState(false)
   // Next and Last join the row on the Episode's own page on a wide screen. Beside a View the
   // panel keeps the five in one row, as the phone and the player do; the list's rows have
@@ -261,7 +254,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
           <button
             type="button"
             onClick={async () => {
-              const url = await episodeLink(episodeId)
+              const url = episodeLink(episodeId)
               if (navigator.share) {
                 await navigator.share({ title: detail.title, url }).catch(() => undefined)
               } else void copyLink(episodeId)
@@ -279,7 +272,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
         </div>
       </div>
 
-      {/* Played · Download · (Next) · Play · (Last) · Add · Star, Play in the middle
+      {/* Played · (Next) · Play · (Last) · Add · Star, Play in the middle
           (docs/design/ui-layout.md). One row when they all fit at the text's size; otherwise
           Play takes a row of its own, centred, with the rest evenly under it (2 + 2, 4, or
           3 + 3), never one left alone (WTYPE-02). Measured in rem, so text size counts. */}
@@ -296,33 +289,6 @@ export const EpisodeDetail = memo(function EpisodeDetail({
               <Check aria-hidden="true" className="size-5" />
             </span>
           </Action>
-          <DownloadButton
-            episodeId={episodeId}
-            status={downloadStatus}
-            run={runDownload}
-            renderButton={({ icon, label, pressed, onClick, buttonProps }) => (
-              <Action
-                label={
-                  label.startsWith("Stop")
-                    ? "Stop"
-                    : label.startsWith("Download failed")
-                      ? "Try again"
-                      : label
-                }
-                pressed={pressed}
-                {...(onClick ? { onClick } : {})}
-                {...(buttonProps ? { buttonProps } : {})}
-                className=""
-              >
-                <span
-                  aria-hidden="true"
-                  className={`${iconCircle} ${pressed ? "ring-2 ring-current" : ""}`}
-                >
-                  {icon}
-                </span>
-              </Action>
-            )}
-          />
           {seven && (
             <span className="contents">
               <Action
@@ -413,7 +379,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
       )}
 
       {/* Above the show notes, which arrive with the Episode. Only Chapters already found:
-          finding them is a request to the publisher, made when the Episode plays or downloads. */}
+          finding them is a request to the publisher, made when the Episode plays. */}
       {fetched &&
         (loaded ? (
           <PlayingChapters tone={tone} />

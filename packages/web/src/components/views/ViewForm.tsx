@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react"
+import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { View } from "@podlist/domain"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
@@ -6,8 +6,7 @@ import { Trash2 } from "lucide-react"
 import { memo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react"
 import { subscriptionsAtom } from "../../app/data.ts"
 import { useAppState } from "../../app/hooks.ts"
-import { useJournaledRecord } from "../../app/journal.ts"
-import { useDebounced } from "../../lib/useDebounced.ts"
+import { recordAtom } from "../../app/runtime.ts"
 import { usePagedItems } from "../../lib/usePagedItems.ts"
 import {
   type Filter,
@@ -74,8 +73,7 @@ export function ViewForm({
   readonly view: View.View
   readonly onDelete: () => void
 }) {
-  // Typed: journaled until recorded, so closing the page at once can't lose it (DATA-01).
-  const record = useJournaledRecord()
+  const record = useAtomSet(recordAtom, { mode: "promise" })
   const confirm = useConfirm()
   const state = useAppState()
   const save = (next: ViewData) => {
@@ -208,9 +206,7 @@ export const ViewFormFields = memo(function ViewFormFields({
     }
   }
 
-  const textCommit = useDebounced((value) =>
-    setFilter(withCondition(f, "text", value.trim() || undefined))
-  )
+  const saveText = (value: string) => setFilter(withCondition(f, "text", value.trim() || undefined))
 
   const podcastIds: ReadonlyArray<string> = f.podcasts?.subscriptionIds ?? emptyIds
   const podcastIdSet = useMemo(() => new Set(podcastIds), [podcastIds])
@@ -365,10 +361,10 @@ export const ViewFormFields = memo(function ViewFormFields({
                 onChange={(event) => {
                   typingText.current = true
                   setText(event.target.value)
-                  textCommit.schedule(event.target.value)
+                  saveText(event.target.value)
                 }}
                 onBlur={(event) => {
-                  textCommit.now(event.target.value)
+                  saveText(event.target.value)
                   typingText.current = false
                 }}
                 className={control}

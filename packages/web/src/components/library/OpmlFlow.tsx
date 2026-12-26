@@ -1,6 +1,5 @@
 import { useAtomSet } from "@effect/atom-react"
 import { useId, useRef, useState, useSyncExternalStore } from "react"
-import { localClient } from "#client"
 import { useCanEdit } from "../../app/hooks.ts"
 import { opmlCommandAtom } from "../../app/library.ts"
 import { opmlImport } from "../../library/OpmlImport.ts"
@@ -21,11 +20,9 @@ export function OpmlStatus() {
         {state.podcasts.length} · {state.name}
       </p>
       <p className="text-small text-muted-foreground">
-        Leaving Settings does not stop the import. Progress stays visible in Library.{" "}
-        {localClient
-          ? "Keep the app running. If you quit, import the same file again to finish the rest."
-          : "Keep this tab open. Closing it stops the import. Import the same file again to finish the rest."}{" "}
-        Podcasts already in the Library are skipped.
+        Leaving Settings does not stop the import. Progress stays visible in Library. Keep this tab
+        open. Closing it stops the import. Import the same file again to finish the rest. Podcasts
+        already in the Library are skipped.
       </p>
       <ul className="max-h-48 overflow-auto text-small">
         {state.podcasts.map((p) => (
@@ -72,11 +69,8 @@ export function OpmlFlow() {
       </label>
       <p className="text-small text-muted-foreground">
         Choose a file to review before Import. Leaving Settings does not stop an import. Progress
-        stays visible in Library.{" "}
-        {localClient
-          ? "Keep the app running; after quitting, import the same file again to finish the rest."
-          : "Keep this tab open; closing it stops the import. Import the same file again to finish the rest."}{" "}
-        Podcasts already in the Library are skipped.
+        stays visible in Library. Keep this tab open; closing it stops the import. Import the same
+        file again to finish the rest. Podcasts already in the Library are skipped.
       </p>
       <div
         data-file-drop=""

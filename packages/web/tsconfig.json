@@ -6,7 +6,7 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "types": ["vite/client", "node"],
-    "paths": { "@/*": ["./src/*"], "#client": ["./src/data/WebClient.tsx"] }
+    "paths": { "@/*": ["./src/*"] }
   },
   "include": [
     "src",

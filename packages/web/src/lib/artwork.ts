@@ -1,5 +1,3 @@
-import { desktopStandalone } from "./desktopSession.ts"
-
 const srcCacheLimit = 1024
 const srcCache = new Map<string, string>()
 
@@ -12,9 +10,7 @@ export const artworkSrc = (url: string, drawnAt: number) => {
   const key = `${size}\0${url}`
   const cached = srcCache.get(key)
   if (cached !== undefined) return cached
-  const result = desktopStandalone
-    ? `/publisher/artwork?size=${size}&url=${encodeURIComponent(url)}`
-    : `/api/artwork?size=${size}&url=${encodeURIComponent(url)}`
+  const result = `/api/artwork?size=${size}&url=${encodeURIComponent(url)}`
   if (srcCache.size >= srcCacheLimit) {
     const oldest = srcCache.keys().next().value
     if (oldest !== undefined) srcCache.delete(oldest)

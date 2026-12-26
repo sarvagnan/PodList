@@ -1,18 +1,14 @@
-import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react"
+import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Operation } from "@podlist/domain"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { GripVertical, Pause, Play, Settings, X } from "lucide-react"
 import type * as React from "react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { localClient } from "#client"
+import { useCallback, useEffect, useMemo, useRef } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState, useCanEdit, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
-import { restoredSelectionAtom } from "../../app/restoredEntries.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
-import { AddToPlaylist } from "../../components/episodes/AddToPlaylist.tsx"
-import { DesktopEpisodeInspector } from "../../components/episodes/DesktopEpisodeInspector.tsx"
 import { EpisodeDetail } from "../../components/episodes/EpisodeDetail.tsx"
 import { episodeToggleCommands } from "../../components/episodes/episodeSwipeCommands.ts"
 import { PodcastLink } from "../../components/episodes/PodcastLink.tsx"
@@ -31,11 +27,7 @@ import {
 } from "../../components/lists/VirtualSortableList.tsx"
 import { PlaylistHistory, PlaylistTimeline } from "../../components/playlists/PlaylistHistory.tsx"
 import { Artwork } from "../../components/shell/Artwork.tsx"
-import { ContextualSearch, useEpisodeListSearch } from "../../components/shell/ContextualSearch.tsx"
-import { desktopBuild } from "../../components/shell/DesktopPanes.tsx"
 import { PageHeader } from "../../components/shell/PageHeader.tsx"
-import { useDesktopListSelection } from "../../components/shell/useDesktopListSelection.ts"
-import { episodeDragSource } from "../../lib/episodeDrag.ts"
 import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
 import { usePlayChoices } from "../../lib/playChoices.ts"
 import { useRowGrid } from "../../lib/rowGrid.ts"
@@ -141,57 +133,23 @@ function PlaylistDetail() {
   const act = useEpisodeActions()
   // Whether playing a row may move it: then Play from here, which never does, has a name of its own.
   const rowsMove = usePlayChoices().playlistPlay !== "keep"
-  const [adding, setAdding] = useState<{ id: string; title: string } | null>(null)
   const confirm = useConfirm()
   const playlist = state?.playlists.find((p) => p.id === playlistId)
-  const { episode: requestedSelection, tab } = Route.useSearch()
+  const { episode: selected, tab } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const {
-    selected,
-    invalid: invalidSelection,
-    forget
-  } = useDesktopListSelection(
-    `playlist:${playlistId}:${tab ?? "entries"}`,
-    requestedSelection,
-    (episode) =>
-      ready &&
-      !(tab === "history"
-        ? playlist?.history.some((entry) => entry.episodeId === episode)
-        : tab !== "timeline" && playlist?.entries.some((entry) => entry.episodeId === episode))
-  )
-  const selectEpisode = (episodeId: string) =>
-    void navigate(
-      desktopBuild
-        ? { search: (previous) => ({ ...previous, episode: episodeId }), replace: true }
-        : { search: { episode: episodeId } }
-    )
-  const clearSelection = () => {
-    forget()
-    if (selected) void navigate({ search: ({ episode: _, ...rest }) => rest, replace: true })
-  }
-  useEffect(() => {
-    if (invalidSelection)
-      void navigate({ search: ({ episode: _, ...rest }) => rest, replace: true })
-  }, [invalidSelection, navigate])
+  const selectEpisode = (episodeId: string) => void navigate({ search: { episode: episodeId } })
   // Measuring short "unavailable" rows before the first summaries arrive overwrites
   // saved row heights and shifts the restored viewport, especially on phones.
   const loadingEntries =
-    !desktopBuild &&
     tab === undefined &&
     Boolean(playlist?.entries.length) &&
     episodes.size === 0 &&
     (AsyncResult.isInitial(summaries) || summaries.waiting)
-  useScrollMemory(
-    state !== null && playlist !== undefined && (localClient || ready) && !loadingEntries
-  )
+  useScrollMemory(state !== null && playlist !== undefined && ready && !loadingEntries)
   // The Entries: one Tab stop, arrows between Entries and their buttons (lib/rowGrid.ts).
   const listRef = useRef<HTMLDivElement>(null)
-  const search = useEpisodeListSearch(playlistId, tab === undefined)
   const allEntries = playlist?.entries
-  const entries = useMemo(() => {
-    const list = allEntries ?? []
-    return search.query ? list.filter((e) => search.matches.has(e.episodeId)) : list
-  }, [allEntries, search.query, search.matches])
+  const entries = useMemo(() => allEntries ?? [], [allEntries])
   const { entryIds, entriesById, entryIndexById } = useMemo(() => {
     const ids = entries.map((e) => e.episodeId)
     const byId = new Map<string, (typeof entries)[number]>()
@@ -209,7 +167,10 @@ function PlaylistDetail() {
   entryIndexByIdRef.current = entryIndexById
   const episodesRef = useRef(episodes)
   episodesRef.current = episodes
-  const entryLabel = useCallback((id: string) => episodesRef.current.get(id)?.title ?? "Entry", [])
+  const entryLabel = useCallback(
+    (id: string) => episodesRef.current.get(id)?.title ?? "Entry",
+    [episodesRef]
+  )
   const moveEntryRef = useRef<
     (episodeId: string, after: string | null, fromMenu?: boolean) => void
   >(() => {})
@@ -218,39 +179,11 @@ function PlaylistDetail() {
     []
   )
   const scroller = useRef<EntryScroller>(null)
-  const [restored, setRestored] = useAtom(restoredSelectionAtom)
-  const restoredIndex =
-    desktopBuild && tab === undefined && restored?.playlistId === playlistId
-      ? entries.findIndex((entry) => entry.episodeId === restored.episodeId)
-      : -1
-  useEffect(() => {
-    if (!restored || restoredIndex < 0) return
-    const id = restored.episodeId
-    let frame = 0
-    let remaining = 30
-    const focus = () => {
-      const target = listRef.current?.querySelector<HTMLElement>(
-        `[data-episode-title="${CSS.escape(id)}"]`
-      )
-      if (target) {
-        target.focus()
-        setRestored(null)
-      } else if (--remaining > 0) {
-        scroller.current?.scrollToIndex(restoredIndex)
-        frame = requestAnimationFrame(focus)
-      } else setRestored(null)
-    }
-    frame = requestAnimationFrame(focus)
-    return () => cancelAnimationFrame(frame)
-  }, [restored, restoredIndex, setRestored])
   const copyLink = useCopyEpisodeLink()
   const grid = useRowGrid(listRef, {
     count: entries.length,
     scrollToIndex: (index) => scroller.current?.scrollToIndex(index),
     titleAt: (index) => episodes.get(entries[index]?.episodeId ?? "")?.title ?? "",
-    onRowMove: (index) => {
-      if (desktopBuild && entries[index]) selectEpisode(entries[index].episodeId)
-    },
     onRemove: (index) => {
       const entry = entries[index]
       if (entry && playlist)
@@ -273,7 +206,7 @@ function PlaylistDetail() {
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (desktopBuild || event.key !== "Escape" || event.defaultPrevented) return
+      if (event.key !== "Escape" || event.defaultPrevented) return
       if (document.querySelector('[data-sheet], [role="alertdialog"], [role="menu"]')) return
       onEscape.current()
     }
@@ -315,7 +248,6 @@ function PlaylistDetail() {
 
   // One step that Undo takes back: the Entry returns after its old neighbour.
   const moveEntry = (episodeId: string, after: string | null, fromMenu = false) => {
-    if (search.query) return
     const currentEntries = entriesRef.current
     const index = entryIndexByIdRef.current.get(episodeId) ?? -1
     const before = index > 0 ? (currentEntries[index - 1]?.episodeId ?? null) : null
@@ -375,44 +307,42 @@ function PlaylistDetail() {
   const panelEpisode =
     selected ??
     (playlist.cursor !== null && entriesById.has(playlist.cursor) ? playlist.cursor : null)
-  const panel =
-    desktopBuild || !wide ? null : (
-      <aside
-        aria-label="Episode"
-        className="sticky top-0 max-h-dvh self-start overflow-y-auto border-l pt-2 pr-4 pb-28"
-      >
-        {selected && (
-          <div className="flex justify-end px-3">
-            <button
-              type="button"
-              aria-label="Close Episode"
-              onClick={closePanel}
-              className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
-            >
-              <X aria-hidden="true" className="size-5" />
-            </button>
-          </div>
-        )}
-        {panelEpisode ? (
-          <EpisodeDetail episodeId={panelEpisode} />
-        ) : (
-          <div className="p-5">
-            <EmptyState inPanel title="No current Entry">
-              {entries.length === 0
-                ? "Add Episodes to this Playlist to start listening."
-                : "You’ve reached the end of this Playlist. Open an Episode or play from an Entry to listen again."}
-            </EmptyState>
-          </div>
-        )}
-      </aside>
-    )
+  const panel = !wide ? null : (
+    <aside
+      aria-label="Episode"
+      className="sticky top-0 max-h-dvh self-start overflow-y-auto border-l pt-2 pr-4 pb-28"
+    >
+      {selected && (
+        <div className="flex justify-end px-3">
+          <button
+            type="button"
+            aria-label="Close Episode"
+            onClick={closePanel}
+            className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
+          >
+            <X aria-hidden="true" className="size-5" />
+          </button>
+        </div>
+      )}
+      {panelEpisode ? (
+        <EpisodeDetail episodeId={panelEpisode} />
+      ) : (
+        <div className="p-5">
+          <EmptyState inPanel title="No current Entry">
+            {entries.length === 0
+              ? "Add Episodes to this Playlist to start listening."
+              : "You’ve reached the end of this Playlist. Open an Episode or play from an Entry to listen again."}
+          </EmptyState>
+        </div>
+      )}
+    </aside>
+  )
 
   return (
     <>
       <PageHeader
         narrow={tab !== undefined}
         title={playlist.name}
-        search={tab === undefined && <ContextualSearch {...search} />}
         // Each section has its own address, so its own tab name too (BROWSER-03).
         tabTitle={
           tab === "history"
@@ -490,11 +420,7 @@ function PlaylistDetail() {
       </nav>
       {tab === "history" ? (
         <div className="max-w-[960px]">
-          <PlaylistHistory
-            playlist={playlist}
-            onSelect={desktopBuild ? selectEpisode : undefined}
-            selected={desktopBuild ? selected : undefined}
-          />
+          <PlaylistHistory playlist={playlist} />
         </div>
       ) : tab === "timeline" ? (
         <div className="max-w-[960px]">
@@ -502,14 +428,8 @@ function PlaylistDetail() {
         </div>
       ) : loadingEntries ? (
         <LoadingRows label="Loading Entries" />
-      ) : search.waiting ? (
-        <LoadingRows label="Searching this list" />
-      ) : search.query && entries.length === 0 ? (
-        <EmptyState title="No Episodes match your search.">
-          Try other words or clear Search.
-        </EmptyState>
       ) : playlist.entries.length === 0 ? (
-        <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
+        <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_400px]">
           <EmptyState title="Nothing here yet">
             {/* A way on, as every empty state has (COPY-03). */}
             In a{" "}
@@ -521,7 +441,7 @@ function PlaylistDetail() {
           {panel}
         </div>
       ) : (
-        <div className={desktopBuild ? undefined : "lg:grid lg:grid-cols-[minmax(0,1fr)_400px]"}>
+        <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_400px]">
           <div className="px-3 md:px-6">
             <VirtualSortableList
               grid={{
@@ -548,8 +468,7 @@ function PlaylistDetail() {
                 state.episodeStates[id]?.starred,
                 (state.episodeStates[id]?.played ?? null) !== null,
                 index > 0,
-                index >= 0 && index < entries.length - 1,
-                Boolean(search.query)
+                index >= 0 && index < entries.length - 1
               ]}
               scroller={scroller}
               ids={entryIds}
@@ -602,7 +521,7 @@ function PlaylistDetail() {
                           ]
                         : [{ label: "Play from here", swipe: "play" as const, run: playFromHere }]),
                     // Every move a drag makes, without a drag (AX-04).
-                    ...(!search.query && latestIndex > 0
+                    ...(latestIndex > 0
                       ? [
                           {
                             label: "Move to top",
@@ -619,7 +538,7 @@ function PlaylistDetail() {
                           }
                         ]
                       : []),
-                    ...(!search.query && latestIndex >= 0 && latestIndex < latestEntries.length - 1
+                    ...(latestIndex >= 0 && latestIndex < latestEntries.length - 1
                       ? [
                           {
                             label: "Move down",
@@ -640,29 +559,16 @@ function PlaylistDetail() {
                     ...episodeToggleCommands(entry.episodeId, starred, played, act),
                     { separator: true },
                     {
-                      label: desktopBuild ? "Show Episode Inspector" : "Open Episode",
+                      label: "Open Episode",
                       run: () => {
-                        if (desktopBuild || wide) selectEpisode(entry.episodeId)
+                        if (wide) selectEpisode(entry.episodeId)
                         else
                           void navigate({
                             to: "/episodes/$episodeId",
                             params: { episodeId: entry.episodeId }
                           })
-                        if (desktopBuild)
-                          document.dispatchEvent(
-                            new CustomEvent("podlist:command", { detail: "showInspector" })
-                          )
                       }
                     },
-                    ...(desktopBuild && title
-                      ? [
-                          {
-                            label: "Add to a Playlist…",
-                            swipe: "add" as const,
-                            run: () => setAdding({ id: entry.episodeId, title })
-                          }
-                        ]
-                      : []),
                     {
                       label: `Remove from ${playlist.name}`,
                       run: () => {
@@ -686,7 +592,7 @@ function PlaylistDetail() {
                       <RowMenu
                         swipe={
                           title !== undefined && !sortable.dragging
-                            ? `star played${livePlaying ? "" : " play"}${desktopBuild ? " add" : ""}`
+                            ? `star played${livePlaying ? "" : " play"}`
                             : undefined
                         }
                         commands={commands}
@@ -706,17 +612,13 @@ function PlaylistDetail() {
                             aria-selected={opened}
                             // Desktop: a click in the row's empty space opens the Episode too.
                             onClick={(event: React.MouseEvent) => {
-                              if (!plainClick(event) || (!desktopBuild && !wide)) return
+                              if (!plainClick(event) || !wide) return
                               if (
                                 (event.target as Element).closest("a, button, input, label, select")
                               )
                                 return
                               if (window.getSelection()?.isCollapsed === false) return
                               selectEpisode(entry.episodeId)
-                              if (desktopBuild)
-                                event.currentTarget
-                                  .querySelector<HTMLElement>("[data-cell=title]")
-                                  ?.focus({ preventScroll: true })
                             }}
                             // Narrow for its text (a small phone, large text): the number column
                             // gives way, then the buttons stack beside the title (WTYPE-02).
@@ -731,7 +633,6 @@ function PlaylistDetail() {
                               data-cell=""
                               {...sortable.handle}
                               data-episode-swipe-ignore=""
-                              disabled={Boolean(search.query)}
                               aria-label={`Move ${title ?? "Entry"}`}
                               tabIndex={-1}
                               className="-mx-1 grid size-11 cursor-grab touch-none place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:cursor-grabbing"
@@ -789,31 +690,24 @@ function PlaylistDetail() {
                               <Link
                                 to="/episodes/$episodeId"
                                 params={{ episodeId: entry.episodeId }}
-                                {...(desktopBuild
-                                  ? episodeDragSource(() => [entry.episodeId], playlist.id)
-                                  : {})}
                                 data-cell="title"
                                 tabIndex={-1}
                                 data-episode-title={entry.episodeId}
                                 onClick={(event) => {
-                                  if (plainClick(event) && (desktopBuild || wide)) {
+                                  if (plainClick(event) && wide) {
                                     event.preventDefault()
                                     selectEpisode(entry.episodeId)
                                   }
                                 }}
                                 // The whole row on the phone; on desktop only the title is the link, so the
                                 // rest of the row keeps the row's own menu (BROWSER-06).
-                                className={`line-clamp-3 text-row font-medium hover:underline ${desktopBuild ? "" : "max-lg:after:absolute max-lg:after:inset-0 max-lg:after:rounded-xl max-lg:after:content-['']"} ${opened ? "text-primary" : ""}`}
+                                className={`line-clamp-3 text-row font-medium hover:underline max-lg:after:absolute max-lg:after:inset-0 max-lg:after:rounded-xl max-lg:after:content-[''] ${opened ? "text-primary" : ""}`}
                               >
                                 {title}
                               </Link>
                             )}
-                            <div
-                              className={
-                                desktopBuild ? "contents" : "flex flex-wrap items-baseline gap-x-3"
-                              }
-                            >
-                              {!desktopBuild && episode && (
+                            <div className="flex flex-wrap items-baseline gap-x-3">
+                              {episode && (
                                 <span className="max-w-full truncate text-small text-muted-foreground">
                                   <PodcastLink
                                     podcast={episode.podcast}
@@ -822,9 +716,7 @@ function PlaylistDetail() {
                                   />
                                 </span>
                               )}
-                              <div
-                                className={desktopBuild ? "contents" : "min-w-0 flex-1 basis-24"}
-                              >
+                              <div className="min-w-0 flex-1 basis-24">
                                 {live ? (
                                   <LiveEntryProgress
                                     playlistId={playlist.id}
@@ -923,15 +815,6 @@ function PlaylistDetail() {
           </div>
           {panel}
         </div>
-      )}
-      {adding && (
-        <AddToPlaylist open episode={adding} onOpenChange={(open) => !open && setAdding(null)} />
-      )}
-      {desktopBuild && (
-        <DesktopEpisodeInspector
-          selected={tab === "timeline" ? undefined : selected}
-          clearSelection={clearSelection}
-        />
       )}
     </>
   )

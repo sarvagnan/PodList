@@ -59,16 +59,15 @@ export type FeedRefresh =
 export const runFeedRefresh = (
   data: Pick<DataLayer["Service"], "status" | "sync" | "subscriptions">,
   library: Pick<LibraryClient["Service"], "refreshSubscription">,
-  set: (status: FeedRefresh) => void,
-  options: { readonly standalone: boolean }
+  set: (status: FeedRefresh) => void
 ) =>
   Effect.gen(function* () {
     set({ kind: "running", checked: 0, total: 0 })
     const status = yield* SubscriptionRef.get(data.status)
     if (!status.ready) yield* data.sync
     // Send edits waiting to go first, such as a just-changed check interval, so the server
-    // decides with the person's current setting. Standalone reads its own State directly.
-    else if (status.pending > 0 && !options.standalone) yield* data.sync.pipe(Effect.ignore)
+    // decides with the person's current setting.
+    else if (status.pending > 0) yield* data.sync.pipe(Effect.ignore)
     const subscriptions = yield* allSubscriptions(data)
 
     let checked = 0
@@ -85,7 +84,7 @@ export const runFeedRefresh = (
     set({ kind: "running", checked: subscriptions.length, total: subscriptions.length })
     yield* data.sync
     const current =
-      !options.standalone && (skipped.length || failures.length)
+      skipped.length || failures.length
         ? new Set((yield* allSubscriptions(data)).map((s) => s.id))
         : undefined
     const failed = failures.filter((id) => !current || current.has(id)).length

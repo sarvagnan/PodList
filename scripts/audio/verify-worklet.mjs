@@ -79,23 +79,3 @@ if (process.argv.length >= 4) {
   writeFileSync(process.argv[3], stereo)
   if (process.argv[4]) writeFileSync(process.argv[3] + ".json", JSON.stringify(events))
 }
-
-// A cached map is indexed by the media clock including playback speed and seek resets.
-{
-  const mapped = new Processor({
-    processorOptions: { module, settings: { ...settings, normalizeVolume: true } }
-  })
-  const send = (data) => mapped.port.onmessage({ data })
-  const samples = [new Float32Array(128).fill(0.1), new Float32Array(128).fill(0.1)]
-  send({ gains: new Float32Array([0.5, 0.5, 2, 2]) })
-  for (const [position, expected] of [
-    [0.2, 0.2],
-    [0, 0.05],
-    [4, 0.1]
-  ]) {
-    send("seek")
-    send({ position, clock: context.currentTime, rate: 1 })
-    mapped.process([samples], [output])
-    assert.ok(Math.abs(output[0][0] - expected) < 0.00001)
-  }
-}

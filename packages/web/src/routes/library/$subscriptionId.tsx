@@ -2,19 +2,17 @@ import { Popover } from "@base-ui/react/popover"
 import { Toast } from "@base-ui/react/toast"
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Operation, type PlaybackSettings } from "@podlist/domain"
-import { createFileRoute, Link, useLocation } from "@tanstack/react-router"
+import { createFileRoute, Link } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, X } from "lucide-react"
 import { useCallback, useEffect, useId, useMemo, useState } from "react"
-import { localClient } from "#client"
 import { filterEpisodesAtom, subscriptionAtom } from "../../app/data.ts"
 import { bulkActionAtom } from "../../app/episodeActions.ts"
 import { useAppState, useCanEdit } from "../../app/hooks.ts"
 import { subscribeAtom, unsubscribeAtom } from "../../app/library.ts"
-import { deviceIdAtom, recordAtom } from "../../app/runtime.ts"
+import { recordAtom } from "../../app/runtime.ts"
 import { BulkBar } from "../../components/episodes/BulkBar.tsx"
-import { DesktopEpisodeInspector } from "../../components/episodes/DesktopEpisodeInspector.tsx"
 import { DetailColumn } from "../../components/episodes/DetailColumn.tsx"
 import { EpisodeList } from "../../components/episodes/EpisodeList.tsx"
 import {
@@ -29,14 +27,10 @@ import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
 import { AudioFields } from "../../components/library/AudioFields.tsx"
 import { fieldControl, SettingsRow } from "../../components/lists/SettingsRow.tsx"
 import { Artwork } from "../../components/shell/Artwork.tsx"
-import { ContextualSearch, useEpisodeListSearch } from "../../components/shell/ContextualSearch.tsx"
-import { desktopBuild } from "../../components/shell/DesktopPanes.tsx"
 import { PageHeader } from "../../components/shell/PageHeader.tsx"
-import { useDesktopListSelection } from "../../components/shell/useDesktopListSelection.ts"
 import { serverUnavailable } from "../../lib/connectionMessage.ts"
-import { ruleNames } from "../../lib/downloadRules.ts"
 import { useListScroll } from "../../lib/listScroll.ts"
-import { feedAddress } from "../../lib/podListLink.ts"
+import { feedAddress } from "../../lib/feedAddress.ts"
 import { subscriptionSettingsOpen } from "../../lib/remembered.ts"
 import { usePagedItems } from "../../lib/usePagedItems.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
@@ -107,7 +101,7 @@ const thresholds = [0, 10, 30, 60, 120, 300]
 function SubscriptionScreen() {
   const { subscriptionId } = Route.useParams()
   const navigate = Route.useNavigate()
-  const { episode: requestedSelection } = Route.useSearch()
+  const { episode: selected } = Route.useSearch()
   const id = useId()
   const result = useAtomValue(subscriptionAtom(subscriptionId))
   const subscription = AsyncResult.getOrElse(result, () => null)
@@ -121,32 +115,7 @@ function SubscriptionScreen() {
     )
   )
   const paging = usePagedItems(AsyncResult.getOrElse(episodesResult, () => []))
-  const search = useEpisodeListSearch(subscriptionId)
-  const podcastLink = useLocation({ select: (location) => location.state.podcastLink })
-  const setSearchText = search.setText
-  useEffect(() => {
-    if (desktopBuild && podcastLink !== undefined) setSearchText("")
-  }, [podcastLink, setSearchText])
-  const episodes = useMemo(
-    () => (search.query ? paging.items.filter((e) => search.matches.has(e.id)) : paging.items),
-    [paging.items, search.query, search.matches]
-  )
-  const {
-    selected,
-    invalid: invalidSelection,
-    forget
-  } = useDesktopListSelection(
-    `subscription:${subscriptionId}`,
-    requestedSelection,
-    (episode) =>
-      AsyncResult.isSuccess(episodesResult) &&
-      !AsyncResult.isWaiting(episodesResult) &&
-      !paging.more &&
-      !paging.items.some((item) => item.id === episode)
-  )
-  useEffect(() => {
-    if (invalidSelection) void navigate({ search: {}, replace: true })
-  }, [invalidSelection, navigate])
+  const episodes = paging.items
   // One step with Undo, like other reversible edits: Undo also returns the Entries that
   // Playlists with Clear on Played let go (the bulk action works that out).
   const runBulk = useAtomSet(bulkActionAtom, { mode: "promise" })
@@ -185,16 +154,14 @@ function SubscriptionScreen() {
   }
   const record = useAtomSet(recordAtom)
   const state = useAppState()
-  const deviceId = AsyncResult.getOrElse(useAtomValue(deviceIdAtom), () => "")
   const unsubscribe = useAtomSet(unsubscribeAtom, { mode: "promise" })
   const subscribe = useAtomSet(subscribeAtom, { mode: "promise" })
   const [changingSubscription, setChangingSubscription] = useState(false)
   const [subscriptionProblem, setSubscriptionProblem] = useState<string | null>(null)
-  const wide = useMinWidth("64rem") && !desktopBuild
+  const wide = useMinWidth("64rem")
   const listScroll = useListScroll()
   const selectedSummary = useMemo(
-    () =>
-      !desktopBuild && selected ? episodes.find((episode) => episode.id === selected) : undefined,
+    () => (selected ? episodes.find((episode) => episode.id === selected) : undefined),
     [episodes, selected]
   )
   const closePanel = useCallback(() => {
@@ -207,14 +174,8 @@ function SubscriptionScreen() {
     setShowSettingsState(open)
   }
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
-  const checkedEpisodes = useMemo(() => {
-    if (!desktopBuild || checked.size === 0) return checked
-    const next = new Set<string>()
-    for (const episode of episodes) if (checked.has(episode.id)) next.add(episode.id)
-    return next
-  }, [episodes, checked])
   useEffect(() => {
-    if (desktopBuild || (!checkedEpisodes.size && !(wide && selected))) return
+    if (!checked.size && !(wide && selected)) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return
       if (
@@ -223,18 +184,12 @@ function SubscriptionScreen() {
         )
       )
         return
-      if (checkedEpisodes.size > 0) setChecked(new Set())
+      if (checked.size > 0) setChecked(new Set())
       else closePanel()
     }
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
-  }, [checkedEpisodes.size, closePanel, selected, wide])
-  const clearSelection = () => {
-    forget()
-    setChecked(new Set())
-    if (selected) void navigate({ search: {}, replace: true })
-  }
-
+  }, [checked.size, closePanel, selected, wide])
   if (AsyncResult.isInitial(result)) return <LoadingRows label="Loading Subscription" />
   if (subscription === null) {
     return (
@@ -256,16 +211,6 @@ function SubscriptionScreen() {
   }
   const overrides = subscription.playbackSettings
   const website = subscription.websiteUrl ? feedAddress(subscription.websiteUrl) : null
-  const rule = state?.downloadRules.find(
-    (r) => r.subscriptionId === subscriptionId && r.deviceId === deviceId
-  ) ?? { mode: "never" as const, keepAtMost: null }
-  const setRule = (mode: "never" | "onEntry" | "allNew", keepAtMost: number | null) =>
-    record(
-      decodeChange({
-        _tag: "SetDownloadRule",
-        rule: { subscriptionId, deviceId, mode, keepAtMost: mode === "allNew" ? keepAtMost : null }
-      })
-    )
   const setOverrides = (
     playbackSettings: PlaybackSettings.PlaybackSettingsOverride,
     playedThreshold: number | null = subscription.playedThreshold
@@ -292,7 +237,7 @@ function SubscriptionScreen() {
   const podcastActions = (
     <>
       <div className="mt-4 flex flex-wrap gap-2">
-        {!desktopBuild && !settingsInHeader && subscription.subscribed && (
+        {!settingsInHeader && subscription.subscribed && (
           <RefreshPodcastButton id={subscriptionId} title={subscription.title} />
         )}
         <button
@@ -309,7 +254,6 @@ function SubscriptionScreen() {
         </button>
         <SubscriptionButton
           key={subscriptionId}
-          {...(desktopBuild ? { armSeconds: 4 } : {})}
           title={subscription.title}
           subscribed={subscription.subscribed}
           busy={changingSubscription}
@@ -372,51 +316,6 @@ function SubscriptionScreen() {
       hidden={!wide && !showSettings}
       className="rounded-xl border bg-card"
     >
-      {localClient && (
-        <SettingsRow
-          label="Downloads on this Device"
-          htmlFor={`${id}-rule`}
-          help={
-            rule.mode === "never"
-              ? "Episodes play from the internet"
-              : rule.mode === "onEntry"
-                ? "Stored while they’re in a Playlist"
-                : "Stored as they’re published, until Played"
-          }
-        >
-          <select
-            id={`${id}-rule`}
-            aria-describedby={`${id}-rule-help`}
-            disabled={deviceId === ""}
-            value={rule.mode}
-            onChange={(event) =>
-              setRule(event.target.value as "never" | "onEntry" | "allNew", rule.keepAtMost)
-            }
-            className={fieldControl}
-          >
-            <option value="never">{ruleNames.never}</option>
-            <option value="onEntry">{ruleNames.onEntry}</option>
-            <option value="allNew">{ruleNames.allNew}</option>
-          </select>
-          {rule.mode === "allNew" && (
-            <select
-              aria-label="Keep at most"
-              value={rule.keepAtMost === null ? "" : String(rule.keepAtMost)}
-              onChange={(event) =>
-                setRule("allNew", event.target.value === "" ? null : Number(event.target.value))
-              }
-              className={`${fieldControl} mt-2`}
-            >
-              {[3, 5, 10, 20].map((n) => (
-                <option key={n} value={n}>
-                  Keep the newest {n}
-                </option>
-              ))}
-              <option value="">Keep all new ones</option>
-            </select>
-          )}
-        </SettingsRow>
-      )}
       <SettingsRow
         label="Played"
         htmlFor={`${id}-threshold`}
@@ -532,18 +431,14 @@ function SubscriptionScreen() {
     <div
       key={subscriptionId}
       data-list-scroll={listScroll && !wide ? "" : undefined}
-      data-pull-to-refresh={
-        checkedEpisodes.size > 0 || (!desktopBuild && !subscription.subscribed) ? "blocked" : ""
-      }
-      data-refresh-subscription={desktopBuild ? undefined : subscriptionId}
-      data-refresh-title={desktopBuild ? undefined : subscription.title}
+      data-pull-to-refresh={checked.size > 0 || !subscription.subscribed ? "blocked" : ""}
+      data-refresh-subscription={subscriptionId}
+      data-refresh-title={subscription.title}
       className={wide ? "flex h-full flex-col" : undefined}
     >
       <PageHeader
-        narrow={desktopBuild}
         backOnDesktop
         title={subscription.title}
-        search={<ContextualSearch scope="Episodes" {...search} />}
         back={{ to: "/library", label: "Library" }}
         subtitle={[
           subscription.author,
@@ -552,8 +447,8 @@ function SubscriptionScreen() {
           .filter(Boolean)
           .join(" · ")}
         actions={
-          checkedEpisodes.size > 0 ? (
-            <BulkBar selected={[...checkedEpisodes]} onClear={() => setChecked(new Set())} />
+          checked.size > 0 ? (
+            <BulkBar selected={[...checked]} onClear={() => setChecked(new Set())} />
           ) : settingsInHeader ? (
             <div className="flex flex-wrap items-center gap-2">
               {subscription.subscribed && (
@@ -567,9 +462,7 @@ function SubscriptionScreen() {
           ) : undefined
         }
       />
-      <div
-        className={`grid gap-6 px-5 md:px-8 ${desktopBuild ? "max-w-[960px] pb-8" : "pb-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_400px] lg:pb-0 lg:[&>aside]:h-full"}`}
-      >
+      <div className="grid gap-6 px-5 pb-8 md:px-8 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_400px] lg:pb-0 lg:[&>aside]:h-full">
         {!settingsInHeader && (
           <section
             aria-labelledby={`${id}-settings`}
@@ -593,7 +486,7 @@ function SubscriptionScreen() {
                 )}
               </div>
             </div>
-            {!desktopBuild && podcastActions}
+            {podcastActions}
             {wide ? (
               <h2
                 id={`${id}-settings`}
@@ -602,7 +495,7 @@ function SubscriptionScreen() {
                 Settings for this podcast
               </h2>
             ) : (
-              // Narrow: the Episodes lead; the settings fold away, their rule still in sight.
+              // Narrow: the Episodes lead; the settings fold away.
               <h2 id={`${id}-settings`} className="mt-4">
                 <button
                   type="button"
@@ -617,48 +510,40 @@ function SubscriptionScreen() {
                   />
                   <span className="text-row font-medium">Settings for this podcast</span>
                   <span className="ml-auto text-small text-muted-foreground">
-                    {localClient ? ruleNames[rule.mode] : "Playback settings"}
+                    Playback settings
                   </span>
                 </button>
               </h2>
             )}
             {settingsCard}
-            {desktopBuild && podcastActions}
           </section>
         )}
         <section
           aria-label="Episodes"
           data-list-scroll={wide ? "" : undefined}
-          className={desktopBuild ? "min-w-0" : "min-w-0 lg:order-first lg:-mx-8 lg:px-2"}
+          className="min-w-0 lg:order-first lg:-mx-8 lg:px-2"
         >
           <PullListContents>
-            {search.waiting ? (
-              <LoadingRows label="Searching Episodes" />
-            ) : search.query && episodes.length === 0 ? (
-              <EmptyState title="No Episodes match your search.">
-                Try other words or clear Search.
-              </EmptyState>
-            ) : !AsyncResult.isInitial(episodesResult) && episodes.length === 0 ? (
+            {!AsyncResult.isInitial(episodesResult) && episodes.length === 0 ? (
               <EmptyState title="No Episodes yet">
                 New Episodes appear when the podcast publishes.
               </EmptyState>
             ) : (
-              <div className={desktopBuild ? "-mx-5 md:-mx-8" : "-mx-5 md:-mx-8 lg:mx-0"}>
+              <div className="-mx-5 md:-mx-8 lg:mx-0">
                 <EpisodeList
-                  {...(search.query ? {} : { paging })}
+                  paging={paging}
                   episodes={episodes}
                   label={`${subscription.title} Episodes`}
                   ready={!AsyncResult.isInitial(episodesResult)}
                   selected={selected}
-                  onOpen={(episodeId, how) => {
-                    if (desktopBuild) setChecked(new Set())
-                    return navigate({
+                  onOpen={(episodeId, how) =>
+                    navigate({
                       search: { episode: episodeId },
-                      replace: how?.replace ?? desktopBuild,
-                      ...(desktopBuild ? {} : { resetScroll: false })
+                      replace: how?.replace ?? false,
+                      resetScroll: false
                     })
-                  }}
-                  checked={checkedEpisodes}
+                  }
+                  checked={checked}
                   setChecked={(update) => setChecked((previous) => update(previous))}
                   listScroll={listScroll}
                   showPodcast={false}
@@ -667,7 +552,7 @@ function SubscriptionScreen() {
             )}
           </PullListContents>
         </section>
-        {!desktopBuild && selected && (
+        {selected && (
           <DetailColumn label="Episode" openOnNarrow onClose={closePanel}>
             <EpisodePanelContent
               episodeId={selected}
@@ -678,14 +563,6 @@ function SubscriptionScreen() {
           </DetailColumn>
         )}
       </div>
-      {desktopBuild && (
-        <DesktopEpisodeInspector
-          selected={selected}
-          episodes={episodes}
-          checked={checkedEpisodes}
-          clearSelection={clearSelection}
-        />
-      )}
     </div>
   )
 }

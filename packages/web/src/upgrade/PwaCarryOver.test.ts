@@ -90,7 +90,6 @@ const server = () => {
         })
       }),
     pull: () => Effect.die("Carry-over must not pull or rebuild State"),
-    catalogue: () => Effect.die("Carry-over must not load the Library"),
     chapters: () => Effect.succeed([])
   })
   return {

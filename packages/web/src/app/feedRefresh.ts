@@ -1,7 +1,6 @@
 import { Effect, SubscriptionRef } from "effect"
 import { Atom } from "effect/reactivity"
 import { DataLayer } from "../data/DataLayer.ts"
-import { desktopStandalone } from "../lib/desktopSession.ts"
 import { checkedAgo } from "../lib/feedRefreshMessage.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
 import {
@@ -21,9 +20,7 @@ const refreshAtom = runtime
       if (command === "cancel") {
         context.set(feedRefreshAtom, {
           kind: "finished",
-          message: desktopStandalone
-            ? "Feed refresh cancelled."
-            : "Feed refresh cancelled. The server may finish the current feed.",
+          message: "Feed refresh cancelled. The server may finish the current feed.",
           error: false
         })
         yield* data.sync.pipe(Effect.ignore)
@@ -77,25 +74,20 @@ const refreshAtom = runtime
         )
         return
       }
-      yield* runFeedRefresh(data, library, (status) => context.set(feedRefreshAtom, status), {
-        standalone: desktopStandalone
-      })
+      yield* runFeedRefresh(data, library, (status) => context.set(feedRefreshAtom, status))
     })
   )
   .pipe(Atom.keepAlive)
 
 // Guard before writing to the runtime atom, since a second write interrupts its current request.
-export const refreshFeedsAtom =
-  import.meta.env.MODE === "desktop"
-    ? refreshAtom
-    : Atom.writable(
-        (get) => get(refreshAtom),
-        (ctx, command: "start" | "cancel" | PodcastRefresh) => {
-          if (
-            command !== "cancel" &&
-            (ctx.get(refreshAtom).waiting || ctx.get(feedRefreshAtom).kind === "running")
-          )
-            return
-          ctx.set(refreshAtom, command)
-        }
-      )
+export const refreshFeedsAtom = Atom.writable(
+  (get) => get(refreshAtom),
+  (ctx, command: "start" | "cancel" | PodcastRefresh) => {
+    if (
+      command !== "cancel" &&
+      (ctx.get(refreshAtom).waiting || ctx.get(feedRefreshAtom).kind === "running")
+    )
+      return
+    ctx.set(refreshAtom, command)
+  }
+)

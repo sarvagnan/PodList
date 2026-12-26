@@ -1,19 +1,15 @@
 import { type Operation, PlaybackSettings, type PlayChoices, Units } from "@podlist/domain"
 import { Effect, Layer, Queue, Stream, SubscriptionRef } from "effect"
 import { Atom } from "effect/reactivity"
-import { clientLayer, playerLayer } from "#client"
 import { DataLayer } from "../data/DataLayer.ts"
-import { Downloads } from "../downloads/DownloadService.ts"
+import { serverDataLayer } from "../data/ServerDataLayer.ts"
+import { webPlayerLayer } from "../data/WebPlayer.ts"
 import { artworkSrc } from "../lib/artwork.ts"
-import { desktopStandalone, publisherAudioUrl } from "../lib/desktopSession.ts"
 import { keepPlayChoices } from "../lib/playChoices.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
 import type { PlayingChoice } from "../platform/Playing.ts"
 import { Playback, type SleepRequest } from "../playback/Playback.ts"
 import { Transport } from "../sync/Transport.ts"
-
-// The app runtime selects its platform data and playback services at build time.
-// Only Electron waits for the local database gate.
 
 const defaults = new PlaybackSettings.PlaybackSettings({
   speed: 1,
@@ -25,7 +21,6 @@ const defaults = new PlaybackSettings.PlaybackSettings({
 const deviceName = () => {
   const ua = navigator.userAgent
   if (/Android/i.test(ua)) return "Android phone"
-  if (/Electron/i.test(ua)) return "Mac app"
   if (/Macintosh/i.test(ua)) return "Mac browser"
   return "Browser"
 }
@@ -33,29 +28,19 @@ const deviceName = () => {
 // Kept for fallback and Volume Boost; Playback reads the host URL locally (ADR 0009).
 const audioUrl = (id: string) => `/api/episodes/${id}/audio`
 
-/** Playback plays a stored download when this Device has one. */
-const PlaybackLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const downloads = yield* Downloads
-    return Playback.layer({
-      audioUrl,
-      ...(desktopStandalone ? { publisherAudioUrl } : {}),
-      localAudio: downloads.playableUrl,
-      // Reuse the 256 px artwork bucket for MediaSession instead of fetching a separate 512 px copy.
-      artworkUrl: (url) => new URL(artworkSrc(url, 128), location.origin).href
-    })
-  })
-)
+const PlaybackLive = Playback.layer({
+  audioUrl,
+  // Reuse the 256 px artwork bucket for MediaSession instead of fetching a separate 512 px copy.
+  artworkUrl: (url) => new URL(artworkSrc(url, 128), location.origin).href
+})
 
-// Vite selects the platform adapter and excludes local storage from web.
 export const AppLayer = PlaybackLive.pipe(
   Layer.provideMerge(
-    clientLayer({ defaults, deviceName: deviceName(), audioUrl, origin: location.origin })
+    serverDataLayer({ defaults, deviceName: deviceName(), origin: location.origin })
   ),
-  Layer.provide(playerLayer),
-  Layer.provide(
-    desktopStandalone ? Transport.layerStandalone : Transport.layerHttp(location.origin)
-  )
+  Layer.provideMerge(LibraryClient.layerHttp(location.origin)),
+  Layer.provide(webPlayerLayer),
+  Layer.provide(Transport.layerHttp(location.origin))
 )
 
 export const runtime = Atom.runtime(AppLayer)
@@ -85,9 +70,7 @@ export const syncStatusAtom = runtime.atom(
 export const backgroundSyncAtom = runtime.atom(
   Effect.gen(function* () {
     const engine = yield* DataLayer
-    const library = yield* LibraryClient
     yield* Effect.forkScoped(engine.runInBackground)
-    if (library.runInBackground) yield* Effect.forkScoped(library.runInBackground)
   })
 )
 
@@ -124,9 +107,6 @@ export const recordAtom = runtime.fn(
   { concurrent: true }
 )
 
-/** This Device's id: Download Rules are per Device. */
-export const deviceIdAtom = runtime.atom(Effect.map(DataLayer, (engine) => engine.deviceId))
-
 /** The loaded Entry and whether it is playing; null when nothing is queued. */
 export const nowPlayingAtom = runtime.atom(
   Stream.unwrap(
@@ -139,7 +119,6 @@ export const nowPlayingAtom = runtime.atom(
 
 type Command =
   | { readonly _tag: "toggle" }
-  | { readonly _tag: "stop" }
   | { readonly _tag: "retry" }
   | { readonly _tag: "recover" }
   | { readonly _tag: "choose"; readonly choice: PlayingChoice }
@@ -153,10 +132,6 @@ type Command =
     }
   | { readonly _tag: "setSleep"; readonly sleep: SleepRequest | null }
 
-export const flushPlaybackAtom = runtime.fn(() =>
-  Effect.flatMap(Playback, (playback) => playback.flush ?? playback.pause)
-)
-
 /** Player controls: play/pause, skip, seek and Play from here. */
 export const playbackAtom = runtime.fn((command: Command) =>
   Effect.gen(function* () {
@@ -164,8 +139,6 @@ export const playbackAtom = runtime.fn((command: Command) =>
     switch (command._tag) {
       case "toggle":
         return yield* playback.toggle
-      case "stop":
-        return yield* playback.stop ?? playback.pause
       case "retry":
         return yield* playback.retry
       case "recover":
@@ -183,29 +156,6 @@ export const playbackAtom = runtime.fn((command: Command) =>
       case "setSleep":
         return yield* playback.setSleep(command.sleep)
     }
-  })
-)
-
-/** Downloads on this Device, by Episode. */
-export const downloadsAtom = runtime.atom(
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const downloads = yield* Downloads
-      return SubscriptionRef.changes(downloads.status)
-    })
-  )
-)
-
-export type DownloadCommand = {
-  readonly _tag: "download" | "cancel" | "remove"
-  readonly episodeId: string
-}
-
-/** Download, stop, or delete an Episode's download on this Device. */
-export const downloadAtom = runtime.fn((command: DownloadCommand) =>
-  Effect.gen(function* () {
-    const downloads = yield* Downloads
-    return yield* downloads[command._tag](command.episodeId)
   })
 )
 

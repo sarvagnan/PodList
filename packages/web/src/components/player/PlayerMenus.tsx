@@ -7,12 +7,9 @@ import { playbackAtom } from "../../app/runtime.ts"
 import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { type Shown } from "../../app/playing.ts"
 import type { NowPlaying, SleepRequest } from "../../playback/Playback.ts"
-import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
-const speeds = desktopBuild
-  ? [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
-  : [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
-const sleepMinutes = desktopBuild ? [5, 10, 15, 30, 45, 60, 90, 120] : [5, 15, 30, 45, 60]
+const speeds = [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
+const sleepMinutes = [5, 15, 30, 45, 60]
 
 const trigger =
   "inline-flex h-11 items-center gap-2 rounded-full px-4 text-row font-medium text-player-foreground hover:bg-player-track active:bg-player-track/70 data-[popup-open]:bg-player-track"
@@ -103,10 +100,6 @@ export function PlayerMenus({
     : scope === "all"
       ? allSpeed
       : (current.ownSpeed ?? "default")
-  const availableSpeeds =
-    desktopBuild && typeof chosen === "number" && !speeds.includes(chosen)
-      ? [...speeds, chosen].sort((a, b) => a - b)
-      : speeds
   const sleep = (request: SleepRequest | null) => control({ _tag: "setSleep", sleep: request })
 
   const openSpeed = (focus: "first" | "last" | "checked" = "checked") => {
@@ -240,7 +233,7 @@ export function PlayerMenus({
                       </span>
                     </Menu.RadioItem>
                   )}
-                  {availableSpeeds.map((s) => (
+                  {speeds.map((s) => (
                     <Menu.RadioItem key={s} value={s} className={item}>
                       <span className="w-4">
                         <Menu.RadioItemIndicator>
