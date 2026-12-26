@@ -135,36 +135,6 @@ pub async fn push(State(app): State<Shared>, Json(body): Json<Value>) -> Result<
     run(app, move |s| apply_batch(s, batch)).await
 }
 
-// Only opt in changes for which neither the reducer nor db::save needs
-// episode_states. MarkSubscriptionPlayed also reads it during expansion.
-fn independent_of_episode_states(change: &Change) -> bool {
-    matches!(
-        change,
-        Change::AddEntry { .. }
-            | Change::MoveEntry { .. }
-            | Change::RemoveEntry { .. }
-            | Change::SetCursor { .. }
-            | Change::ReportPosition { .. }
-            | Change::RecordListening { .. }
-            | Change::CreatePlaylist { .. }
-            | Change::RenamePlaylist { .. }
-            | Change::SetClearOnPlayed { .. }
-            | Change::DeletePlaylist { .. }
-            | Change::PurgePlaylist { .. }
-            | Change::RestorePlaylist { .. }
-            | Change::SetTrashDays { .. }
-            | Change::SetFeedRefreshInterval { .. }
-            | Change::SetActivePlaylist { .. }
-            | Change::SaveView { .. }
-            | Change::DeleteView { .. }
-            | Change::SetDownloadRule { .. }
-            | Change::SetAudioSettings { .. }
-            | Change::SetPlayChoices { .. }
-            | Change::SetPlaybackSettings { .. }
-            | Change::SetSubscriptionOverrides { .. }
-    )
-}
-
 fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
     let tx =
         s.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -247,7 +217,8 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
     }
     // Move the unrelated map out solely for the infallible reducer clone.
     // Restore it before any SQL can fail, then transfer ownership on commit.
-    let reuse_episode_states = ops.iter().all(|o| independent_of_episode_states(&o.change));
+    let episodes = db::episode_changes(&ops);
+    let reuse_episode_states = matches!(episodes, db::EpisodeChanges::Independent);
     let mut next = None;
     if !ops.is_empty() {
         let untouched = reuse_episode_states.then(|| std::mem::take(&mut s.state.episode_states));
@@ -256,8 +227,12 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
                 .state;
         if let Some(rows) = untouched {
             s.state.episode_states = rows;
+            // Never silently discard writes if an existing reducer arm changes.
+            if !after.episode_states.is_empty() {
+                return Err(internal("independent sync edit wrote episode state"));
+            }
         }
-        db::save(&tx, &s.state, &after, &ops)?;
+        db::save(&tx, &s.state, &after, episodes)?;
         let now = now_ms();
         let mut put = tx.prepare_cached(
             "INSERT INTO operation_log(id, device_id, received_at, operation, change_tag) VALUES (?,
@@ -412,6 +387,130 @@ mod tests {
         assert_eq!(db::load(&server.db).unwrap(), expected);
     }
 
+    #[tokio::test]
+    async fn commit_failure_rolls_back_and_lost_ack_does_not_repeat_listening() {
+        let mut server = server();
+        let seed = edit(
+            "star",
+            json!({"_tag":"SetStar","episodeId":"e","starred":true}),
+        );
+        apply_batch(&mut server, vec![seed.clone()]).unwrap();
+        let before = server.state.clone();
+        let listen = edit(
+            "listen",
+            json!({"_tag":"RecordListening","amounts":[
+                {"day":"2026-12-20","subscriptionId":"pod","seconds":5}
+            ]}),
+        );
+        let batch = vec![
+            seed,
+            listen.clone(),
+            listen,
+            edit(
+                "feed",
+                json!({"_tag":"SetFeedRefreshInterval","minutes":60}),
+            ),
+        ];
+        // All writes succeed, including the log inserts. Only COMMIT fails.
+        server
+            .db
+            .execute_batch(
+                "CREATE TABLE deferred_failure (
+                seq INTEGER REFERENCES operation_log(seq) DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER reject AFTER INSERT ON operation_log
+             BEGIN INSERT INTO deferred_failure VALUES (-1); END;",
+            )
+            .unwrap();
+        assert!(apply_batch(&mut server, batch.clone()).is_err());
+        assert_eq!(cursors(&server.db).unwrap().state, 1);
+        assert_eq!(server.state, before);
+        assert_eq!(db::load(&server.db).unwrap(), before);
+
+        server.db.execute_batch("DROP TRIGGER reject").unwrap();
+        // The first successful response never reaches the device.
+        drop(apply_batch(&mut server, batch.clone()).unwrap());
+        server.data_version = -1; // Retry from the persisted projection.
+        let response = apply_batch(&mut server, batch).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({
+                "cursor":3, "accepted":0, "acknowledged":["star","listen","feed"]
+            })
+        );
+        assert_eq!(
+            server.state.listening_log.as_ref().unwrap()["2026-12-20"]["pod"],
+            5.
+        );
+        assert!(server.state.episode_states["e"].starred);
+        assert_eq!(server.state.feed_refresh_minutes, Some(60));
+        assert_eq!(db::load(&server.db).unwrap(), server.state);
+    }
+
+    #[test]
+    fn mixed_subscription_marks_expand_against_preceding_edits_only_once() {
+        let mut server = server();
+        server.db.execute_batch(
+            "INSERT INTO subscription(id,feed_url,title,subscribed_at) VALUES ('s','feed','pod',1);
+             INSERT INTO episode(id,subscription_id,guid,title,description,published,audio_url)
+             VALUES ('e','s','e','episode','',1,'audio');",
+        ).unwrap();
+        let mark = |id| {
+            edit(
+                id,
+                json!({"_tag":"MarkSubscriptionPlayed","subscriptionId":"s"}),
+            )
+        };
+        let batch = vec![
+            edit(
+                "add",
+                json!({"_tag":"AddEntry","playlistId":"default","episodeId":"e","placement":"next"}),
+            ),
+            edit(
+                "star",
+                json!({"_tag":"SetStar","episodeId":"e","starred":true}),
+            ),
+            mark("first"),
+            mark("already-played"),
+            edit("undo", json!({"_tag":"MarkUnplayed","episodeId":"e"})),
+            mark("again"),
+            edit(
+                "feed",
+                json!({"_tag":"SetFeedRefreshInterval","minutes":60}),
+            ),
+        ];
+        apply_batch(&mut server, batch.clone()).unwrap();
+        apply_batch(&mut server, batch).unwrap();
+        let log: Vec<Operation> = server
+            .db
+            .prepare("SELECT operation FROM operation_log ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            log.iter().map(|op| op.id.as_str()).collect::<Vec<_>>(),
+            [
+                "add",
+                "star",
+                "first",
+                "first:e",
+                "already-played",
+                "undo",
+                "again",
+                "again:e",
+                "feed"
+            ]
+        );
+        let expected = reducer::apply_operations(&Library::default(), &log, None).state;
+        assert_eq!(server.state, expected);
+        assert_eq!(db::load(&server.db).unwrap(), expected);
+    }
+
     #[test]
     fn individual_pushes_match_full_replay_across_protocol_vectors() {
         #[derive(Deserialize)]
@@ -427,10 +526,21 @@ mod tests {
             }
             let vector: Vector = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             let mut server = server();
-            let mut log = vec![edit(
-                "seed",
-                json!({"_tag":"SetStar","episodeId":"unrelated","starred":true}),
-            )];
+            // Seed both unrelated rows and facts for an episode targeted by the vectors.
+            let mut log = vec![
+                edit(
+                    "seed",
+                    json!({"_tag":"SetStar","episodeId":"unrelated","starred":true}),
+                ),
+                edit(
+                    "seed-star",
+                    json!({"_tag":"SetStar","episodeId":"A","starred":true}),
+                ),
+                edit(
+                    "seed-played",
+                    json!({"_tag":"MarkPlayed","episodeId":"A","source":{"_tag":"User"}}),
+                ),
+            ];
             apply_batch(&mut server, log.clone()).unwrap();
             for op in vector.operations {
                 tags.insert(op.change.tag());
