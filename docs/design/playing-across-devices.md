@@ -214,7 +214,7 @@ The web and GPUI apps show it like this:
 
 - A line above the player's buttons, in the bar and in Now Playing, says who plays and has the choices. Until the other Device is controlled, the player has no transport buttons, speed or sleep timer, and its seek bar only shows the Position. A button that does nothing would be worse than none.
 - Rows and the Playlists' status say "playing" only for what plays here or is controlled from here.
-- "Played on Pixel 2 minutes ago" takes the place of the podcast name, so it needs no line. The bar on a phone has it too.
+- "Played on Pixel 2 minutes ago" takes the place of the podcast name, so it needs no line. Only the web bar on a phone gives it one: beside the buttons, the name would be cut off.
 - The symbol of a Device follows its kind, and its name for an iPhone or iPad: [those say `desktop`](#in-the-apple-apps).
 - Messages use the app's ordinary short notices.
 - A pick that can't be saved, as when the web app is offline, plays nothing. The app says so and sends `StartFailed`, so no other Device takes this one for playing. What was loaded before stays.

@@ -805,6 +805,90 @@ scenario("speed", async () => {
   await mac.page.keyboard.press("Escape")
 })
 
+scenario("podcast-speed", async () => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  const own = async () => {
+    const at = `${origin}/api/reads/episodes/${library.playlists[0].cursor}`
+    const headers = { "x-podlist-protocol-version": "13" }
+    return (await admin.request.get(at, { headers })).json()
+  }
+  const { subscriptionId } = await own()
+  const save = (playbackSettings) =>
+    push([
+      { _tag: "SetSubscriptionOverrides", subscriptionId, playbackSettings, playedThreshold: null }
+    ])
+  const all = (await sounds(mac.page)).rate
+  await save({ speed: 1.35 })
+  await until("the podcast's speed", async () => (await sounds(mac.page))?.rate === 1.35)
+  // A later speed is for this podcast then, wherever it is chosen.
+  await button(phone.page, "Control").click()
+  await player(phone.page)
+    .getByRole("button", { name: /^Open Now Playing/ })
+    .first()
+    .click()
+  await phone.page.getByRole("button", { name: /^Speed/ }).click()
+  await phone.page.getByRole("menuitemradio", { name: "1.75×" }).click()
+  await until("the new speed", async () => (await sounds(mac.page))?.rate === 1.75)
+  await until("saved for the podcast", async () => (await own()).override.speed === 1.75)
+  assert.equal((await state()).playbackSettings.speed, all)
+  await phone.page.keyboard.press("Escape")
+  await phone.page.getByRole("button", { name: "Close Now Playing" }).click()
+  await save({})
+  await until("the speed of all", async () => (await sounds(mac.page))?.rate === all)
+})
+
+scenario("offline-pick", async () => {
+  const line = await cuttable()
+  const guest = await device("Android phone", { viewport: { width: 390, height: 844 } })
+  await guest.page.goto(`${line.origin}/playlists/default`)
+  const { cursor } = (await state()).playlists[0]
+  // Not the one that is loaded.
+  const row = guest.page.getByRole("button", { name: / from here$/ }).first()
+  await row.waitFor()
+  // The moment that the page notices. After that, the buttons of the rows are off.
+  await row.evaluate((row) => {
+    dispatchEvent(new Event("offline"))
+    row.click()
+  })
+  line.cut()
+  await toast(guest.page, "This Episode doesn’t play")
+  await shot(guest.page, "24-pick-not-saved-narrow")
+  await delay(1500)
+  assert.equal(await sounds(guest.page), null)
+  assert.equal((await state()).playlists[0].cursor, cursor)
+  // What it already has goes on without the server.
+  await button(guest.page, "Play").click()
+  await plays(guest.page)
+  await line.open()
+  await shows(mac.page, "Playing on Android phone", 40_000)
+  await button(guest.page, "Pause").click()
+  await silent(guest.page)
+  await hidden(mac.page, "Playing on Android phone")
+  line.cut()
+  await guest.context.close()
+})
+
+scenario("symbols", async () => {
+  for (const [name, symbol] of [
+    ["Sam’s iPhone", "smartphone"],
+    ["iPad", "tablet"],
+    ["Mac mini", "laptop"]
+  ]) {
+    const other = await peer(name)
+    try {
+      await other.play(itemOf(1, 60))
+      await shows(mac.page, `Playing on ${name}`)
+      await player(mac.page).locator(`svg.lucide-${symbol}`).waitFor()
+      if (symbol !== "laptop") await shot(mac.page, `25-${symbol}-wide`)
+      other.press({ _tag: "Pause" })
+      await until("the pause", () => !other.state.playing)
+    } finally {
+      await other.end()
+    }
+  }
+})
+
 scenario("keyboard", async () => {
   await button(mac.page, "Play").click()
   await plays(mac.page)
@@ -859,12 +943,13 @@ scenario("recent", async () => {
   await plays(mac.page)
   await button(mac.page, "Pause").click()
   await silent(mac.page)
+  await shows(phone.page, "Played on Mac browser just now")
+  await shot(phone.page, "23-recently-played-narrow")
   await player(phone.page)
     .getByRole("button", { name: /^Open Now Playing/ })
     .first()
     .click()
-  await phone.page.getByText("Played on Mac browser just now").waitFor()
-  await shot(phone.page, "23-recently-played-narrow")
+  await phone.page.getByText("Played on Mac browser just now").last().waitFor()
   await phone.page.getByRole("button", { name: "Close Now Playing" }).click()
 })
 
