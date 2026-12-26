@@ -1,5 +1,6 @@
 package app.podlist
 
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Looper
 import androidx.media3.common.DeviceInfo
@@ -13,6 +14,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.AudioDeviceInfoBuilder
+import org.robolectric.util.ReflectionHelpers
 import uniffi.podlist_core_ffi.*
 
 /** What the real service tells the shared rules, and what it does with their answers. The rules and
@@ -319,8 +322,119 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         await("asked") { last<CorePlayingEvent.WantsToRewind>()?.playlistId == DefaultPlaylistId }
         settle()
         assertFalse(ran)
-        host.perform(CorePlayingEffect.Rewind)
+        host.perform(CorePlayingEffect.Rewind(DefaultPlaylistId))
         await("rewound") { ran }
+    }
+
+    @Test fun everyRewindEndsOnceAndADroppedOneRecordsNothing() {
+        val ran = mutableListOf<String>()
+        // The rules can answer them in another order.
+        for (name in listOf("first", "second")) model.rewindPlayback(DefaultPlaylistId) { ran += name }
+        model.rewindPlayback("q") { ran += "other" }
+        await("asked") { sent.count { it is CorePlayingEvent.WantsToRewind } == 3 }
+        host.perform(CorePlayingEffect.Rewind("q"))
+        await("the other Playlist") { ran == listOf("other") }
+        host.perform(CorePlayingEffect.RewindDropped(DefaultPlaylistId))
+        host.perform(CorePlayingEffect.Rewind(DefaultPlaylistId))
+        await("only the second") { ran == listOf("other", "second") }
+
+        // The rules end before they answer. The next ones know nothing of it.
+        model.rewindPlayback(DefaultPlaylistId) { ran += "third" }
+        await("asked again") { sent.count { it is CorePlayingEvent.WantsToRewind } == 4 }
+        model.playing.open(null)
+        settle()
+        model.rewindPlayback(DefaultPlaylistId) { ran += "fourth" }
+        await("alone, at once") { ran.last() == "fourth" }
+        assertEquals(listOf("other", "second", "fourth"), ran)
+    }
+
+    @Test fun headphonesPulledOutEndTheWishToGoOn() {
+        fun output(type: Int) = AudioDeviceInfoBuilder.newBuilder().setType(type).build().also {
+            // The builder leaves out that sound goes to it.
+            ReflectionHelpers.setField(ReflectionHelpers.getField<Any>(it, "mPort"), "mRole", 2)
+            assertTrue(it.isSink)
+        }
+        val headphones = output(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        val speaker = output(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        fun lost() = sent.count { it == CorePlayingEvent.OutputLost }
+        audio.addOutputDevice(speaker, true)
+        for (when_ in listOf("during the call", "after it", "while it plays")) {
+            audio.addOutputDevice(headphones, true)
+            start("a", 10.0)
+            playing("a")
+            sent.clear()
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            await("silent") { model.playback.value?.active == false }
+            if (when_ == "during the call") audio.removeOutputDevice(headphones, true)
+            settle()
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+            settle()
+            val wished = last<CorePlayingEvent.WantsToResume>() != null
+            assertEquals(when_, when_ != "during the call", wished)
+            if (when_ == "after it") {
+                audio.removeOutputDevice(speaker, true)
+                settle()
+                assertEquals("Not what it plays through", 0, lost())
+                audio.removeOutputDevice(headphones, true)
+                settle()
+            }
+            if (when_ == "while it plays") {
+                start("a", 11.0)
+                playing("a")
+                audio.removeOutputDevice(headphones, true)
+                settle()
+                assertEquals("The player pauses itself then", 0, lost())
+            } else assertEquals(when_, 1, lost())
+        }
+    }
+
+    @Test fun whileControllingTheButtonShowsWhatWasPressed() {
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        fun shown() = model.playback.value?.playing to session.player.isPlaying
+        fun shows(plays: Boolean, what: String) {
+            await(what) { shown() == (plays to plays) }
+            settle()
+            assertEquals(what, plays to plays, shown())
+        }
+        model.playing.show(mac(controlling = true))
+        await("the Mac") { model.playback.value?.device == "Mac" && session.player.isPlaying }
+
+        model.togglePlayback()
+        await("asked") { presses().size == 1 }
+        assertEquals("At once", false, model.playing.controlled?.playing)
+        shows(false, "pressed, and nobody answered yet")
+        val place = position()
+        model.playing.show(mac(controlling = true, waiting = true))
+        shows(false, "the Mac still plays")
+        assertEquals("Where it was at the press", place, position(), 0.5)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
+        shows(false, "also for as long as that takes")
+        // The headset's one key, or the notification, means the opposite of what is shown.
+        session.player.play()
+        await("asked again") { presses().map { it.button } == listOf(CorePlayingButton.Pause, CorePlayingButton.Play) }
+        shows(true, "pressed again")
+        model.playing.show(mac(controlling = true, waiting = true))
+        model.playing.show(mac(controlling = true, playing = false))
+        shows(false, "what the Mac says after its answer")
+
+        model.togglePlayback()
+        model.playing.show(mac(controlling = true, playing = false, waiting = true))
+        shows(true, "pressed")
+        // Refused, or no answer: then the library stops waiting.
+        model.playing.show(mac(controlling = true, playing = false))
+        shows(false, "what the Mac does")
+
+        model.togglePlayback()
+        shows(true, "pressed once more")
+        // The press changed nothing there, so no other view follows.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+        shows(false, "not for ever")
+
+        model.togglePlayback()
+        shows(true, "and once more")
+        model.playing.show(mac(controlling = false, playing = true))
+        await("own player back") { model.playback.value?.device == null }
+        assertEquals("Nothing is left of it", false, model.playback.value?.active)
     }
 
     private fun otherPlaylist() = db.recordAll(listOf(Change.CreatePlaylist("q", "Other", false), Change.AddEntry("q", "b", Placement.Last)),

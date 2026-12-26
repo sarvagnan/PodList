@@ -170,9 +170,14 @@ The rules and the live connection are the shared library's `CorePlaying`
 - **Audio focus.** Media3 would go on by itself when a call ends, and by then playback may have moved. So
   the service asks for focus itself, keeps it during a short interruption, and then sends
   `WantsToResume`. It stays in the foreground meanwhile, or Android wouldn't let it start again.
+- **Headphones that are pulled out.** ExoPlayer pauses for "becoming noisy", which Android says only while
+  something plays. `PlaybackOutputs` watches the audio devices for the rest of the time, so nothing starts
+  on the speaker after a call or when playback moves here.
 - **Controlling.** `OtherDevicePlayer` takes the real player's place in the media session. What is picked
   in a car or by voice then goes to that Device. Media3 sets the item first and asks to play next, but not
-  always when something plays already, so in that case setting it is the press.
+  always when something plays already, so in that case setting it is the press. `PlayingDevices.view` has
+  Play or Pause as it was pressed last until that Device has done it, so the app, the notification and a
+  car all show it, and the next press means the opposite.
 - **Another Library, or pairing again.** Ending a connection waits up to a second for the server, so that
   happens on its own thread. From the moment a Library closes, no answer of the rules reaches the
   player (`PlayingDevices.leaving`). Pairing again with the same server makes a new connection, because

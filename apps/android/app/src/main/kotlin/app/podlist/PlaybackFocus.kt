@@ -2,6 +2,8 @@ package app.podlist
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
@@ -45,5 +47,29 @@ internal class PlaybackFocus(
         if (!held) return
         held = false
         manager.abandonAudioFocusRequest(request)
+    }
+}
+
+/**
+ * Headphones that are pulled out or switched off. Android's own word for it, "becoming noisy", comes only
+ * while something plays, and this is about the time when nothing does.
+ */
+internal class PlaybackOutputs(context: Context, private val lost: () -> Unit) {
+    private val manager = context.getSystemService(AudioManager::class.java)
+    private val callback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            if (removed.any { it.isSink && it.type in Personal }) lost()
+        }
+    }
+
+    init { manager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper())) }
+    fun close() = manager.unregisterAudioDeviceCallback(callback)
+
+    private companion object {
+        /** Without the names that the same headphones have only for a call. */
+        val Personal = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_HEARING_AID,
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER)
     }
 }
