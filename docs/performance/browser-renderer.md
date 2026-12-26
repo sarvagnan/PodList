@@ -12,7 +12,7 @@ The experiment is off by default. To try it in the hosted web app, run this in t
 localStorage.setItem("podlist:experimental-renderer", "on") // removeItem turns it off
 ```
 
-Reload after turning it off as well. The player normally reuses the same audio element across Episodes. If the renderer falls back to browser playback, reload to try the experiment again. Electron never uses it, and its build contains none of the new files.
+Reload after turning it off as well. The player normally reuses the same audio element across Episodes. If the renderer falls back to browser playback, reload to try the experiment again.
 
 ## How it works
 
@@ -118,7 +118,7 @@ Playwright's WebKit 27.2 decoded and played a WAV at 1.5× and an MP3 from 10 se
 ## Limits
 
 - **Lock screen and media keys may stop working.** Browsers normally tie them to a playing media element, and this one is silent. Not tested, and reason enough not to ship it as it is.
-- Firefox, Safari, Electron with the renderer, phones, Bluetooth, background tabs and real speakers are untested. The matching Playwright Firefox was not installed.
+- Firefox, Safari, phones, Bluetooth, background tabs and real speakers are untested. The matching Playwright Firefox was not installed.
 - The renderer's Trim Silence and effects are not connected. Those settings use the browser's playback.
 - Ogg files and MP3s without usable header information can have no known duration, so the Position slider stays disabled.
 - An M4A or other file whose timestamps jump by over 50 ms goes to the browser.

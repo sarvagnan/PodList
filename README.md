@@ -30,8 +30,7 @@ Each platform gets its own client, built to feel at home on that platform.
 | Web | React, talks to the server | No, online only | Working. Any number of tabs. |
 | Android | Kotlin, Compose, Media3 | Yes | One app for phones, foldables and tablets. Adaptive layouts and playback tested on emulators. Hardware checks remain. |
 | Mac | SwiftUI | Yes | Main features are built. Everyday playback and accessibility checks remain. |
-| [Mac (GPUI)](apps/gpui/README.md) | Rust and GPUI with the shared Mac engine | Yes | Local development build with a separate Library. |
-| Desktop (Electron) | The web UI with a local database | Yes | Runs on the Mac today. Windows and Linux packaging is planned. |
+| [Windows, Linux and Mac (GPUI)](apps/gpui/README.md) | Rust and GPUI on the shared Rust core | Yes | Development builds with a separate Library. Hardware checks on Windows and Linux remain. |
 | iPhone and iPad | SwiftUI, shared with the Mac app | Yes | iPhone development paused after the simulator tour. iPad has an initial build. |
 
 **V1 focuses on Android, the native Mac app and their sync server.** The [platform plan](docs/plans/platform-clients.md) records what has been tested and which release checks still need hardware.
@@ -45,12 +44,11 @@ packages/
   domain/    The rules: Playlists, Played, Rewind, Views, sync operations. No platform code.
   api/       The HTTP API contract shared by the server and the TypeScript clients.
   server/    Node server: fetches feeds, stores the Library, merges edits from every device.
-  web/       React app. Builds as the online web client and as the UI inside Electron.
-  desktop/   Electron shell around the web UI.
+  web/       React app. The online web client.
 apps/
   android/   Native Android app (Gradle project).
   apple/     Swift package for Mac and the other Apple targets.
-  gpui/      GPUI Mac client and a separate desktop benchmark.
+  gpui/      GPUI desktop client and a separate desktop benchmark.
 deploy/      How the server is deployed, plus its systemd unit.
 docs/        Decision records, design notes, the sync protocol, UI grading reports.
 ```
@@ -59,7 +57,7 @@ A few things are worth knowing before you read the code:
 
 - **SQLite everywhere.** The server and every offline-capable client keep the same schema, so a View is the same query on each of them.
 - **One set of rules, checked in every language.** The rules live in `packages/domain`. The Kotlin and Swift apps reimplement them, and all three must pass the same JSON test vectors in `packages/domain/protocol`. Those vectors, not any one implementation, define correct behaviour. See the [protocol docs](docs/protocol/README.md).
-- **Playback uses the publisher’s audio or a downloaded copy.** Android, Mac, web and Electron share the [Rust audio processor](packages/audio/src/lib.rs). Browser playback can use the server proxy for cross-origin audio processing and fall back to the direct URL. See [Playback Settings and audio verification](docs/performance/playback-effects.md) for client support and limitations.
+- **Playback uses the publisher’s audio or a downloaded copy.** Android, Mac, web and GPUI share the [Rust audio processor](packages/audio/src/lib.rs). Browser playback can use the server proxy for cross-origin audio processing and fall back to the direct URL. See [Playback Settings and audio verification](docs/performance/playback-effects.md) for client support and limitations.
 - **Pair each device.** Keep the server on a private network such as Tailscale. Open Settings → Server → Manage devices and server access in an administrator browser and create a separate link for each client. See [device pairing](docs/adr/0016-device-pairing.md).
 
 ## Running it
@@ -108,7 +106,6 @@ For a permanent install, [deploy/README.md](deploy/README.md) describes the setu
 - **Android:** open `apps/android` in Android Studio, or run `./gradlew assembleDebug` there. See [apps/android/README.md](apps/android/README.md) for the toolchain.
 - **Mac:** build the shared Rust engine with `sh scripts/audio/build-apple.sh` from the repository root, then run `swift run PodListMac` from `apps/apple`. See [apps/apple/README.md](apps/apple/README.md).
 - **GPUI for Mac** — Run `apps/gpui/build.sh` to create `apps/gpui/target/PodList GPUI.app`. See [setup and checks](apps/gpui/README.md).
-- **Electron:** `pnpm --filter @podlist/desktop build:app` builds `PodList.app` into `packages/desktop/out/`. `pnpm desktop:install` pulls the latest `main`, builds, and copies the app into `/Applications`.
 
 Each app asks for a server address on first launch. On Android and the Mac you can skip that and use the app on its own, then connect to a server later and bring your library across.
 

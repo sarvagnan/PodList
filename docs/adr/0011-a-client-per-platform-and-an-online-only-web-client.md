@@ -1,5 +1,7 @@
 # A client per platform, and an online-only web client
 
+> What this says about Electron is superseded by [ADR 0018](0018-gpui-replaces-electron.md), 26 Dec 2026: the GPUI app is the client for Windows, Linux and other desktops. The rest stands.
+
 PodList was one React build shipped as an installable PWA and an Electron app, with SQLite in the browser on both (ADR 0005). That local database allows one tab at a time, so a web client built on it could never behave like a web page: a second tab met an "open in another tab" wall. It exists for offline use, and offline use belongs to apps. So each platform gets its own client (decided 8 Nov 2026):
 
 - **Web:** an online-only client that talks to the server. No local database, no offline, no install as a PWA. Any number of tabs work; pressing Play in one stops the others, as on Spotify's web player. Coordination is between tabs only; other Devices stay independent and sync Positions as they do now.

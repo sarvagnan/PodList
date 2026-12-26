@@ -1,6 +1,6 @@
 # Playing across Devices
 
-**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. So are the web app, the GPUI desktop app, Android, and the Mac, iPhone and iPad apps: [in the Apple apps](#in-the-apple-apps). Every app follows [What an app has to do](#what-an-app-has-to-do). Electron hides the feature: it is being retired.**
+**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. So are the web app, the GPUI desktop app, Android, and the Mac, iPhone and iPad apps: [in the Apple apps](#in-the-apple-apps). Every app follows [What an app has to do](#what-an-app-has-to-do).**
 
 Tracked in `pod-apx.31.3` (move), `pod-apx.31.4` (control), `pod-apx.31.8` (live connection) and `pod-uijz` (shared settings).
 

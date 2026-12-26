@@ -74,19 +74,19 @@ Checked on 23 December 2026, on one Mac:
 
 In Settings → Automation, enable the MCP server and copy the client configuration for this build. The packaged `Contents/MacOS/podlist-mcp` bridge shares the 16 Mac tools. It uses the GPUI app's private socket and accesses its current Library. Keep the GPUI app running. Enable only for trusted clients because the tools can edit a connected Library and control playback. Disable in Settings to stop the listener. The **Command-Line Tool** setting is separate and also off by default. It lets [`podlist`](../cli/README.md) seek, set speed, Undo and Redo as well, through `podlist-mcp --cli` and its own `podlist-cli` socket or Windows port file. Settings shows the command's path and can copy a setup command.
 
-## Try the three Mac clients together
+## Try the two Mac clients together
 
-GPUI runs the Rust desktop session and renders its own panels. Electron hosts the web UI. The native Mac app continues to use SwiftUI. Each client can connect to the same Library with its own local profile.
+GPUI runs the Rust desktop session and renders its own panels. The native Mac app continues to use SwiftUI. Each client can connect to the same Library with its own local profile.
 
 On the development Mac with the local `podlist-grading/try-mac` fixture, catalogue and benchmark apps installed, run one of these from the repository root.
 
 ```sh
 podlist-grading/try-mac/open-benchmark.sh gpui 10000
-podlist-grading/try-mac/open-benchmark.sh all 100000
-podlist-grading/try-mac/open-benchmark.sh all /path/to/subscriptions.opml
+podlist-grading/try-mac/open-benchmark.sh both 100000
+podlist-grading/try-mac/open-benchmark.sh both /path/to/subscriptions.opml
 ```
 
-The local shortcut calls `apps/gpui/try-mac.sh`. The `mac`, `electron` and `both` options keep their previous meanings. The launcher builds **PodList GPUI Try** if absent. Run `apps/gpui/build.sh --try` after source changes. This release build has a separate bundle ID and requires a temporary Library directory.
+The local shortcut calls `apps/gpui/try-mac.sh`. Choose `mac`, `gpui` or `both`. The launcher builds **PodList GPUI Try** if absent. Run `apps/gpui/build.sh --try` after source changes. This release build has a separate bundle ID and requires a temporary Library directory.
 
 All selected apps use one loopback server and separate profiles. Synthetic runs get fresh directories under `/private/tmp`. OPML mode fetches the feeds on first import, then reuses the saved server Library and per-client profiles. Quit the apps to stop the server.
 
@@ -107,16 +107,17 @@ The test build uses a separate bundle identifier, the Rust session and a tempora
 
 The `--render` flag exercises fixture screens at 1440, 900 and 520 pixels. Omit it to skip the visual pass. Debug tests include simulated interactions that rely on GPUI’s debug-only selectors. On macOS the app writes only its own Metal frames to `target/metal/`.
 
-The run also checks the packaged MCP catalog against Electron’s schemas and reads a Playlist created in the temporary profile. It exercises keyboard traversal, bulk editing and Undo, scoped search, navigation history, a Playlist link, download playback and reconnection. The test enables MCP and, with `PODLIST_CLI_ENABLED=1`, the command-line listener only for the isolated local launch. It checks that MCP refuses the CLI-only actions and that the packaged CLI reads the Playlist and sets speed.
+The run also checks the packaged MCP catalog against the [expected tools](automation-tools.mjs) and reads a Playlist created in the temporary profile. It exercises keyboard traversal, bulk editing and Undo, scoped search, navigation history, a Playlist link, download playback and reconnection. The test enables MCP and, with `PODLIST_CLI_ENABLED=1`, the command-line listener only for the isolated local launch. It checks that MCP refuses the CLI-only actions and that the packaged CLI reads the Playlist and sets speed.
 
 ### Scope of this build
 
-This is a candidate to replace Electron. The native Mac app stays independent. The [parity report](PARITY.md) lists current verification and limitations. The desktop app has one main window and supports a resizable inspector, a local or connected Library, and an opt-in MCP bridge. macOS App Intents, Spotlight, and the Share extension belong to the SwiftUI app.
+This is the client for Windows, Linux and other desktops ([ADR 0018](../../docs/adr/0018-gpui-replaces-electron.md)). The native Mac app stays independent. The [parity report](PARITY.md) lists current verification and limitations. The desktop app has one main window and supports a resizable inspector, a local or connected Library, and an opt-in MCP bridge. macOS App Intents, Spotlight, and the Share extension belong to the SwiftUI app.
 
-The app is signed locally for development. The original benchmark below predates the Swift-backed client.
+The app is signed locally for development. The original benchmark below predates the full client.
 
 ## Original Electron comparison
 
+Electron was removed on 26 December 2026. Its results stay here as a record. To repeat the Electron half, use commit `61972bb4` and the README there. `node run.mjs bench` and `node run.mjs playing` now measure GPUI alone.
 
 This is a runnable port of the Electron playlist screen for macOS. It reads the four playlists and 515 episodes from the repository's temporary demo server, including all 500 entries of **Long listening**. The Rust client uses GPUI 0.3.0, native font rendering, Metal, Symphonia and rodio's CoreAudio output. Zed's [November GPUI report](https://zed.dev/blog/this-month-in-gpui-2026-11) motivated the experiment. This comparison cannot isolate the impact of those framework changes.
 
@@ -144,11 +145,9 @@ The launcher always creates and disposes of a local fixture. The Rust client rea
 
 ## Reproduce the comparison
 
-Run these commands from the repository root after installing dependencies. The `capture` feature enables GPUI's Metal texture readback in the optimized binary. Both benchmark windows stay hidden. Neither client touches the user's library.
+Run these commands from the repository root after installing dependencies. The `capture` feature enables GPUI's Metal texture readback in the optimized binary. The benchmark window stays hidden. It never touches the user's library.
 
 ```sh
-pnpm --filter @podlist/web exec vite build --mode desktop
-pnpm --filter @podlist/desktop build:native
 cd apps/gpui
 cargo test --release --locked --features capture
 cargo build --release --locked --features capture
@@ -157,12 +156,12 @@ mkdir -p target/smoke
 PODLIST_BENCH_IMAGES="$PWD/target/smoke" node run.mjs smoke
 node run.mjs bench 4 > target/idle.jsonl
 node run.mjs playing 4 > target/playing.jsonl
-tail -2 target/idle.jsonl target/playing.jsonl
+tail -1 target/idle.jsonl target/playing.jsonl
 ```
 
-Check the two smoke images for the **Long Episode 500** inspector. Leave the image environment variable unset for the timed runs. Each stdout line contains one trial or one of the final two aggregate records. The driver runs the clients sequentially, alternating which goes first. Each launch gets a new profile. Idle runs share a seeded server. Playback runs reseed the same fixture for each process to prevent sync writes carrying over. The playing workload starts Long Episode 001 after the startup marker and checks that playback progresses while navigating. Electron is muted at the web contents and GPUI applies zero gain at the decoder output. The launcher and fixture server are excluded from CPU and memory.
+Check the smoke image for the **Long Episode 500** inspector. Leave the image environment variable unset for the timed runs. Each stdout line contains one trial or the final aggregate record. Each launch gets a new profile. Idle runs share a seeded server. Playback runs reseed the same fixture for each process to prevent sync writes carrying over. The playing workload starts Long Episode 001 after the startup marker and checks that playback progresses while navigating. GPUI applies zero gain at the decoder output. The launcher and fixture server are excluded from CPU and memory.
 
-## What is measured
+## What was measured
 
 - **Startup** runs from immediately before process spawn to a ready message after the first title is laid out. Electron loads its normal TypeScript entry and optimized desktop renderer, initializes its profile, and follows the sidebar link. GPUI fetches and parses the two demo responses and opens directly on the playlist. These are fresh processes with warm filesystem caches. They do different amounts of work.
 - **Inspector layout** starts at synthetic key dispatch in the UI thread. GPUI dispatches the event through its window, draws a scene immediately and verifies the prepainted heading. Electron uses a DOM keyboard event, a mutation observer and a bounds check on the expected heading. Both check the requested episode. The readout excludes physical input and display presentation.
@@ -219,12 +218,11 @@ Apple M2 MacBook Air, 24 GiB, macOS 27.3 (26C62), Rust 1.102.0-nightly (c82ce156
 
 For adjacent selections, the median layout gap was 3.84 ms. The strongest practical signal was the smaller resident set even after exercising Metal. Electron also runs a full player, database, sync, routing and a richer inspector. The numbers describe the current implementations of this screen. They cannot predict what a feature-complete GPUI rewrite would save.
 
-## Three-client measurement and sync test
+## Measuring against the Mac app, and the sync test
 
-Use the production web build and the full GPUI client for this comparison. Run these commands from the repository root on a Mac. Run one test driver at a time. The driver reserves separate test bundle identifiers and clears their preferences between trials.
+Use the full GPUI client for this comparison. Run these commands from the repository root on a Mac. Run one test driver at a time. The driver reserves separate test bundle identifiers and clears their preferences between trials.
 
 ```sh
-pnpm --filter @podlist/web build
 cd apps/gpui
 sh bench/build.sh
 node bench/run.mjs sync
@@ -232,11 +230,11 @@ node bench/run.mjs run 3
 node bench/results.mjs
 ```
 
-The build stages a copy of the Apple package under `target/full/`. It adds test-only navigation, inspector measurement and invisible window setup in that copy, then builds the Mac application and the GPUI session library in Release with the temporary-storage switch. The Rust driver uses the real client and its GPUI test-support feature. Electron launches its normal entry point against the production web assets. The test requires local process inspection for the app and its child processes.
+The build stages a copy of the Apple package under `target/full/`. It adds test-only navigation, inspector measurement and invisible window setup in that copy, then builds the Mac application and the GPUI session library in Release with the temporary-storage switch. The Rust driver uses the real client and its GPUI test-support feature. The test requires local process inspection for the app and its child processes.
 
-The sync run uses a single temporary server and four clean clients. GPUI creates a Playlist and seeks. The native Mac client checks its identity and position, resumes, seeks and renames it. Electron verifies the Entry and renames it in the UI. A fresh GPUI client reads the resulting Playlist and position. The driver checks the server after each step. Run `node check.mjs` separately after `./build.sh --test` for disconnection and offline replay.
+The sync run uses a single temporary server and three clean clients. GPUI creates a Playlist and seeks. The native Mac client checks its identity and position, resumes, seeks and renames it. A fresh GPUI client reads the resulting Playlist and position. The driver checks the server after each step. Run `node check.mjs` separately after `./build.sh --test` for disconnection and offline replay.
 
-The measurement run rotates the launch order, creating a fresh server and profile for each client. Each record includes startup through first episode selection, process-tree memory, CPU time and twenty adjacent inspector layout samples during playback. The process sampler uses macOS physical footprint and also records resident size, which can double-count shared pages. Run `node bench/run.mjs native gpui electron` for untimed preparation rounds excluded from the summary. Results accumulate under `target/full/trials.jsonl`. Set `PODLIST_TRIALS` to a new results filename and pass the same path to `node bench/results.mjs` for a separate comparison.
+The measurement run rotates the launch order, creating a fresh server and profile for each client. Each record includes startup through first episode selection, process-tree memory, CPU time and twenty adjacent inspector layout samples during playback. The process sampler uses macOS physical footprint and also records resident size, which can double-count shared pages. Run `node bench/run.mjs native gpui` for untimed preparation rounds excluded from the summary. Results accumulate under `target/full/trials.jsonl`. Set `PODLIST_TRIALS` to a new results filename and pass the same path to `node bench/results.mjs` for a separate comparison.
 
 ### Full-client results with continuous scrolling on 18 December 2026
 
@@ -260,7 +258,7 @@ The Swift session retains a compact ordered array of row IDs for the current que
 
 ### Large-library scrolling
 
-Build the full clients as above. Start the local fixture with `node ../apple/Benchmarks/sync-fixture.mjs 10000` from this directory. Pass its printed origin to `node bench/run.mjs scale 10000 http://127.0.0.1:PORT` in a second terminal. Optionally append client names in launch order, for example `native gpui electron`. Stop the fixture after the clients exit. Repeat at 100000 and 1000000. The larger fixtures can take a long time to prepare and sync. Each launch uses a new profile. Results append to `target/full/scale.jsonl` unless overridden by `PODLIST_TRIALS`. Run `node bench/scale-results.mjs` to summarize the default file, or pass a file path.
+Build the full clients as above. Start the local fixture with `node ../apple/Benchmarks/sync-fixture.mjs 10000` from this directory. Pass its printed origin to `node bench/run.mjs scale 10000 http://127.0.0.1:PORT` in a second terminal. Optionally append client names in launch order, for example `native gpui`. Stop the fixture after the clients exit. Repeat at 100000 and 1000000. The larger fixtures can take a long time to prepare and sync. Each launch uses a new profile. Results append to `target/full/scale.jsonl` unless overridden by `PODLIST_TRIALS`. Run `node bench/scale-results.mjs` to summarize the default file, or pass a file path.
 
 GPUI records two separate times from process launch. `usableSeconds` ends after the first populated block can scroll eight rows and the hidden window completes a draw. `firstRows` counts the Episodes available then. `readySeconds` waits for the complete catalogue, the sync indicator to clear, and the benchmark View to draw. Search indexing runs separately and can continue after either measurement. Search checks pending rows directly, so it may be slower while indexing catches up. During initial sync, a connected client lists and searches the whole Library through its server. If the server can't answer, both cover the imported portion.
 
@@ -412,13 +410,7 @@ PODLIST_SCALE_SEED=target/full/catalogue.sqlite node bench/run.mjs scale 1000000
 
 The summary separates preloaded and fresh runs. A failed run is excluded. The GPUI driver additionally records completed samples before each jump in `target/full/scale-checkpoints.jsonl`. That diagnostic log contains partial runs and is excluded from the summary.
 
-The million-episode Electron comparison uses the same fixture rows in Electron's own schema. To reproduce the preloaded run, pass the local synthetic server database as `fixtureDb`. Use only disposable data. The template and seed directories must be new. The seeder assumes the VFS layout of the pinned Electron and wa-sqlite versions. It reads the client's schema and migrations from an isolated template after Electron exits, checks the synthetic feed count and episode count, fills the catalogue from the read-only fixture and advances the test catalogue cursor. This bypasses bulk transfer for the scroll test.
-
-```sh
-node bench/run.mjs electron-template "$origin"
-python3 bench/electron-seed.py "$fixtureDb"
-PODLIST_SCALE_SEED=electron node bench/run.mjs scale 1000000 "$origin" electron electron electron
-```
+The Electron rows below came from a seed in its own schema. The scripts for that went with Electron and are in commit `61972bb4`.
 
 #### Continuous scrolling on 18 December 2026
 

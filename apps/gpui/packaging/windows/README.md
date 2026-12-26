@@ -31,9 +31,9 @@ Run it with `/S` to install silently and `/D=<folder>` (last, unquoted) to choos
 
 All registrations are per-user under `HKCU`. Each is removed on uninstall only while it still names this install.
 
-- **OPML.** The ProgID `PodList.GPUI.OPML` is added to Open With for `.opml`. The `.opml` default and other apps' entries are unchanged. Electron PodList uses `PodList.OPML`, so both can be offered.
+- **OPML.** The ProgID `PodList.GPUI.OPML` is added to Open With for `.opml`. The `.opml` default and other apps' entries are unchanged. The removed Electron app used `PodList.OPML`, so a computer that still has it can offer both.
 - **Default apps.** `Software\PodList\GPUI\Capabilities` and `RegisteredApplications` list PodList for `.opml` and `podlist://` in Settings › Apps › Default apps. Users choose a default there. The installer never writes `UserChoice`.
-- **`podlist://`.** Windows uses `Software\Classes\podlist` when the user has not picked a default. The installer claims it only if nothing handles it yet or it already points at this install. If another app owns it, the installer leaves it, records `LinksDeferred` and prints a note. Run the installer with `/ClaimLinks` to take it over. The replaced command is saved, and uninstall restores it. Electron PodList reclaims `podlist://` every time it starts.
+- **`podlist://`.** Windows uses `Software\Classes\podlist` when the user has not picked a default. The installer claims it only if nothing handles it yet or it already points at this install. If another app owns it, the installer leaves it, records `LinksDeferred` and prints a note. Run the installer with `/ClaimLinks` to take it over. The replaced command is saved, and uninstall restores it. An Electron PodList still installed reclaims `podlist://` every time it starts.
 - **Run.** `App Paths\podlist-gpui.exe` lets Win+R and `start podlist-gpui` find the app.
 - **Start menu.** `PodList.lnk` in the user's Programs folder, found by Start search.
 

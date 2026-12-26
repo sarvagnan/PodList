@@ -1,6 +1,8 @@
 # TypeScript + Effect monorepo, React SPA client, SQLite on every side
 
-> Partly superseded by ADR 0011: the web client becomes online-only and the PWA is retired; Android and macOS get native clients; Electron stays for other desktops.
+> Partly superseded by ADR 0011: the web client becomes online-only and the PWA is retired; Android and macOS get native clients.
+>
+> The Electron parts below (the desktop app, its updates and its own copy of the web app) are superseded by [ADR 0018](0018-gpui-replaces-electron.md), 26 Dec 2026: Electron is removed, and GPUI is the client for other desktops.
 
 The system is a TypeScript monorepo built on Effect: a `domain` package (Schemas for Episodes, Entries, Views and sync operations, plus pure merge rules), a `server` package (Effect platform HTTP/RPC, feed poller, `@effect/sql` over SQLite), and a `web` package — a single-page React app shipped both as an Android-first PWA and as a macOS-only Electron desktop app, both in v1; Electron adds media keys / Now Playing integration, and runs the same browser-SQLite storage rather than a native database so there is one code path. The client keeps its own SQLite database in the browser (WASM on OPFS, via `@effect/sql-sqlite-wasm`) so Views are plain SQL and both sides share one schema; SQLite also exists natively on every platform, so a future native client keeps the same data model.
 

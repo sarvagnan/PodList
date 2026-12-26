@@ -34,7 +34,7 @@ Trials 1 to 12 cover each recording at 1.5×, 2× and 2.5× in random order. Tri
 | Rust WSOLA | The app's file decoder and scaler from commit `649639dd` | cpal, a sound device |
 | Android Sonic | Media3 1.11.2's `SonicAudioProcessor` on a desktop JVM | An Android device or emulator, `AudioTrack` |
 | Apple time-domain | AVFoundation's `.timeDomain` through `AVAssetReader` | `AVPlayer`, which the app uses, and any iPhone |
-| Browser | A media element in headless Chromium 158, captured in real time | Safari, Firefox, Electron |
+| Browser | A media element in headless Chromium 158, captured in real time | Safari, Firefox |
 
 The M2 Mac was the only device used. No engine opened an audio output.
 

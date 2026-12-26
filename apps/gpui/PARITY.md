@@ -1,6 +1,6 @@
-# GPUI and the Electron desktop client
+# GPUI and the web client
 
-The reference for GPUI is the Electron shell in [packages/desktop](../../packages/desktop) running the [web client](../../packages/web). The native Mac app remains a separate client. This comparison covers the working tree on 21 December 2026.
+The reference for GPUI is the [web client](../../packages/web). Until 26 December 2026 it was that client's desktop build in Electron, which GPUI has replaced ([ADR 0018](../../docs/adr/0018-gpui-replaces-electron.md)). The native Mac app remains a separate client. This comparison covers the working tree on 21 December 2026.
 
 ## Desktop workflows
 
@@ -19,14 +19,14 @@ The reference for GPUI is the Electron shell in [packages/desktop](../../package
 | Playing across Devices | The bar and Now Playing show what another Device plays, with Control and Move here, Continue here for one that stopped answering, the jump to where it was, and the question on Play. Rows, menus, the keyboard, media keys, MCP and `podlist` all go through the shared rules. While another Device plays and isn't controlled, everything but Play is off. Nothing of it shows with an older server. |
 | Settings | A tab for each [shared group](../../docs/design/product-behaviour.md#settings-and-listening-stats). Playback has where Play puts an Episode, Resume with context, loading ahead and Sound. Appearance has theme, contrast, motion and text size. Automation has the MCP server and the command-line tool. Listening statistics cover the week, month and all time, current and longest streaks, recent days and top Podcasts. |
 | Devices and migration | Pair a server, list and manage Devices, invite with a link or QR code, revoke access and preview bringing a local Library into a server. Transfer checkpoints support resumption. Device management requires the appropriate server permissions. |
-| Desktop integration | Native menus with Cut, Copy, Paste, field-specific Undo and Redo, named Library Undo and Redo, checked playback choices, Saved Views, Podcast, Window and Help. OPML files, drop and PodList links. The opt-in MCP bridge exposes the same 16 tool names and input schemas as Electron, with an additional optional Playlist id for play_episode. |
+| Desktop integration | Native menus with Cut, Copy, Paste, field-specific Undo and Redo, named Library Undo and Redo, checked playback choices, Saved Views, Podcast, Window and Help. OPML files, drop and PodList links. The opt-in MCP bridge exposes the same 16 tool names and input schemas as the Mac app, with an additional optional Playlist id for play_episode. |
 
 ## Differences that matter
 
 - GPUI uses system typography and native controls. It keeps the desktop sidebar and sheet model at narrow widths. At 520 px the web app switches to its phone tab bar. GPUI wraps the player controls and opens the sidebar on demand. At 900 px the inspector opens over the list. At 1440 px it sits beside it.
-- The shortcut for New Playlist is ⌘N and New View is ⇧⌘N, following the web shortcut sheet. Electron's native File menu uses ⌘N for New View. On Windows and Linux use Ctrl in place of ⌘.
+- The shortcut for New Playlist is ⌘N and New View is ⇧⌘N, following the web shortcut sheet. On Windows and Linux use Ctrl in place of ⌘.
 - macOS display preferences can increase contrast and reduce motion automatically. The GPUI preferences also offer these choices on other systems.
-- Device management is a modal in the Library window. The SwiftUI client's App Intents, Share extension and Spotlight integration are outside the Electron replacement scope.
+- Device management is a modal in the Library window. The SwiftUI client's App Intents, Share extension and Spotlight integration belong to that app. GPUI also has no tray icon, desktop search or second Library window.
 
 ## Moving a standalone Library
 
@@ -40,4 +40,4 @@ Run the [verification commands](README.md#verification) with an isolated profile
 
 The 21 December Mac run covered 78 Metal frames. Mac readbacks and web fixture captures were compared at 1440, 900 and 520 px. Different fixture data and the differences above prevent a pixel match. A render pass checks whether the app can draw each state. It does not prove that every control works.
 
-Automated interaction tests cover drag and keyboard reorder, restored Entries, field selection, clipboard actions and Japanese, Chinese and accented text passed to the input handler. These run with simulated input. Before removing Electron, validate the packaged app on each supported OS, including screen-reader speech and focus order, OS input methods, file and link registration, credentials and media keys. The automated checks use temporary data, muted playback and local services. Live accounts and real-world migration have separate risks.
+Automated interaction tests cover drag and keyboard reorder, restored Entries, field selection, clipboard actions and Japanese, Chinese and accented text passed to the input handler. These run with simulated input. Still to do: validate the packaged app on each supported OS, including screen-reader speech and focus order, OS input methods, file and link registration, credentials and media keys. The automated checks use temporary data, muted playback and local services. Live accounts and real-world migration have separate risks.

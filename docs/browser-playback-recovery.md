@@ -1,6 +1,6 @@
 # How the web player recovers lost audio
 
-The web client and the Electron app play through one `<audio>` element
+The web client plays through one `<audio>` element
 (`packages/web/src/platform/Player.ts`). The browser owns its requests, buffer and retries.
 This page says what the player adds, and what each engine does without it.
 
@@ -52,7 +52,6 @@ WebKit's answer would mark the Episode Played and start the next one.
 ```bash
 pnpm --filter @podlist/web exec playwright install firefox webkit   # once
 pnpm --filter @podlist/web e2e:recovery                             # or --project webkit
-cd packages/desktop && pnpm test:app playback-recovery
 ```
 
 The scenarios are shared (`packages/web/e2e/support/recoveryScenarios.ts`). They use a local
