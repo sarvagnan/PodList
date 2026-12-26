@@ -1,0 +1,756 @@
+//! The real [`Hub`] and the real [`PlayingRules`] of a few Devices, with a pretend network,
+//! Library and player, in virtual time.
+
+pub use podlist_core::domain::playing::{device::*, hub::*, wire::*};
+use podlist_core::domain::types::DeviceKind;
+use std::collections::{HashMap, VecDeque};
+
+const BEGAN: i64 = 1_800_000_000_000;
+/// Positions are saved this often while playing.
+const SAVE: i64 = 15_000;
+const TIMEOUT: i64 = 8_000;
+
+pub fn item(episode: &str, position: f64) -> PlayingItem {
+    PlayingItem {
+        episode_id: episode.into(),
+        playlist_id: Some("default".into()),
+        position,
+        duration: Some(36_000.0),
+        speed: 1.0,
+        sleep: None,
+    }
+}
+
+/// Position and when it was listened to.
+type Library = HashMap<String, (f64, i64)>;
+
+#[allow(clippy::large_enum_variant, reason = "one for each Device")]
+enum Stage {
+    Going,
+    Waiting(i64),
+    Back(PlayingAnswer),
+}
+struct Flight {
+    sent: i64,
+    due: i64,
+    request: PlayingRequestOut,
+    stage: Stage,
+}
+
+pub struct Dev {
+    pub who: Who,
+    pub rules: PlayingRules,
+    // The app
+    pub item: Option<PlayingItem>,
+    pub since: Option<i64>,
+    pub log: Vec<(i64, PlayingEffect)>,
+    pub library: Library,
+    /// What it knew of the places when a person last did something.
+    knew: Library,
+    knew_at: i64,
+    events: VecDeque<(i64, PlayingEvent)>,
+    pub needs_click: bool,
+    pub prepare_ms: i64,
+    /// Last time that audio for a move got ready.
+    ready_at: i64,
+    last_report: i64,
+    last_save: i64,
+    silent_since: i64,
+    /// Last time that nothing got through.
+    stood_at: i64,
+    // The network
+    pub up: bool,
+    /// Nothing gets through, but nothing breaks either.
+    pub still: bool,
+    pub latency: i64,
+    connected_since: Option<i64>,
+    connect_at: i64,
+    told: Option<PlayingStatus>,
+    /// The last status that got here.
+    hears: Option<PlayingStatus>,
+    down: VecDeque<(i64, PlayingNews)>,
+    queue: VecDeque<PlayingRequestOut>,
+    flight: Option<Flight>,
+    /// Given up here, but still on their way.
+    ghosts: Vec<PlayingRequestOut>,
+    heard: i64,
+}
+
+pub struct World {
+    pub now: i64,
+    pub hub: Hub,
+    hub_began: i64,
+    pub devs: Vec<Dev>,
+    /// What the server synced.
+    library: Library,
+    /// Where each Episode was really heard last, on whichever Device.
+    truth: Library,
+    /// Places that a person chose exactly.
+    chosen: Vec<f64>,
+    /// What must never happen.
+    pub wrong: Vec<String>,
+}
+
+fn dev(id: &str, instance: &str) -> Dev {
+    Dev {
+        who: Who {
+            device_id: id.into(),
+            instance: instance.into(),
+        },
+        rules: PlayingRules::new(id.into(), instance.into()),
+        item: None,
+        since: None,
+        log: vec![],
+        library: HashMap::new(),
+        knew: HashMap::new(),
+        knew_at: 0,
+        events: VecDeque::new(),
+        needs_click: false,
+        prepare_ms: 200,
+        ready_at: 0,
+        last_report: 0,
+        last_save: 0,
+        silent_since: 0,
+        stood_at: 0,
+        up: true,
+        still: false,
+        latency: 20,
+        connected_since: None,
+        connect_at: 0,
+        told: None,
+        hears: None,
+        down: VecDeque::new(),
+        queue: VecDeque::new(),
+        flight: None,
+        ghosts: vec![],
+        heard: 0,
+    }
+}
+
+impl Dev {
+    /// The newest place of every Episode, from the Library and from the server.
+    fn known(&self, now: i64) -> Library {
+        let mut known = self.library.clone();
+        if let Some(status) = &self.hears
+            && let Some(device) = &status.device
+        {
+            let mut at = status.clock - BEGAN - device.item_ago_millis;
+            if device.state == PlayingState::Playing && self.connected_since.is_some() {
+                // It goes on, but what it was heard to say is all that is sure.
+                at = now;
+            }
+            let place = known
+                .entry(device.item.episode_id.clone())
+                .or_insert((0.0, i64::MIN));
+            if at > place.1 {
+                *place = (device.item.position, at);
+            }
+        }
+        known
+    }
+
+    /// Where the Playing Device is by now, for all that is known here.
+    fn guess(&self, now: i64) -> Option<f64> {
+        let status = self.hears.as_ref()?;
+        let device = status.device.as_ref()?;
+        let at = status.clock - BEGAN - device.item_ago_millis;
+        Some(device.item.position + (now - at) as f64 / 1000.0)
+    }
+}
+
+impl World {
+    /// `count` Devices, "d0" and up, all on screen and connected.
+    pub fn new(count: usize) -> Self {
+        let mut world = Self {
+            now: 0,
+            hub: Hub::new(BEGAN),
+            hub_began: 0,
+            devs: (0..count).map(|i| dev(&format!("d{i}"), "1")).collect(),
+            library: HashMap::new(),
+            truth: HashMap::new(),
+            chosen: vec![],
+            wrong: vec![],
+        };
+        world.introduce();
+        for i in 0..count {
+            world.send(i, PlayingEvent::OnScreen { visible: true });
+        }
+        world.run(300);
+        world
+    }
+
+    fn introduce(&mut self) {
+        for d in &self.devs {
+            let id = &d.who.device_id;
+            self.hub.name(id, id.to_uppercase(), DeviceKind::Desktop);
+        }
+    }
+
+    fn hub_now(&self) -> i64 {
+        self.now - self.hub_began
+    }
+
+    pub fn status(&mut self) -> PlayingStatus {
+        let now = self.hub_now();
+        let nobody = Who {
+            device_id: "tv".into(),
+            instance: "1".into(),
+        };
+        self.hub.status(&nobody, now)
+    }
+
+    pub fn restart_server(&mut self) {
+        self.hub_began = self.now;
+        self.hub = Hub::new(BEGAN + self.now);
+        self.introduce();
+        for i in 0..self.devs.len() {
+            self.disconnect(i, false);
+        }
+    }
+
+    fn disconnect(&mut self, i: usize, tell: bool) {
+        let (now, hub_now) = (self.now, self.hub_now());
+        let d = &mut self.devs[i];
+        if d.connected_since.take().is_some() {
+            d.told = None;
+            d.down.clear();
+            d.down.push_back((now, PlayingNews::Disconnected {}));
+            d.connect_at = now + 1_000;
+            if tell {
+                self.hub.disconnected(&d.who, hub_now);
+            }
+        }
+    }
+
+    pub fn network(&mut self, i: usize, up: bool) {
+        self.devs[i].up = up;
+        self.devs[i].still = false;
+        if up {
+            self.devs[i].connect_at = self.now;
+        } else {
+            self.disconnect(i, true);
+            self.devs[i].ghosts.clear();
+        }
+    }
+
+    /// The system ended the app without a word, and a person opened it again.
+    pub fn relaunch(&mut self, i: usize) {
+        self.save(i);
+        self.disconnect(i, true);
+        let old = &self.devs[i];
+        let run: u32 = old.who.instance.parse().unwrap();
+        let mut new = dev(&old.who.device_id, &(run + 1).to_string());
+        new.up = old.up;
+        new.still = old.still;
+        new.latency = old.latency;
+        new.prepare_ms = old.prepare_ms;
+        new.library = old.library.clone();
+        new.connect_at = self.now;
+        new.silent_since = self.now;
+        new.item = old.item.clone().map(|loaded| PlayingItem {
+            position: old
+                .library
+                .get(&loaded.episode_id)
+                .map_or(0.0, |(position, _)| *position),
+            ..loaded
+        });
+        let loaded = new.item.clone();
+        self.devs[i] = new;
+        self.send(
+            i,
+            PlayingEvent::Player {
+                item: loaded,
+                playing: false,
+            },
+        );
+        self.send(i, PlayingEvent::OnScreen { visible: true });
+    }
+
+    pub fn send(&mut self, i: usize, event: PlayingEvent) {
+        let now = self.now;
+        if matches!(event, PlayingEvent::Prepared { .. }) {
+            self.devs[i].ready_at = now;
+        }
+        if let PlayingEvent::Press {
+            button: PlayingButton::PlayEntry { item },
+            exact: true,
+            ..
+        } = &event
+        {
+            self.chosen.push(item.position);
+        }
+        let acts = match event {
+            PlayingEvent::Press { .. } | PlayingEvent::WantsToResume { .. } => true,
+            // A question is about the place that the app had when it was asked.
+            PlayingEvent::Choose { .. } => self.view(i).question.is_none(),
+            _ => false,
+        };
+        if acts {
+            for d in &mut self.devs {
+                d.knew = d.known(now);
+                d.knew_at = now;
+            }
+        }
+        let out = self.devs[i].rules.event(now, event);
+        self.carry_out(i, out);
+    }
+    pub fn press(&mut self, i: usize, button: PlayingButton, can_ask: bool, exact: bool) {
+        self.send(
+            i,
+            PlayingEvent::Press {
+                button,
+                can_ask,
+                exact,
+            },
+        );
+    }
+    pub fn pick(&mut self, i: usize, item: PlayingItem) {
+        self.press(i, PlayingButton::PlayEntry { item }, true, false);
+    }
+    pub fn pause(&mut self, i: usize) {
+        self.press(i, PlayingButton::Pause {}, true, false);
+    }
+    pub fn play(&mut self, i: usize) {
+        self.press(i, PlayingButton::Play {}, true, false);
+    }
+    pub fn choose(&mut self, i: usize, choice: PlayingChoice) {
+        self.send(i, PlayingEvent::Choose { choice });
+    }
+    pub fn rewind(&mut self, i: usize) {
+        let playlist_id = "default".into();
+        self.send(i, PlayingEvent::WantsToRewind { playlist_id });
+    }
+    /// The Episode as a list in the app would play it.
+    pub fn listed(&self, i: usize, episode: &str) -> PlayingItem {
+        let place = self.devs[i].library.get(episode).map_or(0.0, |(p, _)| *p);
+        item(episode, place)
+    }
+    /// A phone call: the system pauses the player.
+    pub fn interrupt(&mut self, i: usize) {
+        self.save(i);
+        self.devs[i].item = self.place(i);
+        self.devs[i].since = None;
+        self.devs[i].silent_since = self.now;
+        self.report(i);
+    }
+    /// The Playlist goes on by itself.
+    pub fn next_episode(&mut self, i: usize, episode: &str) {
+        self.save(i);
+        self.devs[i].item = Some(item(episode, 0.0));
+        self.devs[i].since = Some(self.now);
+        self.save(i);
+        self.report(i);
+    }
+
+    pub fn view(&self, i: usize) -> PlayingView {
+        self.devs[i].rules.view(self.now)
+    }
+    pub fn plays(&self, i: usize) -> bool {
+        self.devs[i].since.is_some()
+    }
+    pub fn place(&self, i: usize) -> Option<PlayingItem> {
+        let d = &self.devs[i];
+        let mut item = d.item.clone()?;
+        if let Some(since) = d.since {
+            item.position += (self.now - since) as f64 / 1000.0 * item.speed;
+        }
+        Some(item)
+    }
+    #[track_caller]
+    pub fn position(&self, i: usize) -> f64 {
+        self.place(i).unwrap().position
+    }
+    pub fn starts(&self, i: usize) -> Vec<(i64, PlayingItem)> {
+        let start = |(at, effect): &(i64, PlayingEffect)| match effect {
+            PlayingEffect::Start { item, .. } => Some((*at, item.clone())),
+            _ => None,
+        };
+        self.devs[i].log.iter().filter_map(start).collect()
+    }
+    pub fn told(&self, i: usize) -> Vec<PlayingMessage> {
+        let tell = |(_, effect): &(i64, PlayingEffect)| match effect {
+            PlayingEffect::Tell { message } => Some(message.clone()),
+            _ => None,
+        };
+        self.devs[i].log.iter().filter_map(tell).collect()
+    }
+
+    // The app
+
+    fn report(&mut self, i: usize) {
+        let event = PlayingEvent::Player {
+            item: self.place(i),
+            playing: self.plays(i),
+        };
+        self.devs[i].last_report = self.now;
+        self.devs[i].events.push_back((self.now, event));
+    }
+
+    fn save(&mut self, i: usize) {
+        if let Some(item) = self.place(i) {
+            let place = (item.position, self.now);
+            self.truth.insert(item.episode_id.clone(), place);
+            self.devs[i].library.insert(item.episode_id, place);
+            self.devs[i].last_save = self.now;
+        }
+    }
+
+    fn carry_out(&mut self, i: usize, out: PlayingOutput) {
+        let now = self.now;
+        self.devs[i].queue.extend(out.requests);
+        for effect in out.effects {
+            if let PlayingEffect::Start { item, .. } = &effect {
+                self.check_place(i, item);
+            }
+            self.devs[i].log.push((now, effect.clone()));
+            let place = self.place(i);
+            let d = &mut self.devs[i];
+            match effect {
+                PlayingEffect::Prepare { id, .. } => {
+                    let ready = now + d.prepare_ms;
+                    d.events.push_back((ready, PlayingEvent::Prepared { id }));
+                    continue;
+                }
+                PlayingEffect::Start { item, .. } => {
+                    if d.since.is_some() {
+                        self.save(i);
+                    }
+                    let d = &mut self.devs[i];
+                    d.item = Some(item);
+                    d.since = (!d.needs_click).then_some(now);
+                    if d.needs_click {
+                        // A browser refuses a moment later.
+                        let failed = PlayingEvent::StartFailed { needs_click: true };
+                        d.events.push_back((now + 5, failed));
+                    }
+                }
+                PlayingEffect::PauseAndReport {} => {
+                    d.item = place;
+                    d.since = None;
+                    let item = d.item.clone().unwrap();
+                    d.events
+                        .push_back((now + 5, PlayingEvent::Yielded { item }));
+                }
+                PlayingEffect::Do { button } => {
+                    d.item = place;
+                    d.since = d.since.map(|_| now);
+                    match (button, &mut d.item) {
+                        (PlayingButton::Pause {}, _) => d.since = None,
+                        (PlayingButton::Seek { position }, Some(item)) => item.position = position,
+                        (PlayingButton::Skip { seconds }, Some(item)) => {
+                            item.position = (item.position + seconds).max(0.0);
+                        }
+                        _ => {}
+                    }
+                }
+                PlayingEffect::Rewind {} => {
+                    d.since = None;
+                    for episode in ["e", "f", "g"] {
+                        d.library.insert(episode.into(), (0.0, now));
+                        self.truth.insert(episode.into(), (0.0, now));
+                    }
+                    if let Some(item) = &mut d.item {
+                        item.position = 0.0;
+                    }
+                    let hub_now = self.hub_now();
+                    if self.devs[i].up && !self.devs[i].still {
+                        self.hub.rewound("default", hub_now);
+                    }
+                }
+                PlayingEffect::Abandon { .. } | PlayingEffect::Tell { .. } => continue,
+            }
+            if self.devs[i].since.is_none() {
+                self.devs[i].silent_since = now;
+            }
+            self.save(i);
+            self.report(i);
+        }
+    }
+
+    /// Everything that this Device knows of the place, or that was really heard, and nothing
+    /// that is older than the newest of it.
+    fn check_place(&mut self, i: usize, started: &PlayingItem) {
+        let d = &self.devs[i];
+        let episode = &started.episode_id;
+        // What changed just now may still be on its way.
+        let newest = d.knew.get(episode).copied();
+        let newest = newest.filter(|(_, at)| *at < d.knew_at - 2_000 || *at == d.knew_at);
+        let mut places = newest
+            .iter()
+            .chain(self.truth.get(episode))
+            .map(|(place, _)| *place)
+            .chain(self.chosen.iter().copied())
+            .chain(d.guess(d.knew_at));
+        // Never further back than what is saved every 15 seconds.
+        if newest.is_some() && !places.any(|place| (started.position - place).abs() <= 20.0) {
+            self.wrong.push(format!(
+                "{} d{i} starts {episode} at {}, but it knew {newest:?}",
+                self.now, started.position
+            ));
+        }
+    }
+
+    // Time
+
+    pub fn run(&mut self, ms: i64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.now += 5;
+            for i in 0..self.devs.len() {
+                self.app(i);
+                self.connection(i);
+                self.requests(i);
+            }
+            if self.now % 500 == 0 {
+                self.sync();
+                self.check_silence();
+            }
+        }
+    }
+
+    fn app(&mut self, i: usize) {
+        let now = self.now;
+        while let Some(due) = self.devs[i].events.iter().position(|(at, _)| *at <= now) {
+            let (_, event) = self.devs[i].events.remove(due).unwrap();
+            self.send(i, event);
+        }
+        if self.plays(i) && now - self.devs[i].last_report >= 10_000 {
+            self.report(i);
+        }
+        if self.plays(i) && now - self.devs[i].last_save >= SAVE {
+            self.save(i);
+        }
+        if now % 100 == 0 {
+            self.send(i, PlayingEvent::Tick {});
+        }
+    }
+
+    fn connection(&mut self, i: usize) {
+        let (now, hub_now) = (self.now, self.hub_now());
+        let wants = self.devs[i].rules.wants_connection(now);
+        if !wants {
+            self.disconnect(i, true);
+        }
+        let d = &mut self.devs[i];
+        let open = d.up && !d.still;
+        if wants && open && d.connected_since.is_none() && now >= d.connect_at {
+            d.connected_since = Some(now);
+            d.heard = now;
+            d.down
+                .push_back((now + d.latency, PlayingNews::Connected {}));
+            self.hub.connected(&d.who, hub_now);
+        }
+        if d.connected_since.is_some() {
+            let beat = now - d.heard >= 15_000;
+            if beat && open {
+                d.heard = now;
+                self.hub.heard(&d.who, hub_now);
+            } else if now - d.heard >= 30_000 {
+                self.disconnect(i, true);
+                return;
+            }
+            let status = self.hub.status(&d.who, hub_now);
+            let key = |s: &PlayingStatus| {
+                (
+                    s.revision,
+                    s.device.as_ref().map(|d| (d.state, d.reachable)),
+                )
+            };
+            if beat && open || d.told.as_ref().map(key) != Some(key(&status)) {
+                d.told = Some(status.clone());
+                d.down
+                    .push_back((now + d.latency, PlayingNews::Received { status }));
+            }
+        }
+        while !self.devs[i].still && self.devs[i].down.front().is_some_and(|(at, _)| *at <= now) {
+            let (_, news) = self.devs[i].down.pop_front().unwrap();
+            if let PlayingNews::Received { status } = &news {
+                self.devs[i].hears = Some(status.clone());
+            }
+            let out = self.devs[i].rules.news(now, news);
+            self.carry_out(i, out);
+        }
+    }
+
+    fn take(&mut self, who: &Who, action: PlayingAction) -> Result<i64, Box<PlayingAnswer>> {
+        let now = self.hub_now();
+        match action {
+            PlayingAction::Take {
+                item,
+                playing,
+                continues,
+                from,
+                pressed_at,
+                asked_at,
+            } => {
+                let taking = Taking {
+                    item,
+                    playing,
+                    continues,
+                    from,
+                    pressed_at,
+                    asked_at,
+                };
+                self.hub.take(who, &who.device_id, taking, now)
+            }
+            other => {
+                let answer = self.hub.act(who, &who.device_id, other, now);
+                Err(Box::new(answer.unwrap()))
+            }
+        }
+    }
+
+    /// One after another.
+    fn requests(&mut self, i: usize) {
+        let now = self.now;
+        let who = self.devs[i].who.clone();
+        let open = self.devs[i].up && !self.devs[i].still;
+        if open {
+            for ghost in std::mem::take(&mut self.devs[i].ghosts) {
+                let _ = self.take(&who, ghost.action);
+            }
+        }
+        let d = &mut self.devs[i];
+        if d.flight.is_none()
+            && let Some(request) = d.queue.pop_front()
+        {
+            d.flight = Some(Flight {
+                sent: now,
+                due: now + d.latency,
+                request,
+                stage: Stage::Going,
+            });
+        }
+        let Some(mut flight) = d.flight.take() else {
+            return;
+        };
+        let latency = d.latency;
+        if let Stage::Going = flight.stage
+            && open
+            && now >= flight.due
+        {
+            flight.stage = match self.take(&who, flight.request.action.clone()) {
+                Ok(number) => Stage::Waiting(number),
+                Err(answer) => {
+                    flight.due = now + latency;
+                    Stage::Back(*answer)
+                }
+            };
+        }
+        if let Stage::Waiting(number) = flight.stage
+            && let TakeResult::Answer(answer) = self.hub.taken(&who, number, self.hub_now())
+        {
+            flight.due = now + latency;
+            flight.stage = Stage::Back(answer);
+        }
+        let news = match flight.stage {
+            Stage::Back(answer) if open && now >= flight.due => PlayingNews::Answered {
+                id: flight.request.id,
+                answer,
+            },
+            _ if now - flight.sent > TIMEOUT => {
+                if let Stage::Going = flight.stage {
+                    self.devs[i].ghosts.push(flight.request.clone());
+                }
+                PlayingNews::Failed {
+                    id: flight.request.id,
+                    unavailable: false,
+                }
+            }
+            _ => {
+                self.devs[i].flight = Some(flight);
+                return;
+            }
+        };
+        let out = self.devs[i].rules.news(now, news);
+        self.carry_out(i, out);
+    }
+
+    /// The Library goes both ways, and the latest listen wins.
+    fn sync(&mut self) {
+        let hub_now = self.hub_now();
+        for i in 0..self.devs.len() {
+            let d = &mut self.devs[i];
+            if !d.up || d.still {
+                continue;
+            }
+            let mut news: Vec<_> = d
+                .library
+                .iter()
+                .filter(|(id, place)| self.library.get(*id).is_none_or(|p| p.1 < place.1))
+                .map(|(id, place)| (id.clone(), *place))
+                .collect();
+            news.sort_by_key(|(_, (_, at))| *at);
+            for (id, (position, at)) in news {
+                self.library.insert(id.clone(), (position, at));
+                let ago = self.now - at;
+                self.hub
+                    .reported(&d.who.device_id, &id, "default", position, ago, hub_now);
+            }
+            for (id, place) in &self.library {
+                if d.library.get(id).is_none_or(|p| p.1 < place.1) {
+                    d.library.insert(id.clone(), *place);
+                    // A paused Device follows.
+                    if d.since.is_none()
+                        && let Some(loaded) = d.item.as_mut().filter(|l| l.episode_id == *id)
+                    {
+                        loaded.position = place.0;
+                        let event = PlayingEvent::Player {
+                            item: d.item.clone(),
+                            playing: false,
+                        };
+                        d.events.push_back((self.now, event));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A Device that is paused and connected isn't shown as playing.
+    fn check_silence(&mut self) {
+        const SOON: i64 = 8_000;
+        for d in self.devs.iter_mut().filter(|d| d.still) {
+            d.stood_at = self.now;
+        }
+        let device = self.status().device;
+        let Some(device) = device.filter(|d| d.state == PlayingState::Playing) else {
+            return;
+        };
+        let Some(i) = self.devs.iter().position(|d| d.who.device_id == device.id) else {
+            return;
+        };
+        let d = &self.devs[i];
+        let quiet = d.since.is_none()
+            && !self.view(i).moving
+            && d.up
+            && !d.still
+            && self.now - d.ready_at.max(d.silent_since).max(d.stood_at) > SOON
+            && d.connected_since.is_some_and(|at| self.now - at > SOON);
+        if quiet && self.wrong.len() < 5 {
+            let paused = self.now - d.silent_since;
+            self.wrong
+                .push(format!("{} d{i} is silent for {paused} ms", self.now));
+        }
+    }
+
+    /// Sound, or a button that was carried out, long after anybody did anything.
+    pub fn check_late(&mut self, seen: &mut [usize], person: i64) {
+        for (i, seen) in seen.iter_mut().enumerate() {
+            let d = &self.devs[i];
+            for (at, effect) in d.log.iter().skip((*seen).min(d.log.len())) {
+                // Audio that takes its time is shown as on its way.
+                let acts = matches!(
+                    effect,
+                    PlayingEffect::Start { .. }
+                        | PlayingEffect::Do { .. }
+                        | PlayingEffect::Rewind {}
+                );
+                if acts && at - person.max(d.ready_at) > COMMAND_LIFE_MILLIS {
+                    self.wrong
+                        .push(format!("{at} d{i} {effect:?} after {} ms", at - person));
+                }
+            }
+            *seen = d.log.len();
+        }
+    }
+}
