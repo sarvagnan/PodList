@@ -316,12 +316,12 @@ async fn page(
             let (count, query, map): (&str, &str, RowMapper) = match kind.as_str() {
                 "episodes" => (
                     "SELECT count(*) FROM episode",
-                    "SELECT id,NULL FROM episode ORDER BY id",
+                    "SELECT id,NULL FROM episode ORDER BY id LIMIT ? OFFSET ?",
                     stat,
                 ),
                 "podcasts" => (
                     "SELECT count(*) FROM subscription",
-                    "SELECT id,title FROM subscription ORDER BY id",
+                    "SELECT id,title FROM subscription ORDER BY id LIMIT ? OFFSET ?",
                     stat,
                 ),
                 _ => (
@@ -332,7 +332,7 @@ async fn page(
             };
             let n: i64 = tx.query_row(count, [], |r| r.get(0))?;
             let rows = tx
-                .prepare_cached(&format!("{query} LIMIT ? OFFSET ?"))?
+                .prepare_cached(query)?
                 .query_map([size, offset], map)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             (n, rows)
@@ -646,25 +646,35 @@ fn load_episode(db: &Connection, id: String) -> Result<Response> {
     Ok(Json(item).into_response())
 }
 
-const LIST: &str = "SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
-  s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
-  s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
-  COALESCE(ec.episodes, 0) AS episodes,
-  COALESCE(ec.episodes, 0) - COALESCE(pc.played, 0) AS unplayed
-FROM subscription s
-LEFT JOIN (
-  SELECT subscription_id, count(*) AS episodes
-  FROM episode
-  GROUP BY subscription_id
-) ec ON ec.subscription_id = s.id
-LEFT JOIN (
+// Page IDs first, then count only their episodes. For a large page with sparse
+// history, grouping the played index once is cheaper than probing it per episode.
+// Stop sampling at a third of the page's episodes (the measured crossover).
+// CASE skips the unused branch. CROSS JOIN fixes the loop order in each branch.
+const LIST: &str = "WITH page AS (
+  SELECT id FROM subscription WHERE unsubscribed_at IS NULL
+  ORDER BY title COLLATE NOCASE, id LIMIT ? OFFSET ?
+), counts AS MATERIALIZED (
+  SELECT p.id, (SELECT count(*) FROM episode WHERE subscription_id = p.id) AS episodes
+  FROM page p
+), sparse_played AS MATERIALIZED (
   SELECT e.subscription_id, count(*) AS played
-  FROM episode_state st
-  JOIN episode e ON e.id = st.episode_id
+  FROM episode_state st INDEXED BY episode_state_played
+  CROSS JOIN episode e ON e.id = st.episode_id
   WHERE st.played_at IS NOT NULL
   GROUP BY e.subscription_id
-) pc ON pc.subscription_id = s.id
-WHERE s.unsubscribed_at IS NULL
+)
+SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
+  s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
+  s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
+  c.episodes, c.episodes - CASE WHEN EXISTS (
+    SELECT 1 FROM episode_state INDEXED BY episode_state_played
+    WHERE played_at IS NOT NULL LIMIT 1 OFFSET (SELECT coalesce(sum(episodes), 0) / 3 FROM counts)
+  ) THEN (
+    SELECT count(*) FROM episode e
+    CROSS JOIN episode_state st INDEXED BY episode_state_played ON st.episode_id = e.id
+    WHERE e.subscription_id = s.id AND st.played_at IS NOT NULL
+  ) ELSE coalesce((SELECT played FROM sparse_played WHERE subscription_id = s.id), 0) END AS unplayed
+FROM counts c JOIN subscription s ON s.id = c.id
 ORDER BY s.title COLLATE NOCASE, s.id";
 
 const SINGLE: &str = "SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
@@ -679,6 +689,50 @@ WHERE s.id = ?";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_pages_match_details_without_counting_off_page_episodes() {
+        let db = db::open(":memory:").unwrap();
+        db.execute_batch(
+            "INSERT INTO subscription (id, feed_url, title, subscribed_at, unsubscribed_at)
+             VALUES ('gone', 'gone', 'A', 1, 2), ('b', 'b', 'SHOW', 1, NULL),
+                    ('a', 'a', 'show', 1, NULL), ('empty', 'empty', 'Z', 1, NULL);
+             WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 2000)
+             INSERT INTO episode (id, subscription_id, guid, title, description, published, audio_url)
+             SELECT 'e'||i, CASE WHEN i <= 3 THEN 'a' ELSE 'b' END, i, 'title', '', i, 'url' FROM n;
+             INSERT INTO episode_state (episode_id, played_at, starred)
+             VALUES ('e1', 0, 0), ('e2', NULL, 1), ('e4', 1, 0);",
+        )
+        .unwrap();
+        let page = |offset| {
+            let mut stmt = db.prepare(LIST).unwrap();
+            let rows = stmt
+                .query_map([1, offset], detail)
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            (rows, stmt.get_status(rusqlite::StatementStatus::VmStep))
+        };
+        // The large show has sparse history. Later it is fully played.
+        for dense in [false, true] {
+            if dense {
+                db.execute_batch(
+                    "INSERT OR IGNORE INTO episode_state (episode_id, played_at)
+                     SELECT id, 1 FROM episode WHERE subscription_id = 'b';",
+                )
+                .unwrap();
+            }
+            for (offset, id) in ["a", "b", "empty"].into_iter().enumerate() {
+                let (rows, steps) = page(offset as i64);
+                assert_eq!(rows, [db.query_row(SINGLE, [id], detail).unwrap()]);
+                if id == "a" {
+                    // Fewer VM instructions than there are episodes in the library.
+                    assert!(steps < 2000, "small page used {steps} SQLite steps");
+                }
+            }
+            assert!(page(3).0.is_empty());
+        }
+    }
 
     #[test]
     fn continuation_round_trips_and_expires_on_restart() {

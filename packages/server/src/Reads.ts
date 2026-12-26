@@ -62,26 +62,35 @@ const viewEpisode = (r: EpisodeRow & { subscription_id: string }, includeSubscri
     starred: r.starred === 1
   })
 
-/** Single-pass GROUP BY query for listing all subscribed podcasts without N+1 subqueries. */
-const subscriptionsListQuery = `SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
-  s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
-  s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
-  COALESCE(ec.episodes, 0) AS episodes,
-  COALESCE(ec.episodes, 0) - COALESCE(pc.played, 0) AS unplayed
-FROM subscription s
-LEFT JOIN (
-  SELECT subscription_id, count(*) AS episodes
-  FROM episode
-  GROUP BY subscription_id
-) ec ON ec.subscription_id = s.id
-LEFT JOIN (
+// Page IDs first, then count only their episodes. For a large page with sparse
+// history, grouping the played index once is cheaper than probing it per episode.
+// Stop sampling at a third of the page's episodes (the measured crossover).
+// CASE skips the unused branch. CROSS JOIN fixes the loop order in each branch.
+const subscriptionsListQuery = `WITH page AS (
+  SELECT id FROM subscription WHERE unsubscribed_at IS NULL
+  ORDER BY title COLLATE NOCASE, id LIMIT ? OFFSET ?
+), counts AS MATERIALIZED (
+  SELECT p.id, (SELECT count(*) FROM episode WHERE subscription_id = p.id) AS episodes
+  FROM page p
+), sparse_played AS MATERIALIZED (
   SELECT e.subscription_id, count(*) AS played
-  FROM episode_state st
-  JOIN episode e ON e.id = st.episode_id
+  FROM episode_state st INDEXED BY episode_state_played
+  CROSS JOIN episode e ON e.id = st.episode_id
   WHERE st.played_at IS NOT NULL
   GROUP BY e.subscription_id
-) pc ON pc.subscription_id = s.id
-WHERE s.unsubscribed_at IS NULL
+)
+SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
+  s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
+  s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
+  c.episodes, c.episodes - CASE WHEN EXISTS (
+    SELECT 1 FROM episode_state INDEXED BY episode_state_played
+    WHERE played_at IS NOT NULL LIMIT 1 OFFSET (SELECT coalesce(sum(episodes), 0) / 3 FROM counts)
+  ) THEN (
+    SELECT count(*) FROM episode e
+    CROSS JOIN episode_state st INDEXED BY episode_state_played ON st.episode_id = e.id
+    WHERE e.subscription_id = s.id AND st.played_at IS NOT NULL
+  ) ELSE coalesce((SELECT played FROM sparse_played WHERE subscription_id = s.id), 0) END AS unplayed
+FROM counts c JOIN subscription s ON s.id = c.id
 ORDER BY s.title COLLATE NOCASE, s.id`
 
 /** Point lookup for a single subscription: scans only that subscription's episodes. */
@@ -118,9 +127,9 @@ const subscription = (r: SubscriptionRow) => {
 }
 
 interface PageQueries {
+  /** The final two parameters of the items query are the page size and offset. */
   readonly items: ViewQuery.CompiledQuery
   readonly count: ViewQuery.CompiledQuery
-  readonly hasInnerLimit?: boolean
 }
 
 const dayMs = 24 * 60 * 60 * 1000
@@ -205,11 +214,8 @@ export const make = Effect.gen(function* () {
         .unsafe<{ total: number }>(compiled.count.sql, [...compiled.count.params])
         .pipe(Effect.orDie)
       const total = count?.total ?? 0
-      const itemsSql = compiled.hasInnerLimit
-        ? `SELECT * FROM (${compiled.items.sql}) LIMIT ? OFFSET ?`
-        : `${compiled.items.sql}\nLIMIT ? OFFSET ?`
       const items = yield* sql
-        .unsafe<R>(itemsSql, [...compiled.items.params, size, offset])
+        .unsafe<R>(compiled.items.sql, [...compiled.items.params, size, offset])
         .pipe(Effect.orDie)
       const nextOffset = offset + items.length
       let continuation: string | null = null
@@ -243,10 +249,11 @@ export const make = Effect.gen(function* () {
         Effect.try({
           try: (): PageQueries => {
             const epoch = Units.EpochMillis.make(at)
+            const items = ViewQuery.compile(validated, epoch, serverCompileOptions)
+            const source = validated.limit === null ? items.sql : `SELECT * FROM (${items.sql})`
             return {
-              items: ViewQuery.compile(validated, epoch, serverCompileOptions),
-              count: ViewQuery.compileCount(validated, epoch, serverCompileOptions),
-              hasInnerLimit: validated.limit !== null
+              items: { sql: `${source}\nLIMIT ? OFFSET ?`, params: items.params },
+              count: ViewQuery.compileCount(validated, epoch, serverCompileOptions)
             }
           },
           catch: () => new Api.InvalidReadQuery()
@@ -503,8 +510,8 @@ export const make = Effect.gen(function* () {
           items: {
             sql:
               kind === "podcasts"
-                ? "SELECT id, title FROM subscription ORDER BY id"
-                : "SELECT id, NULL AS title FROM episode ORDER BY id",
+                ? "SELECT id, title FROM subscription ORDER BY id LIMIT ? OFFSET ?"
+                : "SELECT id, NULL AS title FROM episode ORDER BY id LIMIT ? OFFSET ?",
             params: []
           },
           count: {
