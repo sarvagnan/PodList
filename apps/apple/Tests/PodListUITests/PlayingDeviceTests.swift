@@ -635,4 +635,15 @@ struct PlayingDeviceTests {
         #expect(bench.audio.isPlaying && bench.hub.playing && bench.hub.item["episodeId"] as? String == "a")
         await bench.player.shutdown()
     }
+
+    @Test func sameAsAllPodcastsEndsASpeedThatCameWithAMove() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("b", at: 40, speed: 1.5); await bench.settle()
+        bench.playing.choose(.moveHere); await bench.until { !bench.sounding.isEmpty }
+        #expect(bench.player.displaySpeed == 1.5)
+        bench.player.clearPodcastSpeed(); await bench.settle()
+        #expect(bench.player.displaySpeed == 1 && bench.hub.item["speed"] as? Double == 1)
+        #expect(try await bench.state.playbackSettings.speed == 1)
+        await bench.player.shutdown()
+    }
 }

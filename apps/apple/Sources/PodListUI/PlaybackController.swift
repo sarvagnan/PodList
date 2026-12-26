@@ -480,7 +480,8 @@ public final class PlaybackController {
         if let podcast, scope == .thisPodcast || scope == nil && own != nil {
             var override = podcast.playbackSettings
             override.speed = speed == global.speed ? nil : speed
-            guard override.speed != own else { return }
+            // Nothing to save, but a speed that came along with a move ends all the same.
+            unchanged = override.speed == own
             subscription?.playbackSettings = override
             change = .setSubscriptionOverrides(subscriptionId: podcast.id, playbackSettings: override, playedThreshold: podcast.playedThreshold)
         } else {
