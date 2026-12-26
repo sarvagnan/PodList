@@ -1017,10 +1017,17 @@
           "playing": {
             "type": "boolean"
           },
-          "pressedAgoMillis": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
+          "pressedAt": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pressedSince": {
             "type": "boolean"
@@ -1053,7 +1060,7 @@
           "takeover",
           "item",
           "playing",
-          "pressedAgoMillis",
+          "pressedAt",
           "pressedSince",
           "problem",
           "handled"
@@ -1170,9 +1177,41 @@
           },
           "continues": {
             "type": "boolean"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pressedAt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "askedAt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           }
         },
-        "required": ["_tag", "deviceId", "instance", "item", "playing", "continues"],
+        "required": [
+          "_tag",
+          "deviceId",
+          "instance",
+          "item",
+          "playing",
+          "continues",
+          "from",
+          "pressedAt",
+          "askedAt"
+        ],
         "additionalProperties": true
       },
       {
@@ -1320,6 +1359,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64
+          },
+          "pressedAt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
           },
           "button": {
             "anyOf": [
@@ -1576,7 +1620,16 @@
             ]
           }
         },
-        "required": ["_tag", "deviceId", "instance", "takeover", "episodeId", "id", "button"],
+        "required": [
+          "_tag",
+          "deviceId",
+          "instance",
+          "takeover",
+          "episodeId",
+          "id",
+          "pressedAt",
+          "button"
+        ],
         "additionalProperties": true
       },
       {

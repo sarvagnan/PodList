@@ -23,7 +23,7 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tungstenite::Message;
 
@@ -39,6 +39,9 @@ const QUIET: i64 = 20_000;
 const SLOW: i64 = 3_000;
 /// Timers of the system stop while it sleeps, so look at the clock this often.
 const LOOK: i64 = 5_000;
+
+/// How long [`PlayingClient::stop`] waits for the last word to get out.
+const LAST_WORD: Duration = Duration::from_secs(1);
 
 /// The app. Called on a thread of the client, one call at a time and in order. Return at once.
 pub trait PlayingHost: Send + Sync + 'static {
@@ -63,7 +66,9 @@ enum Input {
     /// From the connection with this number.
     Live(u64, Heard),
     News(Box<PlayingNews>),
-    Stop,
+    Then(Box<dyn FnOnce() + Send>),
+    /// Stop, and wait this long for the last requests.
+    Stop(Duration),
 }
 
 enum Heard {
@@ -76,6 +81,10 @@ enum Heard {
 pub struct PlayingClient {
     input: Sender<Input>,
     view: Arc<Mutex<PlayingView>>,
+    stopped: Arc<AtomicBool>,
+    worker: ThreadId,
+    /// Closes when the worker has ended.
+    ended: Mutex<Option<Receiver<()>>>,
 }
 
 impl PlayingClient {
@@ -93,7 +102,8 @@ impl PlayingClient {
         let shown = rules.view(0);
         let view = Arc::new(Mutex::new(shown.clone()));
         let (input, inputs) = mpsc::channel();
-        let requests = match &server {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let asking = match &server {
             Some(server) => Some(ask(
                 Arc::clone(&server.transport),
                 device_id.clone(),
@@ -102,14 +112,17 @@ impl PlayingClient {
             )?),
             None => None,
         };
+        let (requests, asked) = asking.unzip();
         let worker = Worker {
             rules,
             host,
+            stopped: Arc::clone(&stopped),
             shown,
             view: Arc::clone(&view),
             clock: Clock::new(),
             input: input.clone(),
             requests,
+            asked,
             server,
             path: format!(
                 "protocol={PROTOCOL_VERSION}&deviceId={}&instance={instance}",
@@ -121,10 +134,20 @@ impl PlayingClient {
             backoff: FIRST_WAIT,
             connect_at: 0,
         };
-        thread::Builder::new()
+        let (end, ended) = mpsc::channel();
+        let worker = thread::Builder::new()
             .name("podlist-playing".into())
-            .spawn(move || worker.run(&inputs))?;
-        Ok(Self { input, view })
+            .spawn(move || {
+                worker.run(&inputs);
+                drop::<Sender<()>>(end);
+            })?;
+        Ok(Self {
+            input,
+            view,
+            stopped,
+            worker: worker.thread().id(),
+            ended: Mutex::new(Some(ended)),
+        })
     }
 
     /// Something happened in the app. Returns at once.
@@ -132,14 +155,38 @@ impl PlayingClient {
         let _ = self.input.send(Input::Event(event));
     }
 
+    /// Runs `done` on the thread that calls the host, after everything that follows at once from
+    /// what was sent before. For a caller that has to answer what became of a press.
+    pub fn then(&self, done: impl FnOnce() + Send + 'static) {
+        let _ = self.input.send(Input::Then(Box::new(done)));
+    }
+
     /// The last view that was shown.
     pub fn view(&self) -> PlayingView {
         lock(&self.view).clone()
     }
 
-    /// Disconnects. The host hears nothing more, apart from a call that is under way.
+    /// Disconnects. Events from before still count, but the host hears nothing more once this
+    /// returns, and playback that is on its way here doesn't come. It is [`Self::finish`] with 1
+    /// second at most.
     pub fn stop(&self) {
-        let _ = self.input.send(Input::Stop);
+        self.finish(LAST_WORD);
+    }
+
+    /// For an app that quits: stops, but first waits up to `wait` until the server has heard what
+    /// was said before, and that this Device paused if playback was here. Without anything to say
+    /// it returns at once, and from within a call to the host it doesn't wait.
+    pub fn finish(&self, wait: Duration) {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = self.input.send(Input::Stop(wait));
+        if thread::current().id() != self.worker
+            && let Some(ended) = lock(&self.ended).take()
+        {
+            // It says nothing. It only ends.
+            let _ = ended.recv_timeout(wait);
+        }
     }
 }
 
@@ -212,12 +259,15 @@ struct Cursors {
 struct Worker {
     rules: PlayingRules,
     host: Arc<dyn PlayingHost>,
+    stopped: Arc<AtomicBool>,
     /// With the times of `clock`.
     shown: PlayingView,
     view: Arc<Mutex<PlayingView>>,
     clock: Clock,
     input: Sender<Input>,
     requests: Option<Sender<PlayingRequestOut>>,
+    /// Closes when every request was sent, after `requests` did.
+    asked: Option<Receiver<()>>,
     server: Option<PlayingServer>,
     path: String,
     link: Option<Link>,
@@ -252,16 +302,35 @@ impl Worker {
                 }
                 Ok(Input::News(news)) => self.rules.news(at, *news),
                 Ok(Input::Live(number, heard)) => self.heard(at, number, heard),
+                Ok(Input::Then(done)) => {
+                    done();
+                    continue;
+                }
                 Err(RecvTimeoutError::Timeout) => self.rules.event(at, PlayingEvent::Tick {}),
-                Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Input::Stop(wait)) => {
+                    let output = self.rules.news(at, PlayingNews::Leaving {});
+                    self.carry_out(at, output);
+                    self.requests = None;
+                    if let Some(asked) = &self.asked {
+                        let _ = asked.recv_timeout(wait);
+                    }
+                    return;
+                }
             };
             self.carry_out(at, output);
         }
     }
 
+    fn tell(&self, call: impl FnOnce(&dyn PlayingHost)) {
+        if !self.stopped.load(Ordering::Acquire) {
+            call(self.host.as_ref());
+        }
+    }
+
     fn carry_out(&mut self, at: i64, output: PlayingOutput) {
         for effect in output.effects {
-            self.host.perform(effect);
+            self.tell(|host| host.perform(effect));
         }
         for request in output.requests {
             let id = request.id;
@@ -279,7 +348,7 @@ impl Worker {
             self.shown = view.clone();
             let view = self.since_1970(at, view);
             lock(&self.view).clone_from(&view);
-            self.host.show(view);
+            self.tell(|host| host.show(view));
         }
     }
 
@@ -432,7 +501,7 @@ impl Worker {
                 ..next
             };
             if self.cursors.replace(known) != Some(known) || next.reset {
-                self.host.sync_wanted();
+                self.tell(|host| host.sync_wanted());
             }
         }
         PlayingOutput::default()
@@ -478,14 +547,16 @@ fn listen(
     Ok(())
 }
 
-/// Sends requests one after another, each when the one before was answered.
+/// Sends requests one after another, each when the one before was answered. The receiver closes
+/// when the last one was.
 fn ask(
     transport: Arc<dyn SyncTransport>,
     device_id: String,
     instance: String,
     input: Sender<Input>,
-) -> std::io::Result<Sender<PlayingRequestOut>> {
+) -> std::io::Result<(Sender<PlayingRequestOut>, Receiver<()>)> {
     let (requests, queue) = mpsc::channel::<PlayingRequestOut>();
+    let (end, asked) = mpsc::channel::<()>();
     thread::Builder::new()
         .name("podlist-playing-ask".into())
         .spawn(move || {
@@ -512,6 +583,7 @@ fn ask(
                 // Also after `stop`: that this Device paused is still worth saying.
                 let _ = input.send(Input::News(Box::new(news)));
             }
+            drop(end);
         })?;
-    Ok(requests)
+    Ok((requests, asked))
 }

@@ -2,7 +2,7 @@
 //! docs/design/playing-across-devices.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use podlist_core::domain::playing::hub::{Hub, TakeResult, Who};
+use podlist_core::domain::playing::hub::{Hub, TakeResult, Taking, Who};
 use podlist_core::domain::playing::wire::*;
 use podlist_core::domain::types::DeviceKind;
 
@@ -65,7 +65,7 @@ impl Server {
             takeover,
             item: Some(item),
             playing,
-            pressed_ago_millis: pressed_ago,
+            pressed_at: Some(START + now - pressed_ago),
             pressed_since,
             problem: None,
             handled: vec![],
@@ -73,7 +73,27 @@ impl Server {
         self.act(id, action, now).status().clone()
     }
     fn take(&mut self, id: &str, item: PlayingItem, continues: bool, now: i64) -> i64 {
-        self.0.take(&who(id), id, item, true, continues, now)
+        self.take_at(id, item, continues, None, (now, now), now)
+            .unwrap()
+    }
+    fn take_at(
+        &mut self,
+        id: &str,
+        item: PlayingItem,
+        continues: bool,
+        from: Option<i64>,
+        (pressed, asked): (i64, i64),
+        now: i64,
+    ) -> Result<i64, Box<PlayingAnswer>> {
+        let taking = Taking {
+            item,
+            playing: true,
+            continues,
+            from,
+            pressed_at: START + pressed,
+            asked_at: START + asked,
+        };
+        self.0.take(&who(id), id, taking, now)
     }
     fn plays(&mut self, id: &str, item: PlayingItem, now: i64) -> i64 {
         let number = self.take(id, item, false, now);
@@ -91,10 +111,10 @@ impl Server {
     fn stop(&mut self, id: &str, takeover: i64, item: PlayingItem, now: i64) {
         self.act(id, PlayingAction::Yield { takeover, item }, now);
     }
-    fn status(&self, id: &str, now: i64) -> PlayingStatus {
+    fn status(&mut self, id: &str, now: i64) -> PlayingStatus {
         self.0.status(&who(id), now)
     }
-    fn device(&self, now: i64) -> PlayingDevice {
+    fn device(&mut self, now: i64) -> PlayingDevice {
         self.status("tv", now).device.unwrap()
     }
     fn press(&mut self, number: i64, episode: &str, id: &str, now: i64) -> PlayingAnswer {
@@ -102,6 +122,7 @@ impl Server {
             takeover: number,
             episode_id: episode.into(),
             id: id.into(),
+            pressed_at: START + now,
             button: PlayingButton::Pause {},
         };
         self.act("phone", action, now)
@@ -120,7 +141,7 @@ impl Server {
 fn a_slow_answer_does_not_make_an_old_press_newer() {
     let mut server = Server::new();
     let mac = server.plays("mac", item("e", 100.0), 0);
-    server.0.disconnected(&who("mac"));
+    server.0.disconnected(&who("mac"), 0);
     let pixel = server.plays("pixel", item("e", 101.0), 1_000);
     // It took 3 seconds to get here, so it looks as if Play was pressed at 3,000.
     let status = server.announce("mac", Some(mac), item("e", 105.0), true, 2_000, 5_000);
@@ -171,7 +192,7 @@ fn without_an_answer_in_three_seconds_it_starts_from_the_last_known_place() {
 fn a_device_that_is_gone_or_paused_is_not_waited_for() {
     let mut server = Server::new();
     server.plays("mac", item("e", 100.0), 0);
-    server.0.disconnected(&who("mac"));
+    server.0.disconnected(&who("mac"), 0);
     let pixel = server.take("pixel", item("e", 90.0), true, 1_000);
     assert_eq!(
         server.taken("pixel", pixel, 1_000),
@@ -220,7 +241,7 @@ fn another_episode_keeps_its_own_place() {
 fn after_playing_offline_the_latest_press_wins_and_the_other_place_is_offered() {
     let mut server = Server::new();
     server.plays("mac", item("e", 100.0), 1_000_000);
-    server.0.disconnected(&who("pixel"));
+    server.0.disconnected(&who("pixel"), 0);
     // The Pixel played on by itself since before the Mac started.
     let status = server.announce("pixel", None, item("e", 700.0), true, 600_000, 1_010_000);
     assert!(!status.device.unwrap().here);
@@ -278,7 +299,7 @@ fn after_a_restart_devices_announce_themselves_and_numbers_go_on_rising() {
         takeover: None,
         item: Some(item("e", 1.0)),
         playing: false,
-        pressed_ago_millis: 0,
+        pressed_at: None,
         pressed_since: true,
         problem: None,
         handled: vec![],
@@ -349,7 +370,7 @@ fn commands_live_five_seconds_and_only_for_what_the_person_saw() {
     // They belong to that takeover.
     let pixel = server.plays("mac", item("e", 100.0), 10_001);
     assert_eq!(server.claim("mac", 10_001), Vec::<String>::new());
-    server.0.disconnected(&who("mac"));
+    server.0.disconnected(&who("mac"), 0);
     assert_eq!(
         reason(server.press(pixel, "e", "z", 10_002)),
         Some(PlayingRefusal::Unreachable)
@@ -370,7 +391,7 @@ fn a_removed_device_vanishes_and_nobody_waits_for_it() {
     server.plays("mac", item("e", 100.0), 2);
     let phone = server.take("phone", item("e", 0.0), true, 3);
     assert_eq!(server.taken("phone", phone, 4), None);
-    server.0.disconnected(&who("mac"));
+    server.0.disconnected(&who("mac"), 0);
     assert_eq!(
         server.taken("phone", phone, 5),
         Some((item("e", 100.0), false))
@@ -413,10 +434,152 @@ fn several_tabs_of_one_browser_are_told_apart() {
     assert_eq!((status.id.as_str(), status.here), ("mac", false));
     let number = server
         .0
-        .take(&tab, "mac", item("e", 0.0), true, true, 1_000);
+        .take(
+            &tab,
+            "mac",
+            Taking {
+                item: item("e", 0.0),
+                playing: true,
+                continues: true,
+                from: None,
+                pressed_at: START + 1_000,
+                asked_at: START + 1_000,
+            },
+            1_000,
+        )
+        .unwrap();
     server.stop("mac", mac, item("e", 101.0), 1_050);
     assert!(matches!(
         server.0.taken(&tab, number, 1_050),
         TakeResult::Answer(PlayingAnswer::Taken { exact: true, .. })
     ));
+}
+
+#[test]
+fn a_press_is_as_old_as_it_is_however_long_it_waited() {
+    let mut server = Server::new();
+    let mac = server.plays("mac", item("e", 100.0), 0);
+    let command = |id: &str, pressed: i64| PlayingAction::Command {
+        takeover: mac,
+        episode_id: "e".into(),
+        id: id.into(),
+        pressed_at: START + pressed,
+        button: PlayingButton::Play {},
+    };
+    let late = |answer: PlayingAnswer| {
+        let late = PlayingRefusal::Late;
+        matches!(answer, PlayingAnswer::Refused { reason, .. } if reason == late)
+    };
+    assert!(late(server.act("phone", command("old", 5_000), 10_000)));
+    assert!(!late(server.act("phone", command("new", 7_000), 10_000)));
+    // A clock that is wrong can't make a press live longer.
+    assert!(!late(server.act("phone", command("odd", 90_000), 10_000)));
+    let PlayingAnswer::Commands { commands, .. } =
+        server.act("mac", PlayingAction::Claim {}, 11_999)
+    else {
+        panic!("no commands")
+    };
+    let ages: Vec<_> = commands.iter().map(|c| c.ago_millis).collect();
+    assert_eq!(ages, [4_999, 1_999]);
+    // A takeover too, by when it was asked: the audio may have taken its time before.
+    let mut take = |asked: i64| {
+        let from = Some(mac);
+        server.take_at("phone", item("e", 0.0), true, from, (0, asked), 20_000)
+    };
+    assert!(late(*take(15_000).unwrap_err()));
+    assert!(take(15_001).is_ok());
+}
+
+#[test]
+fn of_two_presses_the_later_one_wins_in_whatever_order_they_arrive() {
+    let mut server = Server::new();
+    let mac = server.plays("mac", item("e", 100.0), 3_000);
+    let mut take = |from: Option<i64>, pressed: i64| {
+        server.take_at(
+            "phone",
+            item("f", 0.0),
+            false,
+            from,
+            (pressed, pressed),
+            4_000,
+        )
+    };
+    let answer = *take(None, 2_000).unwrap_err();
+    let PlayingAnswer::Superseded { takeover, status } = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(takeover < mac);
+    assert_eq!(status.device.unwrap().takeover, mac);
+    // It saw that one play, so its time is only a rough guess.
+    assert!(take(Some(mac), 2_000).is_ok());
+    // Nothing plays over there: then nobody is stopped by an old press.
+    let mut server = Server::new();
+    let mac = server.plays("mac", item("e", 100.0), 3_000);
+    server.stop("mac", mac, item("e", 101.0), 3_500);
+    let old = server.take_at("phone", item("f", 0.0), false, None, (2_000, 2_000), 4_000);
+    assert!(old.is_ok());
+}
+
+#[test]
+fn positions_that_were_heard_offline_are_newer_than_the_last_word() {
+    let mut server = Server::new();
+    let mac = server.plays("mac", item("e", 100.0), 0);
+    let report = |server: &mut Server, position: f64, ago: i64, now: i64| {
+        server
+            .0
+            .reported("pixel", "e", "default", position, ago, now);
+        server.device(now).item.position
+    };
+    // It plays: what others heard before says nothing.
+    assert_eq!(report(&mut server, 900.0, 0, 5_000), 100.0);
+    server.stop("mac", mac, item("e", 150.0), 50_000);
+    assert_eq!(report(&mut server, 900.0, 60_000, 100_000), 150.0, "older");
+    assert_eq!(report(&mut server, 900.0, 10_000, 100_000), 900.0);
+    assert_eq!(server.device(100_000).item_ago_millis, 10_000);
+    server.0.reported("pixel", "f", "default", 7.0, 0, 100_000);
+    assert_eq!(
+        server.device(100_000).item.position,
+        900.0,
+        "another Episode"
+    );
+    // An app that was closed while it played had saved more than it had said.
+    let mut closed = Server::new();
+    closed.plays("mac", item("e", 100.0), 0);
+    closed.0.disconnected(&who("mac"), 9_000);
+    assert_eq!(report(&mut closed, 900.0, 500, 9_500), 100.0, "elsewhere");
+    let saved = |server: &mut Server| {
+        server
+            .0
+            .reported("mac", "e", "default", 108.0, 1_000, 10_000);
+        server.device(10_000).item.position
+    };
+    assert_eq!(saved(&mut closed), 108.0);
+    // After a Rewind the Library knows best.
+    server.0.rewound("default", 110_000);
+    assert!(server.device(110_000).item_ago_millis > 86_400_000);
+}
+
+#[test]
+fn an_app_that_was_closed_and_opened_again_is_paused_after_five_seconds() {
+    let mut server = Server::new();
+    server.plays("mac", item("e", 100.0), 0);
+    server.0.disconnected(&who("mac"), 1_000);
+    let again = Who {
+        device_id: "mac".into(),
+        instance: "two".into(),
+    };
+    // Only broken, for all that is known.
+    assert_eq!(server.0.changes_at(1_500), Some(30_000));
+    server.0.connected(&again, 2_000);
+    assert_eq!(server.0.changes_at(2_000), Some(6_000));
+    assert_eq!(server.device(5_999).state, PlayingState::Playing);
+    assert_eq!(server.device(6_000).state, PlayingState::Paused);
+    assert_eq!(server.0.changes_at(6_000), None);
+    // A connection that broke and came back is another matter.
+    let mut server = Server::new();
+    server.plays("mac", item("e", 100.0), 0);
+    server.0.connected(&again, 500);
+    server.0.disconnected(&who("mac"), 1_000);
+    server.0.connected(&who("mac"), 3_000);
+    assert_eq!(server.device(20_000).state, PlayingState::Playing);
 }

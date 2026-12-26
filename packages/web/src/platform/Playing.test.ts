@@ -52,7 +52,14 @@ const item: Playing.Item = {
   sleep: null
 } as Playing.Item
 
-const nobody = { revision: 1, device: null, offer: null, recent: null, commands: 0 }
+const nobody = {
+  revision: 1,
+  clock: 1_000_000,
+  device: null,
+  offer: null,
+  recent: null,
+  commands: 0
+}
 const mac = {
   id: "mac",
   name: "Mac",
@@ -186,6 +193,83 @@ describe("the playing client of a tab", () => {
       expect(effects.map((effect) => effect._tag)).toEqual(["Prepare", "Start"])
     })
     expect(effects[1]).toEqual({ _tag: "Start", item: there, picked: false })
+    live.stop()
+    client.stop()
+  })
+
+  it("says that it paused when it stops, and tells its host nothing more", async () => {
+    const asked: Array<Playing.Request> = []
+    let answer: (response: Response) => void = () => {}
+    const { client, effects, live, open, shown } = await connect((body) => {
+      asked.push(JSON.parse(body))
+      return new Promise((resolve) => {
+        answer = resolve
+      })
+    })
+    open({ _tag: "Playing", ...nobody })
+    client.send({
+      _tag: "Press",
+      button: { _tag: "PlayEntry", item },
+      canAsk: true,
+      exact: false
+    })
+    client.send({ _tag: "Player", item, playing: true })
+    await vi.waitFor(() => {
+      expect(asked).toHaveLength(1)
+    })
+    client.send({ _tag: "Player", item, playing: false })
+    const [told, view] = [effects.length, shown()]
+    client.stop()
+    // At once, although the first has no answer: the page may be closing.
+    expect(asked[1]).toMatchObject({ _tag: "Announce", playing: false })
+    answer(Response.json({ _tag: "Announced", status: { ...nobody, revision: 9, device: mac } }))
+    live.stop()
+    client.send({ _tag: "Player", item, playing: true })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(asked).toHaveLength(2)
+    expect(effects).toHaveLength(told)
+    expect(shown()).toBe(view)
+  })
+
+  it("can be stopped from within a call to its host", async () => {
+    const seen: Array<string> = []
+    const client: PlayingClient = new PlayingClient({
+      core: await initCoreWasm(),
+      deviceId: "web",
+      host: {
+        perform: (effect) => {
+          seen.push(effect._tag)
+          client.stop()
+        },
+        show: () => seen.push("show")
+      }
+    })
+    client.send({
+      _tag: "Press",
+      button: { _tag: "PlayEntry", item },
+      canAsk: true,
+      exact: false
+    })
+    client.send({ _tag: "Press", button: { _tag: "Pause" }, canAsk: true, exact: false })
+    expect(seen).toEqual(["Start"])
+  })
+
+  it("isn't disconnected by the socket before, when that breaks at last", async () => {
+    vi.useFakeTimers()
+    const { client, live, open, shown } = await connect(async () => new Response(null))
+    const first = Socket.opened[0]
+    // The network was away, and timers of a hidden tab may not run.
+    vi.setSystemTime(Date.now() + 6_000)
+    client.send({ _tag: "OnScreen", visible: true })
+    expect(Socket.opened).toHaveLength(2)
+    open({ _tag: "Playing", ...nobody, revision: 2, device: mac })
+    first?.onclose?.()
+    first?.onerror?.()
+    first?.say({ state: 9, library: 9, reset: false })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(live.isConnected).toBe(true)
+    expect(shown()?.available).toBe(true)
+    expect(Socket.opened).toHaveLength(2)
     live.stop()
     client.stop()
   })

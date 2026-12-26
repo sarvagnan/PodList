@@ -422,6 +422,22 @@ fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
     typealias FfiType = Int32
     typealias SwiftType = Int32
@@ -2287,12 +2303,19 @@ public func FfiConverterTypeCorePlaybackContract_lower(_ value: CorePlaybackCont
 public protocol CorePlayingProtocol: AnyObject, Sendable {
 
     /**
+     * For an app that quits: the same, but it waits up to `wait_millis` on a slow network, and
+     * 5 seconds at most. Without anything to say it returns at once.
+     */
+    func finish(waitMillis: UInt32)
+
+    /**
      * Something happened in the app. Never blocks. What follows from it comes to the host.
      */
     func send(event: CorePlayingEvent)
 
     /**
-     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     * Disconnects. If playback is here, the server first hears that it paused, so this can take
+     * up to a second. Afterwards the host hears nothing more, apart from a call under way.
      */
     func stop()
 
@@ -2359,6 +2382,17 @@ open class CorePlaying: CorePlayingProtocol, @unchecked Sendable {
 
 
     /**
+     * For an app that quits: the same, but it waits up to `wait_millis` on a slow network, and
+     * 5 seconds at most. Without anything to say it returns at once.
+     */
+open func finish(waitMillis: UInt32)  {try! rustCall() {
+    uniffi_podlist_core_ffi_fn_method_coreplaying_finish(self.uniffiClonePointer(),
+        FfiConverterUInt32.lower(waitMillis),$0
+    )
+}
+}
+
+    /**
      * Something happened in the app. Never blocks. What follows from it comes to the host.
      */
 open func send(event: CorePlayingEvent)  {try! rustCall() {
@@ -2369,7 +2403,8 @@ open func send(event: CorePlayingEvent)  {try! rustCall() {
 }
 
     /**
-     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     * Disconnects. If playback is here, the server first hears that it paused, so this can take
+     * up to a second. Afterwards the host hears nothing more, apart from a call under way.
      */
 open func stop()  {try! rustCall() {
     uniffi_podlist_core_ffi_fn_method_coreplaying_stop(self.uniffiClonePointer(),$0
@@ -10277,10 +10312,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status() != 14623) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_method_coreplaying_finish() != 21688) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_method_coreplaying_send() != 1697) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_podlist_core_ffi_checksum_method_coreplaying_stop() != 3640) {
+    if (uniffi_podlist_core_ffi_checksum_method_coreplaying_stop() != 1854) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_method_coreplaying_view() != 43749) {

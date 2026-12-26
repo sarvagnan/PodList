@@ -715,6 +715,11 @@ void*_Nonnull uniffi_podlist_core_ffi_fn_clone_coreplaying(void*_Nonnull ptr, Ru
 void uniffi_podlist_core_ffi_fn_free_coreplaying(void*_Nonnull ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_FINISH
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_FINISH
+void uniffi_podlist_core_ffi_fn_method_coreplaying_finish(void*_Nonnull ptr, uint32_t wait_millis, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_SEND
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_FN_METHOD_COREPLAYING_SEND
 void uniffi_podlist_core_ffi_fn_method_coreplaying_send(void*_Nonnull ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
@@ -1842,6 +1847,12 @@ uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_prefetch(v
 #ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYBACKCONTRACT_STATUS
 #define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYBACKCONTRACT_STATUS
 uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status(void
+
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_FINISH
+#define UNIFFI_FFIDEF_UNIFFI_PODLIST_CORE_FFI_CHECKSUM_METHOD_COREPLAYING_FINISH
+uint16_t uniffi_podlist_core_ffi_checksum_method_coreplaying_finish(void
 
 );
 #endif

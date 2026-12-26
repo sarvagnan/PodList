@@ -1,12 +1,15 @@
 //! `POST /api/playing` and the `Playing` message on the live connection (protocol 13).
 //! `packages/domain/src/Playing.ts` has the same shapes and is the source of the schemas.
 //!
-//! Every time is an age in milliseconds. No clock of a Device is ever compared with another.
+//! No clock of a Device is ever compared with another. What the server says has an age in
+//! milliseconds. What a Device says has a time of the server's clock, which every status shows:
+//! the Device adds what passed on its own clock since. The way of that status isn't counted, so
+//! such a time is never later than it really was, however long a request waits on its way.
 
 use crate::domain::types::DeviceKind;
 use serde::{Deserialize, Serialize};
 
-/// A command is dropped when it is older than this.
+/// A press that is older than this does nothing any more, here or on another Device.
 pub const COMMAND_LIFE_MILLIS: i64 = 5_000;
 /// A playing Device that hasn't been heard from for this long is lost.
 pub const LOST_AFTER_MILLIS: i64 = 30_000;
@@ -94,10 +97,10 @@ pub enum PlayingAction {
         /// `None` when there is nothing to say about playback here.
         item: Option<PlayingItem>,
         playing: bool,
-        /// How long ago Play was last pressed here.
-        pressed_ago_millis: i64,
+        /// When Play was last pressed here, on the server's clock. `None` for never.
+        pressed_at: Option<i64>,
         /// That was after `takeover`, and the server may not have heard of it. Otherwise it
-        /// knows the order itself, better than by an age that grew on its way.
+        /// knows the order itself, better than by a time that a Device estimates.
         pressed_since: bool,
         problem: Option<PlayingProblem>,
         /// The latest commands that were carried out.
@@ -110,6 +113,13 @@ pub enum PlayingAction {
         playing: bool,
         /// Go on from the other Device's place, instead of from `item`.
         continues: bool,
+        /// The takeover that the person saw playing and moved from, so they pressed after it.
+        from: Option<i64>,
+        /// When Play was pressed, on the server's clock. A later press elsewhere wins.
+        pressed_at: i64,
+        /// When this Device was ready and asked. It may be long after the press, when the audio
+        /// took its time. Refused when that is over 5 seconds ago.
+        asked_at: i64,
     },
     /// This Device has stopped, here.
     Yield { takeover: i64, item: PlayingItem },
@@ -120,6 +130,8 @@ pub enum PlayingAction {
         episode_id: String,
         /// Made up by the sender. A repeat with the same id counts once.
         id: String,
+        /// On the server's clock.
+        pressed_at: i64,
         button: PlayingButton,
     },
     /// Fetch the commands for this Device. Each is given out once.
@@ -187,6 +199,8 @@ pub enum PlayingRefusal {
     Unreachable,
     /// Too many commands are waiting.
     Busy,
+    /// It was asked over 5 seconds ago.
+    Late,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,6 +209,7 @@ pub struct PlayingCommand {
     pub id: String,
     pub episode_id: String,
     pub button: PlayingButton,
+    /// Since the press.
     pub ago_millis: i64,
 }
 
@@ -204,6 +219,9 @@ pub struct PlayingCommand {
 pub struct PlayingStatus {
     /// Rises with every change, also across restarts of the server.
     pub revision: i64,
+    /// The server's clock when it said this: milliseconds, and never back.
+    #[serde(default)]
+    pub clock: i64,
     pub device: Option<PlayingDevice>,
     /// Another Device was further along in the Episode that goes on here.
     pub offer: Option<PlayingOffer>,
@@ -211,6 +229,25 @@ pub struct PlayingStatus {
     pub recent: Option<PlayingRecent>,
     /// Commands wait for this Device. It fetches them with `Claim`.
     pub commands: usize,
+}
+
+impl PlayingStatus {
+    /// Nothing happened between the two, apart from time.
+    pub fn same_as(&self, other: &Self) -> bool {
+        let timeless = |status: &Self| {
+            let mut status = status.clone();
+            status.clock = 0;
+            if let Some(device) = &mut status.device {
+                device.item_ago_millis = 0;
+                device.heard_ago_millis = 0;
+            }
+            if let Some(recent) = &mut status.recent {
+                recent.ago_millis = 0;
+            }
+            status
+        };
+        self.revision == other.revision && timeless(self) == timeless(other)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

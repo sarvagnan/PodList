@@ -618,8 +618,9 @@ export const serverDataLayer = (options: {
           () =>
             Effect.sync(() => {
               disposed = true
-              live.stop()
+              // Its last word needs the connection.
               playing?.stop()
+              live.stop()
               window.removeEventListener("online", online)
               window.removeEventListener("offline", offline)
               window.removeEventListener("beforeunload", beforeUnload)

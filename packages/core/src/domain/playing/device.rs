@@ -8,8 +8,9 @@
 //!
 //! `at` is milliseconds of a clock that never goes back and goes on while the Device sleeps.
 //!
-//! Only [`PlayingEffect::Start`] starts sound. It comes right after a press here, a command
-//! that is younger than 5 seconds, or the end of an interruption that nothing overtook.
+//! Only [`PlayingEffect::Start`] starts sound. It comes right after a press here, within 5
+//! seconds of one on another Device, when a move that shows it is on its way is ready, or at the
+//! end of an interruption that nothing overtook.
 
 use super::wire::*;
 use crate::domain::types::DeviceKind;
@@ -20,15 +21,21 @@ const ANNOUNCE_EVERY: i64 = 10_000;
 const RETRY: i64 = 2_000;
 /// After the connection breaks, what was known counts this long. Then this Device is offline.
 const KNOWN_FOR: i64 = 10_000;
-/// A takeover that was answered later than this doesn't start sound any more.
-const TAKE_LIFE: i64 = 10_000;
+/// A takeover that isn't answered by then doesn't do anything here any more.
+const TAKE_LIFE: i64 = COMMAND_LIFE_MILLIS;
+/// A Rewind waits this long for the other Device to stop, and then goes on without.
+const REWIND_WAIT: i64 = 4_500;
 const PREPARE_LIFE: i64 = 30_000;
 const COMMAND_WAIT: i64 = COMMAND_LIFE_MILLIS + 1_000;
 const RESUME_WAIT: i64 = 3_000;
 /// A Device that paused keeps its connection for this long, so it can be controlled.
 const LINGER: i64 = 60_000;
-/// The other Device's place counts for this long after it paused. By then it has synced.
+/// The other Device's place counts for this long after it stopped. By then it has synced.
 const PLACE_LIFE: i64 = 120_000;
+/// Positions are saved every 15 seconds, so the Library may be behind by this much.
+const PLACE_LAG: f64 = 20.0;
+/// A server that takes part says so right after connecting.
+const OLDER_AFTER: i64 = 5_000;
 const RECENT: i64 = 3_600_000;
 /// A Position that is off by this much was moved by someone.
 const SEEK: f64 = 2.0;
@@ -135,6 +142,9 @@ pub enum PlayingNews {
         id: u64,
         unavailable: bool,
     },
+    /// The app quits, or goes to another server. What must still be said comes at once, also
+    /// while another request is on its way.
+    Leaving {},
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,19 +304,33 @@ struct Move {
     picked: bool,
     phase: Phase,
     since: i64,
+    pressed_at: i64,
+    /// Whose playback it is.
+    from: Option<Source>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Source {
+    device_id: String,
+    name: String,
+    takeover: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum TakeFor {
     /// Sound has started here already.
     Sound,
-    Move,
+    /// The move with this id. By the time of the answer it may be cancelled or another.
+    Move(u64),
     Rewind,
+    /// Nothing waits for the answer any more.
+    Nothing,
 }
 
 #[derive(Debug, Clone)]
 struct Question {
     item: PlayingItem,
+    picked: bool,
     exact: bool,
     device_id: String,
 }
@@ -336,6 +360,10 @@ pub struct PlayingRules {
     on_screen: bool,
     item: Option<PlayingItem>,
     item_at: i64,
+    /// When the place of `item` was last made here, by listening or by a person.
+    placed_at: Option<i64>,
+    /// The last Rewind here. The Library has the places of that Playlist since.
+    rewound: Option<(String, i64)>,
     playing: bool,
     /// Sound was asked for with `Start` and the player hasn't said yet that it plays.
     starting: bool,
@@ -347,6 +375,7 @@ pub struct PlayingRules {
     handled: Vec<String>,
 
     connected: bool,
+    connected_at: i64,
     /// When the connection broke.
     broke_at: Option<i64>,
     /// This connection has said that its server takes part, with a first `Playing` message.
@@ -357,8 +386,14 @@ pub struct PlayingRules {
     /// The server knows what plays here, so its word counts.
     settled: bool,
     status: Option<(PlayingStatus, i64)>,
+    /// The name of the last Playing Device that wasn't this one.
+    last_other: String,
+    /// How far the server's clock is ahead of the one here, at least, and when that was heard.
+    ahead: Option<(i64, i64)>,
     /// The takeover this Device holds, or held when it was last heard.
     held: Option<i64>,
+    /// A takeover got no answer, so the server may think that this Device plays.
+    unsure: bool,
     /// Playback went to another Device and hasn't been started here since.
     moved: bool,
 
@@ -390,6 +425,8 @@ impl PlayingRules {
             on_screen: false,
             item: None,
             item_at: 0,
+            placed_at: None,
+            rewound: None,
             playing: false,
             starting: false,
             pressed_at: None,
@@ -398,13 +435,17 @@ impl PlayingRules {
             problem: None,
             handled: Vec::new(),
             connected: false,
+            connected_at: 0,
             broke_at: None,
             confirmed: false,
             available: false,
             known: false,
             settled: false,
             status: None,
+            last_other: String::new(),
+            ahead: None,
             held: None,
+            unsure: false,
             moved: false,
             announcing: None,
             announced: None,
@@ -442,6 +483,8 @@ impl PlayingRules {
             PlayingEvent::StartFailed { needs_click } => {
                 self.starting = false;
                 self.playing = false;
+                // It can still be asked again from afar.
+                self.paused_at = Some(at);
                 self.problem = Some(match needs_click {
                     true => PlayingProblem::NeedsClick,
                     false => PlayingProblem::CannotPlay,
@@ -461,6 +504,8 @@ impl PlayingRules {
         match news {
             PlayingNews::Connected {} => {
                 self.connected = true;
+                self.connected_at = at;
+                self.ahead = None;
                 self.confirmed = false;
                 self.settled = false;
                 self.retry_at = None;
@@ -485,6 +530,7 @@ impl PlayingRules {
             }
             PlayingNews::Answered { id, answer } => self.answered(at, id, answer),
             PlayingNews::Failed { id, unavailable } => self.failed(at, id, unavailable),
+            PlayingNews::Leaving {} => self.leave(at),
         }
         self.finish(at)
     }
@@ -522,7 +568,14 @@ impl PlayingRules {
         [
             announce,
             self.retry_at,
-            self.moving.as_ref().map(|m| m.since + PREPARE_LIFE),
+            self.moving.as_ref().map(|m| match m.phase {
+                Phase::Taking => m.since + TAKE_LIFE,
+                Phase::Preparing | Phase::PreparingAgain => m.since + PREPARE_LIFE,
+            }),
+            self.taking
+                .filter(|(_, why, _)| *why == TakeFor::Rewind)
+                .map(|(_, _, since)| since + REWIND_WAIT),
+            (self.connected && !self.confirmed).then_some(self.connected_at + OLDER_AFTER),
             self.resuming.map(|(_, until)| until),
             self.pressed.iter().map(|p| p.at + COMMAND_WAIT).min(),
             self.broke_at
@@ -548,13 +601,19 @@ impl PlayingRules {
             };
         };
         let device = status.device.as_ref().filter(|d| !self.same_device(d));
-        let other = |d: &PlayingDevice| PlayingOther {
-            id: d.id.clone(),
-            name: d.name.clone(),
-            kind: d.kind,
-            item: d.item.clone(),
-            as_of: since - d.item_ago_millis,
-            heard_at: since - d.heard_ago_millis,
+        let other = |d: &PlayingDevice| {
+            let (item, as_of) = match d.state {
+                PlayingState::Lost => self.newest(d),
+                _ => (d.item.clone(), since - d.item_ago_millis),
+            };
+            PlayingOther {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                kind: d.kind,
+                item,
+                as_of,
+                heard_at: since - d.heard_ago_millis,
+            }
         };
         let bar = match device {
             Some(d) if d.state == PlayingState::Lost => PlayingBar::Lost { device: other(d) },
@@ -625,10 +684,12 @@ impl PlayingRules {
         device.here || device.id == self.device_id
     }
 
-    /// The Playing Device, when that is not this app or tab.
+    /// The Playing Device, when that is not this app or tab. Nor one of this Device that is no
+    /// longer connected: the app was killed or the page reloaded, and nobody is left to move from.
     fn other(&self, at: i64) -> Option<&PlayingDevice> {
         let (status, _) = self.status.as_ref().filter(|_| self.informed(at))?;
-        status.device.as_ref().filter(|d| !d.here)
+        let gone = |d: &PlayingDevice| self.same_device(d) && !d.reachable;
+        status.device.as_ref().filter(|d| !d.here && !gone(d))
     }
 
     fn sounds_elsewhere(&self, at: i64) -> Option<&PlayingDevice> {
@@ -654,14 +715,102 @@ impl PlayingRules {
         }
     }
 
+    /// Where to go on from a Device that stopped, and when it was there. A newer place from here
+    /// counts instead.
+    fn newest(&self, device: &PlayingDevice) -> (PlayingItem, i64) {
+        let since = self.status.as_ref().map_or(0, |(_, since)| *since);
+        let as_of = since - device.item_ago_millis;
+        match (&self.item, self.placed_at) {
+            (Some(item), Some(placed))
+                if placed >= as_of && item.episode_id == device.item.episode_id =>
+            {
+                (item.clone(), placed)
+            }
+            _ => (device.item.clone(), as_of),
+        }
+    }
+
+    /// The place of a Device that stopped, if that is newer than what the app says of the same
+    /// Episode. The app has it from the Library, which hears of it a little later, or not at all
+    /// without a connection.
+    fn newer_there(&self, at: i64, item: &PlayingItem) -> Option<PlayingItem> {
+        let (status, since) = self.status.as_ref()?;
+        let device = status.device.as_ref().filter(|d| {
+            !d.here && d.item.episode_id == item.episode_id && status.recent.is_none()
+        })?;
+        let as_of = since - device.item_ago_millis;
+        let placed = self
+            .item
+            .as_ref()
+            .filter(|i| i.episode_id == item.episode_id)
+            .and(self.placed_at);
+        let rewound = self
+            .rewound
+            .as_ref()
+            .filter(|(id, _)| item.playlist_id.as_ref() == Some(id))
+            .map(|(_, rewound)| *rewound);
+        if placed.max(rewound).is_some_and(|here| here >= as_of) {
+            return None;
+        }
+        let further = device.item.position - item.position;
+        // The same listening, only saved a little earlier.
+        let behind = further > 0.0 && further <= PLACE_LAG;
+        // Another run of this very app has nothing that its own Library doesn't.
+        let fresh = at - as_of <= PLACE_LIFE && !self.same_device(device);
+        // If it still plays by now, that isn't known: this Device is offline.
+        (behind || fresh).then(|| device.item.clone())
+    }
+
+    /// A time here on the server's clock, never later than it was. See [`super::wire`].
+    fn on_server(&self, at: i64) -> i64 {
+        at + self.ahead.map_or(0, |(ahead, _)| ahead)
+    }
+
+    fn hear_clock(&mut self, at: i64, clock: i64) {
+        let ahead = clock - at;
+        // The least delayed says most. But the clocks don't run equally fast, so not for long.
+        if self
+            .ahead
+            .is_none_or(|(best, heard)| ahead >= best || at - heard > 60_000)
+        {
+            self.ahead = Some((ahead, at));
+        }
+    }
+
+    /// The server thinks that this app or tab is the Playing Device.
+    fn is_named(&self) -> bool {
+        self.status
+            .as_ref()
+            .and_then(|(s, _)| s.device.as_ref())
+            .is_some_and(|d| d.here)
+    }
+
     /// Whether this app or tab has the role, as far as the server said.
     fn has_it(&self) -> bool {
+        self.settled && self.is_named()
+    }
+
+    /// The server says that this Device plays, but it is silent.
+    fn is_wronged(&self) -> bool {
         self.settled
-            && self
-                .status
-                .as_ref()
-                .and_then(|(s, _)| s.device.as_ref())
-                .is_some_and(|d| d.here)
+            && !(self.playing || self.starting || self.yielding)
+            && self.moving.is_none()
+            && self.status.as_ref().is_some_and(|(s, _)| {
+                s.device
+                    .as_ref()
+                    .is_some_and(|d| d.here && d.state == PlayingState::Playing)
+            })
+    }
+
+    /// Another Device was asked to stop, and may still play.
+    fn is_waiting(&self) -> bool {
+        self.live() && self.taking.is_some_and(|(_, why, _)| why != TakeFor::Sound)
+    }
+
+    /// A Rewind waits for the other Device to stop. The places here change with it, so nothing
+    /// is played before.
+    fn rewinds(&self) -> bool {
+        matches!(self.taking, Some((_, TakeFor::Rewind, _)))
     }
 
     // The app
@@ -671,6 +820,12 @@ impl PlayingRules {
         let asked = self.starting;
         // The player may say that it is still paused while it loads.
         self.starting &= !playing;
+        let loaded = |item: &Option<PlayingItem>| item.as_ref().map(|i| i.episode_id.clone());
+        if playing || was.0 {
+            self.placed_at = Some(at);
+        } else if loaded(&was.1) != loaded(&item) {
+            self.placed_at = None;
+        }
         self.item = item;
         self.item_at = at;
         self.playing = playing;
@@ -695,7 +850,9 @@ impl PlayingRules {
     }
 
     fn news_about_player(&self, at: i64) -> bool {
-        if !self.playing && self.held.is_none() {
+        // Or it will hold it, once the server has answered.
+        let taking = matches!(self.taking, Some((_, TakeFor::Sound, _)));
+        if !self.playing && self.held.is_none() && !taking {
             return false;
         }
         let Some(last) = &self.announced else {
@@ -742,10 +899,19 @@ impl PlayingRules {
                     let device_id = device.id.clone();
                     self.question = Some(Question {
                         item,
+                        picked: true,
                         exact,
                         device_id,
                     });
                     return;
+                }
+                PlayingButton::PlayEntry { item } if !other_episode && exact => {
+                    PlayingButton::PlayEntry {
+                        item: PlayingItem {
+                            position: item.position,
+                            ..self.there(at, device)
+                        },
+                    }
                 }
                 PlayingButton::PlayEntry { .. } if !other_episode => PlayingButton::Play {},
                 button => button,
@@ -760,15 +926,28 @@ impl PlayingRules {
                 Some(item) if !self.playing => item,
                 _ => return,
             },
+            // Where it goes on isn't known before it is here.
+            PlayingButton::Seek { .. } | PlayingButton::Skip { .. } if self.moving.is_some() => {
+                return;
+            }
             button => {
-                if matches!(button, PlayingButton::Pause {}) {
-                    self.abandon();
-                    self.starting = false;
-                }
-                self.out.effects.push(PlayingEffect::Do { button });
+                self.work(at, button);
                 return;
             }
         };
+        if self.rewinds() {
+            return;
+        }
+        // It is coming here already.
+        if let Some(m) = &self.moving
+            && (!picked || (!exact && m.item.episode_id == item.episode_id))
+        {
+            return;
+        }
+        if self.moving.is_some() || self.is_waiting() {
+            self.begin_move(at, item, picked, exact);
+            return;
+        }
         let Some(device) = self.sounds_elsewhere(at) else {
             self.start(at, item, picked, exact);
             return;
@@ -777,6 +956,7 @@ impl PlayingRules {
             let device_id = device.id.clone();
             self.question = Some(Question {
                 item,
+                picked,
                 exact,
                 device_id,
             });
@@ -785,19 +965,51 @@ impl PlayingRules {
         self.begin_move(at, item, picked, exact);
     }
 
+    fn place(&mut self, at: i64, to: impl FnOnce(f64) -> f64) {
+        if let Some(mut item) = self.now(at) {
+            item.position = to(item.position).min(item.duration.unwrap_or(f64::MAX));
+            self.item = Some(item);
+            self.item_at = at;
+            self.placed_at = Some(at);
+        }
+    }
+
+    /// A button that never starts sound, for the player here.
+    fn work(&mut self, at: i64, button: PlayingButton) {
+        match button {
+            PlayingButton::Pause {} => {
+                self.abandon();
+                self.starting = false;
+            }
+            // Play may follow before the player has said where it is now.
+            PlayingButton::Seek { position } => self.place(at, |_| position),
+            PlayingButton::Skip { seconds } => self.place(at, |now| (now + seconds).max(0.0)),
+            _ => {}
+        }
+        self.out.effects.push(PlayingEffect::Do { button });
+    }
+
     fn choose(&mut self, at: i64, choice: PlayingChoice) {
         let question = self.question.take();
-        let there = self
-            .other(at)
-            .map(|d| (d.id.clone(), d.state, self.there(at, d)));
+        let there = self.other(at).map(|d| match d.state {
+            PlayingState::Playing => (d.id.clone(), d.state, Some(self.there(at, d))),
+            // After an hour or a Rewind nothing is offered.
+            _ => {
+                let (item, as_of) = self.newest(d);
+                let offered = d.state == PlayingState::Lost || at - as_of <= RECENT;
+                (d.id.clone(), d.state, offered.then_some(item))
+            }
+        });
         match (choice, there) {
             (
                 PlayingChoice::MoveHere | PlayingChoice::PlayHere | PlayingChoice::ContinueHere,
                 Some((_, state, there)),
             ) => {
-                let (item, picked, exact) = match question {
-                    Some(q) => (q.item, true, q.exact),
-                    None => (there, false, false),
+                let (item, picked, exact) = match (question, there) {
+                    _ if self.rewinds() => return,
+                    (Some(q), _) => (q.item, q.picked, q.exact),
+                    (None, Some(there)) => (there, false, false),
+                    (None, None) => return,
                 };
                 match state {
                     PlayingState::Playing => self.begin_move(at, item, picked, exact),
@@ -805,10 +1017,16 @@ impl PlayingRules {
                 }
             }
             (PlayingChoice::Control, Some((id, ..))) => self.controlling = Some(id),
-            (PlayingChoice::PlayThere, Some((id, ..))) => {
+            (PlayingChoice::PlayThere, Some((id, _, there))) => {
                 if let Some(q) = question {
                     self.controlling = Some(id);
-                    self.command(at, PlayingButton::PlayEntry { item: q.item });
+                    // It may have got to that Episode by itself while the question stood.
+                    let same = there.is_some_and(|t| t.episode_id == q.item.episode_id) && !q.exact;
+                    let button = match same {
+                        true => PlayingButton::Play {},
+                        false => PlayingButton::PlayEntry { item: q.item },
+                    };
+                    self.command(at, button);
                 }
             }
             (PlayingChoice::ReleaseControl, _) => self.controlling = None,
@@ -818,11 +1036,8 @@ impl PlayingRules {
                     self.dismissed = offer.id;
                     let here = self.item.as_ref().map(|i| i.episode_id.as_str());
                     if choice == PlayingChoice::Jump && here == Some(offer.episode_id.as_str()) {
-                        self.out.effects.push(PlayingEffect::Do {
-                            button: PlayingButton::Seek {
-                                position: offer.position,
-                            },
-                        });
+                        let position = offer.position;
+                        self.work(at, PlayingButton::Seek { position });
                     }
                 }
             }
@@ -834,28 +1049,20 @@ impl PlayingRules {
     /// Nothing plays elsewhere, or it can't be known: start at once.
     fn start(&mut self, at: i64, item: PlayingItem, picked: bool, exact: bool) {
         self.abandon();
-        let mut item = item;
-        let newer = self
-            .status
-            .as_ref()
-            .is_some_and(|(s, _)| s.recent.is_some());
-        let other = self.other(at).filter(|d| {
-            let age = at - self.status.as_ref().map_or(at, |(_, since)| *since) + d.item_ago_millis;
-            d.item.episode_id == item.episode_id
-                && (d.state == PlayingState::Lost || age <= PLACE_LIFE)
-        });
-        if let Some(device) = other.filter(|_| !newer && !exact) {
-            item = PlayingItem {
+        let item = match self.newer_there(at, &item).filter(|_| !exact) {
+            Some(there) => PlayingItem {
                 playlist_id: item.playlist_id,
-                ..self.there(at, device)
-            };
-        }
+                ..there
+            },
+            None => item,
+        };
         self.pressed_at = Some(at);
         self.sound(at, item, picked);
         self.take_sound(at);
     }
 
     fn sound(&mut self, at: i64, item: PlayingItem, picked: bool) {
+        self.abandon();
         self.moved = false;
         self.starting = true;
         self.problem = None;
@@ -863,6 +1070,7 @@ impl PlayingRules {
         self.question = None;
         self.item = Some(item.clone());
         self.item_at = at;
+        self.placed_at = Some(at);
         self.out.effects.push(PlayingEffect::Start { item, picked });
     }
 
@@ -872,7 +1080,8 @@ impl PlayingRules {
             return;
         }
         if let Some(item) = self.now(at) {
-            self.take(at, TakeFor::Sound, item, true, false);
+            let pressed_at = self.pressed_at.unwrap_or(at);
+            self.take(at, TakeFor::Sound, item, (true, false), None, pressed_at);
         }
     }
 
@@ -880,10 +1089,21 @@ impl PlayingRules {
         self.abandon();
         self.controlling = None;
         self.question = None;
-        let same = self
-            .other(at)
+        // When it was on its way here already, the server has the place.
+        let device = self
+            .status
+            .as_ref()
+            .filter(|_| self.informed(at))
+            .and_then(|(s, _)| s.device.as_ref())
+            .filter(|d| !d.here || self.is_waiting());
+        let same = device
             .filter(|d| d.item.episode_id == item.episode_id && !exact)
             .map(|d| self.there(at, d));
+        let from = device.map(|d| Source {
+            device_id: d.id.clone(),
+            name: d.name.clone(),
+            takeover: d.takeover,
+        });
         let continues = same.is_some();
         let item = same.unwrap_or(item);
         let id = self.id();
@@ -898,6 +1118,8 @@ impl PlayingRules {
             picked: picked && !continues,
             phase: Phase::Preparing,
             since: at,
+            pressed_at: at,
+            from,
         });
     }
 
@@ -911,12 +1133,14 @@ impl PlayingRules {
                     m.phase = Phase::Taking;
                     m.since = at;
                 }
-                self.take(at, TakeFor::Move, m.item, true, m.continues);
+                let from = m.from.map(|from| from.takeover);
+                let how = (true, m.continues);
+                self.take(at, TakeFor::Move(id), m.item, how, from, m.pressed_at);
             }
             // The server went away meanwhile. This Device plays by itself, as when offline.
             Phase::Preparing | Phase::PreparingAgain => {
                 self.moving = None;
-                self.pressed_at = Some(m.since);
+                self.pressed_at = Some(m.pressed_at);
                 self.sound(at, m.item, m.picked);
             }
             Phase::Taking => {}
@@ -958,6 +1182,25 @@ impl PlayingRules {
         self.announce(at);
     }
 
+    /// Playback moved to another Device before this one had started. Or `None`: nobody says.
+    fn overtaken(&mut self, by: Option<&PlayingDevice>) {
+        if self.moving.is_none() {
+            return;
+        }
+        self.abandon();
+        match by {
+            Some(device) if self.same_device(device) => {}
+            Some(device) => {
+                let name = device.name.clone();
+                self.tell(PlayingMessage::Moved { name });
+            }
+            None => {
+                let name = self.last_other.clone();
+                self.tell(PlayingMessage::NoAnswer { name });
+            }
+        }
+    }
+
     /// Whether playback is still here is known now, or won't be.
     fn resume(&mut self, at: i64) {
         let Some((reason, until)) = self.resuming else {
@@ -967,7 +1210,10 @@ impl PlayingRules {
             .status
             .as_ref()
             .is_some_and(|(s, _)| s.device.is_none());
-        let stays = if self.settled && self.connected {
+        let stays = if !self.known {
+            // It turned out to be a server that doesn't keep track.
+            true
+        } else if self.settled && self.connected {
             self.has_it() || nobody
         } else if at >= until {
             // Unknown. A call that ends on a phone without a network goes on, as ever. A
@@ -984,15 +1230,34 @@ impl PlayingRules {
     }
 
     fn wants_to_rewind(&mut self, at: i64, playlist_id: &str) {
+        self.rewound = Some((playlist_id.to_owned(), at));
+        if let Some(m) = &self.moving
+            && m.item.playlist_id.as_deref() == Some(playlist_id)
+        {
+            self.abandon();
+        }
         let there = self
             .sounds_elsewhere(at)
             .filter(|d| d.item.playlist_id.as_deref() == Some(playlist_id))
             .map(|d| self.there(at, d));
         match there {
             Some(item) if self.live() && self.taking.is_none() => {
-                self.take(at, TakeFor::Rewind, item, false, true);
+                let from = self.other(at).map(|d| d.takeover);
+                self.take(at, TakeFor::Rewind, item, (false, true), from, at);
             }
             _ => self.out.effects.push(PlayingEffect::Rewind {}),
+        }
+    }
+
+    /// The other Device has stopped, or it took too long.
+    fn rewind(&mut self, at: i64, since: i64) {
+        if at < since + TAKE_LIFE {
+            self.out.effects.push(PlayingEffect::Rewind {});
+            // Where that leaves the Episode here, the player says next.
+            self.announce_again &= self.item.is_none();
+        } else {
+            let name = self.last_other.clone();
+            self.tell(PlayingMessage::NoAnswer { name });
         }
     }
 
@@ -1002,6 +1267,7 @@ impl PlayingRules {
         }
         self.item = Some(item);
         self.item_at = at;
+        self.placed_at = Some(at);
         self.playing = false;
         self.starting = false;
         self.paused_at = Some(at);
@@ -1052,10 +1318,11 @@ impl PlayingRules {
         }
         let playing = self.playing || self.starting;
         // A Device with nothing to say isn't one that paused.
+        let named = self.held.is_some() || self.unsure || self.is_named();
         let item = self
             .now(at)
-            .filter(|_| playing || self.held.is_some() || self.resuming.is_some());
-        if item.is_none() && self.held.is_none() {
+            .filter(|_| playing || named || self.resuming.is_some());
+        if item.is_none() && !named {
             self.settled = true;
             return;
         }
@@ -1067,24 +1334,64 @@ impl PlayingRules {
             at,
         });
         let unloaded = item.is_none();
-        let action = PlayingAction::Announce {
-            takeover: self.held,
-            item,
-            playing,
-            pressed_ago_millis: self
-                .pressed_at
-                .map_or(RECENT * 24, |pressed| (at - pressed).max(0)),
-            pressed_since: self.pressed_at > self.press_told_at,
-            problem: self.problem,
-            handled: self.handled.clone(),
-        };
+        let action = self.announcement(item, playing);
         self.announcing = Some(self.send(action));
         if unloaded {
             self.held = None;
         }
     }
 
-    fn take(&mut self, at: i64, why: TakeFor, item: PlayingItem, playing: bool, continues: bool) {
+    fn announcement(&self, item: Option<PlayingItem>, playing: bool) -> PlayingAction {
+        PlayingAction::Announce {
+            takeover: self.held,
+            item,
+            playing,
+            pressed_at: self.pressed_at.map(|pressed| self.on_server(pressed)),
+            pressed_since: self.pressed_at > self.press_told_at,
+            problem: self.problem,
+            handled: self.handled.clone(),
+        }
+    }
+
+    /// The last word: nothing plays here any more.
+    fn leave(&mut self, at: i64) {
+        let last = self.now(at);
+        let was = self.playing || self.starting || self.yielding;
+        self.playing = false;
+        self.starting = false;
+        self.resuming = None;
+        self.moving = None;
+        // What is on its way may never be sent.
+        let owes = was
+            || self.taking.is_some()
+            || self.announcing.is_some()
+            || self.unsure
+            || self.news_about_player(at);
+        let named = self.held.is_some() || self.is_named() || self.taking.is_some() || self.unsure;
+        if self.live() && owes && named {
+            let action = match self.held.filter(|_| self.yielding) {
+                Some(takeover) => last.map(|item| PlayingAction::Yield { takeover, item }),
+                None => Some(self.announcement(last, false)),
+            };
+            if let Some(action) = action {
+                self.send(action);
+            }
+        }
+        // Nothing may follow.
+        self.connected = false;
+        self.announce_again = false;
+        self.retry_at = None;
+    }
+
+    fn take(
+        &mut self,
+        at: i64,
+        why: TakeFor,
+        item: PlayingItem,
+        (playing, continues): (bool, bool),
+        from: Option<i64>,
+        pressed_at: i64,
+    ) {
         self.announced = Some(Announced {
             item: Some(item.clone()),
             playing,
@@ -1094,6 +1401,9 @@ impl PlayingRules {
             item,
             playing,
             continues,
+            from,
+            pressed_at: self.on_server(pressed_at),
+            asked_at: self.on_server(at),
         });
         self.taking = Some((id, why, at));
     }
@@ -1108,6 +1418,7 @@ impl PlayingRules {
             takeover,
             episode_id,
             id: command.clone(),
+            pressed_at: self.on_server(at),
             button,
         });
         self.pressed.push(Pressed {
@@ -1118,6 +1429,7 @@ impl PlayingRules {
     }
 
     fn received(&mut self, at: i64, status: PlayingStatus) {
+        self.hear_clock(at, status.clock);
         // Answers and messages can overtake each other.
         if self.confirmed
             && self
@@ -1128,11 +1440,26 @@ impl PlayingRules {
             self.follow(at);
             return;
         }
+        // Only the clock is new. A place that is as old as before must not move.
+        if self.confirmed
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|(old, _)| old.same_as(&status))
+        {
+            self.follow(at);
+            return;
+        }
         if let Some(device) = status.device.as_ref().filter(|d| !d.here) {
             let before = self.pressed.len();
             self.pressed
                 .retain(|p| !device.handled.contains(&p.command));
-            if self.pressed.len() < before
+            let done = self.pressed.len() < before;
+            // Sound may fail a while after the button was pressed over there.
+            let last = self.status.as_ref().and_then(|(s, _)| s.device.as_ref());
+            let new = self.controls(device)
+                && last.is_some_and(|l| l.id == device.id && l.problem != device.problem);
+            if (done || new)
                 && let Some(problem) = device.problem
             {
                 let name = device.name.clone();
@@ -1141,6 +1468,7 @@ impl PlayingRules {
                     PlayingProblem::CannotPlay => PlayingMessage::CannotPlayThere { name },
                 });
             }
+            self.last_other.clone_from(&device.name);
         } else {
             self.pressed.clear();
         }
@@ -1187,6 +1515,25 @@ impl PlayingRules {
                 }
             }
             Some(d) => {
+                match self.moving.as_ref().map(|m| (m.phase, m.from.as_ref())) {
+                    // It was here already, and never made a sound.
+                    Some((Phase::PreparingAgain, _)) => {
+                        let item = self.moving.as_ref().map(|m| m.item.clone());
+                        if let (Some(takeover), Some(item)) = (self.held.take(), item) {
+                            self.send(PlayingAction::Yield { takeover, item });
+                        }
+                        self.announced = None;
+                        self.moved = true;
+                        self.overtaken(Some(&d));
+                    }
+                    Some((_, from))
+                        if d.state == PlayingState::Playing
+                            && from.is_none_or(|from| from.device_id != d.id) =>
+                    {
+                        self.overtaken(Some(&d));
+                    }
+                    _ => {}
+                }
                 let sounds = self.playing || self.starting;
                 if sounds || self.held.is_some() {
                     self.moved = true;
@@ -1213,6 +1560,7 @@ impl PlayingRules {
         if self.announcing == Some(id) {
             self.announcing = None;
             self.settled = self.connected;
+            self.unsure = false;
             if answer.status().device.as_ref().is_some_and(|d| d.here) {
                 self.press_told_at = self.announced.as_ref().map(|a| a.at);
             }
@@ -1247,68 +1595,78 @@ impl PlayingRules {
     }
 
     fn taken(&mut self, at: i64, why: TakeFor, since: i64, answer: PlayingAnswer) {
-        self.press_told_at = Some(since);
         self.settled = self.connected;
+        self.unsure = false;
         // For the other two, the Take said what plays here.
-        self.announce_again |= why == TakeFor::Rewind;
+        self.announce_again |= matches!(why, TakeFor::Rewind | TakeFor::Nothing);
         let status = answer.status().clone();
+        if !matches!(answer, PlayingAnswer::Refused { .. }) {
+            self.press_told_at = Some(since);
+        }
         match answer {
             PlayingAnswer::Taken { takeover, item, .. } => {
                 self.held = Some(takeover);
                 self.moved = false;
                 match why {
-                    TakeFor::Sound => {}
-                    TakeFor::Rewind => self.out.effects.push(PlayingEffect::Rewind {}),
-                    TakeFor::Move => self.arrive(at, since, item),
+                    TakeFor::Sound | TakeFor::Nothing => {}
+                    TakeFor::Rewind => self.rewind(at, since),
+                    TakeFor::Move(id) => self.arrive(at, since, id, item),
                 }
             }
             PlayingAnswer::Superseded { takeover, .. } => {
                 self.held = Some(takeover);
                 match why {
-                    TakeFor::Sound => {}
-                    TakeFor::Rewind => self.out.effects.push(PlayingEffect::Rewind {}),
-                    TakeFor::Move => {
+                    TakeFor::Sound | TakeFor::Nothing => {}
+                    TakeFor::Rewind => self.rewind(at, since),
+                    TakeFor::Move(id) => {
                         self.held = None;
-                        self.abandon();
-                        if let Some(d) = status.device.as_ref().filter(|d| !self.same_device(d)) {
-                            let name = d.name.clone();
-                            self.tell(PlayingMessage::Moved { name });
+                        if self.moving.as_ref().is_some_and(|m| m.id == id) {
+                            self.overtaken(status.device.as_ref());
                         }
                     }
                 }
             }
+            // It got there too late to change anything.
+            PlayingAnswer::Refused { .. } => match why {
+                // What plays here is still news, and may have been pressed last.
+                TakeFor::Sound => {
+                    self.settled = false;
+                    self.announce_again = true;
+                }
+                TakeFor::Nothing => {}
+                TakeFor::Rewind => self.rewind(at, since),
+                TakeFor::Move(id) => {
+                    if self.moving.as_ref().is_some_and(|m| m.id == id) {
+                        self.overtaken(None);
+                    }
+                }
+            },
             _ => {}
         }
         self.received(at, status);
     }
 
-    /// The other Device has stopped. Go on where it was.
-    fn arrive(&mut self, at: i64, since: i64, item: PlayingItem) {
-        let Some(m) = self.moving.take() else {
-            // Cancelled: it stays paused, here.
-            self.announce_again = true;
-            self.item = Some(item);
-            self.item_at = at;
+    /// The other Device has stopped. Go on where it was. What is loaded here stays until then:
+    /// when the move was cancelled, playback is here, paused.
+    fn arrive(&mut self, at: i64, since: i64, id: u64, item: PlayingItem) {
+        let Some(m) = self.moving.clone().filter(|m| m.id == id) else {
             return;
         };
-        self.pressed_at = Some(since);
-        if at - since > TAKE_LIFE {
-            self.announce_again = true;
-            self.item = Some(item);
-            self.item_at = at;
-            self.out.effects.push(PlayingEffect::Abandon { id: m.id });
+        if at >= since + TAKE_LIFE {
+            self.overtaken(None);
         } else if item.episode_id == m.item.episode_id {
+            self.moving = None;
+            self.pressed_at = Some(m.pressed_at);
             self.sound(at, item, m.picked);
         } else {
             // It went on to the next Episode while this one got ready.
+            self.pressed_at = Some(m.pressed_at);
             let id = self.id();
             self.out.effects.push(PlayingEffect::Abandon { id: m.id });
             self.out.effects.push(PlayingEffect::Prepare {
                 id,
                 item: item.clone(),
             });
-            self.item = Some(item.clone());
-            self.item_at = at;
             self.moving = Some(Move {
                 id,
                 item,
@@ -1321,29 +1679,26 @@ impl PlayingRules {
 
     fn failed(&mut self, at: i64, id: u64, unavailable: bool) {
         if unavailable {
-            self.available = false;
-            self.confirmed = false;
-            self.known = false;
-            self.held = None;
+            self.without_server();
         }
         if self.announcing == Some(id) {
             self.announcing = None;
             self.retry_at = Some(at + RETRY);
         } else if let Some((_, why, since)) = self.taking.take_if(|t| t.0 == id) {
             self.settled = false;
+            self.unsure = !unavailable;
             self.retry_at = Some(at + RETRY);
             match why {
-                TakeFor::Sound => {}
-                TakeFor::Rewind => self.out.effects.push(PlayingEffect::Rewind {}),
-                TakeFor::Move => {
-                    if let Some(m) = self.moving.take() {
-                        if at - since > TAKE_LIFE {
-                            self.out.effects.push(PlayingEffect::Abandon { id: m.id });
-                        } else {
-                            // As when offline: it plays here, and is settled later.
-                            self.pressed_at = Some(since);
-                            self.sound(at, m.item, m.picked);
-                        }
+                TakeFor::Sound | TakeFor::Nothing => {}
+                TakeFor::Rewind => self.rewind(at, since),
+                TakeFor::Move(id) => {
+                    if let Some(m) = self
+                        .moving
+                        .take_if(|m| m.id == id && at < since + TAKE_LIFE)
+                    {
+                        // As when offline: it plays here, and is settled later.
+                        self.pressed_at = Some(m.pressed_at);
+                        self.sound(at, m.item, m.picked);
                     }
                 }
             }
@@ -1358,6 +1713,15 @@ impl PlayingRules {
         }
     }
 
+    /// It was put back to a version from before 13, or never had one.
+    fn without_server(&mut self) {
+        self.available = false;
+        self.confirmed = false;
+        self.known = false;
+        self.held = None;
+        self.unsure = false;
+    }
+
     /// Carries out what another Device asked of this one, if it is still about what plays here.
     fn obey(&mut self, at: i64, took: i64, commands: Vec<PlayingCommand>, status: &PlayingStatus) {
         let ours = status
@@ -1365,7 +1729,8 @@ impl PlayingRules {
             .as_ref()
             .is_some_and(|d| d.here && Some(d.takeover) == self.held);
         for command in commands {
-            let late = command.ago_millis + took.max(0) >= COMMAND_LIFE_MILLIS;
+            let ago = command.ago_millis + took.max(0);
+            let late = ago >= COMMAND_LIFE_MILLIS;
             let loaded = self.item.as_ref().map(|i| i.episode_id.as_str());
             if late || !ours || self.yielding || loaded != Some(command.episode_id.as_str()) {
                 continue;
@@ -1374,20 +1739,15 @@ impl PlayingRules {
             match command.button {
                 PlayingButton::Play {} => {
                     if let Some(item) = self.item.clone().filter(|_| !self.playing) {
-                        self.pressed_at = Some(at);
+                        self.pressed_at = Some(at - ago);
                         self.sound(at, item, false);
                     }
                 }
                 PlayingButton::PlayEntry { item } => {
-                    self.pressed_at = Some(at);
+                    self.pressed_at = Some(at - ago);
                     self.sound(at, item, true);
                 }
-                button => {
-                    if matches!(button, PlayingButton::Pause {}) {
-                        self.starting = false;
-                    }
-                    self.out.effects.push(PlayingEffect::Do { button });
-                }
+                button => self.work(at, button),
             }
             self.handled.push(command.id);
             if self.handled.len() > HANDLED {
@@ -1418,6 +1778,22 @@ impl PlayingRules {
             }
             self.cannot_play_here(at);
         }
+        if self
+            .moving
+            .as_ref()
+            .is_some_and(|m| m.phase == Phase::Taking && at >= m.since + TAKE_LIFE)
+        {
+            self.overtaken(None);
+        }
+        if let Some((id, TakeFor::Rewind, since)) = self.taking
+            && at >= since + REWIND_WAIT
+        {
+            self.taking = Some((id, TakeFor::Nothing, since));
+            self.rewind(at, since);
+        }
+        if self.connected && !self.confirmed && at >= self.connected_at + OLDER_AFTER {
+            self.without_server();
+        }
         self.resume(at);
         while let Some(i) = self.pressed.iter().position(|p| at >= p.at + COMMAND_WAIT) {
             self.pressed.remove(i);
@@ -1432,7 +1808,9 @@ impl PlayingRules {
             self.paused_at = None;
         }
         let due = self.announce_again
-            || self.retry_at.is_some_and(|retry| at >= retry)
+            || self
+                .retry_at
+                .map_or_else(|| self.is_wronged(), |retry| at >= retry)
             || (self.settled
                 && self.playing
                 && self
