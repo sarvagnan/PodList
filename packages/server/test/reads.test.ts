@@ -301,6 +301,58 @@ it.effect(
     )
 )
 
+it.effect("pages active subscriptions across title ties with sparse and dense play history", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at, unsubscribed_at)
+      VALUES ('gone', 'gone', 'A', 1, 2), ('b', 'b', 'SHOW', 1, NULL),
+             ('a', 'a', 'show', 1, NULL), ('empty', 'empty', 'Z', 1, NULL)`
+    yield* sql`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 100)
+      INSERT INTO episode (id, subscription_id, guid, title, description, published, audio_url)
+      SELECT 'e'||i, CASE WHEN i <= 3 THEN 'a' ELSE 'b' END, i, 'title', '', i, 'url' FROM n`
+    yield* sql`INSERT INTO episode_state (episode_id, played_at, starred)
+      VALUES ('e2', NULL, 1)`
+    const client = yield* api
+    // The 97-episode page and the full page switch plans at different play counts.
+    // A retained state with no local episode contributes to neither show's totals.
+    for (const played of [0, 1, 30, 31, 32, 97]) {
+      if (played === 1)
+        yield* sql`INSERT INTO episode_state (episode_id, played_at) VALUES ('e1', 0), ('gone-id', 1)`
+      yield* sql`INSERT OR IGNORE INTO episode_state (episode_id, played_at)
+        SELECT id, 1 FROM episode WHERE subscription_id = 'b' ORDER BY published LIMIT ${played}`
+      const first = yield* client.reads.subscriptions({ query: { pageSize: 1 } })
+      expect(first.total).toBe(3)
+      expect(first.items).toMatchObject([{ id: "a", episodes: 3, unplayed: played ? 2 : 3 }])
+      const second = yield* client.reads.subscriptions({
+        query: { pageSize: 1, continuation: first.continuation! }
+      })
+      expect(second.items).toMatchObject([{ id: "b", episodes: 97, unplayed: 97 - played }])
+      const last = yield* client.reads.subscriptions({
+        query: { pageSize: 1, continuation: second.continuation! }
+      })
+      expect(last.total).toBe(3)
+      expect(last.items).toMatchObject([{ id: "empty", episodes: 0, unplayed: 0 }])
+      expect(last.continuation).toBeNull()
+      const whole = yield* client.reads.subscriptions({ query: {} })
+      expect(whole.items).toEqual([...first.items, ...second.items, ...last.items])
+    }
+    // One show owns all episodes, even though the others remain subscribed.
+    yield* sql`UPDATE episode SET subscription_id = 'b' WHERE subscription_id = 'a'`
+    const single = yield* client.reads.subscriptions({ query: {} })
+    expect(single.items).toMatchObject([
+      { id: "a", episodes: 0, unplayed: 0 },
+      { id: "b", episodes: 100, unplayed: 2 },
+      { id: "empty", episodes: 0, unplayed: 0 }
+    ])
+    yield* sql`UPDATE subscription SET unsubscribed_at = 2 WHERE id = 'b'`
+    const remaining = yield* client.reads.subscriptions({ query: {} })
+    expect(remaining.items).toMatchObject([
+      { id: "a", episodes: 0, unplayed: 0 },
+      { id: "empty", episodes: 0, unplayed: 0 }
+    ])
+  }).pipe(Effect.provide(services))
+)
+
 it.effect("bounds pages and keeps LastDays fixed while continuing", () => {
   let at = vectors.now
   return Effect.gen(function* () {
