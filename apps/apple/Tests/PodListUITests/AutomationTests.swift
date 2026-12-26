@@ -9,6 +9,8 @@ import PodListAutomation
 @MainActor private func automationFixture() async throws -> (LocalDatabase, ApplicationModel) {
     let db = try await fixtureDatabase()
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    // The fixture's addresses don't exist, so the real player reports a failure at any moment.
+    app.makeAudio = { FakeAudio() }
     await app.startStandalone()
     return (db, app)
 }

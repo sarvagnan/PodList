@@ -389,6 +389,9 @@ public final class ApplicationModel {
     @ObservationIgnored private let automaticSync: Bool
     @ObservationIgnored var backgroundTime = BackgroundTime.system
 
+    /// Tests give it audio that needs no network.
+    @ObservationIgnored var makeAudio: @MainActor () -> any PlayerAudio = { AVPlayerAudio() }
+
     public init(store: any ConnectionStore = UserDefaultsConnectionStore(),
                 automaticSync: Bool = true,
                 databaseFactory: @escaping @Sendable (String) async throws -> LocalDatabase = ApplicationModel.openDatabase,
@@ -689,7 +692,8 @@ public final class ApplicationModel {
         }
         playing?.join(nil)
         playing?.move(to: db)
-        playback = playing ?? PlaybackController(database: db, origin: address?.origin, downloads: downloads, systemIntegration: automaticSync, donate: { [weak self] action in
+        playback = playing ?? PlaybackController(database: db, origin: address?.origin, downloads: downloads, audio: makeAudio(), makeAudio: makeAudio,
+                                                   systemIntegration: automaticSync, donate: { [weak self] action in
             guard let self, self.session == session else { return }; self.donations.record(action)
         }, changed: { [weak self] in
             guard let self, self.session == session else { return }
