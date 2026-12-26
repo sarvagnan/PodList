@@ -95,9 +95,12 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
             send("quit", "", "", 0.);
             return;
         }
-        if mode == "render" {
-            render_states(h, cx).await;
-            println!("PASS render");
+        if mode == "render" || mode == "devices" {
+            if mode == "render" {
+                render_states(h, cx).await;
+            }
+            render_elsewhere(h, cx).await;
+            println!("PASS {mode}");
             send("quit", "", "", 0.);
             return;
         }
@@ -946,5 +949,180 @@ async fn render_states(h: WindowHandle<Client>, cx: &AsyncApp) {
             c.zoom = 1.;
         })
         .unwrap();
+    }
+}
+
+/// Playing across Devices: every state of the bar, the question, Now Playing and the Speed menu,
+/// light and dark.
+async fn render_elsewhere(h: WindowHandle<Client>, cx: &AsyncApp) {
+    use podlist_core::session::{Elsewhere, PlaceOffer, PlayQuestion};
+    let there = |status: &str| Elsewhere {
+        status: status.into(),
+        name: "Pixel".into(),
+        phone: true,
+        can_control: true,
+        at: elsewhere::now() - 125_000,
+        ..Default::default()
+    };
+    let states = [
+        ("none", there("")),
+        ("playing on", there("playing")),
+        (
+            "playing on an old one",
+            Elsewhere {
+                can_control: false,
+                name: "The old laptop in the kitchen".into(),
+                phone: false,
+                ..there("playing")
+            },
+        ),
+        (
+            "controlling",
+            Elsewhere {
+                controlling: true,
+                ..there("playing")
+            },
+        ),
+        (
+            "asking",
+            Elsewhere {
+                controlling: true,
+                waiting: true,
+                ..there("paused")
+            },
+        ),
+        ("lost", there("lost")),
+        ("recently played", there("recent")),
+        (
+            "moving",
+            Elsewhere {
+                moving: true,
+                ..there("playing")
+            },
+        ),
+        (
+            "offer",
+            Elsewhere {
+                offer: Some(PlaceOffer {
+                    name: "Pixel".into(),
+                    position: 2050.,
+                }),
+                ..there("")
+            },
+        ),
+        (
+            "question same",
+            Elsewhere {
+                question: Some(PlayQuestion {
+                    name: "Pixel".into(),
+                    same_episode: true,
+                    ..Default::default()
+                }),
+                ..there("playing")
+            },
+        ),
+        (
+            "question other",
+            Elsewhere {
+                question: Some(PlayQuestion {
+                    name: "Pixel".into(),
+                    same_episode: false,
+                    title: "The cost of staying connected".into(),
+                }),
+                ..there("playing")
+            },
+        ),
+    ];
+    let player = |elsewhere: &Elsewhere| session::Player {
+        id: "ep-1".into(),
+        key: "p1".into(),
+        title: "Fixture Episode 01 with a longer title".into(),
+        podcast: "Fixture Podcast 1".into(),
+        podcast_id: "s2".into(),
+        podcast_speed: Some(1.5),
+        all_speed: 1.25,
+        speed: 1.5,
+        playing: !matches!(elsewhere.status.as_str(), "paused" | "lost" | "" | "recent"),
+        duration: 3600.,
+        position: 650.,
+        chapters: 2,
+        chapter_list: [(0., "Intro"), (600., "Interview")]
+            .map(|(start, title)| session::Chapter {
+                title: title.into(),
+                start,
+                ..Default::default()
+            })
+            .to_vec(),
+        elsewhere: elsewhere.clone(),
+        ..Default::default()
+    };
+    for (width, height, dark) in [
+        (1440., 900., false),
+        (520., 760., false),
+        (1440., 900., true),
+        (520., 760., true),
+    ] {
+        resize(h, cx, width, height).await;
+        let look = format!("{width} {}", if dark { "dark" } else { "light" });
+        for (n, (name, state)) in states.iter().enumerate() {
+            step(h, cx, &format!("{look} {n:02} {name}"), |c, cx| {
+                c.prefs.appearance = if dark {
+                    prefs::Appearance::Dark
+                } else {
+                    prefs::Appearance::Light
+                };
+                if c.library.title != "Fixture" || c.library.scope != "playlist" {
+                    c.update_library(fixture_library("playlist", "p1"), cx);
+                }
+                c.player = player(state);
+            })
+            .await;
+        }
+        for (name, state) in [&states[1], &states[3], &states[8]] {
+            step(h, cx, &format!("{look} 20 Now Playing {name}"), |c, _| {
+                c.player = player(state);
+                c.expanded = true;
+            })
+            .await;
+        }
+        step(h, cx, &format!("{look} 21 speed for all"), |c, _| {
+            c.player = player(&states[0].1);
+            c.expanded = false;
+            c.speed_menu = true;
+        })
+        .await;
+        step(h, cx, &format!("{look} 22 speed for this"), |c, _| {
+            c.speed_for_podcast = true;
+        })
+        .await;
+        step(h, cx, &format!("{look} 23 controlling speed"), |c, _| {
+            c.player = player(&states[3].1);
+        })
+        .await;
+        for shared in [true, false] {
+            let name = if shared { "shared" } else { "old server" };
+            step(h, cx, &format!("{look} 24 settings {name}"), |c, _| {
+                c.speed_menu = false;
+                c.speed_for_podcast = false;
+                c.prefs.settings_group = SettingsGroup::Playback;
+                c.panel = PanelState::Settings(session::SettingsSnapshot {
+                    play_shared: shared,
+                    ..Default::default()
+                });
+            })
+            .await;
+        }
+        step(h, cx, &format!("{look} 25 message"), |c, _| {
+            c.panel = PanelState::None;
+            c.player = player(&states[1].1);
+            c.show_toast("Now playing on Pixel".into(), false);
+        })
+        .await;
+        step(h, cx, &format!("{look} 26 larger text"), |c, _| {
+            c.toast = None;
+            c.zoom = 1.5;
+        })
+        .await;
+        h.update(&mut cx.clone(), |c, _, _| c.zoom = 1.).unwrap();
     }
 }

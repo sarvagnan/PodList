@@ -877,7 +877,7 @@ impl Client {
         if !self.multi.has(i) && self.selected != Some(i) {
             drag.rows = Selection::single(i);
         }
-        let playing = r.id == self.player.id && self.player.playing;
+        let playing = r.id == self.player.id && self.plays();
         let label = format!(
             "{}, {}, {}{}{}{}",
             r.title,
@@ -1316,7 +1316,7 @@ impl Client {
             "playlist" | "history" => {
                 if let Some(list) = playlist {
                     if list.count > 0 {
-                        let playing = self.player.key == list.key && self.player.playing;
+                        let playing = self.player.key == list.key && self.plays();
                         let label = if playing {
                             "Pause"
                         } else if list.active {
@@ -1940,6 +1940,7 @@ impl Render for Client {
             .children(drawer)
             .children(self.transport_popup(cx))
             .when_some(self.overlay(cx), |s, modal| s.child(modal))
+            .children(self.question(cx))
             .when(self.resizing_panel, |s| {
                 s.child(
                     div()

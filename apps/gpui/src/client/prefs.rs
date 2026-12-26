@@ -1,10 +1,11 @@
 //! Window presentation preferences kept on this computer, outside Library
 //! State and sync, like Electron's app config: appearance, text size and the
-//! two side panes. Also whether this computer may load audio ahead, whether it
-//! resumes with context, and where Play puts an Episode.
+//! two side panes. Also whether this computer may load audio ahead, and how Play
+//! behaves here until its devices share that.
 
 use super::settings::SettingsGroup;
-use podlist_core::domain::edit_history::PlaylistPlay;
+use podlist_core::domain::edit_history::{PlayPlacement, PlaylistPlay};
+use podlist_core::domain::play_choices::PlayChoices;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -31,12 +32,8 @@ pub struct Prefs {
     pub guide_dismissed: bool,
     /// The start of the next Episode may be fetched before its turn.
     pub lookahead: bool,
-    /// Play again from a few seconds earlier after a longer pause.
-    pub resume_with_context: bool,
-    /// Play puts an Episode at the top of the Playlist, not before the current one.
-    pub play_at_top: bool,
-    /// What playing from a Playlist row does to the order.
-    pub playlist_play: PlaylistPlay,
+    /// How Play behaves, as far as it was chosen here and isn't shared yet.
+    pub own_play: PlayChoices,
     /// The Settings tab opened last.
     pub settings_group: SettingsGroup,
 }
@@ -53,10 +50,32 @@ impl Default for Prefs {
             reduce_motion: false,
             guide_dismissed: false,
             lookahead: true,
-            resume_with_context: false,
-            play_at_top: false,
-            playlist_play: PlaylistPlay::Keep,
+            own_play: PlayChoices::default(),
             settings_group: SettingsGroup::Playback,
+        }
+    }
+}
+
+/// How the choices for Play were saved while each computer had its own. Only one that isn't
+/// the default was chosen for sure. The next save leaves them out.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Before {
+    resume_with_context: bool,
+    play_at_top: bool,
+    playlist_play: PlaylistPlay,
+}
+
+impl Before {
+    fn carry_over(self, own: &mut PlayChoices) {
+        if self.resume_with_context {
+            own.resume_context.get_or_insert(true);
+        }
+        if self.play_at_top {
+            own.play_placement.get_or_insert(PlayPlacement::Top);
+        }
+        if self.playlist_play != PlaylistPlay::default() {
+            own.playlist_play.get_or_insert(self.playlist_play);
         }
     }
 }
@@ -103,6 +122,9 @@ impl Prefs {
             prefs.zoom = 1.;
         }
         prefs.panel_width = prefs.panel_width.clamp(260., 440.);
+        if let Ok(before) = serde_json::from_str::<Before>(text) {
+            before.carry_over(&mut prefs.own_play);
+        }
         prefs
     }
 
@@ -135,36 +157,25 @@ mod tests {
     }
 
     #[test]
-    fn resume_with_context_is_off_until_turned_on() {
-        assert!(!Prefs::parse(r#"{"lookahead":false}"#).resume_with_context);
-        let on = Prefs {
-            resume_with_context: true,
-            ..Default::default()
+    fn choices_from_before_they_were_shared_are_carried_over_once() {
+        let before = r#"{"resume_with_context":true,"play_at_top":true,"playlist_play":"top"}"#;
+        let prefs = Prefs::parse(before);
+        let carried = PlayChoices {
+            play_placement: Some(PlayPlacement::Top),
+            playlist_play: Some(PlaylistPlay::Top),
+            resume_context: Some(true),
         };
-        assert_eq!(relaunched(&on), on);
-    }
+        assert_eq!(prefs.own_play, carried);
+        assert_eq!(relaunched(&prefs), prefs, "Until they are shared");
+        let shared = Prefs {
+            own_play: PlayChoices::default(),
+            ..prefs
+        };
+        assert_eq!(relaunched(&shared), shared, "The old ones don’t come back");
 
-    #[test]
-    fn play_puts_an_episode_before_the_current_one_until_told_otherwise() {
-        assert!(!Prefs::parse(r#"{"lookahead":false}"#).play_at_top);
-        let top = Prefs {
-            play_at_top: true,
-            ..Default::default()
-        };
-        assert_eq!(relaunched(&top), top);
-    }
-
-    #[test]
-    fn playing_from_a_playlist_keeps_the_order_until_told_otherwise() {
-        assert_eq!(
-            Prefs::parse(r#"{"lookahead":false}"#).playlist_play,
-            PlaylistPlay::Keep
-        );
-        let top = Prefs {
-            playlist_play: PlaylistPlay::Top,
-            ..Default::default()
-        };
-        assert_eq!(relaunched(&top), top);
+        let defaults =
+            r#"{"resume_with_context":false,"play_at_top":false,"playlist_play":"keep"}"#;
+        assert_eq!(Prefs::parse(defaults).own_play, PlayChoices::default());
     }
 
     #[test]
@@ -180,11 +191,10 @@ mod tests {
     /// Saved to a file of its own and read back, as the next launch does.
     fn relaunched(prefs: &Prefs) -> Prefs {
         let name = format!(
-            "podlist-prefs-{}-{}-{}-{:?}-{:?}",
+            "podlist-prefs-{}-{}-{:?}-{:?}",
             std::process::id(),
-            prefs.resume_with_context,
-            prefs.play_at_top,
-            prefs.playlist_play,
+            prefs.own_play.resume_context.is_some(),
+            prefs.lookahead,
             prefs.settings_group
         );
         let dir = std::env::temp_dir().join(name);

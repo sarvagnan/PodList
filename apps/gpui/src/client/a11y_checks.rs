@@ -12,6 +12,19 @@ use super::*;
 use core::prelude::v1::test;
 use serde_json::Value;
 
+/// Presses and lets go, one key after the other. A button is clicked when Enter or Space is
+/// let go.
+fn tap(ui: &mut Ui, keys: &'static str) {
+    for key in keys.split(' ') {
+        ui.cx.simulate_keystrokes(key);
+        ui.frame();
+        ui.cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        ui.frame();
+    }
+}
+
 /// The tree GPUI sent to AccessKit for the last frame.
 struct Tree(Value);
 
@@ -536,4 +549,184 @@ fn the_keyboard_survives_its_control_disappearing(cx: &mut TestAppContext) {
         !matches!(role(&focus), "Window" | "Application" | ""),
         "Tab moves to a control: {focus}"
     );
+}
+
+fn elsewhere(e: podlist_core::session::Elsewhere) -> Event {
+    Event::Player(session::Player {
+        id: "ep-1".into(),
+        key: "p".into(),
+        title: "There".into(),
+        podcast: "Fixture Podcast".into(),
+        podcast_id: "pod".into(),
+        speed: 1.5,
+        podcast_speed: Some(1.5),
+        all_speed: 1.,
+        playing: true,
+        duration: 3600.,
+        position: 754.,
+        chapter_list: vec![session::Chapter::default()],
+        elsewhere: podlist_core::session::Elsewhere {
+            name: "Pixel".into(),
+            can_control: true,
+            ..e
+        },
+        ..Default::default()
+    })
+}
+
+fn status(status: &str) -> podlist_core::session::Elsewhere {
+    podlist_core::session::Elsewhere {
+        status: status.into(),
+        ..Default::default()
+    }
+}
+
+fn chosen() -> Vec<String> {
+    let of = |(action, _, value, _)| (action == "choose").then_some(value);
+    sent().into_iter().filter_map(of).collect()
+}
+
+#[gpui::test]
+fn what_another_device_plays_is_said_and_has_no_dead_buttons(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.event(elsewhere(status("playing")));
+    let tree = Tree::of(&mut ui);
+    audit(&tree, "playing elsewhere");
+    assert_eq!(role(tree.get("elsewhere-says")), "Status");
+    assert_eq!(label(tree.get("elsewhere-says")), "Playing on Pixel");
+    assert_eq!(role(tree.get("seek")), "ProgressIndicator");
+    let worked = ["play-pause", "skip-back", "speed", "sleep", "chapter-next"];
+    for id in worked {
+        assert!(!tree.has(id), "{id} can't do anything");
+    }
+    ui.event(elsewhere(podlist_core::session::Elsewhere {
+        controlling: true,
+        ..status("playing")
+    }));
+    let tree = Tree::of(&mut ui);
+    audit(&tree, "controlling");
+    assert_eq!(label(tree.get("elsewhere-says")), "Controlling Pixel");
+    assert_eq!(role(tree.get("seek")), "Slider");
+    for id in worked {
+        assert!(tree.has(id), "{id} works the other device");
+    }
+    // Nothing is left of it once this one plays alone.
+    ui.event(elsewhere(status("")));
+    let tree = Tree::of(&mut ui);
+    assert!(!tree.has("elsewhere-says"));
+    // An old app is only mentioned below the title.
+    ui.event(elsewhere(podlist_core::session::Elsewhere {
+        at: super::elsewhere::now(),
+        ..status("recent")
+    }));
+    let tree = Tree::of(&mut ui);
+    assert!(!tree.has("elsewhere-says"));
+    assert_eq!(
+        label(tree.get("now-title")),
+        "There, Played on Pixel just now"
+    );
+}
+
+#[gpui::test]
+fn the_question_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.click("queue-target-move-1");
+    assert_eq!(label(Tree::of(&mut ui).focus()), "Move Entry 2");
+    let asked = |can_control| podlist_core::session::Elsewhere {
+        question: Some(podlist_core::session::PlayQuestion {
+            name: "Pixel".into(),
+            same_episode: false,
+            title: "Here".into(),
+        }),
+        can_control,
+        ..status("playing")
+    };
+    let ask = |ui: &mut Ui, can_control| {
+        let mut event = elsewhere(asked(can_control));
+        if let Event::Player(player) = &mut event {
+            player.elsewhere.can_control = can_control;
+        }
+        ui.event(event);
+        ui.frame();
+    };
+    ask(&mut ui, true);
+    let tree = Tree::of(&mut ui);
+    audit(&tree, "the question");
+    assert_eq!(role(tree.get("question")), "AlertDialog");
+    assert_eq!(label(tree.get("question")), "Pixel is playing");
+    let focus = |ui: &mut Ui| label(Tree::of(ui).focus()).to_owned();
+    assert_eq!(focus(&mut ui), "Play here");
+    // Tab stays inside, both ways round.
+    sent();
+    for (keys, on) in [
+        ("tab", "Play on Pixel"),
+        ("tab", "Cancel"),
+        ("tab", "Play here"),
+        ("shift-tab", "Cancel"),
+        ("up", "Play on Pixel"),
+    ] {
+        tap(&mut ui, keys);
+        assert_eq!(focus(&mut ui), on, "after {keys}");
+    }
+    assert!(sent().is_empty(), "nothing moved behind the question");
+    tap(&mut ui, "enter");
+    assert_eq!(chosen(), ["playThere"]);
+    tap(&mut ui, "escape");
+    assert_eq!(chosen(), ["cancel"]);
+    // It closes when it is settled, and the keyboard is where it was.
+    ui.event(elsewhere(status("playing")));
+    ui.frame();
+    assert!(!Tree::of(&mut ui).has("question"));
+    assert_eq!(focus(&mut ui), "Move Entry 2");
+    // A button that does nothing is no stop.
+    ask(&mut ui, false);
+    tap(&mut ui, "tab");
+    assert_eq!(focus(&mut ui), "Cancel");
+}
+
+#[gpui::test]
+fn the_speed_menu_says_what_a_speed_is_for(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.event(elsewhere(status("")));
+    let open = |ui: &mut Ui| {
+        ui.window
+            .update(&mut ui.cx, |c, window, cx| c.open_speed_menu(window, cx))
+            .unwrap();
+        ui.frame();
+    };
+    open(&mut ui);
+    let tree = Tree::of(&mut ui);
+    audit(&tree, "speed for all");
+    let toggled = |tree: &Tree, id: &str| tree.get(id)["aria"]["toggled"].to_string();
+    assert!(toggled(&tree, "speed-all").contains("True"));
+    assert_eq!(
+        label(tree.get("speed-own")),
+        "This podcast uses its own speed (1.5×)"
+    );
+    assert_eq!(label(tree.focus()), "1×", "the speed of all is checked");
+    // Choosing what it is for leaves the menu open.
+    tap(&mut ui, "home down space");
+    let tree = Tree::of(&mut ui);
+    audit(&tree, "speed for this podcast");
+    assert!(toggled(&tree, "speed-podcast").contains("True"));
+    assert!(toggled(&tree, "speed-150").contains("True"));
+    assert!(!tree.has("speed-own"));
+    assert_eq!(
+        label(tree.get("speed-like-all")),
+        "Same as all podcasts (1×)"
+    );
+    sent();
+    tap(&mut ui, "down space");
+    let sent_speed: Vec<_> = sent().into_iter().map(|(a, id, _, _)| (a, id)).collect();
+    assert_eq!(sent_speed, [("speed".to_owned(), "likeAll".to_owned())]);
+    assert!(!Tree::of(&mut ui).has("speed-150"), "it closes");
+    // The other Device decides for itself.
+    ui.event(elsewhere(podlist_core::session::Elsewhere {
+        controlling: true,
+        ..status("playing")
+    }));
+    open(&mut ui);
+    let tree = Tree::of(&mut ui);
+    assert!(!tree.has("speed-all") && !tree.has("speed-own"));
+    assert_eq!(label(tree.focus()), "1.5×");
 }
