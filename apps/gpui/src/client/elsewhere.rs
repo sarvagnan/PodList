@@ -236,9 +236,10 @@ impl Client {
         let e = &self.player.elsewhere;
         let (text, choices) = line_of(e)?;
         let drawer = prefix == "np";
-        let device = (e.is_shown() && !e.moving).then_some(match e.phone {
-            true => "smartphone",
-            false => "laptop",
+        let device = (e.is_shown() && !e.moving).then_some(match (e.phone, e.tablet) {
+            (true, _) => "smartphone",
+            (_, true) => "tablet",
+            _ => "laptop",
         });
         let count = choices.len();
         let mut focus = self.elsewhere_focus.borrow_mut();

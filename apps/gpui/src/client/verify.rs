@@ -984,6 +984,15 @@ async fn render_elsewhere(h: WindowHandle<Client>, cx: &AsyncApp) {
             },
         ),
         (
+            "playing on an iPad",
+            Elsewhere {
+                name: "Sam’s iPad".into(),
+                phone: false,
+                tablet: true,
+                ..there("playing")
+            },
+        ),
+        (
             "asking",
             Elsewhere {
                 controlling: true,
@@ -1078,7 +1087,7 @@ async fn render_elsewhere(h: WindowHandle<Client>, cx: &AsyncApp) {
             })
             .await;
         }
-        for (name, state) in [&states[1], &states[3], &states[8]] {
+        for (name, state) in [&states[1], &states[3], &states[9]] {
             step(h, cx, &format!("{look} 20 Now Playing {name}"), |c, _| {
                 c.player = player(state);
                 c.expanded = true;

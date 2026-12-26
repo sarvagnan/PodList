@@ -204,6 +204,7 @@ pub struct Elsewhere {
     pub status: String,
     pub name: String,
     pub phone: bool,
+    pub tablet: bool,
     /// The buttons here work that Device.
     pub controlling: bool,
     pub can_control: bool,

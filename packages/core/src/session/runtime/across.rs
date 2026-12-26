@@ -355,6 +355,14 @@ impl MediaControls for Controls {
     }
 }
 
+/// Whether it is a phone or a tablet. The iPhone and iPad apps are of the kind `Desktop` too, so
+/// their names tell, as in the Apple apps.
+fn held(device: &PlayingOther) -> (bool, bool) {
+    let name = device.name.to_lowercase();
+    let phone = device.kind == DeviceKind::Android || name.contains("iphone");
+    (phone, !phone && name.contains("ipad"))
+}
+
 fn mode_of(sleep: Option<PlayingSleep>) -> Option<SleepMode> {
     Some(match sleep? {
         PlayingSleep::After { remaining_seconds } => SleepMode::AfterSeconds(remaining_seconds),
@@ -693,7 +701,12 @@ impl SessionActor {
             playlist_id.to_owned()
         };
         let is_shown = match self.across.controlled() {
-            Some((device, _)) => device.item.episode_id == episode_id,
+            // A row that names no Playlist is for the Episode wherever it plays.
+            Some((device, _)) => {
+                let there = device.item.playlist_id.as_ref();
+                device.item.episode_id == episode_id
+                    && (playlist_id.is_empty() || there.is_none_or(|there| *there == playlist))
+            }
             None => {
                 self.active_track_loaded
                     && self.player.id == episode_id
@@ -1347,7 +1360,7 @@ impl SessionActor {
             } => {
                 said.status = if *playing { "playing" } else { "paused" }.into();
                 said.name = device.name.clone();
-                said.phone = device.kind == DeviceKind::Android;
+                (said.phone, said.tablet) = held(device);
                 said.controlling = *controlling;
                 said.can_control = *can_control;
                 said.waiting = *waiting;
@@ -1355,7 +1368,7 @@ impl SessionActor {
             PlayingBar::Lost { device } => {
                 said.status = "lost".into();
                 said.name = device.name.clone();
-                said.phone = device.kind == DeviceKind::Android;
+                (said.phone, said.tablet) = held(device);
                 said.at = device.heard_at;
             }
             PlayingBar::RecentlyPlayed { name, at, .. } => {

@@ -63,6 +63,7 @@ icons!(
     "square",
     "star-fill",
     "star",
+    "tablet",
     "trash",
     "undo-2",
     "x",

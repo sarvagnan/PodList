@@ -3706,10 +3706,18 @@ impl SessionActor {
                 Ok(mcp_page(rows, total, offset, limit, "episodes"))
             }
             "now_playing" => Ok(self.mcp_now_playing()),
-            "play" | "pause" | "toggle" | "skip_back" | "skip_forward" => {
+            "skip_back" | "skip_forward" | "seek" | "set_speed" if self.only_watches() => {
+                let name = self.shown_player().elsewhere.name;
+                Err(format!(
+                    "This Episode is on {name}. Play moves it here. To work {name} itself, choose Control in PodList."
+                ))
+            }
+            "play" | "pause" => {
+                self.set_playing(tool == "play");
+                Ok(self.mcp_now_playing())
+            }
+            "toggle" | "skip_back" | "skip_forward" => {
                 self.handle_media_control(match tool {
-                    "play" => MediaControlAction::Play,
-                    "pause" => MediaControlAction::Pause,
                     "toggle" => MediaControlAction::Toggle,
                     "skip_back" => MediaControlAction::Skip(-15.0),
                     _ => MediaControlAction::Skip(30.0),
