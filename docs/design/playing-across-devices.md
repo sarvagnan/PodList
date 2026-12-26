@@ -214,8 +214,10 @@ The web and GPUI apps show it like this:
 
 - A line above the player's buttons, in the bar and in Now Playing, says who plays and has the choices. Until the other Device is controlled, the player has no transport buttons, speed or sleep timer, and its seek bar only shows the Position. A button that does nothing would be worse than none.
 - Rows and the Playlists' status say "playing" only for what plays here or is controlled from here.
-- "Played on Pixel 2 minutes ago" takes the place of the podcast name, so it needs no line.
+- "Played on Pixel 2 minutes ago" takes the place of the podcast name, so it needs no line. The bar on a phone has it too.
+- The symbol of a Device follows its kind, and its name for an iPhone or iPad: [those say `desktop`](#in-the-apple-apps).
 - Messages use the app's ordinary short notices.
+- A pick that can't be saved, as when the web app is offline, plays nothing. The app says so and sends `StartFailed`, so no other Device takes this one for playing. What was loaded before stays.
 
 ### Media keys and the system's controls
 
@@ -228,6 +230,7 @@ A question that is gone from the view was settled: close it.
 
 - "Play puts an Episode", "Playing from a Playlist" and "Resume with context": [the steps for the change to shared ones](../protocol/client-duties.md#play-choices-from-before-they-were-shared).
 - A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device saves it for the Podcast if that has a speed of its own, and otherwise for all.
+- A speed saved on another Device, for all podcasts or for the Podcast that is loaded here, counts here at once. The speed menu then shows whose it is, so the next one is saved for the same.
 - The command-line tool, MCP and the desktop's menu bar can't ask what a speed is for. They change whichever one what is playing goes by.
 
 ### The GPUI desktop app
@@ -237,6 +240,11 @@ A question that is gone from the view was settled: close it.
 - It knows that the computer slept when the clock on the wall ran 10 seconds ahead of the steady one. It then pauses before it asks to go on.
 - A paused Entry follows a Position that another Device reported, as in the web app, so Play goes on at the right place.
 - Quitting waits at most 1.5 seconds for the server to hear of the pause.
+- **While another Device plays and isn't controlled, only Play works here.** The menus switch off Stop, Back, Forward, the Chapters, speed and the sleep timer, and the session ignores them from anywhere else, as from the arrow keys. They would change an Episode that nobody sees. During a move, Stop and Pause end the move.
+- Play asks about what the bar shows. Space, the menus and Play for the Active Playlist ask the same.
+- `podlist play` and `podlist pause`, and the same tools of MCP, do what they say, also for a controlled Device. Only the media keys switch, see [above](#media-keys-and-the-systems-controls). While another Device is only watched, `play` moves playback here, and the tools for seeking, skipping and speed answer that the Episode plays there.
+- Play in the Dock menu and the Jump List moves playback here without a question, as the window may be hidden.
+- A Play choice made before the server has said its version is kept as one that nobody has heard yet. If the server shares choices, it is recorded as a new choice, not as one from before they were shared. This also holds after a restart.
 - The rules and the player live in the session, so MCP and the command-line tool go through them too. Such a call is answered when it is known what became of it.
 
 ## In the Apple apps
