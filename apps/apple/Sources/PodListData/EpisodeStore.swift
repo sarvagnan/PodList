@@ -29,14 +29,15 @@ package enum EpisodeListQuery: Equatable, Sendable {
 
     var ids: CompiledQuery { ids(edits: nil) }
 
-    func ids(edits: String?, includeEpisodeID: Bool = false) -> CompiledQuery {
+    func ids(edits: String?, includeEpisodeID: Bool = false, sparseProgress: Bool = true) -> CompiledQuery {
         let identity = includeEpisodeID ? ", \(episodeID)" : ""
         switch self {
         case let .view(view, now, search):
             if let search, !Mentions.words(search).isEmpty {
-                return ViewQuery.searchWithin(view, text: search, now: now, edits: edits)
+                return ViewQuery.searchWithin(view, text: search, now: now, edits: edits, sparseProgress: sparseProgress)
             }
-            return ViewQuery.compile(filter: view.filter, sort: view.sort, limit: view.limit, now: now, mode: .ids, edits: edits)
+            return ViewQuery.compile(filter: view.filter, sort: view.sort, limit: view.limit, now: now,
+                                     mode: .ids, edits: edits, sparseProgress: sparseProgress)
         case let .search(text):
             return ViewQuery.compile(filter: .init(text: text), sort: .publishedDesc, limit: nil,
                                      now: 0, mode: .ids, edits: edits)
@@ -516,7 +517,7 @@ package struct EpisodeStore: Sendable {
         try await tagged(generation) { db in
             let folded = Mentions.fold(prefix)
             guard !folded.isEmpty else { return nil }
-            let numbered = list.numbered(list.ids(edits: edits.isEmpty ? nil : try ProtocolJSON.encode(edits)))
+            let numbered = try list.numbered(db.orderQuery(list, edits: edits.isEmpty ? nil : ProtocolJSON.encode(edits)))
             return try db.read("""
                 \(numbered.sql)
                 SELECT n.position FROM numbered n JOIN (\(list.source)) ON \(list.rowID) = n.row_id
@@ -641,8 +642,18 @@ extension CatalogueReader {
 }
 
 extension SQLite {
+    func orderQuery(_ list: EpisodeListQuery, edits: String?) throws -> CompiledQuery {
+        guard edits != nil, case let .view(view, _, _) = list, view.filter.played == .inProgress else {
+            return list.ids(edits: edits)
+        }
+        // Bound the work to collect and sort candidates. For a large progress index,
+        // the existing ordered scan can stop as soon as it fills a limited View.
+        let sparse = try read("\(ViewQuery.progressIDs) LIMIT 1 OFFSET 256") { _ in true }.isEmpty
+        return list.ids(edits: edits, sparseProgress: sparse)
+    }
+
     fileprivate func episodeRowIDs(_ list: EpisodeListQuery, range: Range<Int>? = nil, edits: String? = nil) throws -> [Int64] {
-        let query = list.ids(edits: edits)
+        let query = try orderQuery(list, edits: edits)
         guard let range else { return try readRowIDs(query.sql, query.params) }
         return try read("SELECT row_id FROM (\(query.sql)) LIMIT ? OFFSET ?",
                         query.params + [.integer(Int64(range.count)), .integer(Int64(range.lowerBound))]) { $0.int(0)! }

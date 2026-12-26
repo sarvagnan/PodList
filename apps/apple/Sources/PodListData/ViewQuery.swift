@@ -16,6 +16,8 @@ public enum ViewQuery {
              ELSE n.description_folded END
         """
     private static let inEntry = "EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id)"
+    static let progressIDs = "SELECT episode_id FROM entry_index INDEXED BY entry_in_progress WHERE position > 0"
+
     public static func compile(_ view: View, now: Int64, useSearchIndex: Bool = true, mode: Mode = .episodes) -> CompiledQuery {
         compile(filter: view.filter, sort: view.sort, limit: view.limit, now: now, useSearchIndex: useSearchIndex, mode: mode)
     }
@@ -25,7 +27,7 @@ public enum ViewQuery {
     }
 
     static func compile(filter: ViewFilter, sort: ViewSort, limit: Int64?, now: Int64, useSearchIndex: Bool = true,
-                        mode: Mode, edits: String?, includingEarliestPublished: Bool = false) -> CompiledQuery {
+                        mode: Mode, edits: String?, includingEarliestPublished: Bool = false, sparseProgress: Bool = true) -> CompiledQuery {
         let played = edits == nil ? "st.played_at IS NOT NULL" : "COALESCE(local.played, st.played_at IS NOT NULL)"
         let starred = edits == nil ? "COALESCE(st.starred, 0)" : "COALESCE(local.starred, st.starred, 0)"
         let entryCondition = edits == nil ? "" : """
@@ -56,6 +58,11 @@ public enum ViewQuery {
         case .unplayed: conditions.append("NOT (\(played))")
         case .played: conditions.append(played)
         case .inProgress:
+            // Pending edits can clear Entries but cannot add progress. IN gives SQLite
+            // a small set of Episode IDs to visit once even across overlapping Playlists.
+            if edits != nil && sparseProgress {
+                conditions.append("e.id IN (\(progressIDs))")
+            }
             conditions.append("NOT (\(played)) AND EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0 \(entryCondition))")
         case nil: break
         }
@@ -273,9 +280,10 @@ public enum ViewQuery {
     }
 
     /// This ordering happens again after the search, so LIMIT belongs only to the base View.
-    static func searchWithin(_ view: View, text: String, now: Int64, useSearchIndex: Bool = true, edits: String? = nil) -> CompiledQuery {
+    static func searchWithin(_ view: View, text: String, now: Int64, useSearchIndex: Bool = true, edits: String? = nil,
+                             sparseProgress: Bool = true) -> CompiledQuery {
         let base = compile(filter: view.filter, sort: view.sort, limit: view.limit, now: now,
-                           useSearchIndex: useSearchIndex, mode: .ids, edits: edits)
+                           useSearchIndex: useSearchIndex, mode: .ids, edits: edits, sparseProgress: sparseProgress)
         let search = searchPredicate(text, useSearchIndex: useSearchIndex)
         let materialized = view.limit.map { $0 >= 0 } == true ? "MATERIALIZED " : ""
         return CompiledQuery(sql: """

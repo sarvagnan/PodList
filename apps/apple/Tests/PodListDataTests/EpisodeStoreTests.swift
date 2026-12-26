@@ -144,6 +144,73 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
     #expect(cache[b.id] == nil)
 }
 
+@Test func pendingProgressOrderUsesPositiveEntriesAcrossPlaylists() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: [subscription(0), subscription(2)], episodes: [
+        episode(1, subscription: 2, published: 8), episode(2, subscription: 2, published: 6, duration: 10),
+        episode(3, subscription: 2, published: 6, duration: 20), episode(4, published: 7),
+        episode(5, published: 9), episode(6, published: 10), episode(7, published: 11)
+    ])
+    var state = State.initial()
+    var keep = state.playlists[0]
+    keep.id = "keep"
+    keep.isDefault = false
+    keep.clearOnPlayed = false
+    keep.entries = ["e2", "e3", "e7"].map { Entry(episodeId: $0, position: 5, positionAt: 0) }
+    state.playlists.append(keep)
+    state.playlists[0].entries = ["e1", "e3", "e4", "e5", "missing"].map {
+        Entry(episodeId: $0, position: $0 == "e5" ? 0 : 1, positionAt: 0)
+    }
+    state.episodeStates["e2"] = .init(episodeId: "e2", played: .init(at: 1, source: .user), starred: false)
+    state.episodeStates["e3"] = .init(episodeId: "e3", played: nil, starred: true)
+    try await db.saveState(state)
+    let edits: [String: EpisodeListFactEdit] = [
+        "e1": .init(played: true), "e2": .init(played: false), "e3": .init(starred: false),
+        "e4": .init(starred: true), "e6": .init(starred: true), "e7": .init(played: true)
+    ]
+    func order(_ sort: ViewSort, limit: Int64? = nil, starred: Bool? = nil, search: String? = nil) async throws -> [String] {
+        let view = View(id: "v", name: "Progress", filter: .init(played: .inProgress, starred: starred), sort: sort, limit: limit)
+        let list = EpisodeListQuery.view(view, now: 11, search: search)
+        let ids = try await db.episodeStore.order(list, generation: 1, edits: edits).value
+        return try await db.episodeStore.summaries(list, rowIDs: ids, generation: 1).value.map(\.id)
+    }
+    #expect(try await order(.publishedDesc) == ["e4", "e2", "e3"])
+    #expect(try await order(.publishedAsc) == ["e2", "e3", "e4"])
+    #expect(try await order(.durationAsc) == ["e2", "e3", "e4"])
+    #expect(try await order(.durationDesc) == ["e3", "e2", "e4"])
+    #expect(try await order(.publishedDesc, limit: 2) == ["e4", "e2"])
+    #expect(try await order(.publishedDesc, limit: 2, search: "blue") == ["e2"])
+    #expect(try await order(.publishedDesc, starred: true) == ["e4"])
+}
+
+@Test(arguments: [20, 500])
+func pendingProgressOnlyCollectsSmallCandidateSets(entries: Int) async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let episodes = (1...entries).map { episode($0, published: Int64($0)) }
+    try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: episodes)
+    var state = State.initial()
+    state.playlists[0].entries = episodes.map { Entry(episodeId: $0.id, position: 1, positionAt: 0) }
+    try await db.saveState(state)
+    let view = View(id: "v", name: "Progress", filter: .init(played: .inProgress), sort: .publishedDesc, limit: 2)
+    let list = EpisodeListQuery.view(view, now: 0)
+    let edits = ["e\(entries)": EpisodeListFactEdit(played: true)]
+    let ids = try await db.episodeStore.order(list, generation: 1, edits: edits).value
+    let rows = try await db.episodeStore.summaries(list, rowIDs: ids, generation: 1).value
+    #expect(rows.map(\.id) == ["e\(entries - 1)", "e\(entries - 2)"])
+
+    func query(in db: isolated LocalDatabase) throws -> CompiledQuery {
+        try db.storage.orderQuery(list, edits: ProtocolJSON.encode(edits))
+    }
+    let compiled = try await query(in: db)
+    let plan = try await db.query("EXPLAIN QUERY PLAN " + compiled.sql, compiled.params).compactMap { $0["detail"]?.string }
+    if entries == 20 {
+        #expect(plan.contains { $0.contains("entry_in_progress") }, "\(plan)")
+        #expect(!plan.contains { $0 == "SCAN e" || $0.hasPrefix("SCAN e ") }, "\(plan)")
+    } else {
+        #expect(!compiled.sql.contains(ViewQuery.progressIDs))
+    }
+}
+
 @Test func committedChangeFeedReportsActualWritesAndResetsLaggingReaders() async throws {
     let db = try LocalDatabase(path: ":memory:")
     try await db.ensureState()
