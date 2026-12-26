@@ -21,7 +21,11 @@ import uniffi.podlist_core_ffi.CorePlayingButton
  * plays nothing. The notification, headphones and a car then show and control what plays there, and
  * [DeviceInfo.PLAYBACK_TYPE_REMOTE] tells Android that the sound comes from elsewhere.
  */
-internal class OtherDevicePlayer(private val press: (CorePlayingButton) -> Unit) : SimpleBasePlayer(Looper.getMainLooper()) {
+internal class OtherDevicePlayer(
+    /** Something else was picked to play, in a car for example. The service knows what. */
+    private val itemsSet: () -> Unit,
+    private val press: (CorePlayingButton) -> Unit,
+) : SimpleBasePlayer(Looper.getMainLooper()) {
     data class Shown(val id: String, val metadata: MediaMetadata, val position: Double, val duration: Double?,
         val speed: Float, val playing: Boolean)
 
@@ -68,8 +72,10 @@ internal class OtherDevicePlayer(private val press: (CorePlayingButton) -> Unit)
         done(if (playWhenReady) CorePlayingButton.Play else CorePlayingButton.Pause)
     override fun handleStop() = done(CorePlayingButton.Pause)
     override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
-    override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> =
-        Futures.immediateVoidFuture()
+    override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
+        itemsSet()
+        return Futures.immediateVoidFuture()
+    }
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters) =
         done(CorePlayingButton.SetSpeed(playbackParameters.speed.toDouble()))
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int) = done(when (seekCommand) {

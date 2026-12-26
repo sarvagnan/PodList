@@ -3,7 +3,9 @@ package app.podlist
 import android.media.AudioManager
 import android.os.Looper
 import androidx.media3.common.DeviceInfo
+import androidx.lifecycle.viewModelScope
 import app.podlist.domain.*
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -25,8 +27,7 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
     }
     private val host get() = checkNotNull(model.playbackHost)
     private val audio get() = shadowOf(RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java))
-    private val session get() = checkNotNull(service).get().onGetSession(androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
-        "test", 0, 0, 0, 0, true, android.os.Bundle.EMPTY, true))
+    private val session get() = checkNotNull(service).get().onGetSession(controller("test"))
 
     @Before fun link() { model.playing.open(rules) }
 
@@ -39,6 +40,19 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
     private fun mac(controlling: Boolean, playing: Boolean = true, position: Double = 20.0, waiting: Boolean = false) = CorePlayingView(true,
         CorePlayingBar.PlayingOn(CorePlayingOther("mac", "Mac", CoreDeviceKind.DESKTOP, item("b", position), System.currentTimeMillis(), System.currentTimeMillis()),
             playing, controlling, true, waiting), null, false, null)
+    private fun controller(name: String) = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+        name, 0, 0, 0, 0, true, android.os.Bundle.EMPTY, true)
+    /** As Media3 does for something picked in a car or by voice. */
+    private fun pickInTheCar(id: String, play: Boolean = true) {
+        val item = androidx.media3.common.MediaItem.Builder().setMediaId("entry:$DefaultPlaylistId:$id").build()
+        val set = checkNotNull(service).get().Browser().onSetMediaItems(session, controller("car"), mutableListOf(item), 0, 0)
+        await("found") { set.isDone }
+        session.player.setMediaItems(set.get().mediaItems, set.get().startIndex, set.get().startPositionMs)
+        session.player.prepare()
+        if (play) session.player.play()
+        settle()
+    }
+    private fun presses() = sent.filterIsInstance<CorePlayingEvent.Press>()
     private fun focus(change: Int) = audio.lastAudioFocusRequest.listener.onAudioFocusChange(change)
 
     @Test fun aPressOnlyAsksAndTheAnswerStartsSound() {
@@ -202,6 +216,78 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         assertEquals(false, model.playback.value?.active)
     }
 
+    @Test fun aPickInTheCarPlaysOnTheOtherDevice() {
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        val own = session.player
+        // Media3 may see no change, and not ask to play, while the other Device plays already.
+        for ((playing, asks) in listOf(false to true, true to true, true to false)) {
+            model.playing.show(mac(controlling = true, playing = playing))
+            await("the Mac's player") { session.player !== own && session.player.playWhenReady == playing }
+            sent.clear()
+            pickInTheCar("c", play = asks)
+            val press = presses().single()
+            assertEquals("c", (press.button as CorePlayingButton.PlayEntry).item.episodeId)
+            assertFalse("Nobody can be asked", press.canAsk)
+            // It is used up, so Play means the Mac again.
+            sent.clear()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+            session.player.play()
+            settle()
+            assertEquals(listOf<CorePlayingButton>(CorePlayingButton.Play), presses().map { it.button })
+            assertEquals("Nothing changed here", "a", playlist().cursor ?: "a")
+            model.playing.show(mac(controlling = false))
+            await("own player") { session.player === own }
+        }
+    }
+
+    @Test fun aPickInTheCarReplacesWhatPlaysHere() {
+        start("a", 10.0, picked = true)
+        playing("a")
+        for (asks in listOf(true, false)) {
+            sent.clear()
+            pickInTheCar("c", play = asks)
+            assertEquals("c", (presses().single().button as CorePlayingButton.PlayEntry).item.episodeId)
+        }
+    }
+
+    @Test fun aSpeedSavedElsewhereCountsForWhatIsLoaded() {
+        // The next Episode would start with the saved speed anyway.
+        fun follows(speed: Float, what: String) {
+            await(what) { model.playback.value?.speed == speed || loaded() != "a" }
+            assertEquals(what, "a" to speed, loaded() to model.playback.value?.speed)
+        }
+        fun save(speed: Double) = db.recordAll(listOf(Change.SetPlaybackSettings(db.loadState().playbackSettings.copy(speed = speed))), System.currentTimeMillis())
+        start("a", 10.0, speed = 1.5)
+        playing("a")
+        db.recordAll(listOf(Change.SetPlaybackSettings(db.loadState().playbackSettings.copy(skipOutro = 1.0))), System.currentTimeMillis())
+        settle()
+        assertEquals("What came along stays", 1.5f, model.playback.value?.speed)
+        save(2.0)
+        follows(2.0f, "for all podcasts")
+        assertEquals("The other Devices hear it", 2.0, last<CorePlayingEvent.Player>()?.item?.speed)
+        val own = PlaybackSettingsOverride(speed = 0.8)
+        db.recordAll(listOf(Change.SetSubscriptionOverrides("sub", own, null)), System.currentTimeMillis())
+        follows(0.8f, "for this podcast")
+        save(1.0)
+        settle()
+        assertEquals("This podcast has its own", 0.8f, model.playback.value?.speed)
+        assertEquals("a" to true, loaded() to model.playback.value?.playing)
+    }
+
+    @Test fun speedsPickedQuicklyDoNotGoBack() {
+        start("a", 10.0)
+        playing("a")
+        val seen = mutableListOf<Double>()
+        for (speed in listOf(1.1, 1.2, 1.3, 1.4, 1.5)) {
+            model.setGlobalSpeed(speed, currentPodcastHasOverride = false)
+            repeat(4) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1); model.playback.value?.let { seen += it.speed.toDouble() } }
+        }
+        await("saved") { db.loadState().playbackSettings.speed == 1.5 }
+        repeat(100) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1); model.playback.value?.let { seen += it.speed.toDouble() } }
+        assertEquals("$seen", seen.sorted(), seen)
+        assertEquals(1.5f, model.playback.value?.speed)
+    }
+
     @Test fun whileItMovesHereThePlayerKeepsShowingWhatMoves() {
         await("loaded") { model.restorePlayback(); loaded() == "a" }
         fun bar() = model.playing.view.value.bar
@@ -235,6 +321,117 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         assertFalse(ran)
         host.perform(CorePlayingEffect.Rewind)
         await("rewound") { ran }
+    }
+
+    private fun otherPlaylist() = db.recordAll(listOf(Change.CreatePlaylist("q", "Other", false), Change.AddEntry("q", "b", Placement.Last)),
+        System.currentTimeMillis())
+
+    @Test fun theSameEpisodeFromAnotherPlaylistTakesItsPlaylistAlong() {
+        otherPlaylist()
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        val own = session.player
+        model.playing.show(mac(controlling = true))
+        await("the Mac") { session.player !== own }
+        model.playRow("q", "b")
+        await("asked") { presses().isNotEmpty() }
+        assertEquals("b" to "q", (presses().last().button as CorePlayingButton.PlayEntry).item.let { it.episodeId to it.playlistId })
+        sent.clear()
+        // Its row in the other Playlist isn't what plays.
+        model.pauseEntry("q", "b")
+        settle()
+        assertEquals(emptyList<Any>(), presses())
+        model.pauseEntry(DefaultPlaylistId, "b")
+        await("paused") { presses().lastOrNull()?.button == CorePlayingButton.Pause }
+
+        // The same on the Device that is controlled.
+        model.playing.show(PlayingDevices.Hidden)
+        start("b", 5.0, picked = true)
+        playing("b")
+        host.perform(CorePlayingEffect.Start(item("b", 6.0).copy(playlistId = "q"), picked = true))
+        await("from the other Playlist") { model.playback.value?.playlistId == "q" }
+        playing("b")
+        val state = db.loadState()
+        assertEquals("q" to "b", state.activePlaylistId to state.playlists.first { it.id == "q" }.cursor)
+        assertEquals("q", last<CorePlayingEvent.Player>()?.item?.playlistId)
+    }
+
+    @Test fun aStartThatCannotBeStoredFailsOnce() {
+        fun failures() = sent.count { it is CorePlayingEvent.StartFailed }
+        fun full() = db.execute("CREATE TRIGGER full BEFORE INSERT ON local_operation BEGIN SELECT RAISE(ABORT, 'full'); END")
+        fun fails(id: String, what: String) {
+            sent.clear()
+            start(id, 5.0, picked = true)
+            await("told, $what") { failures() > 0 }
+            settle()
+            assertEquals(what, 1, failures())
+            assertNotEquals(what, true, model.playback.value?.active)
+        }
+        full()
+        fails("b", "with nothing playing")
+        db.execute("DROP TRIGGER full")
+        sent.clear()
+        start("b", 5.0, picked = true)
+        playing("b")
+        assertEquals(0, failures())
+        full()
+        fails("c", "with another Episode playing")
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        fails("c", "during a call")
+    }
+
+    /** The shared library's client, with a server that takes its time to hear goodbye. */
+    private class SlowClient(private val sent: (CorePlayingEvent) -> Unit) : CorePlayingInterface {
+        val goodbye = java.util.concurrent.CountDownLatch(1)
+        @Volatile var stopped = false
+        override fun send(event: CorePlayingEvent) = sent(event)
+        override fun view() = PlayingDevices.Hidden
+        override fun finish(waitMillis: UInt) = stop()
+        override fun stop() { goodbye.await(5, java.util.concurrent.TimeUnit.SECONDS); stopped = true }
+    }
+
+    @Test fun nothingWaitsForTheOldConnectionOrComesFromIt() {
+        val client = SlowClient {}
+        lateinit var old: CorePlayingHost
+        model.playing.open(PlayingDevices.Linked { old = it; client })
+        old.perform(CorePlayingEffect.Start(item("a", 10.0), true))
+        playing("a")
+        // On its way when the connection ends.
+        old.perform(CorePlayingEffect.Start(item("c", 1.0), true))
+        val before = System.nanoTime()
+        model.playing.open(rules)
+        assertTrue("The screen stands still", System.nanoTime() - before < 1_000_000_000)
+        old.perform(CorePlayingEffect.Start(item("b", 1.0), true))
+        old.show(mac(controlling = true))
+        settle()
+        assertEquals("a" to true, loaded() to model.playback.value?.playing)
+        assertEquals(PlayingDevices.Hidden, model.playing.view.value)
+        assertFalse(client.stopped)
+        client.goodbye.countDown()
+        await("ended") { client.stopped }
+    }
+
+    @Test fun aStartThatComesWhileTheLibraryClosesStaysSilent() {
+        lateinit var old: CorePlayingHost
+        val heard = mutableListOf<CorePlayingEvent>()
+        var closing = false
+        val client = SlowClient {
+            heard += it
+            // As if another Device picked this one just now.
+            if (closing) old.perform(CorePlayingEffect.Start(item("b", 1.0), true))
+        }.apply { goodbye.countDown() }
+        model.playing.open(PlayingDevices.Linked { old = it; client })
+        old.perform(CorePlayingEffect.Start(item("a", 10.0), true))
+        playing("a")
+        val before = model.session.value
+        closing = true
+        val focused = audio.lastAudioFocusRequest
+        model.localNetwork = LocalNetwork({ false })
+        model.viewModelScope.launch { model.activate(app.podlist.data.ServerAddress.parse("https://127.0.0.1:1", false)) }
+        await("the other Library") { model.session.value !== before }
+        repeat(3) { settle() }
+        assertTrue("The others heard that it stopped", heard.any { it is CorePlayingEvent.Player && !it.playing })
+        assertNotEquals(true, model.playback.value?.active)
+        assertSame("Nothing tried to play", focused, audio.lastAudioFocusRequest)
     }
 
     @Test fun aLibraryThatClosesSaysThatItStopped() {

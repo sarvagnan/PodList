@@ -170,11 +170,22 @@ The rules and the live connection are the shared library's `CorePlaying`
 - **Audio focus.** Media3 would go on by itself when a call ends, and by then playback may have moved. So
   the service asks for focus itself, keeps it during a short interruption, and then sends
   `WantsToResume`. It stays in the foreground meanwhile, or Android wouldn't let it start again.
-- **Controlling.** `OtherDevicePlayer` takes the real player's place in the media session.
+- **Controlling.** `OtherDevicePlayer` takes the real player's place in the media session. What is picked
+  in a car or by voice then goes to that Device. Media3 sets the item first and asks to play next, but not
+  always when something plays already, so in that case setting it is the press.
+- **Another Library, or pairing again.** Ending a connection waits up to a second for the server, so that
+  happens on its own thread. From the moment a Library closes, no answer of the rules reaches the
+  player (`PlayingDevices.leaving`). Pairing again with the same server makes a new connection, because
+  one keeps the token it started with.
 - **Play choices** are in the shared State. `AppModel.carryPlayChoices` brings what this Device had chosen
-  there once, after a complete sync.
+  there once, after a complete sync, unless another Device chose first. A choice that the server
+  refuses because it is too old, as far as the app knows, makes the next sync ask for its version again. If it was
+  updated, that choice is the newest and counts for all Devices.
+- **A saved speed** that changes elsewhere applies to what is loaded. One that came along when playback
+  moved here stays until then.
 
-`PlayingDevicesTest` runs the real service with the rules' answers written out. The rules have
+`PlayingDevicesTest` runs the real service with the rules' answers written out, and
+`ServerConnectionTest` the app with a server that was updated or paired with again. The rules have
 their own fixture (`playing-device.json`, in `RustCoreBridgeTest`).
 
 Another Device's Position is adopted while paused without echoing an Operation. A newly observed

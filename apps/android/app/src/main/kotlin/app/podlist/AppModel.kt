@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
+import uniffi.podlist_core_ffi.CorePlayingEffect
 import uniffi.podlist_core_ffi.CorePlayingMessage
 
 @Immutable
@@ -73,7 +74,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * the buttons here work it, and this Device's own otherwise. */
     internal val elsewhere = MutableStateFlow<PlaybackUi?>(null)
     internal val elsewhereProgress = MutableStateFlow(PlaybackProgress())
-    internal val playing = PlayingDevices(perform = { effect -> withPlayback { it.perform(effect) } }, syncWanted = ::syncNow)
+    internal val playing = PlayingDevices(perform = ::performPlaying, syncWanted = ::syncNow)
+    /** Starting the player can take a moment, and by then another Library may be open. */
+    private fun performPlaying(effect: CorePlayingEffect) {
+        val from = session.value
+        withPlayback { if (session.value === from && !playing.leaving) it.perform(effect) }
+    }
     private var onScreen = false
     internal fun onScreen(visible: Boolean) {
         onScreen = visible
@@ -522,23 +528,32 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** What someone chose on this Device before Devices shared these choices, or with a server that is
      * too old for that. See "Play choices" in docs/protocol/client-duties.md. */
     private var ownChoices = PlayChoices()
+    /** Those made while nobody knew whether the server is still too old. They are newer than what the
+     * other Devices chose, so they count for all once it isn't. */
+    private var newChoices = PlayChoices()
     private var sharedChoices: PlayChoices? = null
+    /** The server can't share these choices yet, so Settings says that they stay on this Device. */
+    internal val playChoicesStayHere = MutableStateFlow(false)
 
     private fun showPlayChoices() {
-        val now = PlayChoices.settle(sharedChoices, ownChoices).now
+        val now = PlayChoices.settle(sharedChoices, ownChoices).now.with(newChoices)
         _playPlacement.value = now.playPlacement ?: PlayPlacement.Default
         _playlistPlay.value = now.playlistPlay ?: PlaylistPlay.Default
         resumeContext.value = now.resumeContext ?: false
     }
     private suspend fun readPlayChoices(current: Session?) {
-        val shared = current?.let { withContext(Dispatchers.IO) { it.db.loadState().playChoices } }
+        val (shared, stay) = withContext(Dispatchers.IO) {
+            current?.db?.loadState()?.playChoices to (current?.db?.accepts(Change.SetPlayChoices(PlayChoices(), ifUnset = true)) == false)
+        }
         if (session.value !== current) return
         sharedChoices = shared
+        playChoicesStayHere.value = stay
         showPlayChoices()
     }
-    private suspend fun keepOwnChoices(own: PlayChoices) {
-        withContext(Dispatchers.IO) { deviceSettings.playChoices = own }
+    private suspend fun keepOwnChoices(own: PlayChoices, new: PlayChoices) {
+        withContext(Dispatchers.IO) { deviceSettings.keepPlayChoices(own, new) }
         ownChoices = own
+        newChoices = new
     }
     private suspend fun savePlayChoice(choice: PlayChoices) {
         val current = session.value ?: return
@@ -547,12 +562,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             catch (_: UnsupportedServerChange) { false }
         }
         // A newer choice for everyone leaves nothing of this Device's own to carry over.
-        keepOwnChoices(if (shared) ownChoices.without(choice) else ownChoices.with(choice))
+        if (shared) keepOwnChoices(ownChoices.without(choice), newChoices.without(choice))
+        else {
+            keepOwnChoices(ownChoices.with(choice), newChoices.with(choice))
+            // It may have been updated since it was last asked.
+            (current.source as? ServerLibrary)?.askHealthAgain()
+            requestSync()
+        }
         readPlayChoices(current)
     }
     /** After a complete sync: brings this Device's own choices to the others, once, and says what had to give way. */
     private suspend fun carryPlayChoices(current: Session) = editLock.withLock {
         if (session.value !== current || ownChoices == PlayChoices()) return@withLock
+        if (newChoices != PlayChoices()) {
+            val new = Change.SetPlayChoices(newChoices, ifUnset = false)
+            val shared = withContext(Dispatchers.IO) {
+                current.db.accepts(new).also { if (it) current.db.record(new, System.currentTimeMillis()) }
+            }
+            if (shared) keepOwnChoices(ownChoices.without(newChoices), PlayChoices())
+            // It has said since then that it is still too old. From now on another Device's choice can be newer.
+            else if ((current.source as? ServerLibrary)?.needsHealthRefresh != true) keepOwnChoices(ownChoices, PlayChoices())
+        }
         val own = ownChoices
         val settled = withContext(Dispatchers.IO) {
             val db = current.db
@@ -565,7 +595,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         if (session.value !== current) return@withLock
         if (settled != null) {
-            keepOwnChoices(PlayChoices())
+            keepOwnChoices(PlayChoices(), PlayChoices())
             replacedMessage(settled.replaced)?.let(messages::trySend)
         }
         readPlayChoices(current)
@@ -697,6 +727,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         preferences.edit().remove("resumeContext").commit()
                     }
                     ownChoices = deviceSettings.playChoices
+                    newChoices = deviceSettings.newPlayChoices
                     preferences.getString("server", null) to preferences.getBoolean("standalone", false)
                 }
                 showPlayChoices()
@@ -706,7 +737,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         else this@AppModel.revision.collectLatest { readPlayChoices(current) }
                     }
                 }
-                if (saved != null) activate(ServerAddress.parse(saved, BuildConfig.DEBUG))
+                if (saved != null) activate(readAddress(saved))
                 else if (standalone) activate(null)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -826,6 +857,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Tests replace these.
+    internal var readAddress: (String) -> ServerAddress = { ServerAddress.parse(it, BuildConfig.DEBUG) }
+    internal var pair: (ServerAddress, String) -> Unit = { address, code -> getApplication<PodListApplication>().pairing.pair(address, code) }
     internal var localNetwork = LocalNetwork(application)
     /** Asks through the system dialog. True also lets it open Settings if Android won't ask again. */
     internal val localNetworkRequest = MutableStateFlow<OneShotEvent<Boolean>?>(null)
@@ -882,13 +916,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connecting.value = true
         connectionError.value = null
         return try {
-            val address = ServerAddress.parse(input, BuildConfig.DEBUG)
+            val address = readAddress(input)
             reaching(address) {
-                if (code.isNotBlank()) getApplication<PodListApplication>().pairing.pair(address, code)
+                if (code.isNotBlank()) pair(address, code)
                 checkHealth(flowRunTransport(address))
             }
             val fromStandalone = _session.value?.source?.server == null && _session.value != null
-            if (_session.value?.source?.server?.origin != address.origin) activate(address)
+            val current = _session.value
+            if (current?.source?.server?.origin != address.origin) activate(address)
+            else if (code.isNotBlank()) playingLink(current)?.let { link ->
+                // The connection to the other Devices keeps the token it started with.
+                if (_session.value === current) playing.open(link) else link.end()
+            }
             withContext(Dispatchers.IO) { check(preferences.edit().putString("server", address.origin).commit()) }
             if (fromStandalone && _bringOver.value != null && _bringOver.value?.job?.complete != true) bringOverVisible.value = true
             checkNotNull(serverDraftWriter).afterFlush { deviceSettings.writeServerDraft(ServerDraft(null, null)) }
@@ -990,11 +1029,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun activate(address: ServerAddress?) {
+    internal suspend fun activate(address: ServerAddress?) {
         val previous = _session.value
         val next = sessionFor(address)
         val db = next.db
         // The other Devices hear that this one stopped before its connection ends.
+        playing.leave()
         playbackHost?.close()?.let { closing -> withTimeoutOrNull(3_000) { closing.join() } }
         playing.close()
         worker?.let { stop(it, previous) }

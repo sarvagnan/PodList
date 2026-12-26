@@ -123,6 +123,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     private var info: PlaybackMetadata? = null
     private var playlistId: String? = null
     private var settings = PlaybackSettings(1.0, 0.0, 0.0, false)
+    /** The saved speed that was last applied here, or that counts less than one that came along. */
+    private var savedSpeed = 1.0
+    /** A speed picked here that may not be saved yet, and when. */
+    private var pickedSpeed: Pair<Double, Long>? = null
     private var observedPlayed: Played? = null
     private var reportAt = 0L
     /** A queued action failed, for example on a full disk. */
@@ -154,12 +158,17 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     /** The source that worked while getting ready, by Episode. */
     private var ready: Pair<String, String>? = null
     private lateinit var player: Player
-    private val otherPlayer = OtherDevicePlayer { press(it, canAsk = false) }
+    private val otherPlayer = OtherDevicePlayer(itemsSet = ::itemsSet) {
+        if (it == CorePlayingButton.Play && (chosen != null || chosenPlays())) enqueue { pressPlay(canAsk = false) }
+        else press(it, canAsk = false)
+    }
     /** A call or another app silenced this, and it may go on afterwards. */
     private var interrupted = false
     private var picked: Pick? = null
     /** A car or an assistant set this and will ask to play it next. */
-    private var chosen: Pair<CorePlayingItem, Long>? = null
+    private var chosen: Chosen? = null
+    /** That was pressed without waiting for the request to play, which can still follow. */
+    private var chosenPressedAt = NotPressed
     /** Someone moved to this place while it was paused, so it counts more than where another Device was. */
     private var exactPlace = false
     /** The Episode that a seek on its way was meant for. */
@@ -227,12 +236,12 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             override fun setPlaybackSpeed(speed: Float) { press(CorePlayingButton.SetSpeed(shortSpeed(speed)), canAsk = false) }
             override fun setPlaybackParameters(playbackParameters: PlaybackParameters) { setPlaybackSpeed(playbackParameters.speed) }
             override fun prepare() = Unit
-            override fun setMediaItem(mediaItem: MediaItem) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: List<MediaItem>) = Unit
-            override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
+            override fun setMediaItem(mediaItem: MediaItem) = itemsSet()
+            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = itemsSet()
+            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = itemsSet()
+            override fun setMediaItems(mediaItems: List<MediaItem>) = itemsSet()
+            override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) = itemsSet()
+            override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) = itemsSet()
             override fun addMediaItem(mediaItem: MediaItem) = Unit
             override fun addMediaItem(index: Int, mediaItem: MediaItem) = Unit
             override fun addMediaItems(mediaItems: List<MediaItem>) = Unit
@@ -397,6 +406,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         loadedOrder = PlaybackPolicy.finishing(state, playlist, episode)
         processor.beginEntry()
         updateSettings(state, metadata)
+        savedSpeed = settings.speed
         reportAt = System.currentTimeMillis()
         actionFailed = false
         observedPlayed = state.episodeStates[episode]?.played
@@ -506,12 +516,21 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         seekFor = info?.episodeId
         press(CorePlayingButton.Seek(seconds), canAsk = false)
     }
+    /** Media3 took over what was chosen. It asks to play next, but not when something plays already. */
+    private fun itemsSet() {
+        if (chosen == null || !(devices.controlled?.playing ?: wanted())) return
+        enqueue {
+            pressPlay(canAsk = false)
+            chosenPressedAt = SystemClock.elapsedRealtime()
+        }
+    }
+    private fun chosenPlays() = SystemClock.elapsedRealtime() - chosenPressedAt < 500
     private suspend fun pressPlay(canAsk: Boolean) {
-        if (devices.controlled == null || chosen != null) {
-            chosen?.let { (item, at) ->
-                chosen = null
-                if (SystemClock.elapsedRealtime() - at < ChosenMillis) return pick(item, picked?.how ?: How.Row, canAsk)
-            }
+        val set = chosen?.takeIf { SystemClock.elapsedRealtime() - it.at < ChosenMillis }
+        chosen = null
+        if (set != null) return pick(set.item, set.how, canAsk)
+        if (!canAsk && chosenPlays()) { chosenPressedAt = NotPressed; return }
+        if (devices.controlled == null) {
             if (info == null) {
                 val session = model.session.value ?: return
                 val state = withContext(Dispatchers.IO) { session.db.loadState() }
@@ -570,7 +589,9 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         when (effect) {
             is CorePlayingEffect.Prepare -> prepare(effect.id, effect.item)
             is CorePlayingEffect.Abandon -> preparation.drop(effect.id)
-            is CorePlayingEffect.Start -> enqueue { startSound(effect.item, effect.picked) }
+            is CorePlayingEffect.Start -> model.session.value.let { from ->
+                enqueue { if (model.session.value === from) startSound(effect.item, effect.picked) }
+            }
             CorePlayingEffect.PauseAndReport -> enqueue { yieldSound() }
             is CorePlayingEffect.Do -> enqueue { carryOut(effect.button) }
             CorePlayingEffect.Rewind -> rewinds.removeFirstOrNull()?.let(::enqueue)
@@ -579,6 +600,15 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     }
     /** The only way to sound. */
     private suspend fun startSound(answer: CorePlayingItem, isPick: Boolean) {
+        try { carryOutStart(answer, isPick) } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            // For example on a full disk. The rules wait for sound that won't come.
+            awaitingSound = false
+            devices.send(CorePlayingEvent.StartFailed(false))
+            throw failure
+        }
+    }
+    private suspend fun carryOutStart(answer: CorePlayingItem, isPick: Boolean) {
         val session = model.session.value ?: return
         val item = if (seekAfterPress && !isPick && answer.episodeId == info?.episodeId) answer.copy(position = position()) else answer
         seekAfterPress = false
@@ -807,7 +837,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     override fun pauseEntry(playlist: String, episode: String) = enqueue {
         // A row action can reach the player after auto-advance or an external pause.
         val there = devices.controlled
-        val playing = if (there != null) there.playing && there.device.item.episodeId == episode
+        val playing = if (there != null) there.playing && there.device.item.episodeId == episode &&
+                (other?.playlistId ?: playlist) == playlist
             else playlistId == playlist && info?.episodeId == episode && wanted()
         if (playing) press(CorePlayingButton.Pause)
     }
@@ -852,6 +883,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     override fun speed(value: Float) = enqueue {
         if (!value.isFinite() || value !in 0.25f..4f) return@enqueue
         if (devices.controlled != null) return@enqueue press(CorePlayingButton.SetSpeed(shortSpeed(value)))
+        pickedSpeed = shortSpeed(value) to SystemClock.elapsedRealtime()
         if (value == audio.playbackParameters.speed) return@enqueue
         coordinator.send(CorePlaybackInput.SetSpeed(value.toDouble()))
         publish()
@@ -924,6 +956,17 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             enhancer = runCatching { LoudnessEnhancer(audio.audioSessionId).apply { setTargetGain(600); enabled = true } }.getOrNull()
         }
     }
+    /** A speed that came along when playback moved here stays until the saved one changes. */
+    private suspend fun followSpeed() {
+        val saved = settings.speed
+        if (saved == savedSpeed) return
+        val mine = pickedSpeed?.takeIf { SystemClock.elapsedRealtime() - it.second < 2_000 }?.first
+        // Of several picked in a row, this is an earlier one.
+        if (mine != null && mine != saved) return
+        pickedSpeed = null
+        savedSpeed = saved
+        if (shortSpeed(audio.playbackParameters.speed) != saved) coordinator.send(CorePlaybackInput.SetSpeed(saved))
+    }
     private suspend fun refreshMetadata() {
         val metadata = info ?: return
         val session = loadedSession ?: return
@@ -941,6 +984,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         observedPlayed = played
         updateSettings(state, fresh)
         if (fresh.subscriptionId == null) return
+        // Until now nobody knew which podcast's speed counts.
+        if (metadata.subscriptionId == null) savedSpeed = settings.speed else followSpeed()
         coordinator.catalogued(fresh.subscriptionId, fresh.playedThreshold, fresh.duration)
         info = fresh
         val replaced = fresh.audioUrl != null && (fresh.audioUrl != metadata.audioUrl || fresh.audioUpdatedAt != metadata.audioUpdatedAt)
@@ -1236,22 +1281,21 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                     // Only remembered here. Media3 asks to play next, and that is the press.
                     val local = checkNotNull(model.session.value) { "No Library" }
                     val car = carSource(local)
-                    val (pick, item) = when (val node = play.node) {
+                    val (how, item) = when (val node = play.node) {
                         is CarBrowse.Node.Entry -> {
                             require(withContext(Dispatchers.IO) { car.entry(node.playlist, node.episode) } != null)
-                            Pick(node.episode, How.Row) to itemFor(local, node.episode, node.playlist)
+                            How.Row to itemFor(local, node.episode, node.playlist)
                         }
                         is CarBrowse.Node.Episode -> {
                             withContext(Dispatchers.IO) {
                                 require(car.episode(node.episode) != null)
                                 checkNotNull(car.activePlaylist())
                             }
-                            Pick(node.episode, How.Now) to itemFor(local, node.episode, null)
+                            How.Now to itemFor(local, node.episode, null)
                         }
                         else -> throw NoSuchElementException("Not something to play")
                     }
-                    picked = pick
-                    chosen = item to SystemClock.elapsedRealtime()
+                    chosen = Chosen(item, how, SystemClock.elapsedRealtime())
                     if (info == null) follow()
                     return@result MediaSession.MediaItemsWithStartPosition(listOf(checkNotNull(requested)), 0, (item.position * 1000).toLong())
                 }
@@ -1289,6 +1333,7 @@ private const val SamePlace = 0.5
 /** How something was picked, which decides what Play records for it. */
 private enum class How { Now, Row, Entry, Switch }
 private class Pick(val episode: String, val how: How)
+private class Chosen(val item: CorePlayingItem, val how: How, val at: Long)
 
 /** Media3 has speeds as Float, where 1.2 isn't the 1.2 that was saved. */
 private fun shortSpeed(speed: Float) = Math.round(speed * 1000.0) / 1000.0

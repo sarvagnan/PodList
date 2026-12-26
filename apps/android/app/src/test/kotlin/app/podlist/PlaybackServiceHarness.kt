@@ -15,6 +15,19 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 
+/** Robolectric loads the bindings once per kind of test, but the library is in the process once and
+ * calls back whoever registered last. Call this before the library can call back. */
+internal fun answerRustHere() {
+    fun type(name: String) = Class.forName("uniffi.podlist_core_ffi.$name")
+    val bindings = type("UniffiLib").getField("Companion").get(null)
+    val library = bindings.javaClass.methods.first { it.name.startsWith("getINSTANCE") }.apply { isAccessible = true }.invoke(bindings)
+    for (name in listOf("PlayingHost", "SearchIndexListener", "SecretsStore", "SyncListener")) {
+        val callbacks = type("uniffiCallbackInterfaceCore$name")
+        callbacks.declaredMethods.first { it.name.startsWith("register") }.apply { isAccessible = true }
+            .invoke(callbacks.getField("INSTANCE").apply { isAccessible = true }.get(null), library)
+    }
+}
+
 /** The real service, ExoPlayer, queue and database on the JVM, with three Episodes in the first Playlist.
  * MP3 has no decoder here, so ExoPlayer reads and times it on the simulated clock without sound. */
 abstract class PlaybackServiceHarness {
@@ -23,22 +36,11 @@ abstract class PlaybackServiceHarness {
     @get:Rule val folder = TemporaryFolder()
     protected var service: ServiceController<PlaybackService>? = null
 
-    /** Robolectric loads the bindings once per kind of test, but the library is in the process once and
-     * calls back whoever registered last. */
-    private fun answerHere() {
-        fun type(name: String) = Class.forName("uniffi.podlist_core_ffi.$name")
-        val bindings = type("UniffiLib").getField("Companion").get(null)
-        val library = bindings.javaClass.methods.first { it.name.startsWith("getINSTANCE") }.apply { isAccessible = true }.invoke(bindings)
-        val host = type("uniffiCallbackInterfaceCorePlayingHost")
-        host.declaredMethods.first { it.name.startsWith("register") }.apply { isAccessible = true }
-            .invoke(host.getField("INSTANCE").apply { isAccessible = true }.get(null), library)
-    }
-
     /** What the app finds when it starts. */
     protected open fun beforeStart(app: android.app.Application) = Unit
 
-    @Before fun library() {
-        answerHere()
+    @Before open fun library() {
+        answerRustHere()
         beforeStart(RuntimeEnvironment.getApplication())
         if (!androidx.work.WorkManager.isInitialized()) androidx.work.WorkManager.initialize(RuntimeEnvironment.getApplication(), androidx.work.Configuration.Builder().build())
         await("start") { !model.starting.value }

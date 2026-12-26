@@ -14,6 +14,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
 
 /** One boundary for everything a server ordinarily supplies. State edits always use the local DB. */
 interface LibrarySource {
@@ -40,15 +41,21 @@ interface LibrarySource {
 }
 class ServerLibrary(private val db: LocalDatabase, override val server: ServerAddress, private val http: SyncTransport = HttpTransport(server), private val initialPage: (Int) -> Unit = {}, onFailure: (Exception) -> Unit = {}) : LibrarySource {
     private val sync = SyncClient(db, http, onFailure)
-    @Volatile private var needsHealthRefresh = true
+    /** The server may have been updated since it last said what it supports, so the next sync asks. */
+    val needsHealthRefresh get() = healthAnswered < healthAsked.get()
+    fun askHealthAgain() { healthAsked.incrementAndGet() }
+    private val healthAsked = AtomicInteger(1)
+    @Volatile private var healthAnswered = 0
     override val key = server.origin
     override fun refresh() {
         val checkHealth = needsHealthRefresh || db.getMeta("serverProtocolVersion") == null
+        // Whoever asks from here on wants a later answer than this sync's.
+        val asked = healthAsked.get()
         try {
             sync.sync(refreshHealth = checkHealth, initialPage = initialPage)
-            if (!checkHealth || sync.lastHealthRefreshed) needsHealthRefresh = false
+            if (checkHealth && sync.lastHealthRefreshed) healthAnswered = asked
         } catch (error: Exception) {
-            needsHealthRefresh = true
+            askHealthAgain()
             throw error
         }
     }
@@ -75,7 +82,7 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     }
 
     fun retrySync() {
-        needsHealthRefresh = true
+        askHealthAgain()
         sync.retry()
     }
     override fun search(query: String): List<DirectoryResult> = ProtocolJson.decodeFromString(http.request("GET", "/api/directory/search?q=${URLEncoder.encode(query, "UTF-8")}", null))

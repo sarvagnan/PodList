@@ -3,14 +3,15 @@ package app.podlist
 import android.os.Handler
 import android.os.Looper
 import app.podlist.data.PortableLibrary
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
-import uniffi.podlist_core_ffi.CorePlaying
 import uniffi.podlist_core_ffi.CorePlayingBar
 import uniffi.podlist_core_ffi.CorePlayingButton
 import uniffi.podlist_core_ffi.CorePlayingChoice
 import uniffi.podlist_core_ffi.CorePlayingEffect
 import uniffi.podlist_core_ffi.CorePlayingEvent
 import uniffi.podlist_core_ffi.CorePlayingHost
+import uniffi.podlist_core_ffi.CorePlayingInterface
 import uniffi.podlist_core_ffi.CorePlayingItem
 import uniffi.podlist_core_ffi.CorePlayingView
 
@@ -26,7 +27,10 @@ internal class PlayingDevices(
     private val syncWanted: () -> Unit,
 ) {
     val view = MutableStateFlow(Hidden)
-    private var link: Link = Alone(perform)
+    private var link: Link = Alone(::carryOut)
+    /** The Library closes, or is closed and no other is open yet. Then nothing may play from it any more. */
+    var leaving = false
+        private set
     private var visible = false
     private var player: CorePlayingEvent.Player? = null
 
@@ -62,6 +66,7 @@ internal class PlayingDevices(
         main.removeCallbacks(late)
         view.value = latest
     }
+    private fun carryOut(effect: CorePlayingEffect) { if (!leaving) perform(effect) }
     fun choose(choice: CorePlayingChoice) = send(CorePlayingEvent.Choose(choice))
 
     fun onScreen(visible: Boolean) {
@@ -72,8 +77,12 @@ internal class PlayingDevices(
     /** Null while Kotlin has the Library to itself. Then every press just plays here. The new
      * link learns what is loaded. Creating it can take a moment, so the caller does that elsewhere. */
     fun open(next: Link?) {
+        leaving = false
+        replace(next)
+    }
+    private fun replace(next: Link?) {
         link.end()
-        link = next ?: Alone(perform)
+        link = next ?: Alone(::carryOut)
         main.removeCallbacks(late)
         latest = next?.start(this) ?: Hidden
         view.value = latest
@@ -81,10 +90,15 @@ internal class PlayingDevices(
         player?.let(::send)
     }
 
+    /** The Library is about to close. The other Devices still hear that this one stops, but whatever
+     * they or the rules answer comes too late to play something here. */
+    fun leave() { leaving = true }
+
     /** The other Devices hear nothing more from here. Say first that nothing plays. */
     fun close() {
+        leave()
         player = null
-        open(null)
+        replace(null)
     }
 
     interface Link {
@@ -95,9 +109,10 @@ internal class PlayingDevices(
     }
 
     /** The shared library's client, with its live connection. */
-    class Linked(library: PortableLibrary, deviceId: String) : Link, CorePlayingHost {
+    class Linked(connect: (CorePlayingHost) -> CorePlayingInterface) : Link, CorePlayingHost {
+        constructor(library: PortableLibrary, deviceId: String) : this({ library.playing(deviceId, it) })
         private var devices: PlayingDevices? = null
-        private val client: CorePlaying = library.playing(deviceId, this)
+        private val client = connect(this)
 
         override fun start(devices: PlayingDevices): CorePlayingView {
             this.devices = devices
@@ -106,11 +121,14 @@ internal class PlayingDevices(
         override fun send(event: CorePlayingEvent) = client.send(event)
         override fun end() {
             devices = null
-            client.stop()
-            client.destroy()
+            // It says goodbye to the server first, which can take a second.
+            thread(name = "playing-end") {
+                client.stop()
+                (client as? AutoCloseable)?.close()
+            }
         }
 
-        override fun perform(effect: CorePlayingEffect) = onMain { it.perform.invoke(effect) }
+        override fun perform(effect: CorePlayingEffect) = onMain { it.carryOut(effect) }
         override fun show(view: CorePlayingView) = onMain { it.show(view) }
         override fun syncWanted() = onMain { it.syncWanted.invoke() }
 

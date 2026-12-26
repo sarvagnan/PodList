@@ -160,6 +160,15 @@ class SettingsNavigationTest {
         settingsList()
     }
 
+    @Test fun playChoicesSayWhenTheyStayOnThisDevice() {
+        launch(BrowsingContext(settingsPage = SettingsPage.Playback))
+        val helps = listOf("When you play outside a Playlist.", "When you play an Entry from its list.", "After a pause of 10 seconds or more, replay up to 12 seconds.")
+        assertOnPage(*helps.toTypedArray())
+        compose.onNode(hasText("until the server is updated", substring = true)).assertDoesNotExist()
+        compose.runOnIdle { model.playChoicesStayHere.value = true }
+        assertOnPage(*helps.map { "$it On this device, until the server is updated." }.toTypedArray())
+    }
+
     @Test fun wherePlayPutsAnEpisodeOffersTwoChoicesWithTheDefaultChosen() {
         launch(BrowsingContext(settingsPage = SettingsPage.Playback))
         assertOnPage("Play puts an Episode")
