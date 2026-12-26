@@ -3,6 +3,7 @@ import { Effect, Schema, Semaphore, SubscriptionRef } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
 import { DataLayer, recordBatch } from "../data/DataLayer.ts"
 import {
+  bulkPlan,
   changesFor,
   confirmation,
   type EpisodeAction,
@@ -82,16 +83,9 @@ export const bulkActionAtom = runtime.fn(
   (input: { readonly actions: ReadonlyArray<EpisodeAction>; readonly message: string }) =>
     Effect.gen(function* () {
       const engine = yield* DataLayer
-      return yield* recordBatch(engine, function* (state) {
-        const undos: Array<ReadonlyArray<Operation.Change>> = []
-        for (const action of input.actions) {
-          const before = state
-          for (const c of changesFor(action, before, playChoices.now().playPlacement))
-            state = yield c
-          undos.push(undoFor(action, before, state, Date.now()))
-        }
-        return { message: input.message, undo: undos.reverse().flat() } satisfies Outcome
-      })
+      const plan = bulkPlan(input.actions, playChoices.now().playPlacement)
+      const undo = yield* recordBatch(engine, plan)
+      return { message: input.message, undo } satisfies Outcome
     }),
   { concurrent: true }
 )
@@ -140,9 +134,7 @@ export const undoAtom = runtime.fn(
   (changes: ReadonlyArray<Operation.Change>) =>
     Effect.gen(function* () {
       const engine = yield* DataLayer
-      yield* recordBatch(engine, function* () {
-        for (const change of changes) yield change
-      })
+      yield* recordBatch(engine, () => ({ changes, result: undefined }))
     }),
   // Two undos in quick succession both happen.
   { concurrent: true }

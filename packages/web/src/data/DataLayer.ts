@@ -18,9 +18,20 @@ export const progressMembershipKey = "local:progress-membership"
 /** Invalidated when saved View definitions change on the server. */
 export const viewsKey = "views"
 
-/** A sequence of edits that can read intermediate State to prepare the next edit or Undo. */
-export type RecordPlan<A> = (state: State.State) => Generator<Operation.Change, A, State.State>
+type Batch<A> =
+  | { readonly changes: ReadonlyArray<Operation.Change>; readonly result: A }
+  | Generator<Operation.Change, A, State.State>
+
+/** Prepare independent edits from the locked starting State, or yield edits one at a
+ * time when the next edit or Undo needs an immutable intermediate State. */
+export type RecordPlan<A> = (state: State.State) => Batch<A>
 export type RecordBatch = <A>(plan: RecordPlan<A>) => Effect.Effect<A>
+
+export function* recordSteps<A>(batch: Batch<A>): Generator<Operation.Change, A, State.State> {
+  if (!("changes" in batch)) return yield* batch
+  yield* batch.changes
+  return batch.result
+}
 
 export const recordBatch = <A>(
   data: Pick<DataLayer["Service"], "state" | "record" | "recordBatch">,
@@ -29,7 +40,7 @@ export const recordBatch = <A>(
   data.recordBatch
     ? data.recordBatch(plan)
     : Effect.gen(function* () {
-        const iterator = plan(yield* SubscriptionRef.get(data.state))
+        const iterator = recordSteps(plan(yield* SubscriptionRef.get(data.state)))
         let step = iterator.next()
         while (!step.done) {
           yield* data.record(step.value)
