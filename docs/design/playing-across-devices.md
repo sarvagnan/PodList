@@ -178,7 +178,7 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `Start(item, picked)` | Start sound, with exactly this Episode, place, speed and sleep timer. Use what was prepared. Set the speed for this Episode only, without saving it. If `picked`, record what Play records today: the Entry's place and the Cursor. Otherwise record nothing |
 | `Abandon(id)` | Throw away what was prepared |
 | `PauseAndReport` | Pause, save the Position and listening time as on any pause, sync, and switch the sleep timer off. Then `Yielded`, with the sleep timer as it was before: it goes along |
-| `Do(button)` | What this button does on this Device today: `Pause`, `Seek`, `Skip`, `Next`, `Previous`, `SetSpeed`, `SetSleep`. While paused it doesn't start sound. |
+| `Do(button)` | What this button does on this Device today: `Pause`, `Seek`, `Skip`, `Next`, `Previous`, `SetSpeed`, `SetSleep`. While paused it doesn't start sound. After a `Pause`, the others are told at once that it is paused; if `Player` hasn't said so within a second, they are told that it plays on |
 | `Rewind` | Go on with the Rewind |
 | `Tell(message)` | Say it once, briefly |
 
