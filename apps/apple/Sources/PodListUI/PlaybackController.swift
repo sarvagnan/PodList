@@ -925,7 +925,8 @@ public final class PlaybackController {
     /// Whether this Episode may play here now. Another Device that plays changes the answer, or a person.
     func ask(_ id: String, in playlist: String?, at place: Double? = nil) async -> PickOutcome {
         guard let playing else { return .play(PlayGrant()) }
-        if let there = playing.there, there.controlling, there.device.item.episodeId == id {
+        if let there = playing.there, there.controlling, there.device.item.episodeId == id,
+           playlist == nil || playlist == there.device.item.playlistId {
             if let place { playing.press(.seek(position: place), exact: true) }
             if !there.playing { playing.press(.play) }
             return .elsewhere

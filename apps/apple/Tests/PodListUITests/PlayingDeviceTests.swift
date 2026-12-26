@@ -568,4 +568,23 @@ struct PlayingDeviceTests {
         #expect(bench.player.systemDevice == nil)
         await bench.player.shutdown()
     }
+
+    /// What the other Device does with it is up to the rules.
+    @Test func theSameEpisodeFromAnotherPlaylistIsAnotherPick() async throws {
+        let bench = try await PlayingBench()
+        try await bench.db.recordAll([.createPlaylist(playlistId: "commute", name: "Commute", clearOnPlayed: false),
+                                      .addEntry(playlistId: "commute", episodeId: "a", placement: .last)], at: 1)
+        bench.hub.pixelPlays("a", at: 20); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        func picks() -> [CorePlayingItem] {
+            bench.hub.events.compactMap { if case let .press(.playEntry(item), _, _) = $0 { item } else { nil } }
+        }
+        // From the Playlist that plays there, it only goes on.
+        bench.player.playEntry(playlist: "default", episode: "a"); await bench.settle()
+        #expect(picks().isEmpty)
+        bench.player.playEntry(playlist: "commute", episode: "a"); await bench.settle()
+        #expect(picks().map(\.playlistId) == ["commute"] && picks().map(\.episodeId) == ["a"])
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
 }
