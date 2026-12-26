@@ -143,6 +143,7 @@ fn rust_session_lifecycle_and_quit_ack() {
         opened.events.recv_blocking().unwrap(),
         Event::Player(Player {
             speed: 1.0,
+            all_speed: 1.0,
             ..Default::default()
         })
     );

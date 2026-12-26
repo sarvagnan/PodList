@@ -1,6 +1,13 @@
 import { Tabs } from "@base-ui/react/tabs"
 import { useAtomSet } from "@effect/atom-react"
-import { Operation, PlaybackSettings, PlaylistPlay, PlayPlacement, State } from "@podlist/domain"
+import {
+  Operation,
+  PlaybackSettings,
+  type PlayChoices,
+  PlaylistPlay,
+  PlayPlacement,
+  State
+} from "@podlist/domain"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { ChevronRight } from "lucide-react"
@@ -20,14 +27,8 @@ import { DesktopConnectionSettings } from "../components/shell/DesktopConnection
 import { desktopBuild } from "../components/shell/DesktopPanes.tsx"
 import { showGettingStarted } from "../components/shell/FirstRun.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
-import {
-  episodeSwipe,
-  playlistPlay,
-  playPlacement,
-  resumeContext,
-  settingsGroup,
-  singleKeyShortcuts
-} from "../lib/remembered.ts"
+import { playChoices, usePlayChoices } from "../lib/playChoices.ts"
+import { episodeSwipe, settingsGroup, singleKeyShortcuts } from "../lib/remembered.ts"
 import {
   availableGroups,
   isSettingsGroup,
@@ -211,9 +212,13 @@ function GroupPane({
 function PlaybackPane({ state }: { readonly state: State.State }) {
   const record = useAtomSet(recordAtom)
   const id = useId()
-  const [place, setPlace] = useState(playPlacement.get)
-  const [rowPlay, setRowPlay] = useState(playlistPlay.get)
-  const [replay, setReplay] = useState(resumeContext.get)
+  const play = usePlayChoices()
+  const choose = (choice: PlayChoices.PlayChoices) => {
+    const shared = playChoices.set(choice)
+    if (shared !== null) record(shared)
+  }
+  // With an older server they are this Device’s own.
+  const here = playChoices.shared() ? "" : " On this Device."
   const settings = state.playbackSettings
   const availableSpeeds =
     desktopBuild && !speeds.includes(settings.speed)
@@ -234,16 +239,15 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
         <SettingsRow
           label="Play puts an Episode"
           htmlFor={`${id}-place`}
-          help="When you play outside a Playlist. On this Device."
+          help={`When you play outside a Playlist.${here}`}
         >
           <select
             id={`${id}-place`}
             aria-describedby={`${id}-place-help`}
-            value={place}
+            value={play.playPlacement}
             onChange={(event) => {
               if (!PlayPlacement.isPlayPlacement(event.target.value)) return
-              playPlacement.set(event.target.value)
-              setPlace(playPlacement.get())
+              choose({ playPlacement: event.target.value })
             }}
             className={fieldControl}
           >
@@ -254,16 +258,15 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
         <SettingsRow
           label="Playing from a Playlist"
           htmlFor={`${id}-row-play`}
-          help="Play from here and Up Next always keep the order. On this Device."
+          help={`Play from here and Up Next always keep the order.${here}`}
         >
           <select
             id={`${id}-row-play`}
             aria-describedby={`${id}-row-play-help`}
-            value={rowPlay}
+            value={play.playlistPlay}
             onChange={(event) => {
               if (!PlaylistPlay.isPlaylistPlay(event.target.value)) return
-              playlistPlay.set(event.target.value)
-              setRowPlay(playlistPlay.get())
+              choose({ playlistPlay: event.target.value })
             }}
             className={fieldControl}
           >
@@ -330,16 +333,15 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
         <SettingsRow
           label="Resume with context"
           htmlFor={`${id}-context`}
-          help="Replay a few seconds after a longer pause on this device."
+          help={`Replay a few seconds after a longer pause.${here}`}
         >
           <select
             className={fieldControl}
             id={`${id}-context`}
             aria-describedby={`${id}-context-help`}
-            value={String(replay)}
+            value={String(play.resumeContext)}
             onChange={(event) => {
-              resumeContext.set(event.target.value === "true")
-              setReplay(resumeContext.get())
+              choose({ resumeContext: event.target.value === "true" })
             }}
           >
             <option value="false">Off</option>

@@ -1,16 +1,16 @@
 # Playing across Devices
 
-**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. So are the Mac, iPhone and iPad apps: [in the Apple apps](#in-the-apple-apps). Every app follows [What an app has to do](#what-an-app-has-to-do).**
+**Status: agreed by the owner on 26 Dec 2026. The server, the protocol (version 13) and the shared library are built. So are the web app, the GPUI desktop app, Android, and the Mac, iPhone and iPad apps: [in the Apple apps](#in-the-apple-apps). Every app follows [What an app has to do](#what-an-app-has-to-do). Electron hides the feature: it is being retired.**
 
 Tracked in `pod-apx.31.3` (move), `pod-apx.31.4` (control), `pod-apx.31.8` (live connection) and `pod-uijz` (shared settings).
 
-## What happens today
+## What happened before protocol 13
 
-- The Library is shared, but no Device knows whether another is playing. Two can play at once.
-- A playing Device reports its Position every 15 seconds. It keeps its own Episode even if the Cursor moves on another Device. A paused Device follows the newest State.
-- Two Devices playing the same Entry overwrite each other's Position. The newest listen wins.
-- The web app hears about changes at once. The Apple apps ask once a minute, so what they show can be over a minute old.
-- A speed picked in the player and a sleep timer stay on the Device where they were set.
+- The Library was shared, but no Device knew whether another was playing. Two could play at once.
+- A playing Device reported its Position every 15 seconds. It kept its own Episode even if the Cursor moved on another Device. A paused Device followed the newest State.
+- Two Devices playing the same Entry overwrote each other's Position. The newest listen won.
+- The web app heard about changes at once. The Apple apps asked once a minute, so what they showed could be over a minute old.
+- A speed picked in the player and a sleep timer stayed on the Device where they were set.
 
 ## What it should do
 
@@ -143,10 +143,11 @@ The library decides, the app plays. An app says what happened, and does what it 
 
 | | Apple and Android | GPUI | Web |
 | --- | --- | --- | --- |
-| Make it | `library.playing(server, deviceId, host)` on `CoreLibrary` | `PlayingClient::start(server, device_id, host)` in `podlist_core::sync` | `new PlayingClient({ core, deviceId, host })` in `platform/Playing.ts`, given to `serverDataLayer({ playing })` |
+| Make it | `library.playing(server, deviceId, host)` on `CoreLibrary` | `PlayingClient::start(server, device_id, host)` in `podlist_core::sync`, by the [session](../../packages/core/src/session/runtime/across.rs) | `new PlayingClient({ core, deviceId, host })` in `platform/Playing.ts`, by [Playback](../../packages/web/src/playback/Playback.ts), which gives it to the data layer |
 | Say something | `playing.send(event)` | `client.send(event)` | `client.send(event)` |
 | Be told | `CorePlayingHost`: `perform(effect)`, `show(view)`, `syncWanted()` | `PlayingHost`, the same three | `perform(effect)`, `show(view)`. Changes of the Library already come through the data layer |
-| End it | `playing.stop()`, or `finish(waitMillis)` when the app quits | `client.stop()`, or `finish(wait)` when the app quits | The data layer does |
+| End it | `playing.stop()`, or `finish(waitMillis)` when the app quits | `client.stop()`, or `finish(wait)` when the app quits | `client.stop()`, before the data layer closes the connection |
+| Answer a tool | | `client.then(done)` runs once what follows from everything said so far is known | |
 
 - One for the whole app, made when a profile opens. Stop it and make another when the server or the Device's id changes. `server` is none in Standalone.
 - `send` never blocks. The host is called on a thread of the library: hand each call to the main thread **in the same order**, and return. On the web, effects are carried out inside `send`, so a `Start` is still inside the click that asked for it.
@@ -176,8 +177,8 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `Prepare(id, item)` | Load it in a second player and buffer at that place, without sound. What is loaded now stays. If the Episode isn't in the Library here yet, sync first. Then answer |
 | `Start(item, picked)` | Start sound, with exactly this Episode, place, speed and sleep timer. Use what was prepared. Set the speed for this Episode only, without saving it. If `picked`, record what Play records today: the Entry's place and the Cursor. Otherwise record nothing |
 | `Abandon(id)` | Throw away what was prepared |
-| `PauseAndReport` | Pause, save the Position and listening time as on any pause, sync, and switch the sleep timer off. Then `Yielded` |
-| `Do(button)` | What this button does on this Device today: `Pause`, `Seek`, `Skip`, `Next`, `Previous`, `SetSpeed`, `SetSleep`. While paused it doesn't start sound |
+| `PauseAndReport` | Pause, save the Position and listening time as on any pause, sync, and switch the sleep timer off. Then `Yielded`, with the sleep timer as it was before: it goes along |
+| `Do(button)` | What this button does on this Device today: `Pause`, `Seek`, `Skip`, `Next`, `Previous`, `SetSpeed`, `SetSleep`. While paused it doesn't start sound. After a `Pause`, the others are told at once that it is paused; if `Player` hasn't said so within a second, they are told that it plays on |
 | `Rewind` | Go on with the Rewind |
 | `Tell(message)` | Say it once, briefly |
 
@@ -201,7 +202,7 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `available` is false | Nothing of this feature |
 | `bar`: `Nothing` | This Device's own player |
 | `bar`: `PlayingOn(device, …)` | "Playing on Pixel", the Episode and its Position. **Move here** sends `moveHere`. **Control** sends `control`, and is off when `canControl` is false |
-| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. **Stop controlling** sends `releaseControl` |
+| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. Show Play or Pause as pressed until then, or a quick second press repeats the first (the web and GPUI apps do). **Stop controlling** sends `releaseControl` |
 | `bar`: `Lost(device)` | "Pixel stopped answering", when it was last heard (`heardAt`), and **Continue here**, which sends `continueHere` |
 | `bar`: `RecentlyPlayed(name, …)` | "Played on Pixel 2 minutes ago", quietly. This Device's own player stays |
 | `question`, `sameEpisode` | "Playing on Pixel": **Move here** (`moveHere`), **Control** (`control`), Cancel (`cancel`) |
@@ -209,13 +210,34 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `moving` | That playback is on its way here. A press of Pause or `cancel` stops it |
 | `offer` | "Jump to 34:10, from Pixel": `jump` or `dismissJump` |
 
+The web and GPUI apps show it like this:
+
+- A line above the player's buttons, in the bar and in Now Playing, says who plays and has the choices. Until the other Device is controlled, the player has no transport buttons, speed or sleep timer, and its seek bar only shows the Position. A button that does nothing would be worse than none.
+- Rows and the Playlists' status say "playing" only for what plays here or is controlled from here.
+- "Played on Pixel 2 minutes ago" takes the place of the podcast name, so it needs no line.
+- Messages use the app's ordinary short notices.
+
+### Media keys and the system's controls
+
+While another Device is controlled, Media Session in the browser and the system's media controls on the desktop show **that Device's Episode, with "On Pixel" for the artist, and never as playing**. The web app has to say so itself: Safari can stay at "playing" when the sound here ended only a moment ago. The keys are sent only to an app that shows something there, so showing nothing would lose them. Saying "playing" would claim that the sound comes from here. As the system then thinks that nothing plays, it may only ever send Play, so Play and Pause both switch the other Device between playing and paused. When another Device plays but isn't controlled, they go on showing this Device's own Episode, paused, and Play moves playback here.
+
 While the other Device plays, its Position now is `item.position + (now − asOf) ÷ 1000 × item.speed`, up to the duration.
 A question that is gone from the view was settled: close it.
 
 ### Settings
 
 - "Play puts an Episode", "Playing from a Playlist" and "Resume with context": [the steps for the change to shared ones](../protocol/client-duties.md#play-choices-from-before-they-were-shared).
-- A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device does with it what a pick there does.
+- A speed picked in the player: [saved for all podcasts, or this one](../protocol/client-duties.md#3-report-position-and-played). While controlling, only send `SetSpeed`: the other Device does with it what a pick there does. If the Podcast has a speed of its own there, that one stays, so nothing changes.
+- The command-line tool, MCP and the desktop's menu bar can't ask what a speed is for. They change whichever one what is playing goes by.
+
+### The GPUI desktop app
+
+- `OnScreen(true)` for as long as it runs: a computer keeps PodList going behind other windows or without one, so it can be reached. Coming to the front sends it again, which checks a connection that may be dead.
+- One live connection brings both who plays and changes of the Library. Without it, the app syncs every 5 minutes, and 15 to 60 seconds after a sync that failed.
+- It knows that the computer slept when the clock on the wall ran 10 seconds ahead of the steady one. It then pauses before it asks to go on.
+- A paused Entry follows a Position that another Device reported, as in the web app, so Play goes on at the right place.
+- Quitting waits at most 1.5 seconds for the server to hear of the pause.
+- The rules and the player live in the session, so MCP and the command-line tool go through them too. Such a call is answered when it is known what became of it.
 
 ## In the Apple apps
 

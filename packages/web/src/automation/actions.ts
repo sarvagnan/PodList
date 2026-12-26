@@ -3,7 +3,7 @@ import { Effect, Schema, SubscriptionRef } from "effect"
 import { type ObjectValue, validate } from "../../../desktop/src/automation/handler.ts"
 import { DataLayer, recordBatch } from "../data/DataLayer.ts"
 import { changesFor, type EpisodeAction, type Outcome, undoFor } from "../lib/episodeActions.ts"
-import { playPlacement } from "../lib/remembered.ts"
+import { playChoices } from "../lib/playChoices.ts"
 import { Playback } from "../playback/Playback.ts"
 
 const change = Schema.decodeUnknownSync(Operation.Change)
@@ -226,7 +226,8 @@ export const perform = (
               : name === "set_starred"
                 ? { _tag: "Star", episodeId: id, starred: args.starred === true }
                 : { _tag: "Played", episodeId: id, played: args.played === true }
-        for (const c of changesFor(action, before, playPlacement.get())) currentState = yield c
+        for (const c of changesFor(action, before, playChoices.now().playPlacement))
+          currentState = yield c
         undo.unshift([...undoFor(action, before, currentState, Date.now())])
       }
       if (adding) {

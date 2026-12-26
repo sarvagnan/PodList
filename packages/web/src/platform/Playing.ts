@@ -108,6 +108,15 @@ export interface PlayingView {
   readonly offer: Playing.Status["offer"]
 }
 
+/** What there is without other Devices. */
+export const nothingPlaying: PlayingView = {
+  available: false,
+  bar: { _tag: "Nothing" },
+  question: null,
+  moving: false,
+  offer: null
+}
+
 export interface PlayingRequest {
   readonly id: number
   readonly action: { readonly _tag: Playing.Request["_tag"] }
@@ -174,10 +183,13 @@ const askServer: Ask = (body) =>
     signal: AbortSignal.timeout(8_000)
   })
 
-/** One for each tab, kept as long as it. */
+/**
+ * One for each tab, kept as long as it. Without its rules, which are in core.wasm, it keeps what
+ * it is told until `begin`.
+ */
 export class PlayingClient implements PlayingLink {
   readonly query: Readonly<Record<string, string>>
-  private readonly rules: PlayingRules
+  private rules: PlayingRules | null = null
   private readonly host: PlayingHost
   private readonly ask: Ask
   private readonly who: { readonly deviceId: string; readonly instance: string }
@@ -188,26 +200,26 @@ export class PlayingClient implements PlayingLink {
   private timer: ReturnType<typeof setTimeout> | undefined
   private wanted: () => void = () => {}
   private shown = ""
-  private last: PlayingView = {
-    available: false,
-    bar: { _tag: "Nothing" },
-    question: null,
-    moving: false,
-    offer: null
-  }
+  private last = nothingPlaying
   private readonly clock = { now: 0, steady: performance.now(), wall: Date.now() }
 
   constructor(options: {
-    readonly core: Pick<CoreWasmClient, "call">
+    readonly core?: Pick<CoreWasmClient, "call">
     readonly deviceId: string
     readonly host: PlayingHost
     readonly ask?: Ask
   }) {
     this.who = { deviceId: options.deviceId, instance: crypto.randomUUID() }
     this.query = { protocol: "13", ...this.who }
-    this.rules = createPlayingRules(options.core, this.who.deviceId, this.who.instance)
     this.host = options.host
     this.ask = options.ask ?? askServer
+    if (options.core) this.begin(options.core)
+  }
+
+  begin(core: Pick<CoreWasmClient, "call">) {
+    if (this.stopped || this.rules !== null) return
+    this.rules = createPlayingRules(core, this.who.deviceId, this.who.instance)
+    this.carryOutAll()
   }
 
   /** Something happened in the player. What follows from it is done before this returns. */
@@ -234,10 +246,14 @@ export class PlayingClient implements PlayingLink {
     if (this.stopped) return
     this.stopped = true
     clearTimeout(this.timer)
-    // From within a call to the host the rules are at rest too, so this is never halfway a step.
-    const { requests } = this.rules.step(this.now(), { news: { _tag: "Leaving" } })
-    for (const request of requests) void this.request(request)
-    this.rules.dispose()
+    if (this.rules !== null) {
+      // From within a call to the host the rules are at rest too, so this is never halfway a step.
+      const { requests } = this.rules.step(this.now(), { news: { _tag: "Leaving" } })
+      for (const request of requests) void this.request(request)
+      this.rules.dispose()
+      this.rules = null
+    }
+    this.inputs.length = 0
   }
 
   connected() {
@@ -267,23 +283,28 @@ export class PlayingClient implements PlayingLink {
   }
 
   private input(input: Parameters<PlayingRules["step"]>[1]) {
+    if (this.stopped) return
     this.inputs.push(input)
+    this.carryOutAll()
+  }
+
+  private carryOutAll() {
     // An effect may be answered at once. Finish the others first.
-    if (this.busy) return
+    if (this.busy || this.rules === null) return
     this.busy = true
     try {
       for (let next = this.inputs.shift(); next; next = this.inputs.shift()) {
         if (this.stopped) return
-        this.carryOut(next)
+        this.carryOut(this.rules, next)
       }
     } finally {
       this.busy = false
     }
   }
 
-  private carryOut(input: Parameters<PlayingRules["step"]>[1]) {
+  private carryOut(rules: PlayingRules, input: Parameters<PlayingRules["step"]>[1]) {
     const at = this.now()
-    const { effects, requests, view, wakeAt } = this.rules.step(at, input)
+    const { effects, requests, view, wakeAt } = rules.step(at, input)
     for (const effect of effects) {
       // The one before may have stopped it.
       if (this.stopped) return

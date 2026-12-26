@@ -30,11 +30,13 @@ import { type CoreWasmClient, initCoreWasm } from "../platform/CoreWasm.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
 import {
   Player,
+  PlayError,
   PlayerEvent,
   type RemoteCommand,
   type Track,
   type TrackInfo
 } from "../platform/Player.ts"
+import type { PlayingChoice, PlayingLink } from "../platform/Playing.ts"
 import { silentWav } from "../platform/testAudio.ts"
 import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
 import { catalogueKey, SyncEngine } from "../sync/SyncEngine.ts"
@@ -193,6 +195,7 @@ const withDevice = <A, E>(
     readonly core?: () => Promise<CoreWasmClient>
     readonly player?: Player["Service"]
     readonly episodes?: ReadonlyArray<Library.Episode>
+    readonly connectPlaying?: (link: PlayingLink) => void
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -205,7 +208,11 @@ const withDevice = <A, E>(
         Layer.effect(
           DataLayer,
           Effect.map(DataLayer, (data) =>
-            DataLayer.of({ ...data, record: options.record?.(data.record) ?? data.record })
+            DataLayer.of({
+              ...data,
+              record: options.record?.(data.record) ?? data.record,
+              ...(options.connectPlaying ? { connectPlaying: options.connectPlaying } : {})
+            })
           )
         ).pipe(Layer.provide(LocalDataLayer))
       ),
@@ -300,7 +307,7 @@ describe("Playback", () => {
                   yield* playback.seek(Schema.decodeUnknownSync(Schema.Number)(step.position))
                   break
                 case "hidden":
-                  window.dispatchEvent(new Event("pagehide"))
+                  window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
                   break
                 case "changeEntry":
                   yield* playback.playEntry("default", "e1")
@@ -411,7 +418,7 @@ describe("Playback", () => {
                   throw new Error(`Unknown lifecycle action: ${step.action}`)
               }
               // Hiding the page stores what was counted, without waiting for a report to be due.
-              window.dispatchEvent(new Event("pagehide"))
+              window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
               const logged = Effect.map(state, (s) =>
                 Object.values(s.listeningLog ?? {}).reduce(
                   (sum, amounts) => sum + (amounts[session.initial.subscriptionId] ?? 0),
@@ -815,8 +822,9 @@ describe("Playback", () => {
               })
             const hide = (type: "pagehide" | "visibilitychange") =>
               Effect.gen(function* () {
-                const target = type === "pagehide" ? window : document
-                target.dispatchEvent(new Event(type))
+                if (type === "pagehide")
+                  window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }))
+                else document.dispatchEvent(new Event(type))
                 yield* Effect.sleep("15 millis")
               })
             yield* engine.record(
@@ -1021,34 +1029,61 @@ describe("Playback", () => {
         expect(fake.loads.at(-1)?.startAt).toBe(30)
         expect(loaded?.speed).toBe(2)
         expect(fake.rates.at(-1)).toBe(2)
-        // Changing speed while it plays leaves the podcast's own speed as it was.
+        // A speed for all podcasts leaves this one's own, which goes on playing.
         yield* playback.setSpeed(1.25)
-        expect(fake.rates.at(-1)).toBe(1.25)
-        const [row] = yield* sql<{ playback_settings: string }>`
-          SELECT playback_settings FROM subscription WHERE id = 's'`
-        expect(JSON.parse(row?.playback_settings ?? "{}")).toEqual({ speed: 2 })
-        expect((yield* state).playbackSettings.speed).toBe(1.5)
+        expect(fake.rates.at(-1)).toBe(2)
+        expect((yield* now)?.speed).toBe(2)
+        expect((yield* state).playbackSettings.speed).toBe(1.25)
+        const own = sql<{ playback_settings: string }>`
+          SELECT playback_settings FROM subscription WHERE id = 's'`.pipe(
+          Effect.map(([row]) => JSON.parse(row?.playback_settings ?? "{}"))
+        )
+        expect(yield* own).toEqual({ speed: 2 })
+        yield* playback.setSpeed(1.75, "podcast")
+        expect((yield* now)?.speed).toBe(1.75)
+        expect((yield* now)?.ownSpeed).toBe(1.75)
+        expect(yield* recorded("SetSubscriptionOverrides")).toMatchObject([
+          { subscriptionId: "s", playbackSettings: { speed: 1.75 } }
+        ])
+        // Back to that of all podcasts.
+        yield* playback.setSpeed(null, "podcast")
+        expect((yield* now)?.speed).toBe(1.25)
+        expect((yield* now)?.ownSpeed).toBeNull()
+        expect((yield* recorded("SetSubscriptionOverrides")).at(-1)).toMatchObject({
+          playbackSettings: {}
+        })
       })
     )
   )
 
-  it.live("a speed change lasts for this Episode only; the defaults stay", () =>
-    withDevice((fake) =>
-      Effect.gen(function* () {
-        const engine = yield* SyncEngine
-        const playback = yield* Playback
-        yield* eventually(now, (n) => n?.episodeId === "e2")
-        yield* playback.setSpeed(1.75)
-        expect(fake.rates.at(-1)).toBe(1.75)
-        expect((yield* now)?.speed).toBe(1.75)
-        expect((yield* state).playbackSettings.speed).toBe(1.5)
-        // The next Episode plays at the default again.
-        yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" }))
-        const next = yield* eventually(now, (n) => n?.episodeId === "e1")
-        expect(next?.speed).toBe(1.5)
-        expect(fake.rates.at(-1)).toBe(1.5)
-      })
-    )
+  it.live(
+    "a speed picked here is saved for all podcasts, and one saved elsewhere counts here",
+    () =>
+      withDevice((fake) =>
+        Effect.gen(function* () {
+          const engine = yield* SyncEngine
+          const playback = yield* Playback
+          yield* eventually(now, (n) => n?.episodeId === "e2")
+          yield* playback.setSpeed(1.75)
+          expect(fake.rates.at(-1)).toBe(1.75)
+          expect((yield* now)?.speed).toBe(1.75)
+          const { playbackSettings } = yield* state
+          expect(playbackSettings).toMatchObject({ speed: 1.75, skipIntro: 0, volumeBoost: false })
+          yield* engine.record(
+            change({ _tag: "SetCursor", playlistId: "default", episodeId: "e1" })
+          )
+          const next = yield* eventually(now, (n) => n?.episodeId === "e1")
+          expect(next?.speed).toBe(1.75)
+          yield* engine.record(
+            change({
+              _tag: "SetPlaybackSettings",
+              settings: { speed: 2, skipIntro: 0, skipOutro: 0, volumeBoost: false }
+            })
+          )
+          yield* eventually(now, (n) => n?.speed === 2)
+          expect(fake.rates.at(-1)).toBe(2)
+        })
+      )
   )
 
   it.live("skips the outro: the last seconds end the Episode and the next one plays", () =>
@@ -1640,4 +1675,336 @@ describe("Playback of real audio", () => {
       )
     })
   }
+})
+
+// The rules are tested in `packages/core/src/domain/playing`, and with real servers in
+// `e2e/playing.mjs`. This is what the player here does with them.
+describe("Playing across Devices", () => {
+  const nobody = {
+    revision: 1,
+    clock: 1_000_000,
+    device: null,
+    offer: null,
+    recent: null,
+    commands: 0
+  }
+  const item = {
+    episodeId: "e2",
+    playlistId: "default",
+    position: 30,
+    duration: 60,
+    speed: 1,
+    sleep: null as unknown
+  }
+  const device = (here: boolean, more: Record<string, unknown> = {}) => ({
+    id: here ? "me" : "pixel",
+    name: here ? "Browser" : "Pixel",
+    kind: here ? "web" : "android",
+    here,
+    takeover: here ? 6 : 5,
+    state: "playing",
+    reachable: true,
+    item,
+    itemAgoMillis: 0,
+    heardAgoMillis: 0,
+    problem: null,
+    handled: [],
+    ...more
+  })
+  let revision = 1
+  const status = (shown: unknown, more: Record<string, unknown> = {}) =>
+    ({ ...nobody, revision: ++revision, device: shown, ...more }) as never
+
+  /** A server that this Device is connected to. `asked` is what it was sent. */
+  const withServer = (
+    test: (
+      fake: Effect.Success<typeof makeFakePlayer>,
+      server: {
+        /** This Device plays now. */
+        readonly plays: (device: unknown) => void
+        readonly asked: Array<Record<string, unknown>>
+      }
+    ) => Effect.Effect<void, unknown, Playback | SyncEngine | SqlClient.SqlClient>,
+    options: { readonly first?: unknown; readonly prepared?: boolean } = {}
+  ) =>
+    Effect.gen(function* () {
+      const asked: Array<Record<string, unknown>> = []
+      const { fetch } = globalThis
+      let current: unknown = options.first ?? null
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        if (url !== "/api/playing") return fetch(url, init)
+        const request = JSON.parse(init.body as string) as Record<string, unknown>
+        asked.push(request)
+        if (request._tag === "Take") current = device(true, { item: request.item })
+        const answer = {
+          Take: {
+            _tag: "Taken",
+            takeover: 6,
+            item: request.continues ? { ...item, position: 33 } : request.item,
+            exact: true,
+            status: status(current)
+          },
+          Announce: { _tag: "Announced", status: status(current) },
+          Yield: { _tag: "Yielded", status: status(current) },
+          Command: { _tag: "Accepted", status: status(current) },
+          Claim: { _tag: "Commands", commands: [], status: status(current) }
+        }[request._tag as string]
+        return Response.json(answer)
+      })
+      let link: PlayingLink | undefined
+      const fake = yield* makeFakePlayer
+      const player = {
+        ...fake.player,
+        prepare: (track: Track) =>
+          Effect.suspend(() => {
+            fake.asked.push(`prepare ${track.url} ${Math.floor(track.startAt)}`)
+            return options.prepared === false
+              ? Effect.fail(
+                  new PlayError({ command: 0, message: "", reason: "media", seconds: null })
+                )
+              : Effect.void
+          }),
+        abandon: Effect.sync(() => void fake.asked.push("abandon"))
+      }
+      yield* withDevice(
+        () =>
+          Effect.gen(function* () {
+            yield* eventually(now, (n) => n?.episodeId === "e2")
+            // The sources and settings of what loads come just after its title.
+            yield* eventually(
+              Effect.sync(() => fake.loads.length),
+              (loads) => loads === 1
+            )
+            yield* Effect.sleep("5 millis")
+            link!.connected()
+            link!.received(status(current))
+            const plays = (next: unknown) => {
+              current = next
+              link!.received(status(next))
+            }
+            yield* test(fake, { plays, asked })
+          }),
+        {
+          player: Player.of(player),
+          connectPlaying: (made) => {
+            link = made
+          }
+        }
+      )
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllGlobals())))
+
+  const view = Effect.gen(function* () {
+    return yield* SubscriptionRef.get((yield* Playback).playing)
+  })
+  const choose = (choice: PlayingChoice) =>
+    Effect.flatMap(Playback, (playback) => playback.choose(choice))
+  const plays = (fake: Effect.Success<typeof makeFakePlayer>) =>
+    fake.asked.filter((what) => what.startsWith("play")).length
+
+  it.live("nothing plays elsewhere: Play starts before the press returns", () =>
+    withServer((fake, server) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        Effect.runFork(playback.play)
+        expect(plays(fake)).toBe(1)
+        yield* eventually(
+          Effect.sync(() => server.asked),
+          (asked) => asked.some((a) => a._tag === "Take" && a.playing === true)
+        )
+        expect((yield* now)?.playing).toBe(true)
+      })
+    )
+  )
+
+  it.live.each([
+    ["kept for the Back button", true, 2],
+    ["closed", false, 1]
+  ] as const)("a page that is %s says that it paused", ([, persisted, plays]) =>
+    withServer((_, server) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* playback.play
+        const last = Effect.sync(() => server.asked.at(-1))
+        yield* eventually(last, (a) => a?._tag === "Take" || a?._tag === "Announce")
+        yield* Effect.sleep("20 millis")
+        window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted }))
+        yield* eventually(last, (a) => a?._tag === "Announce" && a.playing === false)
+        // A page that comes back takes part again. One that doesn't says nothing after that.
+        yield* Effect.sleep("20 millis")
+        yield* playback.pause
+        yield* playback.play
+        yield* Effect.sleep("50 millis")
+        expect(server.asked.filter((a) => a.playing === true)).toHaveLength(plays)
+      })
+    )
+  )
+
+  it.live("Play asks while another Device plays, and Move here goes on at its exact place", () =>
+    withServer(
+      (fake, server) =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          yield* playback.play
+          expect((yield* view).question).toMatchObject({ name: "Pixel", sameEpisode: true })
+          expect(plays(fake)).toBe(0)
+          yield* choose("moveHere")
+          yield* eventually(now, (n) => n?.playing === true)
+          expect(fake.asked.find((what) => what.startsWith("prepare"))).toBe(
+            "prepare https://cdn.test/e2.mp3 30"
+          )
+          expect(fake.audio.seconds).toBe(33)
+          expect((yield* now)?.speed).toBe(1)
+          // Moving is no pick, so nothing about the Playlist or the settings changes.
+          expect((yield* state).playbackSettings.speed).toBe(1.5)
+          expect(server.asked[0]).toMatchObject({ _tag: "Take", continues: true })
+        }),
+      { first: device(false) }
+    )
+  )
+
+  it.live("an Episode that can't be played here leaves the other Device playing", () =>
+    withServer(
+      (fake, server) =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          yield* choose("moveHere")
+          const told = yield* eventually(SubscriptionRef.get(playback.told), (t) => t !== null)
+          expect(told?.message).toEqual({ _tag: "CannotPlayHere" })
+          expect(plays(fake)).toBe(0)
+          expect(server.asked).toEqual([])
+        }),
+      { first: device(false), prepared: false }
+    )
+  )
+
+  it.live("a pick is recorded only once it plays here", () =>
+    withServer(
+      (fake, server) =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          const picked = yield* Effect.forkChild(
+            playback.pick({ playlistId: "default", episodeId: "e1" }),
+            { startImmediately: true }
+          )
+          yield* eventually(view, (v) => v.question !== null)
+          expect((yield* state).playlists[0]?.cursor).toBe("e2")
+          yield* choose("playThere")
+          expect(yield* Fiber.join(picked)).toBeNull()
+          expect(plays(fake)).toBe(0)
+          expect((yield* state).playlists[0]?.cursor).toBe("e2")
+          yield* eventually(
+            Effect.sync(() => server.asked),
+            (asked) => asked.length > 0
+          )
+          expect(server.asked[0]).toMatchObject({
+            _tag: "Command",
+            button: { _tag: "PlayEntry", item: { episodeId: "e1" } }
+          })
+          yield* choose("releaseControl")
+          const again = yield* Effect.forkChild(
+            playback.pick({ playlistId: "default", episodeId: "e1" }),
+            { startImmediately: true }
+          )
+          yield* eventually(view, (v) => v.question !== null)
+          yield* choose("playHere")
+          expect(yield* Fiber.join(again)).not.toBeNull()
+          yield* eventually(now, (n) => n?.episodeId === "e1" && n.playing)
+          expect((yield* state).playlists[0]?.cursor).toBe("e1")
+        }),
+      { first: device(false) }
+    )
+  )
+
+  it.live("while controlling, buttons and media keys work the other Device", () =>
+    withServer(
+      (fake, server) =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          yield* choose("control")
+          yield* eventually(
+            Effect.sync(() => fake.described.at(-1)),
+            (info) => info?.podcast === "On Pixel"
+          )
+          yield* playback.toggle
+          // It hasn't said that it paused, but the button shows it, and the key goes by that.
+          expect((yield* view).bar).toMatchObject({ playing: false, waiting: true })
+          fake.press("play")
+          yield* eventually(view, ({ bar }) => bar._tag === "PlayingOn" && bar.playing)
+          yield* playback.setSpeed(2)
+          const buttons = yield* eventually(
+            Effect.sync(() =>
+              server.asked.filter((a) => a._tag === "Command").map((a) => a.button)
+            ),
+            (sent) => sent.length >= 3
+          )
+          expect(buttons).toEqual([
+            { _tag: "Pause" },
+            { _tag: "Play" },
+            { _tag: "SetSpeed", speed: 2 }
+          ])
+          expect(plays(fake)).toBe(0)
+          expect((yield* state).playbackSettings.speed).toBe(1.5)
+          yield* choose("releaseControl")
+          yield* eventually(
+            Effect.sync(() => fake.described.at(-1)),
+            (info) => info?.podcast === "Deep Field"
+          )
+        }),
+      { first: device(false) }
+    )
+  )
+
+  it.live("a media key without a question moves playback here", () =>
+    withServer(
+      (fake) =>
+        Effect.gen(function* () {
+          fake.press("play")
+          yield* eventually(now, (n) => n?.playing === true)
+          expect((yield* view).question).toBeNull()
+          expect(fake.audio.seconds).toBe(33)
+        }),
+      { first: device(false) }
+    )
+  )
+
+  it.live("another Device takes over: pause, report the exact place, sleep timer off", () =>
+    withServer((fake, server) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* playback.play
+        yield* playback.setSleep({ _tag: "EndOfEpisode" })
+        fake.position(25, 60)
+        yield* eventually(now, (n) => n?.position === 25)
+        yield* eventually(
+          Effect.sync(() => server.asked),
+          (asked) => asked.some((a) => a._tag === "Take")
+        )
+        yield* Effect.sleep("20 millis")
+        server.plays(device(false, { takeover: 7 }))
+        yield* eventually(now, (n) => n?.playing === false)
+        expect((yield* now)?.sleep).toBeNull()
+        const sent = yield* eventually(
+          Effect.sync(() => server.asked.find((a) => a._tag === "Yield")),
+          (found) => found !== undefined
+        )
+        expect(sent).toMatchObject({
+          item: { episodeId: "e2", position: 25, sleep: { _tag: "EpisodeEnd" } }
+        })
+        yield* eventually(state, (s) => entry(s, "default", "e2")?.position === 25)
+      })
+    )
+  )
+
+  it.live("without a server that knows it, everything is as before", () =>
+    withDevice((fake) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* eventually(now, (n) => n?.episodeId === "e2")
+        yield* playback.play
+        expect((yield* view).available).toBe(false)
+        expect((yield* now)?.playing).toBe(true)
+        expect(plays(fake)).toBe(1)
+      })
+    )
+  )
 })

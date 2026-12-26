@@ -460,6 +460,10 @@ impl Client {
         let dialog = self.dialog_open();
         let opened = dialog && !self.input.dialog;
         self.input.dialog = dialog;
+        self.settle_question(window, cx);
+        if self.is_asked() {
+            return;
+        }
         if (opened || self.editing.is_some() || window.focused(cx).is_none())
             && !self.focus.is_focused(window)
         {

@@ -68,6 +68,9 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
+        if self.question_key(event, window, cx) {
+            return true;
+        }
         if self.confirm.is_some() {
             match key {
                 "enter" => self.run_confirm(window, cx),

@@ -234,6 +234,12 @@ impl AudioHost {
         self.agent.shutdown();
     }
 
+    /// Whether it gives this audio at all.
+    pub fn answers(&self) -> bool {
+        self.send(ByteRange::new(0, 0), Mode::Ranges, READ_BUDGET)
+            .is_ok_and(|answer| answer.status().is_success())
+    }
+
     fn send(
         &self,
         range: Option<ByteRange>,

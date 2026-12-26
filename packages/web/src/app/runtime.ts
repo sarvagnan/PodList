@@ -1,12 +1,14 @@
-import { type Operation, PlaybackSettings, Units } from "@podlist/domain"
-import { Effect, Layer, Stream, SubscriptionRef } from "effect"
+import { type Operation, PlaybackSettings, type PlayChoices, Units } from "@podlist/domain"
+import { Effect, Layer, Queue, Stream, SubscriptionRef } from "effect"
 import { Atom } from "effect/reactivity"
 import { clientLayer, playerLayer } from "#client"
 import { DataLayer } from "../data/DataLayer.ts"
 import { Downloads } from "../downloads/DownloadService.ts"
 import { artworkSrc } from "../lib/artwork.ts"
 import { desktopStandalone, publisherAudioUrl } from "../lib/desktopSession.ts"
+import { keepPlayChoices } from "../lib/playChoices.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
+import type { PlayingChoice } from "../platform/Playing.ts"
 import { Playback, type SleepRequest } from "../playback/Playback.ts"
 import { Transport } from "../sync/Transport.ts"
 
@@ -89,6 +91,28 @@ export const backgroundSyncAtom = runtime.atom(
   })
 )
 
+/** Mounted once at the root: Play behaves the same on every Device. Says what another Device's
+ * choice took the place of. */
+export const replacedChoicesAtom = runtime.atom(
+  Stream.unwrap(
+    Effect.map(DataLayer, (data) =>
+      Stream.callback<ReadonlyArray<PlayChoices.Replaced>>((queue) =>
+        keepPlayChoices(data, (replaced) => Queue.offerUnsafe(queue, replaced))
+      )
+    )
+  )
+)
+
+/** Before a Rewind of this Playlist: what plays it elsewhere stops first. Answers with the State
+ * after its last report. */
+export const beforeRewindAtom = runtime.fn((playlistId: string) =>
+  Effect.gen(function* () {
+    const playback = yield* Playback
+    yield* playback.beforeRewind(playlistId)
+    return yield* SubscriptionRef.get((yield* DataLayer).state)
+  })
+)
+
 /** Records an edit (applied locally at once, synced in the background). */
 export const recordAtom = runtime.fn(
   (change: Operation.Change) =>
@@ -117,10 +141,16 @@ type Command =
   | { readonly _tag: "toggle" }
   | { readonly _tag: "stop" }
   | { readonly _tag: "retry" }
+  | { readonly _tag: "recover" }
+  | { readonly _tag: "choose"; readonly choice: PlayingChoice }
   | { readonly _tag: "skip"; readonly seconds: number }
   | { readonly _tag: "seek"; readonly seconds: number }
   | { readonly _tag: "playEntry"; readonly playlistId: string; readonly episodeId: string }
-  | { readonly _tag: "setSpeed"; readonly speed: number }
+  | {
+      readonly _tag: "setSpeed"
+      readonly speed: number | null
+      readonly scope?: "all" | "podcast"
+    }
   | { readonly _tag: "setSleep"; readonly sleep: SleepRequest | null }
 
 export const flushPlaybackAtom = runtime.fn(() =>
@@ -138,6 +168,10 @@ export const playbackAtom = runtime.fn((command: Command) =>
         return yield* playback.stop ?? playback.pause
       case "retry":
         return yield* playback.retry
+      case "recover":
+        return yield* playback.recover
+      case "choose":
+        return yield* playback.choose(command.choice)
       case "skip":
         return yield* playback.skip(command.seconds)
       case "seek":
@@ -145,7 +179,7 @@ export const playbackAtom = runtime.fn((command: Command) =>
       case "playEntry":
         return yield* playback.playEntry(command.playlistId, command.episodeId)
       case "setSpeed":
-        return yield* playback.setSpeed(command.speed)
+        return yield* playback.setSpeed(command.speed, command.scope)
       case "setSleep":
         return yield* playback.setSleep(command.sleep)
     }

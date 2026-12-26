@@ -766,13 +766,69 @@ export function buildPlayingDeviceVectors() {
     answered(2_100, 2, fresh.answer, {
       effects: [{ _tag: "Do", button: pause }],
       requests: [
-        announce(3, {
-          takeover: 5,
-          item: item("e", 102),
-          handled: ["c"]
-        })
+        // The player takes a moment to stop, but the other Device already shows it as paused.
+        announce(3, { takeover: 5, item: item("e", 102), playing: false, handled: ["c"] })
       ]
+    }),
+    // It says again that it plays, and then where it stopped.
+    player(2_120, item("e", 102), true, { requests: [] }),
+    player(2_150, item("e", 102.1), false, { requests: [] }),
+    answered(
+      2_200,
+      3,
+      { _tag: "Announced", status: status(5, here({ takeover: 5, state: "paused" })) },
+      {
+        requests: [
+          announce(4, { takeover: 5, item: item("e", 102.1), playing: false, handled: ["c"] })
+        ]
+      }
+    )
+  )
+  add(
+    "A player that plays on after a Pause from afar is reported as playing",
+    ...playingHere,
+    asked,
+    answered(2_100, 2, fresh.answer, {
+      effects: [{ _tag: "Do", button: pause }],
+      requests: [announce(3, { takeover: 5, item: item("e", 102), playing: false, handled: ["c"] })]
+    }),
+    answered(2_200, 3, {
+      _tag: "Announced",
+      status: status(5, here({ takeover: 5, state: "paused" }))
+    }),
+    tick(3_100, {
+      requests: [announce(4, { takeover: 5, item: item("e", 103), handled: ["c"] })]
     })
+  )
+  add(
+    "Pause and Play from afar at once: it goes on where it is",
+    ...playingHere,
+    asked,
+    answered(
+      2_100,
+      2,
+      {
+        _tag: "Commands",
+        commands: [
+          { id: "c", episodeId: "e", button: pause, agoMillis: 60 },
+          { id: "d", episodeId: "e", button: play, agoMillis: 0 }
+        ],
+        status: status(4, here({ takeover: 5 }))
+      },
+      {
+        effects: [{ _tag: "Do", button: pause }, start(item("e", 102))],
+        requests: [
+          announce(3, {
+            takeover: 5,
+            item: item("e", 102),
+            // When it was pressed there, not when it was fetched.
+            pressedAt: clock(2_000),
+            pressedSince: true,
+            handled: ["c", "d"]
+          })
+        ]
+      }
+    )
   )
   const paused: ReadonlyArray<Step> = [
     ...playingHere,

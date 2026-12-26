@@ -254,6 +254,24 @@ describe("the playing client of a tab", () => {
     expect(seen).toEqual(["Start"])
   })
 
+  it("can be stopped before its rules are there", async () => {
+    const [told, asked]: [Array<string>, Array<string>] = [[], []]
+    const client = new PlayingClient({
+      deviceId: "web",
+      host: { perform: (effect) => told.push(effect._tag), show: () => told.push("show") },
+      ask: async (body) => {
+        asked.push(body)
+        return new Response(null)
+      }
+    })
+    client.send({ _tag: "Player", item, playing: true })
+    client.stop()
+    client.begin(await initCoreWasm())
+    client.send({ _tag: "Press", button: { _tag: "Play" }, canAsk: true, exact: false })
+    client.stop()
+    expect([told, asked]).toEqual([[], []])
+  })
+
   it("isn't disconnected by the socket before, when that breaks at last", async () => {
     vi.useFakeTimers()
     const { client, live, open, shown } = await connect(async () => new Response(null))

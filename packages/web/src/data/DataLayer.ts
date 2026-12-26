@@ -1,6 +1,7 @@
 import type { Library, Operation, PlaybackSettings, State, ViewQuery } from "@podlist/domain"
 import { Context, Effect, SubscriptionRef } from "effect"
 import type { PlayerChapter } from "../lib/chapters.ts"
+import type { PlayingLink } from "../platform/Playing.ts"
 import type { Offline } from "../sync/Transport.ts"
 
 /** Invalidated after Library metadata changes, for both local and server-backed readers. */
@@ -141,6 +142,10 @@ export class DataLayer extends Context.Service<
     readonly record: (change: Operation.Change) => Effect.Effect<void>
     readonly recordBatch?: RecordBatch
     readonly sync: Effect.Effect<void, Offline>
+    /** Lets one Device play at a time, over the live connection. Without it, the feature hides. */
+    readonly connectPlaying?: (link: PlayingLink) => void
+    /** The server's protocol, where the Play choices are those of its State. */
+    readonly serverVersion?: Effect.Effect<number, Offline>
     readonly runInBackground: Effect.Effect<never>
     readonly entryEpisodes: (
       ids: ReadonlyArray<string>

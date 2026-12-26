@@ -11,10 +11,11 @@ export function useEpisodeActions() {
   return useCallback(
     async (action: EpisodeAction) => {
       const outcome = await run(action)
+      if (outcome === null) return
       // Undo brings the Episode's row back (or keeps it): focus goes to its title.
       confirm(
         outcome,
-        () => run(action),
+        async () => (await run(action)) ?? { ...outcome, undo: [] },
         () =>
           document.querySelector<HTMLElement>(
             `[data-sheet="drawer"] [data-episode-title="${action.episodeId}"]`

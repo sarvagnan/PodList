@@ -99,8 +99,9 @@ thread_local! {
     static SENT: RefCell<Vec<(String, String, String, f64)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Every command Up next, the Timeline and the restored offer send; recorded in tests.
-fn post(action: &str, id: &str, value: &str, number: f64) {
+/// Every command Up next, the Timeline, the restored offer, the Speed menu and the line about
+/// another Device send; recorded in tests.
+pub(super) fn post(action: &str, id: &str, value: &str, number: f64) {
     #[cfg(test)]
     SENT.with(|s| {
         s.borrow_mut()
@@ -919,7 +920,7 @@ impl Client {
         let s = &lane.snapshot;
         let playlist = s.playlist_id.clone();
         let is_player = self.player.id == entry.id && self.player.key == playlist;
-        let live = is_player && self.player.playing;
+        let live = is_player && self.plays();
         let position = if is_player {
             self.player.position
         } else {

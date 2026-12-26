@@ -10,13 +10,15 @@ import {
   type Outcome,
   undoFor
 } from "../lib/episodeActions.ts"
-import { nextLastTarget, playlistPlay, playPlacement } from "../lib/remembered.ts"
+import { playChoices } from "../lib/playChoices.ts"
+import { nextLastTarget } from "../lib/remembered.ts"
 import { Playback } from "../playback/Playback.ts"
 import { entryEpisodesAtom } from "./data.ts"
 import { restoredBetween } from "./restoredEntries.ts"
 import { runtime } from "./runtime.ts"
 
-/** Runs an action from an Episode row; answers with its confirmation and undo. */
+/** Runs an action from an Episode row; answers with its confirmation and undo. Null when it was
+ * to play here and doesn’t, because another Device goes on playing. */
 export const episodeActionAtom = runtime.fn(
   (action: EpisodeAction, get) =>
     Effect.gen(function* () {
@@ -27,16 +29,27 @@ export const episodeActionAtom = runtime.fn(
           ? AsyncResult.getOrElse(get(entryEpisodesAtom), () => undefined)?.get(action.episodeId)
               ?.title
           : undefined
-      const before = yield* SubscriptionRef.get(engine.state)
-      yield* recordBatch(engine, function* (state) {
-        for (const c of changesFor(action, state, playPlacement.get(), playlistPlay.get())) yield c
-      })
+      let before = yield* SubscriptionRef.get(engine.state)
+      let after = before
       if (action._tag === "PlayNow" || action._tag === "PlayEntry") {
         const playback = yield* Playback
-        const playlistId = action._tag === "PlayEntry" ? action.playlistId : before.activePlaylistId
-        yield* playback.playEntry(playlistId, action.episodeId)
+        // Recorded once it may play here.
+        const picked = yield* playback.pick({
+          playlistId: action._tag === "PlayEntry" ? action.playlistId : before.activePlaylistId,
+          episodeId: action.episodeId,
+          changes: (state) => {
+            const { playPlacement, playlistPlay } = playChoices.now()
+            return changesFor(action, state, playPlacement, playlistPlay)
+          }
+        })
+        if (picked === null) return null
+        ;({ before, after } = picked)
+      } else {
+        yield* recordBatch(engine, function* (state) {
+          for (const c of changesFor(action, state)) yield c
+        })
+        after = yield* SubscriptionRef.get(engine.state)
       }
-      const after = yield* SubscriptionRef.get(engine.state)
       const undo = undoFor(action, before, after, Date.now())
       // Adding what was already there changes nothing: say so rather than offer an Undo.
       const message =
@@ -75,7 +88,8 @@ export const bulkActionAtom = runtime.fn(
         const undos: Array<ReadonlyArray<Operation.Change>> = []
         for (const action of input.actions) {
           const before = state
-          for (const c of changesFor(action, before, playPlacement.get())) state = yield c
+          for (const c of changesFor(action, before, playChoices.now().playPlacement))
+            state = yield c
           undos.push(undoFor(action, before, state, Date.now()))
         }
         return { message: input.message, undo: undos.reverse().flat() } satisfies Outcome

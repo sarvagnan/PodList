@@ -4,6 +4,7 @@
 //! bottom sheet with the Episode on the left and Up next on the right.
 
 use super::assets::icon;
+use super::elsewhere::recently_played;
 use super::menus::{SLEEP_MINUTES, SPEEDS, speed_label};
 use super::ui::{NARROW_WIDTH, Tip, column, line, marked, time};
 use super::*;
@@ -64,6 +65,43 @@ fn menu_step(key: &str, current: usize, len: usize) -> Option<usize> {
         "end" | "pagedown" => Some(len - 1),
         _ => None,
     }
+}
+
+/// One row of the Speed menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SpeedItem {
+    /// What a pick is saved for: this Podcast, or all of them.
+    For { podcast: bool },
+    /// No speed of its own for this Podcast.
+    LikeAll,
+    /// In hundredths.
+    Rate(u32),
+}
+
+/// The Speed menu and the row that is checked besides the choice of what it is for. While
+/// another Device is controlled there is no such choice: it does with a speed what a pick
+/// there does.
+fn speed_items(player: &session::Player, podcast: bool) -> (Vec<SpeedItem>, Option<usize>) {
+    let scoped = !player.podcast_id.is_empty() && !player.elsewhere.is_shown();
+    let mut items = Vec::new();
+    if scoped {
+        items.extend([false, true].map(|podcast| SpeedItem::For { podcast }));
+        if podcast {
+            items.push(SpeedItem::LikeAll);
+        }
+    }
+    items.extend(SPEEDS.map(SpeedItem::Rate));
+    let current = match (scoped, podcast) {
+        (false, _) => Some(player.speed),
+        (true, false) => Some(player.all_speed),
+        (true, true) => player.podcast_speed,
+    };
+    let checked = items.iter().position(|item| match (*item, current) {
+        (SpeedItem::Rate(h), Some(speed)) => (h as f64 / 100. - speed).abs() < 0.01,
+        (SpeedItem::LikeAll, None) => true,
+        _ => false,
+    });
+    (items, checked)
 }
 
 /// What the sleep timer will do, after the web's `sleepLabel`; `short` is
@@ -186,6 +224,8 @@ impl Client {
     fn scrubber(&self, id: &'static str) -> Div {
         let p = self.colors;
         let player = &self.player;
+        // Another Device's Position only shows, until that one is controlled.
+        let worked = player.elsewhere.is_worked();
         let duration = player.duration;
         let progress = (player.position / duration.max(1.)).clamp(0., 1.) as f32;
         let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
@@ -225,48 +265,58 @@ impl Client {
                     .child(
                         div()
                             .id(id)
-                            .role(Role::Slider)
-                            .tab_index(0)
+                            .role(match worked {
+                                true => Role::Slider,
+                                false => Role::ProgressIndicator,
+                            })
                             .aria_label("Playback position")
                             .aria_min_numeric_value(0.)
                             .aria_max_numeric_value(duration)
                             .aria_numeric_value(player.position)
-                            .aria_numeric_value_step(15.)
                             .aria_value(self.position_label())
-                            .on_key_down(move |event, _, cx| {
-                                match event.keystroke.key.as_str() {
-                                    "left" | "down" => send("skip", "", "", -15.),
-                                    "right" | "up" => send("skip", "", "", 15.),
-                                    "home" => send("seek", "", "", 0.),
-                                    "end" if duration > 0. => send("seek", "", "", duration),
-                                    _ => return,
-                                }
-                                cx.stop_propagation();
-                            })
-                            .on_a11y_action(AccessibleAction::Increment, |_, _, _| {
-                                send("skip", "", "", 15.)
-                            })
-                            .on_a11y_action(AccessibleAction::Decrement, |_, _, _| {
-                                send("skip", "", "", -15.)
-                            })
-                            .focus_visible(move |s| s.border_1().border_color(rgb(p.player_fg)))
-                            .rounded_md()
-                            .cursor_pointer()
                             .relative()
                             .flex()
                             .items_center()
                             .h(px(24.))
                             .w_full()
-                            .on_click(move |e, _, _| {
-                                if matches!(e, ClickEvent::Keyboard(_)) {
-                                    return;
-                                }
-                                let b = bounds.get();
-                                if b.size.width > px(0.) && duration > 0. {
-                                    let fraction = ((e.position().x - b.origin.x) / b.size.width)
-                                        .clamp(0., 1.);
-                                    send("seek", "", "", fraction as f64 * duration);
-                                }
+                            .when(worked, |s| {
+                                s.tab_index(0)
+                                    .aria_numeric_value_step(15.)
+                                    .on_key_down(move |event, _, cx| {
+                                        match event.keystroke.key.as_str() {
+                                            "left" | "down" => send("skip", "", "", -15.),
+                                            "right" | "up" => send("skip", "", "", 15.),
+                                            "home" => send("seek", "", "", 0.),
+                                            "end" if duration > 0. => {
+                                                send("seek", "", "", duration)
+                                            }
+                                            _ => return,
+                                        }
+                                        cx.stop_propagation();
+                                    })
+                                    .on_a11y_action(AccessibleAction::Increment, |_, _, _| {
+                                        send("skip", "", "", 15.)
+                                    })
+                                    .on_a11y_action(AccessibleAction::Decrement, |_, _, _| {
+                                        send("skip", "", "", -15.)
+                                    })
+                                    .focus_visible(move |s| {
+                                        s.border_1().border_color(rgb(p.player_fg))
+                                    })
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .on_click(move |e, _, _| {
+                                        if matches!(e, ClickEvent::Keyboard(_)) {
+                                            return;
+                                        }
+                                        let b = bounds.get();
+                                        if b.size.width > px(0.) && duration > 0. {
+                                            let fraction = ((e.position().x - b.origin.x)
+                                                / b.size.width)
+                                                .clamp(0., 1.);
+                                            send("seek", "", "", fraction as f64 * duration);
+                                        }
+                                    })
                             })
                             .child(
                                 div()
@@ -287,15 +337,15 @@ impl Client {
                                     .bg(rgb(p.progress)),
                             )
                             .children(ticks)
-                            .child(
+                            .children(worked.then(|| {
                                 div()
                                     .absolute()
                                     .left(relative(progress))
                                     .ml(px(-6.))
                                     .size(px(12.))
                                     .rounded_full()
-                                    .bg(rgb(p.player_fg)),
-                            ),
+                                    .bg(rgb(p.player_fg))
+                            })),
                     ),
             )
             .child(self.scrubber_time(
@@ -405,18 +455,13 @@ impl Client {
     ) {
         self.speed_menu = speed;
         self.timer = !speed;
+        self.speed_for_podcast = false;
+        let (items, checked) = speed_items(&self.player, false);
         let len = if speed {
-            SPEEDS.len()
+            items.len()
         } else {
             sleep_choices(&self.player).len()
         };
-        let checked = speed
-            .then(|| {
-                SPEEDS
-                    .iter()
-                    .position(|&h| (h as f64 / 100. - self.player.speed).abs() < 0.01)
-            })
-            .flatten();
         let target = match start {
             MenuStart::Pointer => None,
             MenuStart::First => Some(0),
@@ -429,6 +474,11 @@ impl Client {
             self.menu_handle(MenuSlot::Item(i), cx).focus(window, cx);
         }
         cx.notify();
+    }
+
+    #[cfg(all(test, feature = "capture", debug_assertions))]
+    pub(super) fn open_speed_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_player_menu(true, 0, MenuStart::Checked, window, cx);
     }
 
     /// Close the player menus and give focus back to the pill that opened them.
@@ -550,8 +600,9 @@ impl Client {
         if !self.speed_menu && !self.timer {
             return None;
         }
+        let (speeds, chosen) = speed_items(&self.player, self.speed_for_podcast);
         let len = if self.speed_menu {
-            SPEEDS.len()
+            speeds.len()
         } else {
             sleep_choices(&self.player).len()
         };
@@ -574,6 +625,7 @@ impl Client {
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(len)
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_2()
                 .h(px(36.))
@@ -596,7 +648,9 @@ impl Client {
                 .absolute()
                 .bottom(px(100.))
                 .right(px(28.))
-                .w(px(232.))
+                .w(px(256. * p.zoom.max(1.)))
+                .max_h(relative(0.78))
+                .overflow_y_scroll()
                 .p_1()
                 .flex()
                 .flex_col()
@@ -629,25 +683,104 @@ impl Client {
                 }))
         };
         if self.speed_menu {
-            let current = self.player.speed;
-            return Some(
-                popup("Playback speed".into()).children(SPEEDS.iter().enumerate().map(
-                    |(i, &h)| {
-                        let rate = h as f64 / 100.;
-                        item(
-                            i,
-                            SharedString::from(format!("speed-{h}")),
-                            speed_label(h),
-                            Some((rate - current).abs() < 0.01),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                send("speed", "", "", rate);
-                                this.close_player_menu(window, cx);
-                            },
-                        ))
+            let podcast = self.speed_for_podcast;
+            let own = self.player.podcast_speed.filter(|_| !podcast);
+            let (scopes, rest): (Vec<_>, Vec<_>) = speeds
+                .into_iter()
+                .enumerate()
+                .partition(|(_, s)| matches!(s, SpeedItem::For { .. }));
+            let scoped = !scopes.is_empty();
+            let scopes = scopes.into_iter().map(|(i, s)| {
+                let this = s == SpeedItem::For { podcast: true };
+                let on = this == podcast;
+                let (id, label) = match this {
+                    true => ("speed-podcast", "This podcast"),
+                    false => ("speed-all", "All podcasts"),
+                };
+                div()
+                    .id(id)
+                    .track_focus(&handles[i])
+                    .role(Role::MenuItemRadio)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .aria_label(format!("For {}", label.to_lowercase()))
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(len)
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if on { p.player } else { p.player_track }))
+                    .cursor_pointer()
+                    .text_size(p.small())
+                    .whitespace_nowrap()
+                    .text_color(rgb(if on { p.player_fg } else { p.player_muted }))
+                    .when(on, |s| {
+                        s.bg(rgb(p.player)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .focus_visible(move |s| s.border_color(rgb(p.player_fg)))
+                    .on_click(cx.listener(move |client, _, _, cx| {
+                        client.speed_for_podcast = this;
+                        cx.notify();
+                    }))
+                    .child(label)
+            });
+            let scopes: Vec<_> = scopes.collect();
+            let rates = rest.into_iter().map(|(i, s)| {
+                let (id, label, rate) = match s {
+                    SpeedItem::Rate(h) => (format!("speed-{h}"), speed_label(h), h as f64 / 100.),
+                    _ => (
+                        "speed-like-all".into(),
+                        format!(
+                            "Same as all podcasts ({})",
+                            rate_label(self.player.all_speed)
+                        ),
+                        0.,
+                    ),
+                };
+                let scope = match (s, podcast) {
+                    (SpeedItem::LikeAll, _) => "likeAll",
+                    (_, true) => "podcast",
+                    (_, false) => "",
+                };
+                item(i, id.into(), label, Some(chosen == Some(i))).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        super::queue::post("speed", scope, "", rate);
+                        this.close_player_menu(window, cx);
                     },
-                )),
+                ))
+            });
+            return Some(
+                popup("Playback speed".into())
+                    .when(scoped, |s| {
+                        s.child(
+                            line()
+                                .flex_none()
+                                .gap_1()
+                                .p_1()
+                                .mb_1()
+                                .rounded_lg()
+                                .bg(rgb(p.player_track))
+                                .children(scopes),
+                        )
+                        .children(own.map(|speed| {
+                            let text =
+                                format!("This podcast uses its own speed ({})", rate_label(speed));
+                            div()
+                                .id("speed-own")
+                                .role(Role::Note)
+                                .aria_label(text.clone())
+                                .flex_none()
+                                .px_3()
+                                .py_1()
+                                .text_size(p.small())
+                                .text_color(rgb(p.player_muted))
+                                .child(text)
+                        }))
+                    })
+                    .children(rates),
             );
         }
         let title = if self.player.sleep {
@@ -690,6 +823,7 @@ impl Client {
             "np" => ("np-chapter-prev", "np-chapter-next"),
             _ => ("chapter-prev", "chapter-next"),
         };
+        let worked = player.elsewhere.is_worked();
         let small = |id: &'static str, name: &'static str, label: &'static str, n: f64| {
             div()
                 .id(id)
@@ -715,9 +849,9 @@ impl Client {
                 .text_size(p.small())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.progress))
-                .child(small(prev, "skip-back-fill", "Previous Chapter", -1.))
+                .children(worked.then(|| small(prev, "skip-back-fill", "Previous Chapter", -1.)))
                 .child(div().min_w_0().truncate().child(title))
-                .child(small(next, "skip-forward-fill", "Next Chapter", 1.)),
+                .children(worked.then(|| small(next, "skip-forward-fill", "Next Chapter", 1.))),
         )
     }
 
@@ -728,6 +862,9 @@ impl Client {
         if player.id.is_empty() {
             return None;
         }
+        let worked = player.elsewhere.is_worked();
+        let under = recently_played(&player.elsewhere, super::elsewhere::now())
+            .unwrap_or_else(|| player.podcast.clone());
         let scale = p.zoom.max(1.);
         let side = 282. * scale;
         let wide = self.width() - 28. >= (NARROW_WIDTH + 96.) * scale;
@@ -746,11 +883,11 @@ impl Client {
             .gap_1()
             .when(wide, |s| s.w(px(side)).flex_none())
             .child(artwork)
-            .child(self.transport_buttons(44., 44., "bar"));
+            .children(worked.then(|| self.transport_buttons(44., 44., "bar")));
         let title = div()
             .id("now-title")
             .role(Role::Button)
-            .aria_label(format!("{}, {}", player.title, player.podcast))
+            .aria_label(format!("{}, {under}", player.title))
             .cursor_pointer()
             .min_w_0()
             .flex()
@@ -771,7 +908,7 @@ impl Client {
                     .truncate()
                     .text_size(p.small())
                     .text_color(rgb(p.player_muted))
-                    .child(player.podcast.clone()),
+                    .child(under),
             );
         let centre = column()
             .flex_1()
@@ -832,7 +969,7 @@ impl Client {
             .justify_end()
             .min_w_0()
             .when(wide, |s| s.w(px(side)).flex_none())
-            .child(self.player_menus("bar", cx).flex_none())
+            .children(worked.then(|| self.player_menus("bar", cx).flex_none()))
             .children(up_next);
         let bar = div()
             .id("player")
@@ -849,7 +986,8 @@ impl Client {
             .border_color(rgb(p.player_track))
             .bg(rgb(p.player))
             .text_color(rgb(p.player_fg))
-            .shadow_lg();
+            .shadow_lg()
+            .children(self.elsewhere_line("bar", cx).map(|line| line.pb_1p5()));
         Some(if wide {
             bar.child(line().gap_3().child(left).child(centre).child(right))
         } else {
@@ -874,6 +1012,9 @@ impl Client {
     pub(super) fn drawer(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.colors;
         let player = &self.player;
+        let worked = player.elsewhere.is_worked();
+        let under = recently_played(&player.elsewhere, super::elsewhere::now())
+            .unwrap_or_else(|| player.podcast.clone());
         let wide = self.width() >= NARROW_WIDTH;
         let side = (self.width() * 0.3).clamp(160., 320.);
         let status = if player.buffering {
@@ -913,10 +1054,18 @@ impl Client {
                             .truncate()
                             .text_size(p.small())
                             .text_color(rgb(p.player_muted))
-                            .child(player.podcast.clone()),
+                            .child(under),
                     ),
             )
             .child(div().w_full().child(self.scrubber("np-seek")))
+            .children(self.elsewhere_line("np", cx).map(|line| {
+                line.pl(px(14.))
+                    .pr_2()
+                    .py_2()
+                    .rounded_2xl()
+                    .border_1()
+                    .border_color(rgb(p.player_track))
+            }))
             .when_some(status, |s, text| {
                 s.child(
                     div()
@@ -927,18 +1076,18 @@ impl Client {
                         .child(text),
                 )
             })
-            .child(self.transport_buttons(56., 72., "np").gap_6())
-            .child(self.player_menus("np", cx))
+            .children(worked.then(|| self.transport_buttons(56., 72., "np").gap_6()))
+            .children(worked.then(|| self.player_menus("np", cx)))
             .child(
                 line()
                     .flex_wrap()
                     .justify_center()
                     .gap_2()
-                    .child(
+                    .children((!player.elsewhere.is_shown()).then(|| {
                         self.player_round("np-stop", "square-fill", "Stop", 44.)
                             .bg(rgb(p.player_track))
-                            .on_click(|_, _, _| send("stop", "", "", 0.)),
-                    )
+                            .on_click(|_, _, _| send("stop", "", "", 0.))
+                    }))
                     .child({
                         let id = player.id.clone();
                         self.player_round("np-copy", "link", "Copy Episode link", 44.)
@@ -964,17 +1113,19 @@ impl Client {
                                 .role(Role::ListItem)
                                 .aria_label(format!("{} {}", time(c.start), c.title))
                                 .aria_selected(current)
-                                .tab_index(0)
                                 .flex()
                                 .items_center()
                                 .gap_3()
                                 .min_h(px(48.))
                                 .px_3()
                                 .rounded_xl()
-                                .cursor_pointer()
                                 .when(current, |s| s.bg(rgb(p.player_track)))
-                                .hover(move |s| s.bg(rgb(p.player_track)))
-                                .on_click(move |_, _, _| send("seek", "", "", start))
+                                .when(worked, |s| {
+                                    s.tab_index(0)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(p.player_track)))
+                                        .on_click(move |_, _, _| send("seek", "", "", start))
+                                })
                                 .child(
                                     div()
                                         .min_w(px(56.))

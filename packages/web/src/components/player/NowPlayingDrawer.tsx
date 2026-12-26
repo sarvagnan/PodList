@@ -34,9 +34,10 @@ import {
   useAppState,
   useAppStateValue,
   useCanEdit,
-  useNowPlaying,
-  useNowPlayingValue
+  useShown,
+  useShownValue
 } from "../../app/hooks.ts"
+import { isControlled } from "../../app/playing.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import {
@@ -62,6 +63,7 @@ import { MoreMenu } from "../lists/MoreMenu.tsx"
 import { SortableRow } from "../lists/SortableRow.tsx"
 import { type EntryScroller, VirtualSortableList } from "../lists/VirtualSortableList.tsx"
 import { Artwork } from "../shell/Artwork.tsx"
+import { ElsewhereLine, useRecentlyPlayed } from "./Elsewhere.tsx"
 import { PlayerMenus } from "./PlayerMenus.tsx"
 import { Scrubber } from "./Scrubber.tsx"
 import { SkipIcon } from "./SkipIcon.tsx"
@@ -126,7 +128,8 @@ function PillButton({
 const emptyChapters: NowPlaying["chapters"] = []
 
 const MainPage = memo(function MainPage() {
-  const current = useNowPlaying()
+  const current = useShown()
+  const recently = useRecentlyPlayed()
   const problem = usePlaybackProblem(current)
   const control = useAtomSet(playbackAtom)
   const { push } = useDrawer()
@@ -151,6 +154,7 @@ const MainPage = memo(function MainPage() {
     )
   }, [playlistEntries, currentEpisodeId])
   if (current === null) return null
+  const worked = current.other === null || isControlled(current)
   const chapter = current.chapters[chapterAt(current.chapters, current.position)]
   const seek = (seconds: number | null) => seconds !== null && control({ _tag: "seek", seconds })
   return (
@@ -168,6 +172,7 @@ const MainPage = memo(function MainPage() {
             <button
               type="button"
               aria-label="Previous Chapter"
+              disabled={!worked}
               onClick={() => seek(previousChapterStart(current.chapters, current.position))}
               className={iconButton}
             >
@@ -181,7 +186,7 @@ const MainPage = memo(function MainPage() {
             <button
               type="button"
               aria-label="Next Chapter"
-              disabled={nextChapterStart(current.chapters, current.position) === null}
+              disabled={!worked || nextChapterStart(current.chapters, current.position) === null}
               onClick={() => seek(nextChapterStart(current.chapters, current.position))}
               className={iconButton}
             >
@@ -204,13 +209,15 @@ const MainPage = memo(function MainPage() {
           position={current.position}
           duration={current.duration}
           chapters={current.chapters}
+          readOnly={!worked}
           onSeek={(seconds) => control({ _tag: "seek", seconds })}
         />
       </div>
-      {current.note && (
+      <ElsewhereLine className="w-full rounded-2xl border border-player-track py-2 pr-2 pl-3.5" />
+      {(current.note ?? recently) && (
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the live region styled as a paragraph.
         <p role="status" className="mt-3 text-center text-small text-player-muted">
-          {current.note}
+          {current.note ?? recently}
         </p>
       )}
       {problem && (
@@ -227,43 +234,46 @@ const MainPage = memo(function MainPage() {
           )}
         </p>
       )}
-      <div className="flex items-center gap-6">
-        <Tip label={`Back ${backSeconds} seconds`}>
-          <button
-            type="button"
-            aria-label={`Back ${backSeconds} seconds`}
-            onClick={() => control({ _tag: "skip", seconds: -backSeconds })}
-            className={`${iconButton} size-14`}
-          >
-            <SkipIcon seconds={backSeconds} direction="back" large />
-          </button>
-        </Tip>
-        <Tip label={current.playing ? "Pause" : "Play"}>
-          <button
-            type="button"
-            aria-label={current.playing ? "Pause" : "Play"}
-            onClick={() => control({ _tag: "toggle" })}
-            className="grid size-18 place-items-center rounded-full border border-transparent bg-player-foreground text-player hover:bg-player-foreground/90 active:bg-player-foreground/75"
-          >
-            {current.playing ? (
-              <Pause aria-hidden="true" className="size-8 fill-current" />
-            ) : (
-              <Play aria-hidden="true" className="size-8 translate-x-0.5 fill-current" />
-            )}
-          </button>
-        </Tip>
-        <Tip label={`Forward ${forwardSeconds} seconds`}>
-          <button
-            type="button"
-            aria-label={`Forward ${forwardSeconds} seconds`}
-            onClick={() => control({ _tag: "skip", seconds: forwardSeconds })}
-            className={`${iconButton} size-14`}
-          >
-            <SkipIcon seconds={forwardSeconds} direction="forward" large />
-          </button>
-        </Tip>
-      </div>
-      <PlayerMenus current={current} />
+      {worked && (
+        <div className="flex items-center gap-6">
+          <Tip label={`Back ${backSeconds} seconds`}>
+            <button
+              type="button"
+              aria-label={`Back ${backSeconds} seconds`}
+              onClick={() => control({ _tag: "skip", seconds: -backSeconds })}
+              className={`${iconButton} size-14`}
+            >
+              <SkipIcon seconds={backSeconds} direction="back" large />
+            </button>
+          </Tip>
+          <Tip label={current.playing ? "Pause" : "Play"}>
+            <button
+              type="button"
+              data-play=""
+              aria-label={current.playing ? "Pause" : "Play"}
+              onClick={() => control({ _tag: "toggle" })}
+              className="grid size-18 place-items-center rounded-full border border-transparent bg-player-foreground text-player hover:bg-player-foreground/90 active:bg-player-foreground/75"
+            >
+              {current.playing ? (
+                <Pause aria-hidden="true" className="size-8 fill-current" />
+              ) : (
+                <Play aria-hidden="true" className="size-8 translate-x-0.5 fill-current" />
+              )}
+            </button>
+          </Tip>
+          <Tip label={`Forward ${forwardSeconds} seconds`}>
+            <button
+              type="button"
+              aria-label={`Forward ${forwardSeconds} seconds`}
+              onClick={() => control({ _tag: "skip", seconds: forwardSeconds })}
+              className={`${iconButton} size-14`}
+            >
+              <SkipIcon seconds={forwardSeconds} direction="forward" large />
+            </button>
+          </Tip>
+        </div>
+      )}
+      {worked && <PlayerMenus current={current} />}
       <div className="flex flex-wrap justify-center gap-2">
         {current.chapters.length > 0 && (
           <span className="md:hidden">
@@ -306,12 +316,14 @@ const ChaptersList = memo(function ChaptersList({
 }) {
   const control = useAtomSet(playbackAtom)
   const { home } = useDrawer()
+  const worked = useShownValue((now) => now === null || now.other === null || isControlled(now))
   return (
     <ol aria-label="Chapters" className="px-3">
       {chapters.map((c, i) => (
         <li key={c.start}>
           <button
             type="button"
+            disabled={!worked}
             aria-current={i === playing ? "true" : undefined}
             onClick={() => {
               control({ _tag: "seek", seconds: c.start })
@@ -712,18 +724,14 @@ function SwitchPlaylist() {
 }
 
 function ChaptersPage() {
-  const chapters = useNowPlayingValue((now) => now?.chapters ?? emptyChapters)
-  const activeChapter = useNowPlayingValue((now) =>
-    now ? chapterAt(now.chapters, now.position) : -1
-  )
+  const chapters = useShownValue((now) => now?.chapters ?? emptyChapters)
+  const activeChapter = useShownValue((now) => (now ? chapterAt(now.chapters, now.position) : -1))
   return <ChaptersList chapters={chapters} playing={activeChapter} />
 }
 
 function DesktopChaptersSection() {
-  const chapters = useNowPlayingValue((now) => now?.chapters ?? emptyChapters)
-  const activeChapter = useNowPlayingValue((now) =>
-    now ? chapterAt(now.chapters, now.position) : -1
-  )
+  const chapters = useShownValue((now) => now?.chapters ?? emptyChapters)
+  const activeChapter = useShownValue((now) => (now ? chapterAt(now.chapters, now.position) : -1))
   if (chapters.length === 0) return null
   return (
     <section>
@@ -736,8 +744,8 @@ function DesktopChaptersSection() {
 }
 
 function UpNextPage() {
-  const playlistId = useNowPlayingValue((now) => now?.playlistId ?? null)
-  const episodeId = useNowPlayingValue((now) => now?.episodeId ?? null)
+  const playlistId = useShownValue((now) => now?.playlistId ?? null)
+  const episodeId = useShownValue((now) => now?.episodeId ?? null)
   if (playlistId === null || episodeId === null) return null
   return <UpNext playlistId={playlistId} episodeId={episodeId} />
 }
@@ -858,7 +866,7 @@ function NowPlayingDrawerBody({
 
 export function NowPlayingDrawer() {
   const navigate = useNavigate()
-  const currentEpisodeId = useNowPlayingValue((now) => now?.episodeId ?? null)
+  const currentEpisodeId = useShownValue((now) => now?.episodeId ?? null)
   const { drawer, back, close, home } = useDrawer()
   const setDrawer = useAtomSet(drawerAtom)
   const page = drawer.stack.at(-1)

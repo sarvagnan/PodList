@@ -61,7 +61,7 @@ export function Toasts() {
         className={
           inDrawer
             ? "absolute inset-x-3 bottom-[max(env(safe-area-inset-bottom),0.75rem)] z-10 mx-auto h-0 max-w-md"
-            : "fixed inset-x-3 bottom-[calc(var(--bottom-stack,10.5rem)+0.5rem)] z-[60] mx-auto h-0 max-w-md md:right-auto md:bottom-28 md:left-[256px] md:mx-0 md:w-[min(26rem,calc(100vw-288px))]"
+            : "fixed inset-x-3 bottom-[calc(var(--bottom-stack,10.5rem)+0.5rem)] z-[60] mx-auto h-0 max-w-md md:right-auto md:bottom-[max(112px,calc(var(--desktop-player,0px)+8px))] md:left-[256px] md:mx-0 md:w-[min(26rem,calc(100vw-288px))]"
         }
       >
         {!desktopBuild && (

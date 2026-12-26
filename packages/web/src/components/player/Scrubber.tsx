@@ -11,11 +11,14 @@ export function Scrubber({
   position,
   duration,
   chapters,
+  readOnly = false,
   onSeek
 }: {
   readonly position: number
   readonly duration: number | null
   readonly chapters: ReadonlyArray<PlayerChapter>
+  /** Another Device plays it, and isn’t controlled from here. */
+  readonly readOnly?: boolean
   readonly onSeek: (seconds: number) => void
 }) {
   const [dragging, setDragging] = useState<number | null>(null)
@@ -52,7 +55,7 @@ export function Scrubber({
           max={duration ?? 0}
           step={1}
           value={Math.min(value, duration ?? 0)}
-          disabled={duration === null}
+          disabled={duration === null || readOnly}
           aria-label="Position"
           aria-valuetext={`${formatTime(value)} of ${formatTime(duration ?? 0)}`}
           onChange={(event) => setDragging(Number(event.target.value))}
@@ -63,6 +66,7 @@ export function Scrubber({
         />
         <span
           aria-hidden="true"
+          hidden={readOnly}
           // Forced colours drop backgrounds; the thumb keeps its system colour.
           className="pointer-events-none absolute size-3 -translate-x-1/2 rounded-full bg-player-foreground peer-hover:size-3.5 forced-colors:bg-[CanvasText] forced-colors:forced-color-adjust-none peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-player-foreground"
           style={{ left: `${percent(value)}%` }}

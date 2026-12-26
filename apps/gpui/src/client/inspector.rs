@@ -67,9 +67,8 @@ impl Client {
         };
         let id = r.id.clone();
         let list = self.playlist().to_owned();
-        let playing = self.player.id == id
-            && self.player.playing
-            && (list.is_empty() || self.player.key == list);
+        let playing =
+            self.player.id == id && self.plays() && (list.is_empty() || self.player.key == list);
         let (download_icon, download_label, download_caption, operation) = match r.download.as_str()
         {
             "stored" => (

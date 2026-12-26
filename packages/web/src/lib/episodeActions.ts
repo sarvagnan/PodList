@@ -165,7 +165,7 @@ export const confirmation = (action: EpisodeAction, state: State.State) => {
   }
 }
 
-/** Playing follows this Device's two Play settings; the other actions ignore them. */
+/** Playing follows the two Play settings; the other actions ignore them. */
 export const changesFor = (
   action: EpisodeAction,
   state: State.State,

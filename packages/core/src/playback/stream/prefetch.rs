@@ -42,6 +42,11 @@ impl Sink for Store<'_> {
 }
 
 impl StreamRequest {
+    /// Whether the host gives this audio, for when [`Self::prefetch`] skipped it. Blocks.
+    pub fn answers(&self) -> bool {
+        AudioHost::new(self.key.url.clone(), self.bearer.clone()).answers()
+    }
+
     /// Blocks until the audio around `start` seconds is on disk. Asks for nothing that
     /// already is. Setting `cancelled` ends it at the next bytes that arrive.
     pub fn prefetch(

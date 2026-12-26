@@ -250,6 +250,7 @@ impl SessionActor {
         }]) {
             return;
         }
+        self.across.forget_podcast();
         if self.playing_subscription_id() == id {
             self.apply_current_preferences(speed_changed);
         }

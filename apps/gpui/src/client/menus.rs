@@ -182,7 +182,8 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &PreviousChapter, _| send("chapter", "", "", -1.));
     cx.on_action(|_: &NextChapter, _| send("chapter", "", "", 1.));
     cx.on_action(|_: &StopPlayback, _| send("stop", "", "", 0.));
-    cx.on_action(|a: &SetSpeed, _| send("speed", "", "", a.0 as f64 / 100.));
+    // For whichever speed plays now: this menu can't ask whether it is for all podcasts.
+    cx.on_action(|a: &SetSpeed, _| send("speed", "playing", "", a.0 as f64 / 100.));
     cx.on_action(|a: &SleepAfter, _| send("sleep", "", "", a.0 as f64));
     cx.on_action(|_: &SleepChapter, _| send("sleep", "", "chapter", 0.));
     cx.on_action(|_: &SleepEpisode, _| send("sleep", "", "", -1.));
@@ -337,7 +338,7 @@ pub(super) fn update(
                 MenuItem::separator(),
                 MenuItem::submenu(Menu {
                     name: "Playback Speed".into(),
-                    disabled: false,
+                    disabled: !player.elsewhere.is_worked(),
                     items: SPEEDS
                         .iter()
                         .map(|&s| {
@@ -348,7 +349,7 @@ pub(super) fn update(
                 }),
                 MenuItem::submenu(Menu {
                     name: "Sleep Timer".into(),
-                    disabled: false,
+                    disabled: !player.elsewhere.is_worked(),
                     items: SLEEP_MINUTES
                         .iter()
                         .map(|&m| MenuItem::action(format!("In {m} Minutes"), SleepAfter(m)))

@@ -7,7 +7,7 @@ use super::menus::prompt_export_opml;
 use super::prefs::Appearance;
 use super::session::{self, PanelState, SettingsSnapshot, local_action_label, send};
 use gpui::{prelude::*, *};
-use podlist_core::domain::edit_history::PlaylistPlay;
+use podlist_core::domain::edit_history::{PlayPlacement, PlaylistPlay};
 use podlist_core::domain::types::{AudioChoices, EnhanceSpeech, PlaybackSettings, TrimSilence};
 use serde::{Deserialize, Serialize};
 
@@ -228,11 +228,53 @@ impl Client {
                 })
                 .collect::<Vec<_>>()
         };
-        let context = self.prefs.resume_with_context;
+        let context = s.play.resume_context == Some(true);
+        // A server from before they were shared leaves each of them to this computer.
+        let play_help = |text: &str| match s.play_shared {
+            true => text.to_owned(),
+            false => format!("{text} On this computer."),
+        };
+        let play =
+            |label: &'static str, active: bool, action: &'static str, value: &str, number| Choice {
+                label: label.into(),
+                active,
+                action,
+                value: value.into(),
+                number,
+            };
+        let placement = s.play.play_placement.unwrap_or_default();
+        let placements = [
+            (
+                "Before the current Episode",
+                PlayPlacement::BeforeCurrent,
+                0.,
+            ),
+            ("At the top of the Playlist", PlayPlacement::Top, 1.),
+        ]
+        .map(|(label, value, n)| play(label, placement == value, "playAtTop", "", n));
+        let order = s.play.playlist_play.unwrap_or_default();
+        let orders = [
+            ("Keeps the order", PlaylistPlay::Keep, "keep"),
+            (
+                "Moves it before the current Episode",
+                PlaylistPlay::BeforeCurrent,
+                "beforeCurrent",
+            ),
+            ("Moves it to the top", PlaylistPlay::Top, "top"),
+        ]
+        .map(|(label, value, name)| play(label, order == value, "playlistPlay", name, 0.));
         let lookahead = self.prefs.lookahead;
         pane()
-            .child(self.play_placement_choice(cx))
-            .child(self.playlist_play_choice(cx))
+            .child(
+                self.choices("play-placement", "Play puts an Episode", placements.into())
+                    .child(self.help_text(play_help("When you play outside a Playlist."))),
+            )
+            .child(
+                self.choices("playlist-play", "Playing from a Playlist", orders.into())
+                    .child(self.help_text(play_help(
+                        "Play from here in Up Next always keeps the order.",
+                    ))),
+            )
             .child(self.choices("speed", "Speed", speeds))
             .child(self.choices(
                 "skip-intro",
@@ -248,16 +290,13 @@ impl Client {
                 stack()
                     .child(row().child(
                         self.setting_switch("resume-with-context", "Resume with context", context)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.prefs.resume_with_context = !context;
-                                this.save_prefs();
-                                session::set_resume_with_context(!context);
-                                cx.notify();
-                            })),
+                            .on_click(move |_, _, _| {
+                                send("resumeContext", "", "", f64::from(!context))
+                            }),
                     ))
-                    .child(self.help_text(
-                        "Replays a few seconds after a pause of 10 seconds or more. On this computer.",
-                    )),
+                    .child(self.help_text(play_help(
+                        "Replays a few seconds after a pause of 10 seconds or more.",
+                    ))),
             )
             .child(
                 stack()
@@ -275,84 +314,6 @@ impl Client {
                     )),
             )
             .child(self.sound_settings(s))
-    }
-
-    /// Where Play puts an Episode. This computer's own choice.
-    fn play_placement_choice(&self, cx: &mut Context<Self>) -> Div {
-        self.own_choices(
-            "play-placement",
-            "Play puts an Episode",
-            [
-                ("Before the current Episode", false),
-                ("At the top of the Playlist", true),
-            ],
-            self.prefs.play_at_top,
-            |this, top| {
-                this.prefs.play_at_top = top;
-                session::set_play_at_top(top);
-            },
-            "When you play outside a Playlist. On this computer.",
-            cx,
-        )
-    }
-
-    /// What playing from a Playlist row does to the order. This computer's own choice.
-    fn playlist_play_choice(&self, cx: &mut Context<Self>) -> Div {
-        self.own_choices(
-            "playlist-play",
-            "Playing from a Playlist",
-            [
-                ("Keeps the order", PlaylistPlay::Keep),
-                (
-                    "Moves it before the current Episode",
-                    PlaylistPlay::BeforeCurrent,
-                ),
-                ("Moves it to the top", PlaylistPlay::Top),
-            ],
-            self.prefs.playlist_play,
-            |this, play| {
-                this.prefs.playlist_play = play;
-                session::set_playlist_play(play);
-            },
-            "Play from here in Up Next always keeps the order. On this computer.",
-            cx,
-        )
-    }
-
-    /// A choice this computer keeps for itself, as a named radio group with a line of help.
-    #[allow(clippy::too_many_arguments)]
-    fn own_choices<T: Copy + PartialEq + 'static, const N: usize>(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        choices: [(&'static str, T); N],
-        chosen: T,
-        set: fn(&mut Self, T),
-        help: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.colors;
-        stack()
-            .child(p.sub(title))
-            .child(
-                row()
-                    .id(id)
-                    .role(Role::RadioGroup)
-                    .aria_label(title)
-                    .children(choices.map(|(label, value)| {
-                        let active = chosen == value;
-                        p.button(label)
-                            .role(Role::RadioButton)
-                            .aria_toggled(toggled(active))
-                            .when(active, |b| b.border_2().border_color(rgb(p.accent)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                set(this, value);
-                                this.save_prefs();
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .child(self.help_text(help))
     }
 
     /// The `podlist-audio` processing.

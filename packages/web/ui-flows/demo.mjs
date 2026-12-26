@@ -129,7 +129,7 @@ const fixtureId3 = () => {
   ])
 }
 
-const startFixtures = async (id3) => {
+export const startFixtures = async (id3) => {
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://x").pathname
     const podcast = [...podcasts, largePodcast].find((p) => path === `/feeds/${p.slug}.xml`)
@@ -328,7 +328,7 @@ const post = async (base, path, body) => {
   return response.json()
 }
 
-const seed = async (base, origin, large, largeSidebar) => {
+export const seed = async (base, origin, large, largeSidebar) => {
   const subscriptions = []
   for (const podcast of large ? [...podcasts, largePodcast] : podcasts) {
     subscriptions.push(

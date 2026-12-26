@@ -39,6 +39,17 @@ const replaceToast = (
   activeToast = id
   return id
 }
+/** Says something once, briefly. */
+export function useNotice() {
+  const toasts = Toast.useToastManager()
+  return useCallback(
+    (description: string) => {
+      replaceToast(toasts, { description, timeout: 5000 })
+    },
+    [toasts]
+  )
+}
+
 /** Edits in quick succession to one thing (a View's conditions) are one step: Undo goes
  * back to before the first of them. */
 let burst: { key: string; id: number; at: number; undo: Outcome["undo"] } | null = null

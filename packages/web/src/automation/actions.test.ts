@@ -6,8 +6,9 @@ import { vi } from "vitest"
 import { DataLayer, recordBatch } from "../data/DataLayer.ts"
 import { LocalDataLayer } from "../data/LocalDataLayer.ts"
 import * as LocalDb from "../platform/LocalDb.ts"
-import { playPlacement } from "../lib/remembered.ts"
-import { type NowPlaying, Playback } from "../playback/Playback.ts"
+import { playChoices } from "../lib/playChoices.ts"
+import { nothingPlaying } from "../platform/Playing.ts"
+import { type Elsewhere, type NowPlaying, Playback, type Told } from "../playback/Playback.ts"
 import { upsertEpisodes, upsertSubscriptions } from "../sync/Catalogue.ts"
 import { SyncEngine } from "../sync/SyncEngine.ts"
 import { Offline, Transport } from "../sync/Transport.ts"
@@ -43,10 +44,17 @@ const playback = Layer.effect(
     const data = yield* DataLayer
     return Playback.of({
       now: yield* SubscriptionRef.make<NowPlaying | null>(null),
+      playing: yield* SubscriptionRef.make(nothingPlaying),
+      elsewhere: yield* SubscriptionRef.make<Elsewhere | null>(null),
+      told: yield* SubscriptionRef.make<Told | null>(null),
+      choose: () => Effect.void,
+      beforeRewind: () => Effect.void,
       play: Effect.void,
       pause: Effect.void,
       toggle: Effect.void,
       retry: Effect.void,
+      recover: Effect.void,
+      pick: () => Effect.succeed(null),
       seek: () => Effect.void,
       skip: () => Effect.void,
       playEntry: vi.fn((playlistId: string, episodeId: string) =>
@@ -143,9 +151,9 @@ describe("automation uses the local edit layer and named Undo", () => {
       const data = yield* seed
       yield* data.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "b" }))
       const before = (yield* SubscriptionRef.get(data.state)).playlists[0]
-      playPlacement.set("top")
+      playChoices.set({ playPlacement: "top" })
       const result = yield* perform("play_episode", { episode_id: "c" }).pipe(
-        Effect.ensuring(Effect.sync(() => playPlacement.set("beforeCurrent")))
+        Effect.ensuring(Effect.sync(() => playChoices.set({ playPlacement: "beforeCurrent" })))
       )
       const played = (yield* SubscriptionRef.get(data.state)).playlists[0]
       expect(played?.entries.map((e) => e.episodeId)).toEqual(["c", "a", "b"])

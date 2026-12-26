@@ -25,6 +25,8 @@ const KNOWN_FOR: i64 = 10_000;
 const TAKE_LIFE: i64 = COMMAND_LIFE_MILLIS;
 /// A Rewind waits this long for the other Device to stop, and then goes on without.
 const REWIND_WAIT: i64 = 4_500;
+/// How long a player may take to stop.
+const PAUSE_WAIT: i64 = 1_000;
 const PREPARE_LIFE: i64 = 30_000;
 const COMMAND_WAIT: i64 = COMMAND_LIFE_MILLIS + 1_000;
 const RESUME_WAIT: i64 = 3_000;
@@ -367,6 +369,9 @@ pub struct PlayingRules {
     playing: bool,
     /// Sound was asked for with `Start` and the player hasn't said yet that it plays.
     starting: bool,
+    /// Another Device had this one paused, and the player hasn't said yet that it stopped. It
+    /// counts as paused until then, or until this time if the player goes on.
+    pausing: Option<i64>,
     pressed_at: Option<i64>,
     /// When the server had last heard of a press here.
     press_told_at: Option<i64>,
@@ -429,6 +434,7 @@ impl PlayingRules {
             rewound: None,
             playing: false,
             starting: false,
+            pausing: None,
             pressed_at: None,
             press_told_at: None,
             paused_at: None,
@@ -568,6 +574,7 @@ impl PlayingRules {
         [
             announce,
             self.retry_at,
+            self.pausing,
             self.moving.as_ref().map(|m| match m.phase {
                 Phase::Taking => m.since + TAKE_LIFE,
                 Phase::Preparing | Phase::PreparingAgain => m.since + PREPARE_LIFE,
@@ -829,6 +836,8 @@ impl PlayingRules {
         self.item = item;
         self.item_at = at;
         self.playing = playing;
+        // Where it stopped is only known now.
+        let paused = !playing && self.pausing.take().is_some() && self.held.is_some();
         if self.yielding {
             return;
         }
@@ -844,7 +853,7 @@ impl PlayingRules {
             self.moved = false;
             self.take_sound(at);
         }
-        if self.news_about_player(at) {
+        if paused || self.news_about_player(at) {
             self.announce(at);
         }
     }
@@ -885,7 +894,7 @@ impl PlayingRules {
             (None, None) => true,
             _ => false,
         };
-        !same || last.playing != (self.playing || self.starting)
+        !same || last.playing != self.sounds(at)
     }
 
     fn press(&mut self, at: i64, button: PlayingButton, can_ask: bool, exact: bool) {
@@ -1065,6 +1074,7 @@ impl PlayingRules {
         self.abandon();
         self.moved = false;
         self.starting = true;
+        self.pausing = None;
         self.problem = None;
         self.controlling = None;
         self.question = None;
@@ -1308,6 +1318,11 @@ impl PlayingRules {
         })
     }
 
+    /// Whether sound comes from here, or will at once.
+    fn sounds(&self, at: i64) -> bool {
+        self.starting || (self.playing && self.pausing.is_none_or(|until| at >= until))
+    }
+
     fn announce(&mut self, at: i64) {
         if !self.live() || self.yielding {
             return;
@@ -1316,7 +1331,7 @@ impl PlayingRules {
             self.announce_again = true;
             return;
         }
-        let playing = self.playing || self.starting;
+        let playing = self.sounds(at);
         // A Device with nothing to say isn't one that paused.
         let named = self.held.is_some() || self.unsure || self.is_named();
         let item = self
@@ -1738,7 +1753,8 @@ impl PlayingRules {
             self.resuming = None;
             match command.button {
                 PlayingButton::Play {} => {
-                    if let Some(item) = self.item.clone().filter(|_| !self.playing) {
+                    let paused = !self.playing || self.pausing.is_some();
+                    if let Some(item) = self.now(at).filter(|_| paused) {
                         self.pressed_at = Some(at - ago);
                         self.sound(at, item, false);
                     }
@@ -1747,7 +1763,12 @@ impl PlayingRules {
                     self.pressed_at = Some(at - ago);
                     self.sound(at, item, true);
                 }
-                button => self.work(at, button),
+                button => {
+                    if matches!(button, PlayingButton::Pause {}) {
+                        self.pausing = self.playing.then_some(at + PAUSE_WAIT);
+                    }
+                    self.work(at, button);
+                }
             }
             self.handled.push(command.id);
             if self.handled.len() > HANDLED {
@@ -1807,7 +1828,13 @@ impl PlayingRules {
         if self.paused_at.is_some_and(|paused| at >= paused + LINGER) {
             self.paused_at = None;
         }
+        // It was told to stop and plays on, so say so.
+        let plays_on = self.pausing.is_some_and(|until| at >= until);
+        if plays_on {
+            self.pausing = None;
+        }
         let due = self.announce_again
+            || plays_on
             || self
                 .retry_at
                 .map_or_else(|| self.is_wronged(), |retry| at >= retry)
@@ -1826,7 +1853,7 @@ impl PlayingRules {
     }
 }
 
-fn gone_on(item: &PlayingItem, millis: i64) -> PlayingItem {
+pub(crate) fn gone_on(item: &PlayingItem, millis: i64) -> PlayingItem {
     let seconds = millis.max(0) as f64 / 1000.0;
     let end = item.duration.unwrap_or(f64::MAX).max(item.position);
     PlayingItem {

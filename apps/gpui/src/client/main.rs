@@ -12,6 +12,7 @@ mod assets;
 #[cfg(feature = "verify")]
 mod desktop;
 mod editors;
+mod elsewhere;
 mod feeds;
 mod inspector;
 mod keyboard;
@@ -95,6 +96,9 @@ struct Client {
     speed_menu: bool,
     /// Keyboard focus for the player's Speed and Sleep menus.
     player_focus: RefCell<player::MenuFocus>,
+    /// The speed picked next is for the playing Podcast only.
+    speed_for_podcast: bool,
+    elsewhere_focus: RefCell<elsewhere::ElsewhereFocus>,
     prefs: prefs::Prefs,
     display: prefs::Display,
     /// Unsubscribe armed for this Podcast until the time passes.
@@ -148,6 +152,12 @@ impl Client {
                             t.at.elapsed() >= Duration::from_secs(editors::TOAST_SECONDS)
                         }) {
                             c.toast = None;
+                            cx.notify();
+                        }
+                        // "2 minutes ago" goes on without an event.
+                        let now = elsewhere::now();
+                        let said = |now| elsewhere::recently_played(&c.player.elsewhere, now);
+                        if said(now) != said(now - 500) {
                             cx.notify();
                         }
                     })
@@ -216,6 +226,8 @@ impl Client {
                                 if player.speed != client.player.speed
                                     || player.sleep != client.player.sleep
                                     || player.sleep_mode != client.player.sleep_mode
+                                    || player.elsewhere.is_worked()
+                                        != client.player.elsewhere.is_worked()
                                     || player.chapter_list.is_empty()
                                         != client.player.chapter_list.is_empty()
                                 {
@@ -228,6 +240,10 @@ impl Client {
                                         client.can_show_restored(&client.library),
                                         client.editing.is_some(),
                                     );
+                                }
+                                if !player.elsewhere.is_worked() {
+                                    client.speed_menu = false;
+                                    client.timer = false;
                                 }
                                 client.player = player;
                             }
@@ -255,6 +271,10 @@ impl Client {
                                 });
                             }
                             Event::Panel(panel) => client.accept_panel(panel),
+                            Event::OwnPlayChoices(choices) => {
+                                client.prefs.own_play = choices;
+                                client.save_prefs();
+                            }
                             Event::FeedRefresh(status) => {
                                 let running = client.feeds.refreshing();
                                 client.accept_feed_refresh(status, cx);
@@ -297,6 +317,8 @@ impl Client {
             event_number: 0,
             covers: Default::default(),
             player_focus: Default::default(),
+            speed_for_podcast: false,
+            elsewhere_focus: Default::default(),
             focus,
             keys: keyboard::ListKeys::new(cx),
             created_view: None,
@@ -694,6 +716,7 @@ impl Client {
             || self.confirm.is_some()
             || self.prompt.is_some()
             || self.connection_modal()
+            || self.is_asked()
         {
             "Editing"
         } else {
@@ -960,7 +983,16 @@ fn main() {
                 if !hidden {
                     cx.activate(false)
                 }
-                cx.new(|cx| Client::new(events, window, cx))
+                cx.new(|cx| {
+                    // A connection that died unnoticed isn't waited for once someone looks.
+                    cx.observe_window_activation(window, |_, window, _| {
+                        if window.is_window_active() {
+                            send("lookedAt", "", "", 0.);
+                        }
+                    })
+                    .detach();
+                    Client::new(events, window, cx)
+                })
             },
         );
         // Act on this launch's own request, then on those later launches forward.

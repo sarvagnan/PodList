@@ -115,7 +115,7 @@ impl Server {
                 _ => {}
             }
         }
-        if path == "/api/live" {
+        if path.split('?').next() == Some("/api/live") {
             return self.announce(stream, &key);
         }
         let mut body = vec![0; length];

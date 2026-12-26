@@ -1,11 +1,13 @@
 import { downloadGain } from "./DownloadAnalysis.ts"
 import { ContextReplay } from "./ContextReplay.ts"
-import { resumeContext } from "../lib/remembered.ts"
+import { playChoices } from "../lib/playChoices.ts"
 import { PlaybackSession } from "@podlist/domain"
 import { getCoreWasm } from "./CoreWasm.ts"
 import type { FailureReason } from "./PlaybackContract.ts"
 import { type Effects, effectsNode, hasEffects, supportsEffects } from "./Effects.ts"
 import { Context, Data, Effect, Layer, Queue, Stream } from "effect"
+
+const replays = () => playChoices.now().resumeContext
 
 /** How long audio may keep the listener waiting before it is asked for again. */
 const stallMillis = 10_000
@@ -24,6 +26,8 @@ export interface TrackInfo {
   readonly title: string
   readonly podcast: string
   readonly artworkUrl: string | null
+  /** Another Device has it, so this one mustn't say that it plays. */
+  readonly elsewhere?: boolean
 }
 
 export interface Track extends TrackInfo {
@@ -97,6 +101,12 @@ export class Player extends Context.Service<
     /** Louder, evened-out speech (compressor and gain), for quiet or uneven podcasts. */
     readonly setEffects?: (next: Effects) => Effect.Effect<void>
     readonly setVolumeBoost: (on: boolean) => Effect.Effect<void>
+    /** Inside a click: lets the audio that is prepared next play later. */
+    readonly arm?: Effect.Effect<void>
+    /** Buffers a track beside the loaded one, without sound. `load` and `play` then use it. */
+    readonly prepare?: (track: Track) => Effect.Effect<void, PlayError>
+    /** Throws away what was prepared. */
+    readonly abandon?: Effect.Effect<void>
     readonly events: Stream.Stream<PlayerEvent>
     readonly remote: Stream.Stream<RemoteCommand>
   }
@@ -219,6 +229,30 @@ export class Player extends Context.Service<
           void context?.close()
           context = null
         }
+        /** Audio that gets ready in its own element, while the loaded one stays as it is. */
+        let spare: {
+          readonly element: HTMLAudioElement
+          readonly gaveUp: AbortController
+          source: { readonly url: string; readonly boost: boolean } | null
+          ready: boolean
+        } | null = null
+        const abandon = () => {
+          const element = spare?.element
+          spare?.gaveUp.abort()
+          spare = null
+          if (!element) return
+          element.pause()
+          element.removeAttribute("src")
+          element.load()
+        }
+        const arm = () => {
+          abandon()
+          const element = createAudio()
+          element.muted = true
+          spare = { element, gaveUp: new AbortController(), source: null, ready: false }
+          // WebKit lets an element play later if it was asked to inside a click.
+          element.play().catch(() => {})
+        }
         const position = () => pendingStart ?? audio.currentTime
         /** WebKit takes the end of a lost connection for the end of the audio, and shortens the
          * duration to match. That would make the Episode Played. */
@@ -307,15 +341,24 @@ export class Player extends Context.Service<
         // the element that the listener started play later, but not a new one.
         const select = (position: number) => {
           dispose()
-          if (wired) audio = createAudio()
+          const prepared = spare?.ready ? spare : null
+          const at = candidates.findIndex(
+            ({ url, boost }) => url === prepared?.source?.url && boost === prepared.source.boost
+          )
+          const adopted = prepared !== null && at >= source
+          if (adopted) {
+            source = at
+            audio = prepared.element
+            spare = null
+          } else if (wired) audio = createAudio()
           wired = false
           const element = audio
           const candidate = candidates[source]
           if (!candidate) return
-          audio.preload = "none"
+          if (!adopted) audio.preload = "none"
           audio.playbackRate = rate
           const effects = track?.effects
-          const wantsEffects = hasEffects(effects) || (!!effects && resumeContext.get())
+          const wantsEffects = hasEffects(effects) || (!!effects && replays())
           if (candidate.boost && wantsEffects && effects && supportsEffects()) {
             // Connect a dry path immediately. A blocked module or unsupported worklet
             // must never leave a playing media element disconnected from its output.
@@ -335,7 +378,7 @@ export class Player extends Context.Service<
                 worklet = null
                 offer(PlayerEvent.Notice({ message: "Playing without audio effects." }))
               }
-              void effectsNode(ctx, effects, resumeContext.get())
+              void effectsNode(ctx, effects, replays())
                 .then((node) => {
                   if (audio !== element || ctx !== context) {
                     node.disconnect()
@@ -502,9 +545,15 @@ export class Player extends Context.Service<
           cleanup = () => {
             for (const [name, listener] of listeners) element.removeEventListener(name, listener)
           }
-          pendingStart = position > 0 ? position : null
-          audio.src = candidate.url
-          audio.currentTime = position
+          if (adopted) {
+            opened = true
+            if (Math.abs(audio.currentTime - position) >= 0.05) audio.currentTime = position
+            audio.muted = false
+          } else {
+            pendingStart = position > 0 ? position : null
+            audio.src = candidate.url
+            audio.currentTime = position
+          }
           offer(
             PlayerEvent.Notice({
               message:
@@ -522,7 +571,7 @@ export class Player extends Context.Service<
             stoppedAt = null
             select(position)
           }
-          if (!wanted && resumeContext.get()) {
+          if (!wanted && replays()) {
             const position = audio.currentTime
             const floor = chapters.reduce(
               (min, t) => (t <= position ? Math.max(min, t) : min),
@@ -534,8 +583,8 @@ export class Player extends Context.Service<
               resetTiming()
               audio.currentTime = target
             }
-          } else if (!resumeContext.get()) replay.clear()
-          worklet?.port.postMessage({ detect: resumeContext.get() }, [])
+          } else if (!replays()) replay.clear()
+          worklet?.port.postMessage({ detect: replays() }, [])
           if (!wanted) lostSince = null
           wanted = true
           const started = ++starts
@@ -552,7 +601,12 @@ export class Player extends Context.Service<
             throw new PlayError(giveUp(message, refused ? "output" : lost ? "network" : "media"))
           }
         }
-        yield* Effect.addFinalizer(() => Effect.sync(dispose))
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            abandon()
+            dispose()
+          })
+        )
 
         const session = "mediaSession" in navigator ? navigator.mediaSession : undefined
         const actions: Array<[MediaSessionAction, RemoteCommand]> = [
@@ -581,8 +635,15 @@ export class Player extends Context.Service<
             })
         )
 
+        let elsewhere = false
         const showInfo = (info: TrackInfo) =>
           Effect.sync(() => {
+            if (session && elsewhere !== (info.elsewhere ?? false)) {
+              // Browsers find out by themselves whether the audio here plays. Safari can stay at
+              // "playing" when that ended only a moment ago.
+              elsewhere = !elsewhere
+              session.playbackState = elsewhere ? "paused" : "none"
+            }
             if (session && typeof MediaMetadata !== "undefined") {
               session.metadata = new MediaMetadata({
                 title: info.title,
@@ -593,14 +654,66 @@ export class Player extends Context.Service<
             }
           })
 
+        const candidatesFor = (next: Track) => {
+          const boost = !!next.volumeBoost || (hasEffects(next.effects) && supportsEffects())
+          const core = getCoreWasm()
+          return core
+            ? core.playbackSourceCandidates(next.url, next.proxyUrl ?? null, boost)
+            : PlaybackSession.sourceCandidates(next.url, next.proxyUrl ?? undefined, boost)
+        }
         const prepare = (next: Track) => {
           track = next
           source = 0
-          const boost = !!next.volumeBoost || (hasEffects(next.effects) && supportsEffects())
-          const core = getCoreWasm()
-          candidates = core
-            ? core.playbackSourceCandidates(next.url, next.proxyUrl ?? null, boost)
-            : PlaybackSession.sourceCandidates(next.url, next.proxyUrl ?? undefined, boost)
+          candidates = candidatesFor(next)
+        }
+        /** Plays it without sound until it does play, then waits at the place. Only playing makes
+         * every browser buffer. */
+        const buffer = async (next: Track) => {
+          if (spare === null) arm()
+          const mine = spare!
+          const { element, gaveUp } = mine
+          element.preload = "auto"
+          let last: unknown = new Error("There is no audio.")
+          for (const candidate of candidatesFor(next)) {
+            const until = (name: string) =>
+              new Promise<void>((resolve, reject) => {
+                const signal = AbortSignal.any([gaveUp.signal, AbortSignal.timeout(stallMillis)])
+                const settled = new AbortController()
+                const once = { once: true, signal: settled.signal }
+                const settle = (done: () => void) => () => {
+                  settled.abort()
+                  done()
+                }
+                element.addEventListener(name, settle(resolve), once)
+                const lost = settle(() => {
+                  reject(new Error(element.error?.message ?? "The audio didn’t load."))
+                })
+                element.addEventListener("error", lost, once)
+                signal.addEventListener("abort", lost, once)
+              })
+            try {
+              if (candidate.boost) element.crossOrigin = "anonymous"
+              else element.removeAttribute("crossorigin")
+              const plays = until("playing")
+              element.src = candidate.url
+              element.currentTime = next.startAt
+              await Promise.all([plays, element.play()])
+              element.pause()
+              if (Math.abs(element.currentTime - next.startAt) >= 0.05) {
+                const back = until("seeked")
+                element.currentTime = next.startAt
+                await back
+              }
+              mine.source = candidate
+              mine.ready = true
+              return
+            } catch (error) {
+              last = error
+              if (gaveUp.signal.aborted) break
+            }
+          }
+          if (spare === mine) abandon()
+          throw last
         }
         const load = (next: Track) =>
           Effect.gen(function* () {
@@ -674,6 +787,19 @@ export class Player extends Context.Service<
               taken = command
             }),
           load,
+          arm: Effect.sync(arm),
+          prepare: (next) =>
+            Effect.tryPromise({
+              try: () => buffer(next),
+              catch: (error) =>
+                new PlayError({
+                  command: taken,
+                  message: error instanceof Error ? error.message : String(error),
+                  reason: "media",
+                  seconds: null
+                })
+            }),
+          abandon: Effect.sync(abandon),
           describe: showInfo,
           play: Effect.tryPromise({
             try: start,
@@ -685,9 +811,9 @@ export class Player extends Context.Service<
               chapters = starts
             }),
           pause: Effect.sync(() => {
-            if (wanted && resumeContext.get() && !audio.paused && !audio.seeking)
+            if (wanted && replays() && !audio.paused && !audio.seeking)
               replay.remember(audio.currentTime)
-            if (!resumeContext.get()) replay.clear()
+            if (!replays()) replay.clear()
             resetTiming()
             wanted = false
             clearTimer()

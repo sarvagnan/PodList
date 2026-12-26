@@ -9,18 +9,19 @@ use super::{
 };
 use crate::automation::{AutomationCall, CLI_TOOLS, Endpoint, McpListenerHandle, start_listener};
 use crate::domain::edit_history::{
-    EditHistory, PlayPlacement, PlaylistPlay, Restoring, add_many_changes, can_move_selection,
-    has_finishes, inverse_changes, move_selection_to_boundary, next_free_playlist_name,
-    play_changes, restore_playlist_changes, row_play_changes, undo_add_changes,
-    undo_played_changes,
+    EditHistory, PlayPlacement, Restoring, add_many_changes, can_move_selection, has_finishes,
+    inverse_changes, move_selection_to_boundary, next_free_playlist_name, play_changes,
+    restore_playlist_changes, row_play_changes, undo_add_changes, undo_played_changes,
 };
 use crate::domain::id3_chapters;
 use crate::domain::links::{self, PodListLink};
 use crate::domain::listening;
+use crate::domain::play_choices::PlayChoices;
 use crate::domain::playback_session::{
     AudioEnd, AudioEndAction, PlaybackObservation, PlaybackSession, SessionReport, at_audio_end,
-    chapter_target, should_report,
+    should_report,
 };
+use crate::domain::playing::wire::{PlayingButton, PlayingItem};
 use crate::domain::reducer::{self, available_trash, resolve_audio_settings};
 use crate::domain::types::{
     AudioChoices, Change, DownloadMode, DownloadRule, HistoryItem, ListeningAmount, Placement,
@@ -54,6 +55,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+mod across;
 mod bring_over;
 mod bring_over_plan;
 mod browse;
@@ -314,8 +316,7 @@ struct SessionActor {
     last_reported_position: f64,
     streams: stream_cache::Streams,
     context: resume_context::ResumeContext,
-    play_placement: PlayPlacement,
-    playlist_play: PlaylistPlay,
+    across: across::Across,
 
     // Active secondary panel
     active_panel: PanelState,
@@ -350,8 +351,9 @@ impl SessionActor {
         };
         let access = ServerAccess::new(secrets);
 
-        let (playback, pb_rx) = match controls {
-            Some(controls) => PlaybackEngine::spawn(false, Arc::new(controls)),
+        let controls = controls.map(|c| Arc::new(across::Controls::new(Box::new(c))));
+        let (playback, pb_rx) = match controls.clone() {
+            Some(controls) => PlaybackEngine::spawn(false, controls),
             None => PlaybackEngine::spawn_headless(true),
         };
 
@@ -416,8 +418,7 @@ impl SessionActor {
             last_reported_position: 0.0,
             streams: stream_cache::Streams::default(),
             context: resume_context::ResumeContext::default(),
-            play_placement: PlayPlacement::default(),
-            playlist_play: PlaylistPlay::default(),
+            across: across::Across::new(controls),
             active_panel: PanelState::None,
             queue: queue_view::QueueViews::default(),
             podcasts: podcasts::PodcastViews::default(),
@@ -429,6 +430,7 @@ impl SessionActor {
 
     fn run(&mut self, rx: async_channel::Receiver<InternalMsg>) {
         while let Ok(msg) = rx.recv_blocking() {
+            self.look_at_the_clock();
             match msg {
                 InternalMsg::Ui(cmd) => {
                     if cmd.action == "quit" {
@@ -452,7 +454,7 @@ impl SessionActor {
                         // Whether this Undo worked is known when the server answers.
                         self.podcasts.answer_later(call.reply);
                     } else {
-                        let _ = call.reply.try_send(result);
+                        self.answer(&call.tool, result, call.reply);
                     }
                 }
                 InternalMsg::SyncDone {
@@ -486,6 +488,7 @@ impl SessionActor {
                         self.sync_pending = false;
                         self.trigger_sync();
                     } else {
+                        self.sync_ended();
                         self.refresh_active_panel();
                     }
                 }
@@ -622,6 +625,7 @@ impl SessionActor {
                     }
                 }
             }
+            self.settle_devices();
             self.refresh_streams();
         }
         self.close_streams();
@@ -737,9 +741,10 @@ impl SessionActor {
         self.playback.send(PlaybackCommand::Shutdown);
         self.close_streams();
 
-        if let (Some(addr), Some(db_path)) = (self.server.clone(), self.db_path.clone()) {
+        let last_sync = (self.server.clone(), self.db_path.clone());
+        let last_sync = if let (Some(addr), Some(db_path)) = last_sync {
             let access = self.access.clone();
-            let _ = thread::spawn(move || {
+            Some(thread::spawn(move || {
                 if let Ok(mut db) = LocalDatabase::open(&db_path)
                     && let Ok(outbox) = db.load_outbox()
                     && !outbox.is_empty()
@@ -748,8 +753,13 @@ impl SessionActor {
                     let client = SyncClient::new(transport).merging_first();
                     let _ = client.sync_state(&mut db);
                 }
-            })
-            .join();
+            }))
+        } else {
+            None
+        };
+        self.finish_devices();
+        if let Some(last_sync) = last_sync {
+            let _ = last_sync.join();
         }
 
         let _ = self.events.try_send(Event::Closed);
@@ -772,6 +782,7 @@ impl SessionActor {
     fn reset_runtime_for_profile(&mut self) {
         self.profile_epoch = self.profile_epoch.wrapping_add(1);
         self.stop_live_updates();
+        self.leave_devices();
         if self.active_track_loaded {
             self.playback.send(PlaybackCommand::Stop);
             self.active_track_loaded = false;
@@ -845,6 +856,7 @@ impl SessionActor {
         }
         self.load_queue_target();
         self.restore_last_playback();
+        self.look_at_position();
         Ok(())
     }
 
@@ -858,6 +870,7 @@ impl SessionActor {
             self.emit_error(format!("Could not open local Library: {err}"));
             return;
         }
+        self.state_came();
         self.busy = false;
         self.emit_library();
         self.emit_player();
@@ -881,7 +894,7 @@ impl SessionActor {
             return;
         }
 
-        self.start_live_updates(address);
+        self.join_devices(address);
 
         if sync_now {
             self.trigger_sync();
@@ -891,26 +904,6 @@ impl SessionActor {
         }
         self.bring_over_opened(from_standalone);
         self.emit_player();
-    }
-
-    fn start_live_updates(&mut self, address: ServerAddress) {
-        self.stop_live_updates();
-        let epoch = self.profile_epoch;
-        let msg_tx = self.msg_tx.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        self.live_retry = Arc::new(AtomicBool::new(false));
-        let _ = crate::sync::client::spawn_live_updates_with_retry(
-            address,
-            self.access.clone(),
-            stop.clone(),
-            self.live_retry.clone(),
-            move || {
-                let _ = msg_tx.try_send(InternalMsg::LiveWakeup {
-                    profile_epoch: epoch,
-                });
-            },
-        );
-        self.ws_stop = Some(stop);
     }
 
     fn restore_last_playback(&mut self) {
@@ -1015,6 +1008,7 @@ impl SessionActor {
             return;
         };
 
+        self.ask_version();
         self.stop_indexing();
         let stop = Arc::new(AtomicBool::new(false));
         self.index_stop = Some(stop.clone());
@@ -1134,28 +1128,49 @@ impl SessionActor {
             "play" => self.handle_play(&cmd.id, &cmd.value),
             // From a list: a Playlist's own row, or a row elsewhere when no Playlist is named.
             "playRow" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
-            "playRow" => self.start_play(&cmd.id, &cmd.value, PlayOrder::Row),
+            "playRow" => self.start_play(&cmd.id, &cmd.value, PlayOrder::Row, true),
             "playPlaylist" => self.play_playlist(&cmd.id),
             "toggle" => self.handle_toggle(),
-            "stop" => self.handle_stop(),
-            "skip" => self.handle_skip(cmd.number),
-            "seek" => self.handle_seek(cmd.number),
-            "speed" => self.handle_speed(&cmd.id, cmd.number),
-            "chapter" => self.handle_chapter(cmd.number),
+            "stop" => self.handle_media_control(MediaControlAction::Stop),
+            "skip" => self.press(
+                PlayingButton::Skip {
+                    seconds: cmd.number,
+                },
+                true,
+            ),
+            "seek" => self.press_place(cmd.number, true),
+            // For all Podcasts, unless `id` says otherwise.
+            "speed" => {
+                let how = match cmd.id.as_str() {
+                    "podcast" => across::SpeedFor::ThisPodcast,
+                    "likeAll" => across::SpeedFor::NoLongerThisPodcast,
+                    "playing" => across::SpeedFor::WhatPlays,
+                    _ => across::SpeedFor::AllPodcasts,
+                };
+                self.press_speed(cmd.number, how, true);
+            }
+            "chapter" => self.press_chapter(cmd.number, true),
             "sleep" => self.handle_sleep(&cmd.value, cmd.number),
+            "choose" => self.choose_device(&cmd.value),
+            "lookedAt" => self.looked_at(),
             "networkCost" => self.set_network_cost(&cmd.value),
             "lookahead" => self.set_lookahead(cmd.number != 0.0),
-            "resumeContext" => self.context.set(cmd.number != 0.0),
-            "playAtTop" => {
-                self.play_placement = if cmd.number != 0.0 {
-                    PlayPlacement::Top
-                } else {
-                    PlayPlacement::BeforeCurrent
-                }
-            }
-            "playlistPlay" => {
-                self.playlist_play = serde_json::from_value(cmd.value.into()).unwrap_or_default()
-            }
+            "ownPlayChoices" => self.take_own_choices(&cmd.value),
+            "resumeContext" => self.choose_play(PlayChoices {
+                resume_context: Some(cmd.number != 0.0),
+                ..Default::default()
+            }),
+            "playAtTop" => self.choose_play(PlayChoices {
+                play_placement: Some(match cmd.number != 0.0 {
+                    true => PlayPlacement::Top,
+                    false => PlayPlacement::BeforeCurrent,
+                }),
+                ..Default::default()
+            }),
+            "playlistPlay" => self.choose_play(PlayChoices {
+                playlist_play: Some(serde_json::from_value(cmd.value.into()).unwrap_or_default()),
+                ..Default::default()
+            }),
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -1833,8 +1848,9 @@ impl SessionActor {
         }));
     }
 
-    fn emit_player(&self) {
-        let _ = self.events.try_send(Event::Player(self.player.clone()));
+    fn emit_player(&mut self) {
+        self.describe_podcast();
+        let _ = self.events.try_send(Event::Player(self.shown_player()));
     }
 
     fn emit_error(&self, message: String) {
@@ -2325,10 +2341,8 @@ impl SessionActor {
         let Some(playlist) = self.state.playlists.iter().find(|p| p.id == id) else {
             return;
         };
-        if id == self.state.active_playlist_id
-            && id == self.player.key
-            && !self.player.id.is_empty()
-        {
+        let (shown, key) = self.shown_entry();
+        if id == self.state.active_playlist_id && id == key && !shown.is_empty() {
             self.handle_toggle();
         } else if let Some(start) = playlist
             .cursor
@@ -2341,48 +2355,18 @@ impl SessionActor {
 
     /// Play an Entry where it is in its Playlist.
     fn handle_play(&mut self, episode_id: &str, playlist_id: &str) {
-        self.start_play(episode_id, playlist_id, PlayOrder::Keep);
+        self.start_play(episode_id, playlist_id, PlayOrder::Keep, true);
     }
 
     /// Play an Episode that isn't started from a Playlist row. It is added to the Playlist,
-    /// or moved there, where this computer's setting puts it.
+    /// or moved there, where Settings puts it.
     fn play_now(&mut self, episode_id: &str, playlist_id: &str) {
-        self.start_play(episode_id, playlist_id, PlayOrder::PlayNow);
+        self.start_play(episode_id, playlist_id, PlayOrder::PlayNow, true);
     }
 
-    fn start_play(&mut self, episode_id: &str, playlist_id: &str, order: PlayOrder) {
-        self.play_request = self.play_request.wrapping_add(1);
-        if episode_id.is_empty() {
-            return;
-        }
-        let target_pl = if playlist_id.is_empty() {
-            self.state.active_playlist_id.clone()
-        } else {
-            playlist_id.to_owned()
-        };
-
-        if self.active_track_loaded
-            && self.player.id == episode_id
-            && self.player.key == target_pl
-            && self.state.active_playlist_id == target_pl
-        {
-            self.handle_toggle();
-            return;
-        }
-
-        match self.db.as_ref().map(|db| db.episode_detail(episode_id)) {
-            Some(Ok(Some(detail))) => self.play_detail(detail.into(), target_pl, order),
-            Some(Ok(None)) if self.server.is_some() => {
-                self.remember(episode_id);
-                self.stream_pending(episode_id.to_owned(), target_pl, order);
-            }
-            _ => self.emit_error("Episode not found in Library.".into()),
-        }
-    }
-
-    fn play_detail(&mut self, detail: PlaybackDetail, target_pl: String, order: PlayOrder) {
-        self.flush_playback_state();
-        let episode_id = detail.id.as_str();
+    /// What Play records for an Episode that was picked: its place and the Cursor.
+    fn record_play(&mut self, episode_id: &str, target_pl: &str, order: PlayOrder) {
+        let choices = self.play_choices();
         let playlist = self.state.playlists.iter().find(|p| p.id == target_pl);
         let in_playlist =
             playlist.is_some_and(|p| p.entries.iter().any(|e| e.episode_id == episode_id));
@@ -2391,15 +2375,23 @@ impl SessionActor {
             || playlist.is_none_or(|p| p.cursor.as_deref() != Some(episode_id));
         let placed = playlist.and_then(|p| match order {
             PlayOrder::Keep => None,
-            PlayOrder::PlayNow => Some(play_changes(p, episode_id, self.play_placement)),
+            PlayOrder::PlayNow => Some(play_changes(
+                p,
+                episode_id,
+                choices.play_placement.unwrap_or_default(),
+            )),
             // Without a move this is an ordinary Play, which isn't a step to Undo.
-            PlayOrder::Row => Some(row_play_changes(p, episode_id, self.playlist_play))
-                .filter(|c| c.iter().any(|c| matches!(c, Change::MoveEntry { .. }))),
+            PlayOrder::Row => Some(row_play_changes(
+                p,
+                episode_id,
+                choices.playlist_play.unwrap_or_default(),
+            ))
+            .filter(|c| c.iter().any(|c| matches!(c, Change::MoveEntry { .. }))),
         });
         let mut changes = Vec::new();
         if self.state.active_playlist_id != target_pl {
             changes.push(Change::SetActivePlaylist {
-                playlist_id: target_pl.clone(),
+                playlist_id: target_pl.to_owned(),
             });
         }
         if let Some(placed) = placed {
@@ -2412,29 +2404,37 @@ impl SessionActor {
         } else {
             changes.push(if in_playlist {
                 Change::SetCursor {
-                    playlist_id: target_pl.clone(),
+                    playlist_id: target_pl.to_owned(),
                     episode_id: Some(episode_id.to_owned()),
                 }
             } else {
                 Change::AddEntry {
-                    playlist_id: target_pl.clone(),
+                    playlist_id: target_pl.to_owned(),
                     episode_id: episode_id.to_owned(),
                     placement: Placement::Now,
                 }
             });
             self.record_changes(changes);
         }
+    }
 
-        let speed = detail
-            .playback_settings
-            .speed
-            .unwrap_or(self.state.playback_settings.speed)
-            .clamp(0.5, 3.0);
-        let skip_intro = detail
-            .playback_settings
-            .skip_intro
-            .unwrap_or(self.state.playback_settings.skip_intro)
-            .max(0.0);
+    /// Load an Episode and play it from the place, at the speed and with the sleep timer of
+    /// `item`. `order` is what to record for one that was picked. The same Entry going on
+    /// records nothing.
+    fn play_detail(
+        &mut self,
+        detail: PlaybackDetail,
+        target_pl: String,
+        order: Option<PlayOrder>,
+        item: &PlayingItem,
+    ) {
+        self.flush_playback_state();
+        let episode_id = detail.id.as_str();
+        if let Some(order) = order {
+            self.record_play(episode_id, &target_pl, order);
+        }
+
+        let speed = item.speed.clamp(0.5, 3.0);
         let volume_boost = detail
             .playback_settings
             .volume_boost
@@ -2444,20 +2444,7 @@ impl SessionActor {
             &detail.subscription_id,
             volume_boost,
         );
-
-        let saved_pos = self
-            .state
-            .playlists
-            .iter()
-            .find(|p| p.id == target_pl)
-            .and_then(|p| p.entries.iter().find(|e| e.episode_id == episode_id))
-            .map(|e| e.position)
-            .unwrap_or(0.0);
-        let start_position = if saved_pos > 1.0 {
-            saved_pos
-        } else {
-            skip_intro
-        };
+        let start_position = item.position.max(0.0);
 
         let input = self.resolve_audio_input(episode_id, &detail.audio_url);
         let chapters = ui_chapters(&detail.chapters);
@@ -2484,6 +2471,7 @@ impl SessionActor {
             sleep_left: self.player.sleep_left,
             error: String::new(),
             notes: detail.description.clone(),
+            ..Default::default()
         };
         self.active_track_loaded = true;
         self.last_reported_position = start_position;
@@ -2523,8 +2511,10 @@ impl SessionActor {
         if let Some(session) = self.session.as_mut() {
             session.load_sent(command);
         }
+        self.follow_sleep(item);
 
         self.save_last_playback();
+        self.look_at_position();
         self.emit_player();
         self.emit_library();
     }
@@ -2572,95 +2562,7 @@ impl SessionActor {
     }
 
     fn handle_toggle(&mut self) {
-        self.play_request = self.play_request.wrapping_add(1);
-        if self.active_track_loaded {
-            if self.session.as_ref().is_some_and(|s| s.load_failed()) {
-                // The engine has nothing to play. Load again from the Entry's Position.
-                self.active_track_loaded = false;
-                self.session = None;
-                let (id, key) = (self.player.id.clone(), self.player.key.clone());
-                self.handle_play(&id, &key);
-            } else if self.wants_playback() {
-                self.flush_playback_state();
-                self.send_playing(PlaybackCommand::Pause);
-            } else if let Some(session) = self.session.as_mut() {
-                let reports = session.play(now_millis());
-                self.apply_session_reports(reports);
-                self.replay_context();
-                self.send_playing(PlaybackCommand::Play);
-            }
-            return;
-        }
-
-        if let Some(lp) = self.last_playback.clone() {
-            let Some(detail) = self.playback_detail(&lp.episode_id) else {
-                self.resume_pending(lp.episode_id);
-                return;
-            };
-            let volume_boost = detail
-                .playback_settings
-                .volume_boost
-                .unwrap_or(self.state.playback_settings.volume_boost);
-            let audio_settings = resolve_audio_settings(
-                self.state.audio_settings.as_ref(),
-                &detail.subscription_id,
-                volume_boost,
-            );
-            let input = self.resolve_audio_input(&lp.episode_id, &detail.audio_url);
-            let art = self.player.art.clone();
-
-            self.active_track_loaded = true;
-            let mut session = PlaybackSession::new(
-                lp.episode_id.as_str(),
-                lp.playlist_id.as_str(),
-                lp.position,
-                lp.speed,
-                detail.duration,
-                detail.played_threshold,
-            );
-            let reports = session.play(now_millis());
-            self.session = Some(session);
-            self.apply_session_reports(reports);
-
-            let command = self
-                .playback
-                .send(PlaybackCommand::Load(Box::new(AudioTrack {
-                    episode_id: lp.episode_id,
-                    playlist_id: lp.playlist_id,
-                    title: detail.title,
-                    podcast: detail.podcast_title,
-                    artwork_url: art,
-                    input,
-                    start_position: lp.position,
-                    duration_hint: detail.duration,
-                    speed: lp.speed,
-                    skip_outro: detail
-                        .playback_settings
-                        .skip_outro
-                        .unwrap_or(self.state.playback_settings.skip_outro),
-                    audio_settings,
-                    chapters: detail.chapters,
-                    autoplay: true,
-                })));
-            if let Some(session) = self.session.as_mut() {
-                session.load_sent(command);
-            }
-            return;
-        }
-
-        if let Some(pl) = self
-            .state
-            .playlists
-            .iter()
-            .find(|p| p.id == self.state.active_playlist_id)
-            && let Some(cursor) = pl
-                .cursor
-                .clone()
-                .or_else(|| pl.entries.first().map(|e| e.episode_id.clone()))
-        {
-            let pl_id = pl.id.clone();
-            self.handle_play(&cursor, &pl_id);
-        }
+        self.toggle(true);
     }
 
     /// Send the play or pause the session was just told about.
@@ -2720,27 +2622,58 @@ impl SessionActor {
         self.emit_player();
     }
 
-    fn handle_speed(&mut self, _subscription_id: &str, rate: f64) {
-        let clamped = rate.clamp(0.5, 3.0);
-        self.player.speed = clamped;
+    fn apply_speed(&mut self, speed: f64) {
+        self.player.speed = speed;
         if let Some(session) = self.session.as_mut() {
-            let reports = session.set_speed(now_millis(), clamped);
+            let reports = session.set_speed(now_millis(), speed);
             self.apply_session_reports(reports);
         }
-        self.playback.send(PlaybackCommand::SetSpeed(clamped));
-        let mut settings = self.state.playback_settings.clone();
-        settings.speed = clamped;
-        self.record_changes(vec![Change::SetPlaybackSettings { settings }]);
+        self.playback.send(PlaybackCommand::SetSpeed(speed));
         self.save_last_playback();
-        self.emit_player();
-        self.refresh_active_panel();
     }
 
-    fn handle_chapter(&mut self, delta: f64) {
-        let starts: Vec<f64> = self.player.chapter_list.iter().map(|c| c.start).collect();
-        if let Some(target) = chapter_target(&starts, self.player.position, delta >= 0.0) {
-            self.handle_seek(target);
+    /// The speed picked in the player. A Podcast with a speed of its own keeps that one when
+    /// the speed of all is changed.
+    fn save_speed(&mut self, speed: f64, how: across::SpeedFor) {
+        let speed = speed.clamp(0.5, 3.0);
+        let detail = self.playback_detail(&self.player.id);
+        let detail = detail.filter(|d| !d.subscription_id.is_empty());
+        let own = detail.as_ref().and_then(|d| d.playback_settings.speed);
+        let all = self.state.playback_settings.speed;
+        let for_podcast = match how {
+            across::SpeedFor::AllPodcasts => false,
+            across::SpeedFor::WhatPlays => own.is_some(),
+            _ => true,
+        };
+        match detail {
+            Some(detail) if for_podcast => {
+                self.apply_speed(speed);
+                let mut settings = detail.playback_settings;
+                // The speed of all needs no copy here.
+                let keeps = how != across::SpeedFor::NoLongerThisPodcast && speed != all;
+                settings.speed = keeps.then_some(speed);
+                if settings.speed != own {
+                    self.record_changes(vec![Change::SetSubscriptionOverrides {
+                        subscription_id: detail.subscription_id,
+                        playback_settings: settings,
+                        played_threshold: detail.played_threshold,
+                    }]);
+                }
+                self.across.forget_podcast();
+            }
+            _ => {
+                if own.is_none() {
+                    self.apply_speed(speed);
+                }
+                if speed != all {
+                    let mut settings = self.state.playback_settings.clone();
+                    settings.speed = speed;
+                    self.record_changes(vec![Change::SetPlaybackSettings { settings }]);
+                }
+            }
         }
+        self.emit_player();
+        self.refresh_active_panel();
     }
 
     /// `value` "chapter" sleeps at the end of the playing Chapter. Otherwise
@@ -2756,9 +2689,13 @@ impl SessionActor {
         } else {
             Some(SleepMode::AfterSeconds(minutes * 60.0))
         };
+        let sleep = across::sleep_of(mode);
+        self.press(PlayingButton::SetSleep { sleep }, true);
+    }
+
+    fn set_sleep(&mut self, mode: Option<SleepMode>) {
         self.show_sleep(mode);
         self.playback.send(PlaybackCommand::SetSleep(mode));
-        self.emit_player();
     }
 
     fn show_sleep(&mut self, mode: Option<SleepMode>) {
@@ -2810,6 +2747,7 @@ impl SessionActor {
                 self.player.speed = snap.speed;
                 self.show_sleep(snap.sleep);
                 self.player.sleep = snap.sleep_active;
+                let failed = self.player.error.is_empty() && !snap.error.is_empty();
                 self.player.error = snap.error;
 
                 self.apply_session_reports(reports);
@@ -2825,6 +2763,10 @@ impl SessionActor {
                 self.save_last_playback();
                 self.emit_player();
                 self.refresh_queues_after_tick();
+                self.answer_yielded(snap.command);
+                if failed && !self.wants_playback() {
+                    self.start_failed();
+                }
             }
             PlaybackEvent::TrackEnded {
                 episode_id,
@@ -2870,7 +2812,7 @@ impl SessionActor {
                 match at_audio_end(sleep_at_end || !advance, next_ep.is_some()) {
                     AudioEndAction::Advance => {
                         if let Some(next_id) = next_ep {
-                            self.handle_play(&next_id, &playlist_id);
+                            self.play_next(&next_id, &playlist_id);
                         }
                     }
                     AudioEndAction::Sleep | AudioEndAction::Stop => {
@@ -2883,24 +2825,32 @@ impl SessionActor {
         }
     }
 
+    /// Media keys, the system's controls and automation, none of which can ask.
     fn handle_media_control(&mut self, action: MediaControlAction) {
+        let controlling = self.controls_another();
         match action {
+            // The system thinks that nothing plays while another Device is controlled, so it
+            // may only ever send one of them.
+            MediaControlAction::Play | MediaControlAction::Pause if controlling => {
+                self.toggle(false)
+            }
             MediaControlAction::Play => {
-                if !self.wants_playback() {
-                    self.handle_toggle();
+                if !self.wants_playback() && !self.is_getting_ready() {
+                    self.toggle(false);
                 }
             }
             MediaControlAction::Pause => {
-                if self.wants_playback() {
-                    self.handle_toggle();
+                if self.wants_playback() || self.is_getting_ready() {
+                    self.toggle(false);
                 }
             }
-            MediaControlAction::Toggle => self.handle_toggle(),
+            MediaControlAction::Toggle => self.toggle(false),
+            MediaControlAction::Stop if controlling => self.press(PlayingButton::Pause {}, false),
             MediaControlAction::Stop => self.handle_stop(),
-            MediaControlAction::Next => self.handle_skip(30.0),
-            MediaControlAction::Previous => self.handle_skip(-15.0),
-            MediaControlAction::Seek(pos) => self.handle_seek(pos),
-            MediaControlAction::Skip(delta) => self.handle_skip(delta),
+            MediaControlAction::Next => self.press(PlayingButton::Next {}, false),
+            MediaControlAction::Previous => self.press(PlayingButton::Previous {}, false),
+            MediaControlAction::Seek(pos) => self.press_place(pos, false),
+            MediaControlAction::Skip(seconds) => self.press(PlayingButton::Skip { seconds }, false),
         }
     }
 
@@ -3185,6 +3135,8 @@ impl SessionActor {
             server_origin,
             paired,
             playback: self.state.playback_settings.clone(),
+            play: self.play_choices(),
+            play_shared: self.shares_choices(),
             audio,
             raw_audio,
             feed_refresh_minutes: self.state.feed_refresh_minutes_or_default(),
@@ -3736,22 +3688,13 @@ impl SessionActor {
             }
             "now_playing" => Ok(self.mcp_now_playing()),
             "play" | "pause" | "toggle" | "skip_back" | "skip_forward" => {
-                match tool {
-                    "play" => {
-                        if !self.wants_playback() {
-                            self.handle_toggle();
-                        }
-                    }
-                    "pause" => {
-                        if self.wants_playback() {
-                            self.handle_toggle();
-                        }
-                    }
-                    "toggle" => self.handle_toggle(),
-                    "skip_back" => self.handle_skip(-15.0),
-                    "skip_forward" => self.handle_skip(30.0),
-                    _ => {}
-                }
+                self.handle_media_control(match tool {
+                    "play" => MediaControlAction::Play,
+                    "pause" => MediaControlAction::Pause,
+                    "toggle" => MediaControlAction::Toggle,
+                    "skip_back" => MediaControlAction::Skip(-15.0),
+                    _ => MediaControlAction::Skip(30.0),
+                });
                 Ok(self.mcp_now_playing())
             }
             "play_in_playlist" => {
@@ -3766,7 +3709,7 @@ impl SessionActor {
                 if !pl.entries.iter().any(|e| e.episode_id == ep_id) {
                     return Err("The Episode is not in that Playlist.".into());
                 }
-                self.handle_play(ep_id, pl_id);
+                self.start_play(ep_id, pl_id, PlayOrder::Keep, false);
                 Ok(json!({
                     "playlist_id": pl_id,
                     "episode_ids": [ep_id],
@@ -3782,10 +3725,11 @@ impl SessionActor {
                             .to_owned(),
                     ]
                 } else if tool == "add_current" {
-                    if self.player.id.is_empty() {
+                    let (current, _) = self.shown_entry();
+                    if current.is_empty() {
                         return Err("There is no current Episode.".into());
                     }
-                    vec![self.player.id.clone()]
+                    vec![current]
                 } else {
                     args.get("episode_ids")
                         .and_then(Value::as_array)
@@ -3815,7 +3759,7 @@ impl SessionActor {
                 };
 
                 if tool == "play_episode" {
-                    self.play_now(&ids[0], &target_pl);
+                    self.start_play(&ids[0], &target_pl, PlayOrder::PlayNow, false);
                 } else {
                     let placement = if args.get("placement").and_then(Value::as_str) == Some("next")
                     {
@@ -3894,17 +3838,17 @@ impl SessionActor {
             // CLI-only tools. The caller has checked the listener.
             "set_speed" => {
                 let speed = args.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
-                self.handle_speed("", speed);
+                self.press_speed(speed, across::SpeedFor::WhatPlays, false);
                 Ok(self.cli_now_playing())
             }
             "seek" => {
-                if !self.active_track_loaded {
+                if !self.active_track_loaded && !self.controls_another() {
                     return Err("The Active Playlist has no current Episode.".into());
                 }
                 let position = args.get("position").and_then(Value::as_f64);
                 match (position, args.get("offset").and_then(Value::as_f64)) {
-                    (Some(position), None) => self.handle_seek(position),
-                    (None, Some(offset)) => self.handle_skip(offset),
+                    (Some(position), None) => self.press_place(position, false),
+                    (None, Some(seconds)) => self.press(PlayingButton::Skip { seconds }, false),
                     _ => return Err("Supply exactly one of position or offset.".into()),
                 }
                 Ok(self.cli_now_playing())
@@ -3937,7 +3881,7 @@ impl SessionActor {
     /// `now_playing` with the speed, for the CLI's playback tools.
     fn cli_now_playing(&self) -> Value {
         let mut value = self.mcp_now_playing();
-        value["speed"] = json!(self.player.speed);
+        value["speed"] = json!(self.shown_player().speed);
         value
     }
 
@@ -3949,19 +3893,30 @@ impl SessionActor {
             .find(|p| p.id == self.state.active_playlist_id)
             .map(|p| Value::String(p.name.clone()))
             .unwrap_or(Value::Null);
-        let has_track = !self.player.id.is_empty();
-        json!({
-            "episode_id": if has_track { json!(self.player.id) } else { Value::Null },
-            "title": if has_track { json!(self.player.title) } else { Value::Null },
-            "podcast": if has_track { json!(self.player.podcast) } else { Value::Null },
-            "position": if has_track { json!(self.player.position) } else { Value::Null },
-            "position_approximate": has_track && self.player.position_approximate,
-            "playing": self.player.playing,
+        let player = self.shown_player();
+        let has_track = !player.id.is_empty();
+        let mut value = json!({
+            "episode_id": if has_track { json!(player.id) } else { Value::Null },
+            "title": if has_track { json!(player.title) } else { Value::Null },
+            "podcast": if has_track { json!(player.podcast) } else { Value::Null },
+            "position": if has_track { json!(player.position) } else { Value::Null },
+            "position_approximate": has_track && player.position_approximate,
+            "playing": player.playing,
             "active_playlist": {
                 "id": self.state.active_playlist_id,
                 "name": active_name
             }
-        })
+        });
+        // Said only when it applies.
+        let elsewhere = player.elsewhere;
+        if elsewhere.is_shown() {
+            value["playing_on"] = json!(elsewhere.name);
+            value["controlling"] = json!(elsewhere.controlling);
+        }
+        if elsewhere.moving {
+            value["moving_here"] = json!(true);
+        }
+        value
     }
 }
 

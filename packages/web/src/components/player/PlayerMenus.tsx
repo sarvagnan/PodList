@@ -2,8 +2,10 @@ import { Menu } from "@base-ui/react/menu"
 import { useAtomSet } from "@effect/atom-react"
 import { Check, Gauge, Moon } from "lucide-react"
 import { useId, useRef, useState } from "react"
+import { useAppStateValue } from "../../app/hooks.ts"
 import { playbackAtom } from "../../app/runtime.ts"
 import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
+import { type Shown } from "../../app/playing.ts"
 import type { NowPlaying, SleepRequest } from "../../playback/Playback.ts"
 import { desktopBuild } from "../shell/DesktopPanes.tsx"
 
@@ -47,7 +49,7 @@ const focusMenuItem = (popupId: string, which: "first" | "last" | "checked") => 
     if (!popupEl) return false
     if (which === "checked") {
       const checked = popupEl.querySelector<HTMLElement>(
-        '[aria-checked="true"]:not([aria-disabled="true"])'
+        '[role="menuitemradio"][aria-checked="true"]:not([aria-disabled="true"]):not([data-scope])'
       )
       if (checked) {
         checked.focus()
@@ -75,7 +77,7 @@ export function PlayerMenus({
   current,
   compact = false
 }: {
-  readonly current: NowPlaying
+  readonly current: Shown
   readonly compact?: boolean
 }) {
   const control = useAtomSet(playbackAtom)
@@ -91,14 +93,25 @@ export function PlayerMenus({
   const [speedOpen, setSpeedOpen] = useState(false)
   const [sleepMounted, setSleepMounted] = useState(false)
   const [sleepOpen, setSleepOpen] = useState(false)
+  // While another Device is controlled, it does with a speed what a pick there does.
+  const own = current.other === null
+  const allSpeed = useAppStateValue((state) => state?.playbackSettings.speed ?? 1)
+  const [scope, setScope] = useState<"all" | "podcast">("all")
+  const scoped = own && current.subscriptionId != null
+  const chosen = !scoped
+    ? current.speed
+    : scope === "all"
+      ? allSpeed
+      : (current.ownSpeed ?? "default")
   const availableSpeeds =
-    desktopBuild && !speeds.includes(current.speed)
-      ? [...speeds, current.speed].sort((a, b) => a - b)
+    desktopBuild && typeof chosen === "number" && !speeds.includes(chosen)
+      ? [...speeds, chosen].sort((a, b) => a - b)
       : speeds
   const sleep = (request: SleepRequest | null) => control({ _tag: "setSleep", sleep: request })
 
   const openSpeed = (focus: "first" | "last" | "checked" = "checked") => {
     setSpeedMounted(true)
+    setScope("all")
     setSpeedOpen(true)
     trackSpeedMenu(true)
     focusMenuItem(speedMenuId, focus)
@@ -172,10 +185,61 @@ export function PlayerMenus({
                     {Math.floor(current.trimmed ?? 0)} s of silence trimmed
                   </div>
                 )}
+                {scoped && (
+                  <>
+                    <Menu.RadioGroup
+                      aria-label="Save the speed for"
+                      value={scope}
+                      onValueChange={(next: "all" | "podcast") => setScope(next)}
+                      className="mb-1 grid grid-cols-2 gap-1 rounded-lg bg-player-track p-1"
+                    >
+                      {(
+                        [
+                          ["all", "All podcasts"],
+                          ["podcast", "This podcast"]
+                        ] as const
+                      ).map(([value, label]) => (
+                        <Menu.RadioItem
+                          key={value}
+                          value={value}
+                          closeOnClick={false}
+                          data-scope=""
+                          className="grid min-h-9 cursor-default place-items-center rounded-md px-2.5 text-small font-medium whitespace-nowrap text-player-muted outline-none data-[checked]:bg-player data-[checked]:font-semibold data-[checked]:text-player-foreground data-[highlighted]:ring-2 data-[highlighted]:ring-player-foreground"
+                        >
+                          {label}
+                        </Menu.RadioItem>
+                      ))}
+                    </Menu.RadioGroup>
+                    {scope === "all" && current.ownSpeed != null && (
+                      <p className="max-w-56 px-3 py-1.5 text-small text-player-muted">
+                        This podcast uses its own speed ({speedLabel(current.ownSpeed)})
+                      </p>
+                    )}
+                  </>
+                )}
                 <Menu.RadioGroup
-                  value={current.speed}
-                  onValueChange={(speed: number) => control({ _tag: "setSpeed", speed })}
+                  aria-label="Speed"
+                  value={chosen}
+                  onValueChange={(speed: number | "default") =>
+                    control({
+                      _tag: "setSpeed",
+                      speed: speed === "default" ? null : speed,
+                      scope: scoped ? scope : "all"
+                    })
+                  }
                 >
+                  {scoped && scope === "podcast" && (
+                    <Menu.RadioItem value="default" closeOnClick className={item}>
+                      <span className="w-4">
+                        <Menu.RadioItemIndicator>
+                          <Check aria-hidden="true" className="size-4" />
+                        </Menu.RadioItemIndicator>
+                      </span>
+                      <span className="tabular-nums">
+                        Same as all podcasts ({speedLabel(allSpeed)})
+                      </span>
+                    </Menu.RadioItem>
+                  )}
                   {availableSpeeds.map((s) => (
                     <Menu.RadioItem key={s} value={s} className={item}>
                       <span className="w-4">

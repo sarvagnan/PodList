@@ -1,7 +1,7 @@
 import { ContextReplay } from "./ContextReplay.ts"
 import { describe, expect, it } from "@effect/vitest"
 import { vi } from "vitest"
-import { resumeContext } from "../lib/remembered.ts"
+import { playChoices } from "../lib/playChoices.ts"
 import { audioModule, effectsNode } from "./Effects.ts"
 import { Effect, Stream } from "effect"
 import { Player, type PlayerEvent, type Track } from "./Player.ts"
@@ -222,6 +222,22 @@ describe("Player (<audio> + Media Session)", () => {
       expect(navigator.mediaSession.metadata?.title).toBe("t")
     }).pipe(Effect.provide(Player.layerWeb))
   )
+
+  it.effect("never says that another Device's Episode plays here", () =>
+    Effect.gen(function* () {
+      const player = yield* Player
+      const mine = { title: "t", podcast: "p", artworkUrl: null }
+      yield* player.load({ ...mine, url: silentWav(1), startAt: 0 })
+      // As Safari leaves it when the sound ended only a moment ago.
+      navigator.mediaSession.playbackState = "playing"
+      yield* player.describe({ ...mine, podcast: "On Pixel", elsewhere: true })
+      expect(navigator.mediaSession.metadata?.artist).toBe("On Pixel")
+      expect(navigator.mediaSession.playbackState).toBe("paused")
+      // With its own Episode the browser finds out by itself again.
+      yield* player.describe(mine)
+      expect(navigator.mediaSession.playbackState).toBe("none")
+    }).pipe(Effect.provide(Player.layerWeb))
+  )
 })
 
 it("detects right-channel speech, restores the user's speed and leaves dry samples intact", async () => {
@@ -302,10 +318,10 @@ it.live(
 
 it.live("applies local context once and respects a subsequent explicit seek", () => {
   const fake = fixture(() => false)
-  const prior = resumeContext.get()
+  const prior = playChoices.now().resumeContext
   const clock = vi.spyOn(performance, "now")
   return Effect.gen(function* () {
-    resumeContext.set(true)
+    playChoices.set({ resumeContext: true })
     const player = yield* Player
     yield* player.load(track)
     yield* player.play
@@ -334,7 +350,7 @@ it.live("applies local context once and respects a subsequent explicit seek", ()
     Effect.ensuring(
       Effect.sync(() => {
         clock.mockRestore()
-        resumeContext.set(prior)
+        playChoices.set({ resumeContext: prior })
       })
     )
   )

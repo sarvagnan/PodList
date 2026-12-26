@@ -54,6 +54,8 @@ pub struct Dev {
     /// Last time that audio for a move got ready.
     ready_at: i64,
     last_report: i64,
+    /// A player takes a moment to say that it stopped.
+    reports_at: Option<i64>,
     last_save: i64,
     silent_since: i64,
     /// Last time that nothing got through.
@@ -109,6 +111,7 @@ fn dev(id: &str, instance: &str) -> Dev {
         prepare_ms: 200,
         ready_at: 0,
         last_report: 0,
+        reports_at: None,
         last_save: 0,
         silent_since: 0,
         stood_at: 0,
@@ -383,6 +386,7 @@ impl World {
             playing: self.plays(i),
         };
         self.devs[i].last_report = self.now;
+        self.devs[i].reports_at = None;
         self.devs[i].events.push_back((self.now, event));
     }
 
@@ -432,6 +436,8 @@ impl World {
                         .push_back((now + 5, PlayingEvent::Yielded { item }));
                 }
                 PlayingEffect::Do { button } => {
+                    let pauses = button == PlayingButton::Pause {} && d.since.is_some();
+                    d.reports_at = pauses.then_some(now + 30);
                     d.item = place;
                     d.since = d.since.map(|_| now);
                     match (button, &mut d.item) {
@@ -463,7 +469,9 @@ impl World {
                 self.devs[i].silent_since = now;
             }
             self.save(i);
-            self.report(i);
+            if self.devs[i].reports_at.is_none() {
+                self.report(i);
+            }
         }
     }
 
@@ -514,7 +522,8 @@ impl World {
             let (_, event) = self.devs[i].events.remove(due).unwrap();
             self.send(i, event);
         }
-        if self.plays(i) && now - self.devs[i].last_report >= 10_000 {
+        let stopped = self.devs[i].reports_at.is_some_and(|at| at <= now);
+        if stopped || self.plays(i) && now - self.devs[i].last_report >= 10_000 {
             self.report(i);
         }
         if self.plays(i) && now - self.devs[i].last_save >= SAVE {

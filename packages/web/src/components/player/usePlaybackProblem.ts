@@ -12,7 +12,11 @@ import { useDownloadStatus } from "../episodes/DownloadButton.tsx"
  * itself once the connection is back; otherwise Try again.
  */
 export function usePlaybackProblem(
-  current: { readonly episodeId: string; readonly error: string | null } | null
+  current: {
+    readonly episodeId: string
+    readonly error: string | null
+    readonly needsClick?: boolean
+  } | null
 ) {
   const online = useOnline()
   const sync = AsyncResult.getOrElse(useAtomValue(syncStatusAtom), () => null)
@@ -23,11 +27,17 @@ export function usePlaybackProblem(
   // Back online: try once more, without being asked.
   useEffect(() => {
     if (error === null || online || stored) return
-    const retry = () => control({ _tag: "retry" })
+    const retry = () => control({ _tag: "recover" })
     window.addEventListener("online", retry, { once: true })
     return () => window.removeEventListener("online", retry)
   }, [error, online, stored, control])
   if (error === null) return null
+  if (current?.needsClick)
+    return {
+      short: "Press Play to start",
+      long: "Your browser wants a click before it plays sound. Press Play.",
+      retry: null
+    }
   return offline
     ? {
         short: localClient ? "Not downloaded" : "Offline",

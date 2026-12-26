@@ -1,4 +1,4 @@
-import { PlaylistPlay, PlayPlacement } from "@podlist/domain"
+import { PlayChoices, PlaylistPlay, PlayPlacement } from "@podlist/domain"
 import type { SettingsGroup } from "./settingsGroups.ts"
 import { isSwipeAction, type SwipeAction, type SwipeDirection } from "./swipeActions.ts"
 
@@ -120,29 +120,33 @@ export const settingsGroup = {
   set: (group: SettingsGroup) => write("settings-group", group)
 }
 
-export const resumeContext = {
-  get: () => read("resume-context") === "on",
-  set: (on: boolean) => write("resume-context", on ? "on" : null)
-}
-
-/** Where Play puts an Episode that isn’t started from a Playlist’s own list. */
-export const playPlacement = {
-  get: (): PlayPlacement.PlayPlacement => {
-    const value = read("play-placement")
-    return PlayPlacement.isPlayPlacement(value) ? value : PlayPlacement.defaultChoice
+/**
+ * The Play choices that were changed on this Device before they were shared, or that are all
+ * there is with an older server. A default isn't kept: nobody may have chosen it.
+ * `playChoices.ts` says what counts.
+ */
+export const ownPlayChoices = {
+  get: (): PlayChoices.PlayChoices => {
+    const place = read("play-placement")
+    const play = read("playlist-play")
+    return {
+      ...(PlayPlacement.isPlayPlacement(place) ? { playPlacement: place } : {}),
+      ...(PlaylistPlay.isPlaylistPlay(play) ? { playlistPlay: play } : {}),
+      ...(read("resume-context") === "on" ? { resumeContext: true } : {})
+    }
   },
-  set: (place: PlayPlacement.PlayPlacement) =>
-    write("play-placement", place === PlayPlacement.defaultChoice ? null : place)
-}
-
-/** What playing from a row of a Playlist does to its order. */
-export const playlistPlay = {
-  get: (): PlaylistPlay.PlaylistPlay => {
-    const value = read("playlist-play")
-    return PlaylistPlay.isPlaylistPlay(value) ? value : PlaylistPlay.defaultChoice
-  },
-  set: (play: PlaylistPlay.PlaylistPlay) =>
-    write("playlist-play", play === PlaylistPlay.defaultChoice ? null : play)
+  /** Undefined and a default both forget it. */
+  set: (choices: {
+    readonly [K in keyof PlayChoices.PlayChoices]: PlayChoices.PlayChoices[K] | undefined
+  }) => {
+    const keep = <A>(value: A | undefined, fallback: A) =>
+      value === undefined || value === fallback ? null : value
+    if ("playPlacement" in choices)
+      write("play-placement", keep(choices.playPlacement, PlayChoices.defaults.playPlacement))
+    if ("playlistPlay" in choices)
+      write("playlist-play", keep(choices.playlistPlay, PlayChoices.defaults.playlistPlay))
+    if ("resumeContext" in choices) write("resume-context", choices.resumeContext ? "on" : null)
+  }
 }
 
 /** The experimental WebAssembly player (docs/performance/browser-renderer.md). No setting shows it. */
