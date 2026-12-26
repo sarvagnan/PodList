@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, hash } from "node:crypto"
 import { EpisodeIdentity, Mentions } from "@podlist/domain"
 import { feedSizeLimit } from "@podlist/feeds"
 import { conditionalFeedHeaders } from "@podlist/feeds/polling"
@@ -80,6 +80,7 @@ const cancelBody = (response: HttpClientResponse.HttpClientResponse) => {
 const readWebBoundedText = async (
   body: ReadableStream<Uint8Array>,
   limit: number,
+  expected: number | undefined,
   signal: AbortSignal
 ): Promise<string> => {
   const reader = body.getReader()
@@ -99,6 +100,7 @@ const readWebBoundedText = async (
       if (size > limit) throw new Error("Feed is too large")
       chunks.push(decoder.decode(value, { stream: true }))
     }
+    if (expected !== undefined && size !== expected) throw new Error("Incomplete feed response")
     chunks.push(decoder.decode())
     complete = true
     return chunks.join("")
@@ -115,17 +117,27 @@ const readBoundedText = (
   subscriptionId: string
 ): Effect.Effect<string, FeedError> => {
   const fail = (message: string) => new FeedError({ subscriptionId, message })
+  if (response.status === 206 || response.headers["content-range"] !== undefined) {
+    cancelBody(response)
+    return Effect.fail(fail("Incomplete feed response"))
+  }
   const contentLength = Number(response.headers["content-length"])
   if (Number.isFinite(contentLength) && contentLength > limit) {
     cancelBody(response)
     return Effect.fail(fail("Feed is too large"))
   }
+  // The HTTP client can decompress a body whose Content-Length describes wire bytes.
+  const encoding = response.headers["content-encoding"]?.toLowerCase()
+  const expected =
+    (!encoding || encoding === "identity") && Number.isSafeInteger(contentLength)
+      ? contentLength
+      : undefined
   const web = HttpClientResponse.toWeb(response)
   if (Option.isSome(web)) {
     const body = web.value.body
     if (body === null) return Effect.succeed("")
     return Effect.tryPromise({
-      try: (signal) => readWebBoundedText(body, limit, signal),
+      try: (signal) => readWebBoundedText(body, limit, expected, signal),
       catch: (e) => fail(e instanceof Error ? e.message : String(e))
     })
   }
@@ -147,6 +159,8 @@ const readBoundedText = (
           chunks.push(decoder.decode(chunk, { stream: true }))
         }
       }
+      if (expected !== undefined && size !== expected)
+        return yield* fail("Incomplete feed response")
       chunks.push(decoder.decode())
       return chunks.join("")
     })
@@ -163,8 +177,7 @@ interface CachedFeed {
 }
 
 interface FeedRevision {
-  readonly subscription: number | null
-  readonly latestEpisode: number | null
+  readonly cursor: number
   readonly episodes: number
 }
 
@@ -260,14 +273,29 @@ export class Library extends Context.Service<
       // Independent of the five-minute preview LRU: scheduled checks are at least 30m apart.
       const stored = new Map<string, { digest: string; revision: FeedRevision }>()
 
-      // The triggers cover all catalogue writers, including direct stores and bring-over.
-      // New/edited rows raise the maximum, while removals can leave it unchanged.
+      // Capture the real cursor in the write transaction. Counting via the subscription
+      // index also covers a later deletion or move of a non-latest episode.
       const revision = (id: string) =>
-        sql<FeedRevision>`SELECT
-          (SELECT seq FROM catalogue_change WHERE kind = 'subscription' AND row_id = ${id}) AS subscription,
-          max(c.seq) AS latestEpisode, count(*) AS episodes
-          FROM episode e LEFT JOIN catalogue_change c ON c.kind = 'episode' AND c.row_id = e.id
-          WHERE e.subscription_id = ${id}`.pipe(
+        sql<FeedRevision>`SELECT (SELECT max(seq) FROM catalogue_change) AS cursor,
+          count(*) AS episodes FROM episode WHERE subscription_id = ${id}`.pipe(
+          Effect.map(([row]) => row),
+          Effect.orDie
+        )
+
+      // Only inspect this feed's rows when the body matches and the catalogue moved.
+      // The same triggers cover manual edits, direct stores, and bring-over.
+      // Advance to the validated cursor in the same query, even for unrelated changes.
+      const revalidate = (id: string, previous: FeedRevision) =>
+        sql<FeedRevision>`WITH current AS (SELECT max(seq) AS cursor FROM catalogue_change)
+          SELECT cursor, ${previous.episodes} AS episodes FROM current
+          WHERE cursor = ${previous.cursor} OR (
+            cursor > ${previous.cursor}
+            AND (SELECT seq FROM catalogue_change
+                 WHERE kind = 'subscription' AND row_id = ${id}) <= ${previous.cursor}
+            AND (SELECT count(*) = ${previous.episodes} AND coalesce(max(c.seq), 0) <= ${previous.cursor}
+                 FROM episode e LEFT JOIN catalogue_change c ON c.kind = 'episode' AND c.row_id = e.id
+                 WHERE e.subscription_id = ${id})
+          )`.pipe(
           Effect.map(([row]) => row),
           Effect.orDie
         )
@@ -600,10 +628,7 @@ export class Library extends Context.Service<
           const { added, changed, unique } = yield* reconcile(subscriptionId, feed)
           // Conflicting duplicate GUIDs can replay real changes on every check.
           // Capture the revision inside this transaction so a later writer can't be missed.
-          const snapshot =
-            track && unique && roundTrips(feed) && feed.episodes.every(roundTrips)
-              ? yield* revision(subscriptionId)
-              : undefined
+          const snapshot = track && unique ? yield* revision(subscriptionId) : undefined
           return { counts: { added, changed }, snapshot }
         }).pipe(
           sql.withTransaction,
@@ -615,6 +640,25 @@ export class Library extends Context.Service<
 
       const store = (subscriptionId: string, feed: ParsedFeed) =>
         Effect.map(persist(subscriptionId, feed), ({ counts }) => counts)
+
+      const storeResponse = (id: string, body: string, digest: string | undefined) =>
+        Effect.gen(function* () {
+          const previous = stored.get(id)
+          if (previous && previous.digest === digest) {
+            const snapshot = yield* revalidate(id, previous.revision)
+            if (snapshot) return { feed: body, counts: { added: 0, changed: 0 }, snapshot }
+          }
+
+          const feed = yield* parse(body, id)
+          // UTF-8 decoding guarantees well-formed text. Numeric XML references
+          // can introduce invalid characters afterwards, so check those fields.
+          const track =
+            digest !== undefined &&
+            !body.includes("\0") &&
+            (!body.includes("&#") || (roundTrips(feed) && feed.episodes.every(roundTrips)))
+          const result = yield* persist(id, feed, track)
+          return { feed, ...result }
+        })
 
       const readFeed = (feedUrl: string) =>
         Effect.gen(function* () {
@@ -722,28 +766,15 @@ export class Library extends Context.Service<
             })
           }
           const body = yield* readBoundedText(response, feedSizeLimit, subscriptionId)
-          // Never learn from a transaction the caller could still roll back.
-          const track =
-            response.status === 200 &&
-            Option.isNone(yield* Effect.serviceOption(sql.transactionService))
-          const digest = track ? createHash("sha256").update(body).digest("hex") : undefined
-          const previous = stored.get(subscriptionId)
-          const current =
-            previous && previous.digest === digest ? yield* revision(subscriptionId) : undefined
-          const unchanged =
-            current !== undefined &&
-            previous !== undefined &&
-            current.subscription === previous.revision.subscription &&
-            current.latestEpisode === previous.revision.latestEpisode &&
-            current.episodes === previous.revision.episodes
-          const feed = unchanged ? body : yield* parse(body, subscriptionId)
-          const { counts, snapshot } =
-            typeof feed === "string"
-              ? { counts: { added: 0, changed: 0 }, snapshot: current }
-              : yield* persist(subscriptionId, feed, track)
+          // A caller's transaction may still roll back. Publish neither cache in that case.
+          const topLevel = Option.isNone(yield* Effect.serviceOption(sql.transactionService))
+          const track = topLevel && response.status === 200 && body.trimEnd().endsWith("</rss>")
+          const digest = track ? hash("sha256", body) : undefined
+          const { feed, counts, snapshot } = yield* storeResponse(subscriptionId, body, digest)
           const etag = response.headers.etag ?? null
           const lastModified = response.headers["last-modified"] ?? null
           yield* remember(etag, lastModified, nextResolvedUrl, now)
+          if (!topLevel) return { _tag: "Updated", ...counts } as const
           if (digest !== undefined && snapshot !== undefined) {
             putRecent(stored, digestMaxEntries, subscriptionId, { digest, revision: snapshot })
           }
