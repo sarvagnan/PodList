@@ -78,16 +78,15 @@ private struct NoLibrarySettings: SwiftUI.View {
 
 struct PlaybackSettingsScreen: SwiftUI.View {
     let app: ApplicationModel
-    @AppStorage(ContextReplay.preference) private var resumeContext = false
     var body: some SwiftUI.View {
         Form {
             if let library = app.library, let editor = app.libraryEditing, let editing = app.editing {
-                PlaybackSettingsFields(library: library, editor: editor, editing: editing, resumeContext: $resumeContext).id(editor.scope)
+                PlaybackSettingsFields(app: app, library: library, editor: editor, editing: editing).id(editor.scope)
             } else {
                 Section {
-                    PlayPlacementField()
-                    PlaylistPlayField()
-                    ResumeContextField(on: $resumeContext)
+                    PlayPlacementField(app: app)
+                    PlaylistPlayField(app: app)
+                    ResumeContextField(app: app)
                 }
                 Section("Sound") { NoLibrarySettings() }
             }
@@ -97,11 +96,12 @@ struct PlaybackSettingsScreen: SwiftUI.View {
 }
 
 private struct PlayPlacementField: SwiftUI.View {
+    let app: ApplicationModel
     var body: some SwiftUI.View {
         VStack(alignment: .leading, spacing: 5) {
             // Only on the pop-up: as a list of choices it would replace each choice's own name.
-            PlayPlacementPicker().accessibilityLabel(PlayPlacement.setting)
-            Text(PlayPlacement.help)
+            PlayPlacementPicker(app: app).accessibilityLabel(PlayPlacement.setting)
+            Text(app.playChoices.help(PlayPlacement.help))
                 .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -109,10 +109,11 @@ private struct PlayPlacementField: SwiftUI.View {
 }
 
 private struct PlaylistPlayField: SwiftUI.View {
+    let app: ApplicationModel
     var body: some SwiftUI.View {
         VStack(alignment: .leading, spacing: 5) {
-            PlaylistPlayPicker().accessibilityLabel(PlaylistPlay.setting)
-            Text(PlaylistPlay.help)
+            PlaylistPlayPicker(app: app).accessibilityLabel(PlaylistPlay.setting)
+            Text(app.playChoices.help(PlaylistPlay.help))
                 .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -120,11 +121,11 @@ private struct PlaylistPlayField: SwiftUI.View {
 }
 
 private struct ResumeContextField: SwiftUI.View {
-    @Binding var on: Bool
+    let app: ApplicationModel
     var body: some SwiftUI.View {
-        Toggle("Resume with context", isOn: $on)
+        Toggle("Resume with context", isOn: Binding(get: { app.playChoices.resumeContext }, set: { app.choose(PlayChoices(resumeContext: $0)) }))
             .accessibilityLabel("Resume with context")
-            .help("On this Mac, replay a few seconds after a longer pause.")
+            .help(app.playChoices.help("Replay a few seconds after a longer pause."))
     }
 }
 
@@ -298,22 +299,22 @@ struct BringOverPreviewScreen: SwiftUI.View {
 }
 
 private struct PlaybackSettingsFields: SwiftUI.View {
+    let app: ApplicationModel
     let library: LibraryModel
     @Bindable var editor: LibraryEditingModel
     let editing: PlaylistEditingModel
-    @Binding var resumeContext: Bool
     @StateObject private var state: SheetState<GeneralSettingsEdits>
     private var draft: GeneralSettingsEdits { state.value }
-    init(library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel, resumeContext: Binding<Bool>) {
-        self.library = library; self.editor = editor; self.editing = editing; _resumeContext = resumeContext
+    init(app: ApplicationModel, library: LibraryModel, editor: LibraryEditingModel, editing: PlaylistEditingModel) {
+        self.app = app; self.library = library; self.editor = editor; self.editing = editing
         _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(
             playback: library.state.playbackSettings, effects: library.state.audioSettings?.defaults ?? AudioChoices(), trashDays: library.state.trashDays ?? 30, drafts: editing.drafts)))
     }
     var body: some SwiftUI.View {
         Group {
             Section {
-                PlayPlacementField()
-                PlaylistPlayField()
+                PlayPlacementField(app: app)
+                PlaylistPlayField(app: app)
                 Picker("Speed", selection: field(\.speed, setting: "Speed")) {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { Text("\($0.formatted())×").tag($0) }
                     if ![0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3].contains(draft.playback.speed) { Text("\(draft.playback.speed.formatted())×").tag(draft.playback.speed) }
@@ -327,7 +328,7 @@ private struct PlaybackSettingsFields: SwiftUI.View {
                     draft.playback.skipOutro = $0; savePlayback("Skip Outro")
                 }
                 playbackFailure("Skip Outro")
-                ResumeContextField(on: $resumeContext)
+                ResumeContextField(app: app)
             }
             Section("Sound") {
                 Toggle("Volume boost", isOn: field(\.volumeBoost, setting: "Volume Boost"))

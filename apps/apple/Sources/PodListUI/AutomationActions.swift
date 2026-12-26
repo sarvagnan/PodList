@@ -69,6 +69,11 @@ public final class AutomationActions {
 
     /// `cli` admits the podlist command's private actions. Only its own listener passes it.
     public func perform(_ name: String, arguments: JSONValue = [:], undoManager: UndoManager? = nil, cli: Bool = false) async throws -> JSONValue {
+        // Nobody may be looking, so a press here never asks: it means this Device.
+        try await PlayPress.$canAsk.withValue(false) { try await run(name, arguments: arguments, undoManager: undoManager, cli: cli) }
+    }
+
+    private func run(_ name: String, arguments: JSONValue, undoManager: UndoManager?, cli: Bool) async throws -> JSONValue {
         try Self.validate(name, arguments, tools: cli ? Self.cliTools : Self.tools)
         guard let app else { throw AutomationFailure("PodList is not running.") }
         await app.prepareForIntent()
@@ -128,14 +133,15 @@ public final class AutomationActions {
             guard let player else { throw AutomationFailure("The player is unavailable.") }
             await player.settle()
             if name != "pause", player.display == nil { throw AutomationFailure("The Active Playlist has no current Episode.") }
-            switch name {
-            case "play": player.play()
-            case "pause": player.pause()
-            case "toggle": player.toggle()
-            case "skip_back": player.skip(-15)
-            default: player.skip(30)
+            try await player.carriedOut {
+                switch name {
+                case "play": player.play()
+                case "pause": player.pause()
+                case "toggle": player.toggle()
+                case "skip_back": player.skip(-15)
+                default: player.skip(30)
+                }
             }
-            await player.settle()
             if let error = player.error { throw AutomationFailure(error) }
             return try await Self.nowPlaying(player, database: database)
         case "play_in_playlist":
@@ -176,13 +182,10 @@ public final class AutomationActions {
             await player.settle()
             if name == "seek" {
                 guard player.display != nil else { throw AutomationFailure("The Active Playlist has no current Episode.") }
-                switch (arguments["position"]?.number, arguments["offset"]?.number) {
-                case let (position?, nil): player.seek(position)
-                case let (nil, offset?): player.skip(offset)
-                default: throw AutomationFailure("Supply exactly one of position or offset.")
-                }
-            } else { player.setSpeed(arguments["speed"]!.number!) }
-            await player.settle()
+                let position = arguments["position"]?.number, offset = arguments["offset"]?.number
+                guard (position == nil) != (offset == nil) else { throw AutomationFailure("Supply exactly one of position or offset.") }
+                try await player.carriedOut { if let position { player.seek(position) } else { player.skip(offset!) } }
+            } else { try await player.carriedOut { player.setSpeed(arguments["speed"]!.number!) } }
             if let error = player.error { throw AutomationFailure(error) }
             var value = try await Self.nowPlaying(player, database: database)
             if case var .object(fields) = value {

@@ -61,13 +61,8 @@ final class PauseTimeline: Sendable {
 
 struct ContextReplay {
     static let preference = "resumeWithContext"
-    static var enabled: Bool {
-        #if os(macOS)
-        UserDefaults.standard.bool(forKey: preference)
-        #else
-        false
-        #endif
-    }
+    /// Kept up to date by `PlayChoicesModel`.
+    @MainActor static var enabled = false
     private var pause: (time: Double, position: Double)?
     private var replayUntil = 0.0
 

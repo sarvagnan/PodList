@@ -139,6 +139,16 @@ extension LocalDatabase {
         func progressed(progress: CoreSyncProgress) { pages.yield(progress.step) }
     }
 
+    /// This Device among the others of its Library. Only the shared engine knows.
+    package nonisolated func playing(with address: ServerAddress?, host: any CorePlayingHost) throws -> CorePlaying {
+        guard let shared else { throw SharedLibraryUnavailable(description: "This Library isn’t on the shared engine") }
+        return try shared.library.core.playing(server: address.map(Self.server), deviceId: shared.library.device, host: host)
+    }
+
+    private nonisolated static func server(_ address: ServerAddress) -> CoreBrowserServer {
+        CoreBrowserServer(origin: address.origin.absoluteString, userAgent: "PodList Apple", allowInsecureLocalhost: address.origin.scheme == "http")
+    }
+
     func syncShared(with address: ServerAddress, onPage: @escaping @Sendable () async -> Void) async throws {
         guard let shared, let writer = storage.shared else { throw SharedLibraryClosed() }
         guard !standalone else { throw SharedLibraryUnavailable(description: "A Library without a server can’t sync") }
@@ -158,12 +168,11 @@ extension LocalDatabase {
             }
         }
         defer { reached.finish() }
-        let server = CoreBrowserServer(origin: address.origin.absoluteString, userAgent: "PodList Apple",
-                                       allowInsecureLocalhost: address.origin.scheme == "http")
+        let server = Self.server(address)
         let end: CoreSyncEnd
         do {
             end = try await shared.run {
-                try $0.syncInPages(server: server, deviceName: "PodList Apple", deviceKind: DeviceKind.desktop.rawValue,
+                try $0.syncInPages(server: server, deviceName: DeviceName.current, deviceKind: DeviceKind.desktop.rawValue,
                                    cancel: $1, listener: SyncListener(reached))
             }
         } catch {

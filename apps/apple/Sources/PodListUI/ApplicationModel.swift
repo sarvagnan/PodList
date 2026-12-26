@@ -44,6 +44,14 @@ enum ThisDevice {
         "Mac"
         #endif
     }
+
+    /// The same as `kind` on iPhone and iPad, where iOS keeps the person's own name for it to itself.
+    @MainActor static var name: String {
+        #if os(macOS)
+        if let name = Host.current().localizedName, !name.isEmpty { return name }
+        #endif
+        return kind
+    }
 }
 
 public enum ConnectionValidation {
@@ -219,6 +227,7 @@ public final class ApplicationModel {
     public private(set) var lastSync: Date?
     public private(set) var editing: PlaylistEditingModel?
     public private(set) var playback: PlaybackController?
+    public let playChoices: PlayChoicesModel
     #if DEBUG || PODLIST_STATE_BENCH
     func installPlaybackForTesting(_ controller: PlaybackController) { playback = controller }
     #endif
@@ -384,7 +393,9 @@ public final class ApplicationModel {
                 automaticSync: Bool = true,
                 databaseFactory: @escaping @Sendable (String) async throws -> LocalDatabase = ApplicationModel.openDatabase,
                 transportFactory: @escaping @Sendable (ServerAddress) -> any SyncTransport = { HttpTransport(address: $0) },
-                donations: ActionDonations = ActionDonations()) {
+                donations: ActionDonations = ActionDonations(), defaults: UserDefaults = .standard) {
+        playChoices = PlayChoicesModel(defaults: defaults)
+        DeviceName.current = ThisDevice.name
         self.store = store; self.databaseFactory = databaseFactory; self.transportFactory = transportFactory
         self.automaticSync = automaticSync
         self.donations = donations
@@ -676,6 +687,7 @@ public final class ApplicationModel {
                 sourceFiles: automaticSync ? try AudioFiles(directory: Self.audioDirectory("standalone")) : nil,
                 destinationDownloads: downloads)
         }
+        playing?.join(nil)
         playing?.move(to: db)
         playback = playing ?? PlaybackController(database: db, origin: address?.origin, downloads: downloads, systemIntegration: automaticSync, donate: { [weak self] action in
             guard let self, self.session == session else { return }; self.donations.record(action)
@@ -701,6 +713,15 @@ public final class ApplicationModel {
                 if self.generation == token { self.requestSync() }
             })
         if let editing { announcements = editing.announcements }
+        updatePlayChoices(try await serverVersion(of: db))
+        guard generation == token else { return }
+        editing?.playPlacement = { [playChoices] in playChoices.placement }
+        editing?.playlistPlay = { [playChoices] in playChoices.playlistPlay }
+        playback?.playPlacement = { [playChoices] in playChoices.placement }
+        playback?.playlistPlay = { [playChoices] in playChoices.playlistPlay }
+        playback?.notify = { [weak self] in self?.editing?.showNotice($0) }
+        playback?.syncNow = { [weak self] in await self?.syncAgain() }
+        joinOtherDevices(db: db, address: address, token: token)
         libraryEditing = LibraryEditingModel(database: db, source: source, scope: address?.origin.absoluteString ?? "standalone", edits: editing,
             stateChanged: { [weak self] in
                 guard let self, self.generation == token else { return }
@@ -709,6 +730,8 @@ public final class ApplicationModel {
             }, changed: { [weak self] in await self?.catalogueEdited(token: token) })
         libraryEditing?.reconcile(snapshot)
         playback?.refresh()
+        if isStandalone { await settlePlayChoices(token: token) }
+        guard generation == token else { return }
         scheduleRules()
         startAutomaticSync(token: token)
         watchForTakeBack(of: db, token: token)
@@ -1015,6 +1038,8 @@ public final class ApplicationModel {
         do {
             try await updateLibrary()
             guard generation == token else { return nil }
+            if failure == nil { playback?.syncCompleted(); playback?.playing?.tryAgain() }
+            playback?.playing?.libraryChanged()
             playback?.refresh()
         } catch { failure = error }
         guard generation == token else { return nil }
@@ -1022,6 +1047,8 @@ public final class ApplicationModel {
         syncError = syncFailure.map { ConnectionValidation.message(for: $0) }
         if syncFailure == nil {
             lastSync = Date()
+            await settlePlayChoices(token: token)
+            guard generation == token else { return nil }
             try? await libraryEditing?.initialize()
             if generation == token { libraryEditing?.resumeImport(restorePausedNotice: restoreImportNotice) }
         }
@@ -1120,6 +1147,18 @@ public final class ApplicationModel {
         if syncSchedule.trigger() { scheduleSync(after: SyncSchedule.settle, token: generation) }
     }
 
+    /// Another Device changed something: sync now, and once more after a sync that is running.
+    private func syncWanted() {
+        guard library != nil, automaticSync else { return }
+        if syncSchedule.trigger(urgent: true) { scheduleSync(after: .zero, token: generation) }
+    }
+
+    /// A complete sync that starts after this call.
+    private func syncAgain() async {
+        while syncing { do { try await Task.sleep(for: .milliseconds(50)) } catch { return } }
+        await sync()
+    }
+
     private func scheduleSync(after delay: Duration, token: UUID) {
         syncTask?.cancel()
         syncTask = Task { [weak self] in
@@ -1159,6 +1198,7 @@ public final class ApplicationModel {
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
                 self.requestSync()
+                self.playback?.playing?.tryAgain()
             }
         }
         monitor.start(queue: DispatchQueue(label: "app.podlist.network"))
@@ -1276,6 +1316,7 @@ public final class ApplicationModel {
                 changed = library.applyLocalChanges(patch, playlists: prepared)
             }
             self.libraryRevision = update.revision
+            self.updatePlayChoices(nil)
             if update.affectsDownloads { self.scheduleRules() }
             guard changed else { return }
             let snapshot = library.snapshot
@@ -1435,6 +1476,97 @@ public final class ApplicationModel {
             }
         }
     }
+    // MARK: Other Devices
+
+    /// The windows and car screens that can be seen. iOS lets this app stay connected while there are
+    /// any, or while it plays.
+    @ObservationIgnored private var screens: Set<String> = []
+    public func setOnScreen(_ visible: Bool, _ screen: String = "window") {
+        let before = screens.isEmpty
+        if visible { screens.insert(screen) } else { screens.remove(screen) }
+        if before != screens.isEmpty { playback?.playing?.onScreen(!screens.isEmpty) }
+    }
+
+    /// Tests and tours put the rules without a network here.
+    @ObservationIgnored var connectPlaying: (@MainActor (LocalDatabase, ServerAddress?, any CorePlayingHost) throws -> any PlayingConnection)?
+
+    @ObservationIgnored private var playingQuestion: PlayingQuestionPanel?
+
+    private func joinOtherDevices(db: LocalDatabase, address: ServerAddress?, token: UUID) {
+        let connect = connectPlaying ?? (automaticSync && db.isShared ? { try $0.playing(with: $1, host: $2) } : nil)
+        guard let connect, let playback else { return }
+        do {
+            playback.join(try PlayingDevice(database: { [weak self] in self?.generation == token ? self?.database : nil },
+                say: { [weak self] in self?.editing?.showNotice($0) }, sync: { [weak self] in
+                    guard let self, self.generation == token else { return }
+                    self.syncWanted()
+                }) { try connect(db, address, $0) })
+            playingQuestion = playback.playing.map(PlayingQuestionPanel.init)
+        } catch { LibraryMessages.log(error, operation: "Connect to other Devices") }
+        #if os(macOS)
+        // A Mac can be reached for as long as it is awake.
+        screens = ["mac"]
+        #endif
+        if !screens.isEmpty { playback.playing?.onScreen(true) }
+    }
+
+    private func serverVersion(of db: LocalDatabase) async throws -> Int {
+        try await db.getMeta("serverProtocolVersion").flatMap(Int.init) ?? SyncProtocol.legacyVersion
+    }
+
+    @ObservationIgnored private var knownServerVersion = SyncProtocol.legacyVersion
+    @ObservationIgnored private var versionAskedAt = ContinuousClock.now
+    private func updatePlayChoices(_ version: Int?) {
+        if let version { knownServerVersion = version }
+        guard let library else { return }
+        playChoices.update(library.state.playChoices, scope: isStandalone ? .standalone
+            : knownServerVersion >= PlayChoicesModel.firstVersion ? .allDevices : .thisDevice)
+    }
+
+    /// Carries over what was chosen here before these choices were shared. Only after a complete sync:
+    /// before that, this Device can't know what the others chose.
+    private func settlePlayChoices(token: UUID) async {
+        guard let database, let editing else { return }
+        if !isStandalone, knownServerVersion < PlayChoicesModel.firstVersion {
+            // The version is stored only by requests that need it. The server may have been updated since.
+            guard playChoices.own != PlayChoices() || versionAskedAt.duration(to: .now) > .seconds(3600) else { return }
+            versionAskedAt = .now
+            _ = try? await client?.health()
+            guard generation == token, let version = try? await serverVersion(of: database), generation == token else { return }
+            updatePlayChoices(version)
+            guard version >= PlayChoicesModel.firstVersion else { return }
+        }
+        let own = playChoices.own
+        guard own != PlayChoices(), generation == token else { return }
+        do {
+            let waits = try await database.outbox().contains { if case .setPlayChoices = $0.change { true } else { false } }
+            guard isStandalone || !waits, generation == token else { return }
+            let settled = try PlayChoices.settle(shared: library?.state.playChoices, own: own)
+            if let carry = settled.carry {
+                try await database.recordAll([.setPlayChoices(choices: carry, ifUnset: true)], at: Int64(Date().timeIntervalSince1970 * 1000))
+                await reloadLocalState()
+                guard generation == token else { return }
+                requestSync()
+                // Until this has come back, another Device's choice can still win.
+                guard isStandalone else { return }
+            }
+            playChoices.forget(own)
+            if let notice = PlayChoicesModel.notice(settled.replaced) { editing.showNotice(notice) }
+        } catch { LibraryMessages.log(error, operation: "Carry over Play choices") }
+    }
+
+    /// A change in Settings.
+    func choose(_ choices: PlayChoices) {
+        guard library != nil, let editing, playChoices.scope == .allDevices || playChoices.scope == .standalone else {
+            playChoices.keepHere(choices)
+            return
+        }
+        Task {
+            guard await editing.edit([.setPlayChoices(choices: choices, ifUnset: false)], name: "Playback Settings") else { return }
+            playChoices.forget(choices)
+        }
+    }
+
     public func shutdownPlayback() async { await playback?.shutdown() }
     public func disconnect() {
         if library != nil || store.currentOrigin != nil { libraryWillDisconnect?() }

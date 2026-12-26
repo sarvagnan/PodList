@@ -690,7 +690,7 @@ public actor LocalDatabase {
             if storedID == nil { try setMeta("deviceId", id) }
             if storedDate != String(at) { try setMeta("registeredAt", String(at)) }
             // The shared contract currently has no separate Apple kind.
-            return Device(id: id, name: "PodList Apple", kind: .desktop, registeredAt: at)
+            return Device(id: id, name: DeviceName.current, kind: .desktop, registeredAt: at)
         }
     }
     @discardableResult

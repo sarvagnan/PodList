@@ -7,20 +7,22 @@ struct SyncSchedule {
     enum Phase { case waiting, backingOff, settling, running }
     private(set) var phase = Phase.waiting
     private var pending = false
+    private var urgent = false
     private var retryIndex = 0
     private static let retryDelays = [2, 4, 8, 16, 32].map { Duration.seconds($0) }
     static let timeout = Duration.seconds(60)
     static let settle = Duration.seconds(2)
 
-    mutating func trigger() -> Bool {
+    /// `urgent` doesn't wait for more changes: another Device made this one, and is done with it.
+    mutating func trigger(urgent: Bool = false) -> Bool {
         switch phase {
         case .waiting, .backingOff: phase = .settling; return true
-        case .settling: return false
-        case .running: pending = true; return false
+        case .settling: return urgent
+        case .running: pending = true; self.urgent = self.urgent || urgent; return false
         }
     }
     mutating func timeoutReached() { phase = .settling }
-    mutating func begin() { phase = .running; pending = false }
+    mutating func begin() { phase = .running; pending = false; urgent = false }
     mutating func finish(after error: (any Error)? = nil) -> Duration {
         let retryDelay: Duration?
         if let error, SyncClient.isTransientNetworkFailure(error) {
@@ -33,7 +35,7 @@ struct SyncSchedule {
         if pending {
             pending = false
             phase = .settling
-            return Self.settle
+            return urgent ? .zero : Self.settle
         }
         phase = retryDelay == nil ? .waiting : .backingOff
         return retryDelay ?? Self.timeout

@@ -181,8 +181,8 @@ struct PhoneSettings: View {
             switch group {
             case .playback:
                 if let library = app.library, let editing = app.editing {
-                    PhonePlaybackSettings(library: library, editing: editing).id(library.deviceID)
-                } else { PhonePlayOrder() }
+                    PhonePlaybackSettings(app: app, library: library, editing: editing).id(library.deviceID)
+                } else { PhonePlayOrder(app: app) }
             case .playlists: PhonePlaylistSettings(app: app, alertView: $alertView)
             case .appearance:
                 Section("Episode swipes") { EpisodeSwipePickers(preferences: app.episodeSwipePreferences) }

@@ -6,23 +6,26 @@ import UniformTypeIdentifiers
 
 /// What Play does to the order, outside a Playlist and from one.
 struct PhonePlayOrder: SwiftUI.View {
+    let app: ApplicationModel
     var body: some SwiftUI.View {
         Section {
-            PlayPlacementPicker().pickerStyle(.inline).labelsHidden()
-        } header: { Text(PlayPlacement.setting) } footer: { Text(PlayPlacement.help) }
+            PlayPlacementPicker(app: app).pickerStyle(.inline).labelsHidden()
+        } header: { Text(PlayPlacement.setting) } footer: { Text(app.playChoices.help(PlayPlacement.help)) }
         Section {
-            PlaylistPlayPicker().pickerStyle(.inline).labelsHidden()
-        } header: { Text(PlaylistPlay.setting) } footer: { Text(PlaylistPlay.help) }
+            PlaylistPlayPicker(app: app).pickerStyle(.inline).labelsHidden()
+        } header: { Text(PlaylistPlay.setting) } footer: { Text(app.playChoices.help(PlaylistPlay.help)) }
     }
 }
 
 struct PhonePlaybackSettings: SwiftUI.View {
+    let app: ApplicationModel
     let library: LibraryModel
     let editing: PlaylistEditingModel
     @StateObject private var state: SheetState<GeneralSettingsEdits>
     private var draft: GeneralSettingsEdits { state.value }
 
-    init(library: LibraryModel, editing: PlaylistEditingModel) {
+    init(app: ApplicationModel, library: LibraryModel, editing: PlaylistEditingModel) {
+        self.app = app
         self.library = library
         self.editing = editing
         _state = StateObject(wrappedValue: SheetState(GeneralSettingsEdits(playback: library.state.playbackSettings,
@@ -30,7 +33,7 @@ struct PhonePlaybackSettings: SwiftUI.View {
     }
 
     var body: some SwiftUI.View {
-        PhonePlayOrder()
+        PhonePlayOrder(app: app)
         Section {
             Picker("Speed", selection: field(\.speed, "Speed")) {
                 ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { speed in
@@ -44,6 +47,9 @@ struct PhonePlaybackSettings: SwiftUI.View {
         .onChange(of: library.state.playbackSettings) { _, value in
             draft.reconcile(playback: value, trashDays: library.state.trashDays ?? 30)
         }
+        Section {
+            Toggle("Resume with context", isOn: Binding(get: { app.playChoices.resumeContext }, set: { app.choose(PlayChoices(resumeContext: $0)) }))
+        } footer: { Text(app.playChoices.help("Replay a few seconds after a longer pause.")) }
         Section("Sound") {
             Toggle("Volume boost", isOn: field(\.volumeBoost, "Volume Boost"))
             failures(["Volume Boost"])

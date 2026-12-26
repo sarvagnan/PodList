@@ -12,7 +12,7 @@ struct PhoneEpisodeLink: View {
     var open: (() -> Void)? = nil
     let perform: (BrowseEpisodeActions.Item) -> Void
     @Environment(\.layoutDirection) private var layout
-    @AppStorage(PlaylistPlay.preference) private var playlistPlay = PlaylistPlay.keep
+    private var playlistPlay: PlaylistPlay { app.playChoices.playlistPlay }
 
     private struct Input: Equatable {
         let episode: BrowseEpisode

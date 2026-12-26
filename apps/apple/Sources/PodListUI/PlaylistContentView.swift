@@ -15,7 +15,7 @@ struct PlaylistContentView: SwiftUI.View {
     @Bindable var presentation: PlaylistPresentation
     @Environment(\.libraryEditOrigin) private var origin
     @Environment(\.macTextScale) private var textScale
-    @AppStorage(PlaylistPlay.preference) private var playlistPlay = PlaylistPlay.keep
+    private var playlistPlay: PlaylistPlay { app.playChoices.playlistPlay }
     @State private var rewindTarget: TimelineEvent?
     @State private var storedTimeline = StoredPlaylistTimeline()
     @State private var entryLookup: PlaylistEntryLookup?
