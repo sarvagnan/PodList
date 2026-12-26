@@ -135,6 +135,36 @@ pub async fn push(State(app): State<Shared>, Json(body): Json<Value>) -> Result<
     run(app, move |s| apply_batch(s, batch)).await
 }
 
+// Only opt in changes for which neither the reducer nor db::save needs
+// episode_states. MarkSubscriptionPlayed also reads it during expansion.
+fn independent_of_episode_states(change: &Change) -> bool {
+    matches!(
+        change,
+        Change::AddEntry { .. }
+            | Change::MoveEntry { .. }
+            | Change::RemoveEntry { .. }
+            | Change::SetCursor { .. }
+            | Change::ReportPosition { .. }
+            | Change::RecordListening { .. }
+            | Change::CreatePlaylist { .. }
+            | Change::RenamePlaylist { .. }
+            | Change::SetClearOnPlayed { .. }
+            | Change::DeletePlaylist { .. }
+            | Change::PurgePlaylist { .. }
+            | Change::RestorePlaylist { .. }
+            | Change::SetTrashDays { .. }
+            | Change::SetFeedRefreshInterval { .. }
+            | Change::SetActivePlaylist { .. }
+            | Change::SaveView { .. }
+            | Change::DeleteView { .. }
+            | Change::SetDownloadRule { .. }
+            | Change::SetAudioSettings { .. }
+            | Change::SetPlayChoices { .. }
+            | Change::SetPlaybackSettings { .. }
+            | Change::SetSubscriptionOverrides { .. }
+    )
+}
+
 fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
     let tx =
         s.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -215,16 +245,12 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
         }
         ops.push(op);
     }
-    // ReportPosition reads and writes only playlists, listening and trash.
     // Move the unrelated map out solely for the infallible reducer clone.
     // Restore it before any SQL can fail, then transfer ownership on commit.
-    let positions = !ops.is_empty()
-        && ops
-            .iter()
-            .all(|o| matches!(o.change, Change::ReportPosition { .. }));
+    let reuse_episode_states = ops.iter().all(|o| independent_of_episode_states(&o.change));
     let mut next = None;
     if !ops.is_empty() {
-        let untouched = positions.then(|| std::mem::take(&mut s.state.episode_states));
+        let untouched = reuse_episode_states.then(|| std::mem::take(&mut s.state.episode_states));
         let after =
             reducer::apply_operations(base.as_ref().unwrap_or(&s.state), &ops[applied..], None)
                 .state;
@@ -251,7 +277,7 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
     let cursor = cursors(&tx)?.state;
     tx.commit()?;
     if let Some(mut state) = next {
-        if positions {
+        if reuse_episode_states {
             state.episode_states = std::mem::take(&mut s.state.episode_states);
         }
         s.state = state;
@@ -306,32 +332,42 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn position_batches_match_full_replay_including_failure_and_retry() {
-        let mut server = Server {
+    fn server() -> Server {
+        Server {
             db: db::open(":memory:").unwrap(),
             state: Library::default(),
             data_version: -1,
             paging_key: [0; 32],
             announcements: Default::default(),
             page_total: None,
-        };
-        let edit = |id: &str, change: Value| {
-            serde_json::from_value::<Operation>(json!({
-                "id":id,"sequence":1,"recordedAt":1800000000000_i64,"deviceId":"a","change":change
-            }))
-            .unwrap()
-        };
+        }
+    }
+
+    fn edit(id: &str, change: Value) -> Operation {
+        serde_json::from_value(json!({
+            "id":id,"sequence":1,"recordedAt":1800000000000_i64,"deviceId":"a","change":change
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn independent_edits_reuse_episode_states_through_failure_and_retry() {
+        let mut server = server();
         let position = |id: &str, at: i64| {
             edit(
                 id,
                 json!({
                     "_tag":"ReportPosition","playlistId":"default","episodeId":"e","position":at,
-                    "listenedAt":at,"listening":[{"day":"2026-12-20","subscriptionId":"pod","seconds":5}]
+                    "listenedAt":1800000000000_i64 + at,
+                    "listening":[{"day":"2026-12-20","subscriptionId":"pod","seconds":5}]
                 }),
             )
         };
         let mixed = vec![
+            edit(
+                "add",
+                json!({"_tag":"AddEntry","playlistId":"default","episodeId":"e","placement":"next"}),
+            ),
             edit(
                 "star",
                 json!({"_tag":"SetStar","episodeId":"e","starred":true}),
@@ -340,38 +376,80 @@ mod tests {
                 "played",
                 json!({"_tag":"MarkPlayed","episodeId":"other","source":{"_tag":"User"}}),
             ),
-            edit(
-                "add",
-                json!({"_tag":"AddEntry","playlistId":"default","episodeId":"e","placement":"next"}),
-            ),
             position("first", 10),
         ];
         let before = reducer::apply_operations(&Library::default(), &mixed, None).state;
         apply_batch(&mut server, mixed).unwrap();
         assert_eq!(server.state, before);
-        let positions = vec![position("later", 50), position("stale", 20)];
-        let expected = reducer::apply_operations(&before, &positions, None).state;
+        assert_eq!(db::load(&server.db).unwrap(), before);
+        let edits = vec![
+            position("later", 50),
+            edit(
+                "add-other",
+                json!({"_tag":"AddEntry","playlistId":"default","episodeId":"other","placement":"next"}),
+            ),
+            edit(
+                "feed",
+                json!({"_tag":"SetFeedRefreshInterval","minutes":60}),
+            ),
+            position("stale", 20),
+        ];
+        let expected = reducer::apply_operations(&before, &edits, None).state;
+        // A full clone would allocate a new string while the old map is still live.
+        let allocation = server.state.episode_states["e"].episode_id.as_ptr();
         server.db.execute_batch("CREATE TRIGGER reject BEFORE INSERT ON operation_log BEGIN SELECT RAISE(ABORT, 'forced'); END;").unwrap();
-        assert!(apply_batch(&mut server, positions.clone()).is_err());
+        assert!(apply_batch(&mut server, edits.clone()).is_err());
         assert_eq!(server.state, before);
         assert_eq!(db::load(&server.db).unwrap(), before);
         server.db.execute_batch("DROP TRIGGER reject").unwrap();
-        apply_batch(&mut server, positions.clone()).unwrap();
-        apply_batch(&mut server, positions).unwrap();
+        apply_batch(&mut server, edits.clone()).unwrap();
+        assert_eq!(
+            server.state.episode_states["e"].episode_id.as_ptr(),
+            allocation
+        );
+        apply_batch(&mut server, edits).unwrap();
         assert_eq!(server.state, expected);
         assert_eq!(db::load(&server.db).unwrap(), expected);
     }
 
     #[test]
+    fn individual_pushes_match_full_replay_across_protocol_vectors() {
+        #[derive(Deserialize)]
+        struct Vector {
+            operations: Vec<Operation>,
+        }
+        let mut tags = HashSet::new();
+        let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("../domain/protocol/vectors");
+        for file in std::fs::read_dir(vectors).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let vector: Vector = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut server = server();
+            let mut log = vec![edit(
+                "seed",
+                json!({"_tag":"SetStar","episodeId":"unrelated","starred":true}),
+            )];
+            apply_batch(&mut server, log.clone()).unwrap();
+            for op in vector.operations {
+                tags.insert(op.change.tag());
+                apply_batch(&mut server, vec![op.clone()]).unwrap();
+                log.push(op);
+                let expected = reducer::apply_operations(&Library::default(), &log, None).state;
+                assert_eq!(server.state, expected, "{path:?}");
+                assert_eq!(db::load(&server.db).unwrap(), expected, "{path:?}");
+            }
+        }
+        assert_eq!(
+            tags,
+            protocol::SUPPORTED_OPERATIONS.iter().copied().collect()
+        );
+    }
+
+    #[test]
     fn projection_only_changes_on_commit_and_survives_a_pruned_log() {
-        let mut server = Server {
-            db: db::open(":memory:").unwrap(),
-            state: Library::default(),
-            data_version: -1,
-            paging_key: [0; 32],
-            announcements: Default::default(),
-            page_total: None,
-        };
+        let mut server = server();
         let operation: Operation = serde_json::from_value(json!({
             "id":"star","sequence":1,"recordedAt":123,"deviceId":"a",
             "change":{"_tag":"SetStar","episodeId":"e","starred":true}
