@@ -179,6 +179,15 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
     #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).isEmpty)
     #expect(await server.requests == 1)
 }
+@Test func aLaterDownloadCanSupplyChaptersAfterTheServerHadNone() async throws {
+    let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
+    await server.set(body: "[]")
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, transport: server).isEmpty)
+    let file = try storedFile(id3Tag()); defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, stored: file, transport: server).map(\.title) == ["Chapter Two"])
+    #expect(try await ChapterResolver.resolve(episodeID: "e", origin: nil, database: db, transport: server).map(\.title) == ["Chapter Two"])
+    #expect(await server.requests == 1)
+}
 @Test func connectedUnreadableFileTakesTheServersChapters() async throws {
     let db = try await connectedChapterDatabase(), server = CountingChapterTransport()
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

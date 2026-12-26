@@ -325,6 +325,25 @@ fn a_connected_device_asks_its_server_and_a_download_answers_for_itself() {
 }
 
 #[test]
+fn a_download_answers_after_the_server_had_none() {
+    let mut db = LocalDatabase::open_in_memory().unwrap();
+    library(&mut db, "https://example.test/e.wav");
+    let server = Server {
+        answer: Ok("[]".into()),
+        asked: Mutex::default(),
+    };
+    let folder = Folder::new();
+    let (file, plain) = (folder.0.join("e.audio"), folder.0.join("plain.audio"));
+    std::fs::write(&file, audio()).unwrap();
+    std::fs::write(&plain, b"RIFF").unwrap();
+    let saved = [None, None, Some(&plain), Some(&file), Some(&file)]
+        .map(|f| look_up_chapters(&mut db, "e", Some(&server), f.map(|f| f.as_path())).unwrap());
+    assert_eq!(saved, [true, false, false, true, false]);
+    assert_eq!(stored(&db).chapters.len(), 10);
+    assert_eq!(server.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_stream_shows_its_chapters_and_cover_once_it_plays() {
     let host = Host::new();
     let dir = Folder::new();

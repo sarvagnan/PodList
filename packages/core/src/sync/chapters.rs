@@ -30,9 +30,12 @@ pub fn look_up_chapters(
         // It plays from the server while its row is still on the way.
         return Err("The Episode isn't here yet".into());
     };
-    if lookup_counts(known.fetched_at) {
+    let settled = lookup_counts(known.fetched_at);
+    // A later download can still have chapters that weren't found without it.
+    if settled && (!known.chapters.is_empty() || stored.is_none()) {
         return Ok(false);
     }
+    let server = server.filter(|_| !settled);
     let mut failure = None;
     let mut chapters = Vec::new();
     if server.is_some() {
@@ -40,7 +43,7 @@ pub fn look_up_chapters(
         if known.chapters.iter().any(from_feed) {
             chapters.clone_from(&known.chapters);
         }
-    } else if let Some(url) = &known.chapters_url {
+    } else if let Some(url) = known.chapters_url.as_ref().filter(|_| !settled) {
         match get(url, None, 2 * 1024 * 1024) {
             Ok(json) => chapters = parse_json_chapters(&String::from_utf8_lossy(&json)),
             Err(error) => failure = Some(error.to_string()),
@@ -63,6 +66,9 @@ pub fn look_up_chapters(
         Some(Ok(None)) => failure = Some("The audio ends inside its tag".into()),
         Some(Err(error)) => failure = Some(error.to_string()),
         None => {}
+    }
+    if settled && chapters.is_empty() && artwork.is_none() {
+        return Ok(false);
     }
     if chapters.is_empty()
         && let Some(server) = server

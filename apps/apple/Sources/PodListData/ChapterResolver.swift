@@ -17,13 +17,15 @@ public enum ChapterResolver {
                 }.first
         }
         let cached = try row.map { try ProtocolJSON.decode([Chapter].self, from: $0.chapters) } ?? []
-        if coreChapterLookupCounts(fetchedAt: row?.fetched) { return cached }
+        let settled = coreChapterLookupCounts(fetchedAt: row?.fetched)
+        // A later download can still have Chapters that weren't found without it.
+        if settled, !cached.isEmpty || stored == nil { return cached }
         let transport = try transport ?? origin.map { try HttpTransport(address: ServerAddress($0.absoluteString, allowInsecureLocalhost: true)) }
         var chapters: [Chapter] = [], artwork: Artwork?, failed = false
         if transport != nil {
             // The server's own, with links and pictures that the audio doesn't have.
             if cached.contains(where: { $0.url != nil || $0.artwork.flatMap { URL(string: $0.url) }.map { PictureInAudio($0) == nil } == true }) { chapters = cached }
-        } else if let raw = row?.chaptersURL, let url = URL(string: raw) {
+        } else if !settled, let raw = row?.chaptersURL, let url = URL(string: raw) {
             do { chapters = try publisherChapters(await publisher.read(url)) } catch { failed = true }
         }
         // A stored file answers for the audio; the publisher's copy has the same bytes. With a server,
@@ -38,7 +40,8 @@ public enum ChapterResolver {
                 if chapters.isEmpty { chapters = tag?.chapters ?? [] }
             } catch { failed = true }
         }
-        if let transport, chapters.isEmpty {
+        if settled, chapters.isEmpty, artwork == nil { return cached }
+        if let transport, !settled, chapters.isEmpty {
             var allowed = CharacterSet.urlPathAllowed; allowed.remove(charactersIn: "/?#%")
             let encoded = episodeID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
             do {
