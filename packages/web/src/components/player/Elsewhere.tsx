@@ -1,7 +1,7 @@
 import { AlertDialog } from "@base-ui/react/alert-dialog"
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
-import { Laptop, Smartphone, X } from "lucide-react"
+import { Laptop, Smartphone, Tablet, X } from "lucide-react"
 import { type ReactNode, useEffect, useRef } from "react"
 import { useShownValue } from "../../app/hooks.ts"
 import { playingViewAtom, toldAtom } from "../../app/playing.ts"
@@ -57,8 +57,10 @@ function Choice({
   )
 }
 
-const DeviceIcon = ({ kind }: { readonly kind: PlayingOther["kind"] }) => {
-  const Icon = kind === "android" ? Smartphone : Laptop
+// The iPhone and iPad apps are of the kind `desktop` too, so their names tell, as in the Apple apps.
+const DeviceIcon = ({ kind, name }: Pick<PlayingOther, "kind" | "name">) => {
+  const Icon =
+    kind === "android" || /iphone/i.test(name) ? Smartphone : /ipad/i.test(name) ? Tablet : Laptop
   return <Icon aria-hidden="true" className="size-4 shrink-0" />
 }
 
@@ -76,7 +78,7 @@ export function ElsewhereLine({ className = "" }: { readonly className?: string 
     if (bar._tag === "PlayingOn") {
       const { device, controlling, canControl, waiting } = bar
       return {
-        icon: <DeviceIcon kind={device.kind} />,
+        icon: <DeviceIcon {...device} />,
         text: controlling
           ? waiting
             ? `Asking ${device.name}…`
@@ -100,7 +102,7 @@ export function ElsewhereLine({ className = "" }: { readonly className?: string 
     }
     if (bar._tag === "Lost")
       return {
-        icon: <DeviceIcon kind={bar.device.kind} />,
+        icon: <DeviceIcon {...bar.device} />,
         text: `${bar.device.name} stopped answering at ${clock(bar.device.heardAt)}`,
         actions: (
           <Choice main onClick={() => choose("continueHere")}>

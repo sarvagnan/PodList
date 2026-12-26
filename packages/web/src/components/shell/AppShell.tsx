@@ -520,7 +520,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
                 </span>
               ) : (
                 <span className="block truncate text-small text-player-muted">
-                  {current.note ?? label}
+                  {current.note ?? recently ?? label}
                 </span>
               )}
             </span>
