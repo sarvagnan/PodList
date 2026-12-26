@@ -358,6 +358,44 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
             website_url) IS NOT (?2, ?3, ?4, ?5, ?6)",
         params![id, f.title, f.author, f.description, f.artwork_url, f.link],
     )?;
+    let (added, changed) = reconcile_episodes(db, id, &f.episodes)?;
+    if added > 0 || changed > 0 {
+        duration::WAKE.notify_one();
+    }
+    Ok(json!({"_tag":"Updated","added":added,"changed":changed}))
+}
+
+const MAX_GUID_PROBES: usize = 128;
+const GUID_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM episode WHERE subscription_id=? AND guid=?)";
+
+fn all_guids_known(db: &Connection, id: &str, episodes: &[ParsedEpisode]) -> Result<bool> {
+    if episodes.len() > MAX_GUID_PROBES {
+        return Ok(false);
+    }
+    let mut exists = db.prepare_cached(GUID_EXISTS)?;
+    for e in episodes {
+        if !exists.query_row([id, &e.guid], |r| r.get::<_, bool>(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn reconcile_episodes(
+    db: &Connection,
+    id: &str,
+    episodes: &[ParsedEpisode],
+) -> Result<(usize, usize)> {
+    // Exact GUIDs always win. Check the whole page before writing so a miss
+    // still reconciles against the original archive, including ambiguous matches.
+    let mut changed = 0;
+    if all_guids_known(db, id, episodes)? {
+        for e in episodes {
+            changed += update_episode(db, id, &e.guid, e)?;
+        }
+        return Ok((0, changed));
+    }
+
     let existing = db
         .prepare("SELECT guid,audio_url,title,published FROM episode WHERE subscription_id=?")?
         .query_map([id], |r| {
@@ -370,10 +408,9 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let index = EpisodeCandidateIndex::new(&existing);
-    let mut guids: HashSet<String> = f.episodes.iter().map(|e| e.guid.clone()).collect();
+    let mut guids: HashSet<String> = episodes.iter().map(|e| e.guid.clone()).collect();
     let mut added = 0;
-    let mut changed = 0;
-    for e in &f.episodes {
+    for e in episodes {
         let incoming = EpisodeIdentity {
             guid: e.guid.clone(),
             audio_url: e.audio_url.clone(),
@@ -384,9 +421,7 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
         let guid = old.map_or(&e.guid, |o| &o.guid);
         if old.is_none()
             && !db
-                .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM episode WHERE subscription_id=? AND guid=?)",
-                )?
+                .prepare_cached(GUID_EXISTS)?
                 .query_row([id, guid], |r| r.get::<_, bool>(0))?
         {
             let mut key = format!(
@@ -403,9 +438,16 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
             added += 1;
         } else {
             guids.insert(guid.clone());
-            changed += db
-                .prepare_cached(
-                    "UPDATE episode SET guid=?3, title=?4, title_folded=fold(?4), description=?5,
+            changed += update_episode(db, id, guid, e)?;
+        }
+    }
+    Ok((added, changed))
+}
+
+fn update_episode(db: &Connection, id: &str, guid: &str, e: &ParsedEpisode) -> Result<usize> {
+    Ok(db
+        .prepare_cached(
+            "UPDATE episode SET guid=?3, title=?4, title_folded=fold(?4), description=?5,
             description_folded=fold(?5), published=?6,
             duration=coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), audio_url=?8, artwork_url=?9,
             website_url=?10, chapters_url=?11, audio_updated_at=CASE WHEN abs(duration-?7)>30 THEN
@@ -414,27 +456,21 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
             AND guid=?2 AND (guid, title, description, published, duration, audio_url, artwork_url,
             website_url, chapters_url) IS NOT (?3, ?4, ?5, ?6,
             coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), ?8, ?9, ?10, ?11)",
-                )?
-                .execute(params![
-                    id,
-                    guid,
-                    e.guid,
-                    e.title,
-                    e.description,
-                    e.published,
-                    e.duration.filter(|d| *d > 0.),
-                    e.audio_url,
-                    e.artwork_url,
-                    e.link,
-                    e.chapters_url,
-                    now_ms()
-                ])?;
-        }
-    }
-    if added > 0 || changed > 0 {
-        duration::WAKE.notify_one();
-    }
-    Ok(json!({"_tag":"Updated","added":added,"changed":changed}))
+        )?
+        .execute(params![
+            id,
+            guid,
+            e.guid,
+            e.title,
+            e.description,
+            e.published,
+            e.duration.filter(|d| *d > 0.),
+            e.audio_url,
+            e.artwork_url,
+            e.link,
+            e.chapters_url,
+            now_ms()
+        ])?)
 }
 
 pub async fn read(h: HeaderMap, Json(body): Json<Value>) -> Result<Response> {
@@ -824,6 +860,106 @@ pub async fn directory(Query(q): Query<HashMap<String, String>>) -> Result<Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn archived_feed() -> (Connection, String, ParsedFeed) {
+        let db = db::open(":memory:").unwrap();
+        let feed = feeds::parse_feed(
+            r#"<rss><channel><title>News</title>
+            <item><guid>a</guid><title>Morning</title>
+            <enclosure url="https://example.org/a.mp3" type="audio/mpeg" length="42"/></item>
+            <item><guid>b</guid><title>Evening</title>
+            <enclosure url="https://example.org/b.mp3" type="audio/mpeg" length="42"/></item>
+            </channel></rss>"#,
+        )
+        .unwrap();
+        let id = add_sub(&db, "https://example.org/feed", &feed, true).unwrap();
+        assert_eq!(
+            reconcile_episodes(&db, &id, &feed.episodes).unwrap(),
+            (2, 0)
+        );
+        (db, id, feed)
+    }
+
+    #[test]
+    fn known_guids_are_scoped_and_bounded_and_duplicates_apply_in_order() {
+        let (db, id, feed) = archived_feed();
+        let other = add_sub(&db, "https://example.org/other", &feed, true).unwrap();
+        let mut page = vec![feed.episodes[0].clone(); MAX_GUID_PROBES + 1];
+        assert!(!all_guids_known(&db, &id, &page).unwrap());
+        page.pop();
+        assert!(all_guids_known(&db, &id, &page).unwrap());
+        assert!(!all_guids_known(&db, &other, &page).unwrap());
+
+        page.truncate(2);
+        page[0].title = "Temporary edit".into();
+        let cursor = cursors(&db).unwrap().library;
+        assert_eq!(reconcile_episodes(&db, &id, &page).unwrap(), (0, 2));
+        // The second copy restored the title and the omitted episode survived.
+        assert_eq!(
+            reconcile_episodes(&db, &id, &feed.episodes).unwrap(),
+            (0, 0)
+        );
+        assert_eq!(cursors(&db).unwrap().library, cursor + 2);
+    }
+
+    #[test]
+    fn late_guid_miss_preserves_identity_and_ambiguous_matches_insert() {
+        let (db, id, mut feed) = archived_feed();
+        let episode_id = |guid: &str| {
+            db.query_row("SELECT id FROM episode WHERE guid=?", [guid], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        let original = episode_id(&feed.episodes[1].guid);
+        feed.episodes[0].description = "Edited".into();
+        feed.episodes[1].guid = "renamed".into();
+        assert_eq!(
+            reconcile_episodes(&db, &id, &feed.episodes).unwrap(),
+            (0, 2)
+        );
+        assert_eq!(episode_id("renamed"), original);
+
+        // Audio points to one archived row, title and date to the other.
+        let mut ambiguous = feed.episodes[0].clone();
+        ambiguous.guid = "new".into();
+        ambiguous.audio_url = feed.episodes[1].audio_url.clone();
+        assert_eq!(reconcile_episodes(&db, &id, &[ambiguous]).unwrap(), (1, 0));
+        assert_eq!(episode_id("renamed"), original);
+    }
+
+    #[test]
+    fn failed_known_page_rolls_back_edits_and_feed_state_before_retry() {
+        let (mut db, id, mut feed) = archived_feed();
+        for e in &mut feed.episodes {
+            e.description = "Edited".into();
+        }
+        let result = Fetch {
+            feed: Some(Arc::new(feed)),
+            etag: Some("updated".into()),
+            modified: None,
+            resolved: None,
+        };
+        let cursor = cursors(&db).unwrap().library;
+        db.execute_batch(
+            "CREATE TEMP TRIGGER fail_second BEFORE UPDATE ON episode
+             WHEN (SELECT count(*) FROM episode WHERE description='Edited')=1
+             BEGIN SELECT RAISE(ABORT, 'second edit'); END;",
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(store(&tx, &id, result.clone()).is_err());
+        tx.rollback().unwrap();
+        assert_eq!(cursors(&db).unwrap().library, cursor);
+        let states: i64 = db
+            .query_row("SELECT count(*) FROM feed_state", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(states, 0);
+        db.execute_batch("DROP TRIGGER fail_second").unwrap();
+        let tx = db.transaction().unwrap();
+        assert_eq!(store(&tx, &id, result).unwrap()["changed"], 2);
+        tx.commit().unwrap();
+    }
 
     #[test]
     fn refresh_preserves_duration_only_for_the_same_audio() {
