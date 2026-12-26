@@ -20,6 +20,9 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         var offline = false
         /// Pixel doesn't answer commands, and gives no exact place.
         var silent = false
+        /// The server has moved playback, and waits for Pixel's exact place.
+        var waits = false
+        var held: Object?
         var handled: [String] = []
         var waiting: [Object] = []
         var requests: [Object] = []
@@ -61,6 +64,12 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
     }
     /// The connection breaks, and what was known has expired.
     func disconnects() { news(["_tag": "Disconnected"]); clock.advance(11); tick() }
+    func pixelTakesLongToStop() { set { $0.waits = true } }
+    func pixelHasStopped() {
+        guard let held = state.held else { return }
+        set { $0.held = nil }
+        news(held)
+    }
     func pixelIsSilent() { set { $0.silent = true } }
     /// A button on Pixel works this Device.
     func pixelPresses(_ button: Object, episode: String) {
@@ -101,7 +110,8 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
             let action = request["action"] as! Object
             set { $0.requests.append(action) }
             if state.offline { news(["_tag": "Failed", "id": request["id"]!, "unavailable": false]); continue }
-            news(["_tag": "Answered", "id": request["id"]!, "answer": answer(action)])
+            let answered: Object = ["_tag": "Answered", "id": request["id"]!, "answer": answer(action)]
+            if state.waits, action["_tag"] as? String == "Take" { set { $0.held = answered }; told() } else { news(answered) }
         }
     }
 

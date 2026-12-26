@@ -884,9 +884,9 @@ public final class PlaybackController {
         for step in 0..<600 {
             try await Task.sleep(for: .milliseconds(20))
             // Play while it plays does nothing, and says nothing.
-            if step > 50, !remote, !playing.view.moving { break }
+            if step > 50, !remote, playing.idle { break }
             if playing.lastMessage.count != said { throw AutomationFailure(playing.lastMessage.text) }
-            if remote ? playing.shown != shown && playing.there?.waiting != true : playing.carriedOut != done && !playing.view.moving || error != nil { break }
+            if remote ? playing.shown != shown && playing.there?.waiting != true : playing.carriedOut != done && playing.idle || error != nil { break }
         }
         await settle()
     }

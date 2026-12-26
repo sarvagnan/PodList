@@ -59,6 +59,9 @@ public final class PlayingDevice {
     @ObservationIgnored private var sent: (item: CorePlayingItem?, playing: Bool, at: Int64)?
     /// Count what was done and shown for a press here, for callers that report the result.
     @ObservationIgnored private(set) var carriedOut = 0
+    @ObservationIgnored private var toCarryOut = 0
+    /// What the rules asked for is done.
+    var idle: Bool { carriedOut == toCarryOut && !view.moving }
     @ObservationIgnored private(set) var shown = 0
     @ObservationIgnored private(set) var lastMessage: (count: Int, text: String) = (0, "")
     /// The last Play or Pause, until its effect is seen. A second press soon after means the opposite.
@@ -124,7 +127,11 @@ public final class PlayingDevice {
 
     private func reflect() {
         defer { player?.show() }
-        guard let device = subject else { mirror = nil; return }
+        guard let device = subject else {
+            // On its way here, it stays where the other Device was.
+            if !view.moving { mirror = nil }
+            return
+        }
         let item = device.item, now = clock.now(), plays = there?.playing == true
         let known = details?.episodeID == item.episodeId ? details : nil
         let elapsed = Double(max(0, now - device.asOf)) / 1000
@@ -305,6 +312,7 @@ public final class PlayingDevice {
         switch word {
         case let .effect(effect):
             let previous = effects
+            toCarryOut += 1
             effects = Task {
                 await previous?.value
                 await self.carryOut(effect)

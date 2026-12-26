@@ -157,6 +157,21 @@ struct PlayingDeviceTests {
         await bench.player.shutdown()
     }
 
+    /// The server gives playback to this Device at once, and then waits up to 3 seconds for the other's place.
+    @Test func whileMovingItStaysWhereTheOtherDeviceWas() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("b", at: 40); await bench.settle()
+        bench.hub.pixelTakesLongToStop()
+        bench.playing.choose(.moveHere); await bench.until { bench.playing.there == nil }
+        #expect(bench.playing.view.moving && bench.sounding.isEmpty)
+        #expect(bench.player.display?.episodeID == "b" && bench.player.display?.position == 40)
+        let press = Task { try await bench.player.carriedOut {} }
+        await bench.settle()
+        bench.hub.pixelHasStopped(); try await press.value
+        #expect(bench.sounding.count == 1 && bench.player.display?.episodeID == "b" && bench.player.display?.playing == true)
+        await bench.player.shutdown()
+    }
+
     @Test func aMoveThatCannotPlayLeavesTheOtherDeviceAlone() async throws {
         let bench = try await PlayingBench()
         bench.playable = false
@@ -358,6 +373,14 @@ struct PlayingDeviceTests {
         await bench.settle()
         bench.clock.advance(7); bench.hub.tick()
         await #expect(throws: (any Error).self) { try await result.value }
+        await bench.player.shutdown()
+    }
+
+    @Test func automationIsAnsweredOnceItPlaysHere() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        try await PlayPress.$canAsk.withValue(false) { try await bench.player.carriedOut { bench.player.play() } }
+        #expect(bench.player.display?.playing == true && bench.player.display?.position == 40 && bench.sounding.count == 1)
         await bench.player.shutdown()
     }
 
