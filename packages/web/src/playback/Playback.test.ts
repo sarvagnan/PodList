@@ -1741,6 +1741,8 @@ describe("Playing across Devices", () => {
       readonly first?: unknown
       readonly prepared?: boolean
       readonly refuse?: { now: boolean }
+      /** The other Device takes long to do what it is asked. */
+      readonly slow?: boolean
     } = {}
   ) =>
     Effect.gen(function* () {
@@ -1752,6 +1754,7 @@ describe("Playing across Devices", () => {
         if (url !== "/api/playing") return fetch(url, init)
         const request = JSON.parse(init.body as string) as Record<string, unknown>
         asked.push(request)
+        if (request._tag === "Command" && options.slow) return new Promise(() => {})
         if (request._tag === "Take") current = device(true, { item: request.item })
         const claimed = request._tag === "Claim" ? pressed.splice(0) : []
         const answer = {
@@ -1974,6 +1977,21 @@ describe("Playing across Devices", () => {
           )
         }),
       { first: device(false) }
+    )
+  )
+
+  it.live("a quick second press shows at once, before the other Device answers", () =>
+    withServer(
+      () =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          yield* choose("control")
+          yield* playback.toggle
+          expect((yield* view).bar).toMatchObject({ playing: false, waiting: true })
+          yield* playback.toggle
+          expect((yield* view).bar).toMatchObject({ playing: true, waiting: true })
+        }),
+      { first: device(false), slow: true }
     )
   )
 

@@ -977,8 +977,11 @@ export class Playback extends Context.Service<
         const send = (event: PlayingEvent): Effect.Effect<Effect.Effect<void>> =>
           Effect.suspend(() => {
             work = null
+            const before = asked
             if (event._tag === "Press") expectOf(event.button)
             client.send(event)
+            // A second press can leave the rules' view as it was, and the button still changes.
+            if (asked !== before) show(client.view())
             const fiber: typeof work = work
             work = null
             return fiber === null ? Effect.succeed(Effect.void) : Fiber.join(fiber)
