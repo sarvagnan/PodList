@@ -25,8 +25,7 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
     }
     private val host get() = checkNotNull(model.playbackHost)
     private val audio get() = shadowOf(RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java))
-    private val session get() = checkNotNull(service).get().onGetSession(androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
-        "test", 0, 0, 0, 0, true, android.os.Bundle.EMPTY, true))
+    private val session get() = checkNotNull(service).get().onGetSession(controller("test"))
 
     @Before fun link() { model.playing.open(rules) }
 
@@ -39,6 +38,19 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
     private fun mac(controlling: Boolean, playing: Boolean = true, position: Double = 20.0, waiting: Boolean = false) = CorePlayingView(true,
         CorePlayingBar.PlayingOn(CorePlayingOther("mac", "Mac", CoreDeviceKind.DESKTOP, item("b", position), System.currentTimeMillis(), System.currentTimeMillis()),
             playing, controlling, true, waiting), null, false, null)
+    private fun controller(name: String) = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+        name, 0, 0, 0, 0, true, android.os.Bundle.EMPTY, true)
+    /** As Media3 does for something picked in a car or by voice. */
+    private fun pickInTheCar(id: String, play: Boolean = true) {
+        val item = androidx.media3.common.MediaItem.Builder().setMediaId("entry:$DefaultPlaylistId:$id").build()
+        val set = checkNotNull(service).get().Browser().onSetMediaItems(session, controller("car"), mutableListOf(item), 0, 0)
+        await("found") { set.isDone }
+        session.player.setMediaItems(set.get().mediaItems, set.get().startIndex, set.get().startPositionMs)
+        session.player.prepare()
+        if (play) session.player.play()
+        settle()
+    }
+    private fun presses() = sent.filterIsInstance<CorePlayingEvent.Press>()
     private fun focus(change: Int) = audio.lastAudioFocusRequest.listener.onAudioFocusChange(change)
 
     @Test fun aPressOnlyAsksAndTheAnswerStartsSound() {
@@ -200,6 +212,40 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         assertSame(own, session.player)
         assertEquals("b", model.elsewhere.value?.metadata?.episodeId)
         assertEquals(false, model.playback.value?.active)
+    }
+
+    @Test fun aPickInTheCarPlaysOnTheOtherDevice() {
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        val own = session.player
+        // Media3 may see no change, and not ask to play, while the other Device plays already.
+        for ((playing, asks) in listOf(false to true, true to true, true to false)) {
+            model.playing.show(mac(controlling = true, playing = playing))
+            await("the Mac's player") { session.player !== own && session.player.playWhenReady == playing }
+            sent.clear()
+            pickInTheCar("c", play = asks)
+            val press = presses().single()
+            assertEquals("c", (press.button as CorePlayingButton.PlayEntry).item.episodeId)
+            assertFalse("Nobody can be asked", press.canAsk)
+            // It is used up, so Play means the Mac again.
+            sent.clear()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+            session.player.play()
+            settle()
+            assertEquals(listOf<CorePlayingButton>(CorePlayingButton.Play), presses().map { it.button })
+            assertEquals("Nothing changed here", "a", playlist().cursor ?: "a")
+            model.playing.show(mac(controlling = false))
+            await("own player") { session.player === own }
+        }
+    }
+
+    @Test fun aPickInTheCarReplacesWhatPlaysHere() {
+        start("a", 10.0, picked = true)
+        playing("a")
+        for (asks in listOf(true, false)) {
+            sent.clear()
+            pickInTheCar("c", play = asks)
+            assertEquals("c", (presses().single().button as CorePlayingButton.PlayEntry).item.episodeId)
+        }
     }
 
     @Test fun whileItMovesHereThePlayerKeepsShowingWhatMoves() {

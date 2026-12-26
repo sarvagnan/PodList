@@ -154,12 +154,17 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     /** The source that worked while getting ready, by Episode. */
     private var ready: Pair<String, String>? = null
     private lateinit var player: Player
-    private val otherPlayer = OtherDevicePlayer { press(it, canAsk = false) }
+    private val otherPlayer = OtherDevicePlayer(itemsSet = ::itemsSet) {
+        if (it == CorePlayingButton.Play && (chosen != null || chosenPlays())) enqueue { pressPlay(canAsk = false) }
+        else press(it, canAsk = false)
+    }
     /** A call or another app silenced this, and it may go on afterwards. */
     private var interrupted = false
     private var picked: Pick? = null
     /** A car or an assistant set this and will ask to play it next. */
-    private var chosen: Pair<CorePlayingItem, Long>? = null
+    private var chosen: Chosen? = null
+    /** That was pressed without waiting for the request to play, which can still follow. */
+    private var chosenPressedAt = NotPressed
     /** Someone moved to this place while it was paused, so it counts more than where another Device was. */
     private var exactPlace = false
     /** The Episode that a seek on its way was meant for. */
@@ -227,12 +232,12 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             override fun setPlaybackSpeed(speed: Float) { press(CorePlayingButton.SetSpeed(shortSpeed(speed)), canAsk = false) }
             override fun setPlaybackParameters(playbackParameters: PlaybackParameters) { setPlaybackSpeed(playbackParameters.speed) }
             override fun prepare() = Unit
-            override fun setMediaItem(mediaItem: MediaItem) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: List<MediaItem>) = Unit
-            override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) = Unit
+            override fun setMediaItem(mediaItem: MediaItem) = itemsSet()
+            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = itemsSet()
+            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = itemsSet()
+            override fun setMediaItems(mediaItems: List<MediaItem>) = itemsSet()
+            override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) = itemsSet()
+            override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) = itemsSet()
             override fun addMediaItem(mediaItem: MediaItem) = Unit
             override fun addMediaItem(index: Int, mediaItem: MediaItem) = Unit
             override fun addMediaItems(mediaItems: List<MediaItem>) = Unit
@@ -506,12 +511,21 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         seekFor = info?.episodeId
         press(CorePlayingButton.Seek(seconds), canAsk = false)
     }
+    /** Media3 took over what was chosen. It asks to play next, but not when something plays already. */
+    private fun itemsSet() {
+        if (chosen == null || !(devices.controlled?.playing ?: wanted())) return
+        enqueue {
+            pressPlay(canAsk = false)
+            chosenPressedAt = SystemClock.elapsedRealtime()
+        }
+    }
+    private fun chosenPlays() = SystemClock.elapsedRealtime() - chosenPressedAt < 500
     private suspend fun pressPlay(canAsk: Boolean) {
-        if (devices.controlled == null || chosen != null) {
-            chosen?.let { (item, at) ->
-                chosen = null
-                if (SystemClock.elapsedRealtime() - at < ChosenMillis) return pick(item, picked?.how ?: How.Row, canAsk)
-            }
+        val set = chosen?.takeIf { SystemClock.elapsedRealtime() - it.at < ChosenMillis }
+        chosen = null
+        if (set != null) return pick(set.item, set.how, canAsk)
+        if (!canAsk && chosenPlays()) { chosenPressedAt = NotPressed; return }
+        if (devices.controlled == null) {
             if (info == null) {
                 val session = model.session.value ?: return
                 val state = withContext(Dispatchers.IO) { session.db.loadState() }
@@ -1236,22 +1250,21 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                     // Only remembered here. Media3 asks to play next, and that is the press.
                     val local = checkNotNull(model.session.value) { "No Library" }
                     val car = carSource(local)
-                    val (pick, item) = when (val node = play.node) {
+                    val (how, item) = when (val node = play.node) {
                         is CarBrowse.Node.Entry -> {
                             require(withContext(Dispatchers.IO) { car.entry(node.playlist, node.episode) } != null)
-                            Pick(node.episode, How.Row) to itemFor(local, node.episode, node.playlist)
+                            How.Row to itemFor(local, node.episode, node.playlist)
                         }
                         is CarBrowse.Node.Episode -> {
                             withContext(Dispatchers.IO) {
                                 require(car.episode(node.episode) != null)
                                 checkNotNull(car.activePlaylist())
                             }
-                            Pick(node.episode, How.Now) to itemFor(local, node.episode, null)
+                            How.Now to itemFor(local, node.episode, null)
                         }
                         else -> throw NoSuchElementException("Not something to play")
                     }
-                    picked = pick
-                    chosen = item to SystemClock.elapsedRealtime()
+                    chosen = Chosen(item, how, SystemClock.elapsedRealtime())
                     if (info == null) follow()
                     return@result MediaSession.MediaItemsWithStartPosition(listOf(checkNotNull(requested)), 0, (item.position * 1000).toLong())
                 }
@@ -1289,6 +1302,7 @@ private const val SamePlace = 0.5
 /** How something was picked, which decides what Play records for it. */
 private enum class How { Now, Row, Entry, Switch }
 private class Pick(val episode: String, val how: How)
+private class Chosen(val item: CorePlayingItem, val how: How, val at: Long)
 
 /** Media3 has speeds as Float, where 1.2 isn't the 1.2 that was saved. */
 private fun shortSpeed(speed: Float) = Math.round(speed * 1000.0) / 1000.0
