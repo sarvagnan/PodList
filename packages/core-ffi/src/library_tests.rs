@@ -202,6 +202,7 @@ fn chapters_are_saved_for_the_addresses_they_were_read_from() {
         library.save_chapters(
             id.into(),
             CHAPTERS.into(),
+            None,
             at,
             chapters_url.map(Into::into),
             audio.into(),
@@ -249,6 +250,7 @@ fn chapters_read_from_an_earlier_address_change_nothing() {
         let saved = library.save_chapters(
             id.into(),
             CHAPTERS.into(),
+            None,
             Some(70),
             chapters_url.map(Into::into),
             audio.into(),
@@ -258,6 +260,7 @@ fn chapters_read_from_an_earlier_address_change_nothing() {
     let unreadable = library.save_chapters(
         "e1".into(),
         "{}".into(),
+        None,
         Some(70),
         json_url.map(Into::into),
         audio.into(),
@@ -369,6 +372,7 @@ fn a_brought_episode_keeps_its_chapters_until_its_recording_changes() {
         let saved = library.save_chapters(
             id.clone(),
             CHAPTERS.into(),
+            None,
             Some(70),
             chapters_url.map(Into::into),
             audio.into(),
@@ -399,6 +403,7 @@ fn a_brought_episode_keeps_its_chapters_until_its_recording_changes() {
     let late = library.save_chapters(
         id.clone(),
         CHAPTERS.into(),
+        None,
         Some(71),
         ONE.chapters.map(Into::into),
         ONE.audio.into(),
@@ -501,6 +506,7 @@ fn a_whole_feed_keeps_chapters_until_their_address_or_the_recording_changes() {
         let saved = library.save_chapters(
             id.into(),
             CHAPTERS.into(),
+            None,
             Some(70),
             item.chapters.map(Into::into),
             item.audio.into(),
@@ -596,6 +602,7 @@ fn an_episode_whose_guid_changes_keeps_its_id_and_its_chapters() {
         .save_chapters(
             id.clone(),
             CHAPTERS.into(),
+            None,
             Some(70),
             ONE.chapters.map(Into::into),
             ONE.audio.into(),

@@ -9,13 +9,18 @@ pub const INITIAL_PROBE_BYTES: usize = 16 * 1024;
 /// The longest tag that is read. Pictures make real ones a few megabytes. A longer one counts as
 /// unreadable: part of a tag must never pass for all of its chapters.
 pub const MAX_TAG_BYTES: usize = 32 * 1024 * 1024;
-/// Lookups saved before this moment (28 December 2026, UTC) read at most 512 KB of a tag, and ignored
-/// its pictures. They are made again at the next play.
-pub const WHOLE_TAGS_SINCE: i64 = 1_798_416_000_000;
+/// Lookups saved before this moment (1 February 2027, UTC) are of apps that read at most 512 KB of
+/// a tag, and ignored its pictures. They are made again at the next play.
+pub const WHOLE_TAGS_SINCE: i64 = 1_801_440_000_000;
 
 /// Whether a saved lookup still answers.
 pub fn lookup_counts(fetched_at: Option<i64>) -> bool {
     fetched_at.is_some_and(|at| at >= WHOLE_TAGS_SINCE)
+}
+
+/// What to save as the time of a lookup made now, so that it counts at once.
+pub fn lookup_time(now: i64) -> i64 {
+    now.max(WHOLE_TAGS_SINCE)
 }
 
 fn syncsafe(bytes: &[u8], at: usize) -> usize {
@@ -492,6 +497,8 @@ mod tests {
     fn lookups_of_part_of_a_tag_are_made_again() {
         assert!(!lookup_counts(None));
         assert!(!lookup_counts(Some(WHOLE_TAGS_SINCE - 1)));
-        assert!(lookup_counts(Some(WHOLE_TAGS_SINCE)));
+        // One of this app counts before that day too.
+        assert!(lookup_counts(Some(lookup_time(5))));
+        assert_eq!(lookup_time(i64::MAX), i64::MAX);
     }
 }

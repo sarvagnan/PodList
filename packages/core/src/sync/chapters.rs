@@ -3,8 +3,8 @@
 
 use super::transport::SyncTransport;
 use crate::domain::id3_chapters::{
-    MAX_TAG_BYTES, id3_tag_byte_length, lookup_counts, parse_json_chapters, picture_in_audio,
-    read_tag,
+    MAX_TAG_BYTES, id3_tag_byte_length, lookup_counts, lookup_time, parse_json_chapters,
+    picture_in_audio, read_tag,
 };
 use crate::domain::types::Chapter;
 use crate::storage::LocalDatabase;
@@ -67,12 +67,14 @@ pub fn look_up_chapters(
     if chapters.is_empty()
         && let Some(server) = server
     {
-        // Its answer stands, whatever became of the file.
         let id: String = url::form_urlencoded::byte_serialize(episode_id.as_bytes()).collect();
         let path = format!("/api/episodes/{id}/chapters");
         let answer = server.request("GET", &path, None).map_err(text)?;
         chapters = serde_json::from_str(&answer).map_err(text)?;
-        failure = None;
+        // None from it doesn't say that a file it can't see has none.
+        if !chapters.is_empty() {
+            failure = None;
+        }
     }
     if let Some(failure) = &failure
         && chapters.is_empty()
@@ -86,7 +88,9 @@ pub fn look_up_chapters(
         episode_id,
         &chapters,
         artwork.as_ref(),
-        failure.is_none().then(super::standalone::now_millis),
+        failure
+            .is_none()
+            .then(|| lookup_time(super::standalone::now_millis())),
         known.chapters_url.as_deref(),
         &known.audio_url,
     )

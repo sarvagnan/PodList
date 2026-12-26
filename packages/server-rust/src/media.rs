@@ -199,7 +199,7 @@ pub async fn chapters(State(app): State<Shared>, Path(id): Path<String>) -> Resu
                 url,
                 source,
                 updated,
-                found.complete.then(now_ms)
+                found.complete.then(|| lookup_time(now_ms()))
             ],
         )?;
         // Every Device gets the cover with its next sync.

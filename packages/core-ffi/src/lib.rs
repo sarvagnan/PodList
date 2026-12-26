@@ -13,8 +13,8 @@ use podlist_core::domain::episode_identity::{
 };
 use podlist_core::domain::feeds::{feed_poll_decision, parse_duration, parse_feed};
 use podlist_core::domain::id3_chapters::{
-    MAX_TAG_BYTES, id3_tag_byte_length, lookup_counts, parse_json_chapters, picture_in_audio,
-    read_tag,
+    MAX_TAG_BYTES, id3_tag_byte_length, lookup_counts, lookup_time, parse_json_chapters,
+    picture_in_audio, read_tag,
 };
 use podlist_core::domain::links::PodListLink;
 use podlist_core::domain::listening;
@@ -512,6 +512,12 @@ pub fn core_picture_in_audio(url: String) -> Option<PictureInAudio> {
 #[uniffi::export]
 pub fn core_chapter_lookup_counts(fetched_at: Option<i64>) -> bool {
     lookup_counts(fetched_at)
+}
+
+/// What to save as the time of a chapter lookup made now, so that it counts.
+#[uniffi::export]
+pub fn core_chapter_lookup_time(now: i64) -> i64 {
+    lookup_time(now)
 }
 
 fn serialize_stats(stats: listening::ListeningStats) -> Result<String, CoreFfiError> {
