@@ -1,13 +1,16 @@
-// One Device plays at a time: the built web app in two browsers, and the shared Rust client,
-// against a real server. Headless and without sound, with synthetic, disposable data.
+// One Device plays at a time: the built web app in two browsers, the shared Rust client, and the
+// desktop app without its window (`desktop-*`), against a real server. Headless and without sound,
+// with synthetic, disposable data.
 //
 //   cargo build --release --example playing_peer   (in packages/server-rust)
+//   cargo build --release --example session_peer   (in packages/core)
 //   pnpm --filter @podlist/web build
 //   node packages/server-rust/tests/playing-browser.mjs [--shots DIR] [--only NAME,NAME]
 //     [--browser chromium|firefox|webkit] [--server PATH] [--node]
 //
 // --server runs another server, like one from before protocol 13, and --node the Node one: only
-// `hidden` runs then, which checks that nothing of the feature shows and that playing works.
+// `hidden` and `desktop-hidden` run then, which check that nothing of the feature shows and that
+// playing works.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -153,11 +156,21 @@ const prepare = async (context) => {
 const openPage = async (context) => {
   const page = await context.newPage()
   page.setDefaultTimeout(8_000)
-  if (process.env.PLAYING_DEBUG)
+  if (process.env.PLAYING_DEBUG) {
+    const say = (...what) => console.log(new Date().toISOString().slice(17, 23), ...what)
     page.on("request", (request) => {
-      if (request.url().endsWith("/api/playing"))
-        console.log(new Date().toISOString().slice(17, 23), request.postData()?.slice(100, 460))
+      if (request.url().endsWith("/api/playing")) say(request.postData()?.slice(100, 460))
     })
+    page.on("response", async (response) => {
+      if (response.url().endsWith("/api/playing"))
+        say("answer", (await response.text().catch(String)).slice(0, 900))
+    })
+    page.on("websocket", (socket) => {
+      say("live opens")
+      socket.on("close", () => say("live closes"))
+      socket.on("framereceived", ({ payload }) => say("live", String(payload).slice(0, 900)))
+    })
+  }
   pages.push(page)
   page.on("pageerror", (error) => {
     // WebKit reports these two, and neither is a mistake: a list that measures itself, and a
@@ -174,9 +187,9 @@ const agents = {
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
 }
 let admin
-const access = async (body) => {
-  const answer = await admin.request.post(`${origin}/api/access`, {
-    headers: { origin },
+const access = async (body, at = origin) => {
+  const answer = await admin.request.post(`${at}/api/access`, {
+    headers: { origin: at },
     data: body
   })
   assert.equal(answer.status(), 200, await answer.text())
@@ -274,6 +287,97 @@ const peer = async (name = "Pixel") => {
       child.kill("SIGKILL")
       await exited
     }
+  }
+}
+
+const desktopName = `PodList Desktop (${{ darwin: "macOS", win32: "Windows" }[process.platform] ?? "Linux"})`
+/** The desktop app without its window, with the engine's own clock instead of sound. */
+const desktop = async (at = origin, own = null) => {
+  const child = spawn(
+    join(root, "packages/core/target/release/examples/session_peer"),
+    [mkdtempSync(join(dir, "desktop-"))],
+    { stdio: ["pipe", "pipe", "inherit"] }
+  )
+  const state = { player: null, library: null, notices: [], errors: [], answers: [], own: null }
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const said = JSON.parse(line)
+    if (process.env.PLAYING_DEBUG) console.log("desktop", line.slice(0, 300))
+    if ("answer" in said) state.answers.push(said.answer)
+    else if (said.kind === "player") state.player = said
+    else if (said.kind === "library") state.library = said
+    else if (said.kind === "notice") state.notices.push(said.message)
+    else if (said.kind === "error") state.errors.push(said.message)
+    else if (said.kind === "ownplaychoices") state.own = said
+    else if (said.kind === "panel") state.panel = said
+  })
+  const write = (line) => child.stdin.write(`${JSON.stringify(line)}\n`)
+  const send = (action, value = "", number = 0, id = "") => write({ action, id, value, number })
+  // An invitation is for the address that gave it.
+  const { code } = await access({ action: "invite" }, at)
+  const { serverId } = await access({ action: "status" })
+  send("connect", `${at}/devices#pair=${encodeURIComponent(code)}&server=${serverId}`)
+  await until(
+    "the desktop app has the Library",
+    () => state.library?.items.length > 0 && !state.library.busy,
+    20_000
+  )
+  // What the window kept from before the choices were shared.
+  if (own) send("ownPlayChoices", JSON.stringify(own))
+  return {
+    state,
+    send,
+    where: () => state.player?.elsewhere ?? {},
+    plays: () =>
+      until("the desktop app plays", () => state.player?.playing && !state.player.elsewhere.status),
+    stops: (time) =>
+      until(
+        "the desktop app stops",
+        () => !state.player?.playing || state.player.elsewhere.status,
+        time
+      ),
+    shows: (status, time) =>
+      until(
+        `the desktop app shows ${status}`,
+        () => state.player?.elsewhere.status === status,
+        time
+      ),
+    play: (index, how = "playRow") => {
+      const { episodeId } = library.playlists[0].entries[index]
+      send(how, "default", 0, episodeId)
+      return episodeId
+    },
+    choose: (choice) => send("choose", choice),
+    /** As the `podlist` command does. */
+    tool: async (tool, args = {}) => {
+      const before = state.answers.length
+      write({ tool, arguments: args })
+      await until(`an answer to ${tool}`, () => state.answers.length > before)
+      return state.answers.at(-1)
+    },
+    end: async () => {
+      if (child.exitCode !== null || child.signalCode) return
+      const exited = once(child, "exit")
+      child.stdin.end()
+      const late = setTimeout(() => child.kill("SIGKILL"), 5000)
+      await exited
+      clearTimeout(late)
+    }
+  }
+}
+const withDesktop = (run) => async () => {
+  const desk = await desktop()
+  try {
+    await run(desk)
+  } catch (error) {
+    console.log(
+      "desktop:",
+      JSON.stringify(desk.state.player),
+      desk.state.notices,
+      desk.state.errors
+    )
+    throw error
+  } finally {
+    await desk.end()
   }
 }
 
@@ -768,6 +872,346 @@ scenario("revoked", async () => {
   await guest.context.close()
 })
 
+scenario(
+  "desktop-move",
+  withDesktop(async (desk) => {
+    desk.play(1)
+    await desk.plays()
+    await shows(mac.page, `Playing on ${desktopName}`)
+    desk.send("seek", "", 400)
+    desk.send("sleep", "", 30)
+    await until("the seek", () => desk.state.player.position >= 400)
+    await delay(500)
+    await button(mac.page, "Move here").click()
+    const here = await plays(mac.page)
+    near(here.at, 401, 4)
+    await desk.shows("playing")
+    assert.equal(desk.where().name, "Mac browser")
+    assert.equal(desk.where().phone, false)
+    // The sleep timer went along.
+    await player(mac.page)
+      .getByRole("button", { name: /^Sleep timer: (29|30) min/ })
+      .waitFor()
+    desk.choose("moveHere")
+    await desk.plays()
+    await silent(mac.page)
+    near(desk.state.player.position, here.at + 1, 5)
+    assert.equal(desk.state.player.sleep_mode, "timer")
+    near(desk.state.player.sleep_left, 1800, 15)
+    await shows(mac.page, `Playing on ${desktopName}`)
+  })
+)
+
+scenario(
+  "desktop-controls",
+  withDesktop(async (desk) => {
+    await button(mac.page, "Play").click()
+    await plays(mac.page)
+    await desk.shows("playing")
+    assert(desk.where().can_control)
+    desk.choose("control")
+    await until("it controls", () => desk.where().controlling)
+    const before = (await sounds(mac.page)).at
+    desk.send("skip", "", 30)
+    await until("the skip", async () => ((await sounds(mac.page))?.at ?? 0) > before + 25)
+    desk.send("toggle")
+    await silent(mac.page)
+    await desk.shows("paused")
+    desk.send("toggle")
+    await plays(mac.page)
+    desk.send("speed", "", 1.5)
+    await until("the speed", async () => (await sounds(mac.page))?.rate === 1.5)
+    await until("it shows the speed", () => desk.state.player.speed === 1.5)
+    desk.send("sleep", "", 15)
+    await player(mac.page)
+      .getByRole("button", { name: /^Sleep timer: 15 min/ })
+      .waitFor()
+    // The command and AI agents control it as well, and are told what plays where.
+    const now = await desk.tool("now_playing")
+    assert.equal(now.structuredContent.playing_on, "Mac browser")
+    assert.equal(now.structuredContent.controlling, true)
+    assert.equal((await desk.tool("seek", { position: 100 })).isError, false)
+    await until("the seek", async () => Math.abs(((await sounds(mac.page))?.at ?? 0) - 101) < 5)
+    assert.equal((await desk.tool("pause")).isError, false)
+    await silent(mac.page)
+    assert.equal((await desk.tool("play")).isError, false)
+    await plays(mac.page)
+    assert.equal(desk.state.player.playing && !desk.where().status, false)
+    desk.send("speed", "", 1)
+    desk.send("sleep", "", 0)
+    await until("the speed again", async () => (await sounds(mac.page))?.rate === 1)
+    desk.choose("releaseControl")
+    await until("it lets go", () => !desk.where().controlling)
+    assert(await sounds(mac.page))
+  })
+)
+
+scenario(
+  "desktop-controlled",
+  withDesktop(async (desk) => {
+    desk.play(2)
+    await desk.plays()
+    await shows(mac.page, `Playing on ${desktopName}`)
+    await button(mac.page, "Control").click()
+    await button(mac.page, "Pause").click()
+    await desk.stops()
+    await button(mac.page, "Play").click()
+    await desk.plays()
+    const before = desk.state.player.position
+    await button(mac.page, "Forward 30 seconds").click()
+    await until("the skip", () => desk.state.player.position > before + 25)
+    // Another Episode, picked in the browser.
+    await mac.page
+      .getByRole("button", { name: /^Play .* from here$/ })
+      .nth(1)
+      .click()
+    await answer(mac.page, `Play on ${desktopName}`)
+    await until(
+      "the other Episode",
+      () =>
+        desk.state.player.id === library.playlists[0].entries[1].episodeId ||
+        desk.state.player.id === library.playlists[0].entries[2].episodeId
+    )
+    await desk.plays()
+    assert.equal(await sounds(mac.page), null)
+  })
+)
+
+scenario(
+  "desktop-question",
+  withDesktop(async (desk) => {
+    await button(mac.page, "Play").click()
+    await plays(mac.page)
+    await desk.shows("playing")
+    desk.send("toggle")
+    await until("it asks", () => desk.where().question)
+    assert.equal(desk.where().question.same_episode, true)
+    desk.choose("cancel")
+    await until("the question goes", () => !desk.where().question)
+    assert(await sounds(mac.page))
+    const other = desk.play(3)
+    await until("it asks", () => desk.where().question)
+    assert.equal(desk.where().question.same_episode, false)
+    assert(desk.where().question.title.length > 0)
+    desk.choose("playHere")
+    await desk.plays()
+    assert.equal(desk.state.player.id, other)
+    await silent(mac.page)
+    await shows(mac.page, `Playing on ${desktopName}`)
+    // Nobody can be asked on the command line.
+    await button(mac.page, "Move here").click()
+    await plays(mac.page)
+    await desk.shows("playing")
+    const { episodeId } = library.playlists[0].entries[2]
+    const answered = await desk.tool("play_in_playlist", {
+      episode_id: episodeId,
+      playlist_id: "default"
+    })
+    assert.equal(answered.isError, false, JSON.stringify(answered))
+    assert(!desk.where().question)
+    await until("one of them plays it", async () => {
+      const here = desk.state.player.playing && !desk.where().status
+      return desk.state.player.id === episodeId && here !== ((await sounds(mac.page)) !== null)
+    })
+    // It is wherever the player shows it.
+    desk.send(desk.where().status ? "choose" : "toggle", "moveHere")
+  })
+)
+
+scenario(
+  "desktop-noanswer",
+  withDesktop(async (desk) => {
+    const pixel = await peer()
+    try {
+      await pixel.play(itemOf(1, 700))
+      await desk.shows("playing")
+      assert.equal(desk.where().phone, false)
+      pixel.freeze()
+      desk.choose("control")
+      await until("it controls", () => desk.where().controlling)
+      desk.send("toggle")
+      await until("it says so", () => desk.state.notices.includes("Pixel didn’t answer"))
+      const from = Date.now()
+      desk.choose("moveHere")
+      await until("it moves", () => desk.where().moving)
+      await desk.plays()
+      assert(Date.now() - from < 8000)
+      near(desk.state.player.position, 700 + (Date.now() - from) / 1000, 8)
+    } finally {
+      await pixel.end()
+    }
+  })
+)
+
+scenario(
+  "desktop-lost",
+  withDesktop(async (desk) => {
+    const pixel = await peer()
+    await pixel.play(itemOf(1, 800))
+    await desk.shows("playing")
+    await pixel.end()
+    await desk.shows("lost", 45_000)
+    assert(desk.where().at > 0)
+    desk.choose("continueHere")
+    await desk.plays()
+    near(desk.state.player.position, 805, 10)
+  })
+)
+
+scenario("desktop-offline", async () => {
+  const line = await cuttable()
+  const desk = await desktop(line.origin)
+  try {
+    await button(mac.page, "Play").click()
+    await plays(mac.page)
+    await desk.shows("playing")
+    line.cut()
+    await until("it forgets", () => !desk.where().status, 15_000)
+    desk.play(1)
+    await desk.plays()
+    assert(!desk.where().question)
+    await line.open()
+    await silent(mac.page, 40_000)
+    await shows(mac.page, `Playing on ${desktopName}`)
+    assert(desk.state.player.playing)
+    // Playback is moved while it can't be reached. It stops when it hears of that.
+    line.cut()
+    await button(mac.page, "Move here").click()
+    await plays(mac.page)
+    assert(desk.state.player.playing)
+    await line.open()
+    await desk.shows("playing", 40_000)
+    assert(await sounds(mac.page))
+  } finally {
+    await desk.end()
+    line.cut()
+  }
+})
+
+scenario(
+  "desktop-restart",
+  withDesktop(async (desk) => {
+    desk.play(1)
+    await desk.plays()
+    await shows(mac.page, `Playing on ${desktopName}`)
+    await stop()
+    await delay(1000)
+    assert(desk.state.player.playing)
+    await start()
+    // Both connect again by themselves. Until then the server knows of nobody who plays, so a
+    // press does nothing and controlling ends.
+    await shows(mac.page, `Playing on ${desktopName}`, 30_000)
+    const from = Date.now()
+    await until(
+      "Pause arrives",
+      async () => {
+        for (const name of ["Control", "Pause"]) {
+          const found = button(mac.page, name)
+          if (await found.isVisible()) await found.click({ timeout: 500 }).catch(() => {})
+        }
+        return desk.stops(2000).catch(() => false)
+      },
+      40_000
+    )
+    if (process.env.PLAYING_DEBUG) console.log("paused after", Date.now() - from, "ms")
+    desk.send("toggle")
+    await desk.plays()
+  })
+)
+
+scenario(
+  "desktop-quits",
+  withDesktop(async (desk) => {
+    desk.play(1)
+    await desk.plays()
+    await shows(mac.page, `Playing on ${desktopName}`)
+    const from = Date.now()
+    await desk.end()
+    assert(Date.now() - from < 3000, "it quits at once")
+    await hidden(mac.page, `Playing on ${desktopName}`)
+    await shows(mac.page, `Played on ${desktopName}`)
+  })
+)
+
+scenario("desktop-revoked", async () => {
+  const known = new Set((await access({ action: "status" })).devices.map((d) => d.id))
+  const desk = await desktop()
+  try {
+    desk.play(1)
+    await desk.plays()
+    await shows(mac.page, `Playing on ${desktopName}`)
+    const { devices } = await access({ action: "status" })
+    await access({ action: "revoke", id: devices.find((d) => !known.has(d.id)).id })
+    await hidden(mac.page, `Playing on ${desktopName}`)
+    assert(desk.state.player.playing)
+    desk.send("toggle")
+    await desk.stops()
+    desk.send("toggle")
+    await desk.plays()
+  } finally {
+    await desk.end()
+  }
+})
+
+scenario("desktop-choices", async () => {
+  await push([
+    {
+      _tag: "SetPlayChoices",
+      choices: { playPlacement: "top", resumeContext: true },
+      ifUnset: false
+    }
+  ])
+  const desk = await desktop(origin, { playPlacement: "beforeCurrent", resumeContext: true })
+  try {
+    await until("it is told", () =>
+      desk.state.notices.includes(
+        "Play puts an Episode is now “At the top of the Playlist”, as on your other devices."
+      )
+    )
+    assert.deepEqual(Object.keys(desk.state.own), ["kind"])
+    desk.send("settings")
+    await until("the settings", () => desk.state.panel?.panel === "settings")
+    desk.send("playlistPlay", "top")
+    await until("saved", async () => (await state()).playChoices?.playlistPlay === "top")
+    // A change elsewhere arrives at once, over the live connection.
+    const from = Date.now()
+    await push([{ _tag: "SetPlayChoices", choices: { playlistPlay: "keep" }, ifUnset: false }])
+    await until("it arrives", () => desk.state.panel.play?.playlistPlay === "keep")
+    assert(Date.now() - from < 3000, `${Date.now() - from} ms`)
+  } finally {
+    await desk.end()
+  }
+})
+
+scenario(
+  "desktop-speed",
+  withDesktop(async (desk) => {
+    desk.play(1)
+    await desk.plays()
+    const speed = async (all, own, plays) => {
+      await until(`all ${all}`, async () => (await state()).playbackSettings.speed === all)
+      await until(`own ${own}, plays ${plays}`, () => {
+        const now = desk.state.player
+        return now.podcast_speed === own && now.speed === plays && now.all_speed === all
+      })
+    }
+    desk.send("speed", "", 1.75)
+    await speed(1.75, null, 1.75)
+    desk.send("speed", "", 1.25, "podcast")
+    await speed(1.75, 1.25, 1.25)
+    desk.send("speed", "", 2)
+    await speed(2, 1.25, 1.25)
+    // A tool has no menu to choose what it is for.
+    const told = await desk.tool("set_speed", { speed: 1.5 })
+    assert.equal(told.structuredContent.speed, 1.5)
+    await speed(2, 1.5, 1.5)
+    desk.send("speed", "", 0, "likeAll")
+    await speed(2, null, 2)
+    desk.send("speed", "", 1)
+    await speed(1, null, 1)
+  })
+)
+
 const state = async () => {
   const answer = await admin.request.get(`${origin}/api/sync/pull?since=0`, {
     headers: { "x-podlist-protocol-version": values.server ? "12" : "13" }
@@ -827,6 +1271,27 @@ const hiddenEverywhere = async () => {
   await until("the speed is saved", async () => (await state()).playbackSettings.speed === 2)
 }
 
+const desktopHidden = withDesktop(async (desk) => {
+  await button(mac.page, "Play").click()
+  await plays(mac.page)
+  desk.play(1)
+  await desk.plays()
+  await delay(3000)
+  assert(await sounds(mac.page))
+  assert(desk.state.player.playing)
+  assert.equal(desk.where().status, "")
+  assert(!desk.where().question && !desk.where().offer)
+  assert.equal((await desk.tool("now_playing")).structuredContent.playing_on, undefined)
+  desk.send("settings")
+  await until("the settings", () => desk.state.panel?.panel === "settings")
+  assert.equal(desk.state.panel.play_shared, Boolean(values.node))
+  desk.send("playlistPlay", "top")
+  if (values.node)
+    await until("it is shared", async () => (await state()).playChoices?.playlistPlay === "top")
+  else await until("it is kept", () => desk.state.own?.playlistPlay === "top")
+  await button(mac.page, "Pause").click()
+})
+
 let failed = 0
 try {
   await start()
@@ -855,7 +1320,10 @@ try {
   }
   const only = values.only?.split(",")
   const wanted = old
-    ? [["hidden", hiddenEverywhere]]
+    ? [
+        ["hidden", hiddenEverywhere],
+        ["desktop-hidden", desktopHidden]
+      ]
     : scenarios.filter(([name]) => !only || only.includes(name))
   for (const [name, run] of wanted) {
     const from = Date.now()
