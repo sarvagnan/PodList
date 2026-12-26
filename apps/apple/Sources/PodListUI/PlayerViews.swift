@@ -242,6 +242,7 @@ private struct PlayerChapterControls: SwiftUI.View {
     let controller: PlaybackController
     let openChapters: () -> Void
     let focus: NowPlayingFocusBindings?
+    @Environment(\.macTextScale) private var textScale
 
     var body: some SwiftUI.View {
         if !controller.chapterRows.isEmpty {
@@ -265,6 +266,8 @@ private struct PlayerChapterControls: SwiftUI.View {
             .macContentFont(.caption2).buttonStyle(.borderless)
             .foregroundStyle(MacRowAccentStyle())
             .opacity(controller.acceptsButtons ? 1 : 0.5)
+            // The buttons are taller than the text, and would push the podcast into the seek bar.
+            .frame(height: 14 * textScale)
         }
     }
 }
