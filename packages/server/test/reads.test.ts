@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { describe, expect, it } from "@effect/vitest"
+import { describe, expect, it, vi } from "@effect/vitest"
 import { PodListApi, Reads } from "@podlist/api"
 import {
   Library,
@@ -177,6 +177,64 @@ describe("online View parity", () => {
       )
     )
 })
+
+it.effect("uses fast page counts only while all podcasts are subscribed", () =>
+  Effect.gen(function* () {
+    const view = Schema.decodeUnknownSync(View.View)({
+      id: "unplayed",
+      name: "Unplayed",
+      filter: { played: "unplayed" },
+      sort: "publishedDesc",
+      limit: null
+    })
+    const initial = Schema.decodeUnknownSync(State.State)(vectors.state)
+    yield* seed(vectors.episodes, new State.State({ ...initial, views: [view] }))
+    const sql = yield* SqlClient.SqlClient
+    const reads = yield* make
+    // Played state may arrive before its episode. It must not reduce the unplayed total.
+    yield* sql`INSERT INTO episode_state (episode_id, played_at) VALUES ('missing', 1)`
+    yield* sql`UPDATE subscription SET unsubscribed_at = NULL WHERE id = 'gone'`
+    const library = new Reads.FilterRequest({ filter: {}, sort: "publishedDesc", limit: null })
+    const queries = vi.spyOn(sql, "unsafe")
+    const all = yield* reads.filter(library)
+    const first = yield* reads.view(view.id, { pageSize: 4 })
+    try {
+      for (const input of [library, view]) {
+        const fast = ViewQuery.compileCount(input, Units.EpochMillis.make(0), {
+          allSubscribed: true
+        })
+        expect(queries).toHaveBeenCalledWith(fast.sql, fast.params)
+      }
+    } finally {
+      queries.mockRestore()
+    }
+    expect(all.total).toBe(8)
+    expect(all.items).toHaveLength(all.total)
+    expect(first.total).toBe(7)
+    expect(first.continuation).toEqual(expect.any(String))
+    const next = { pageSize: 4, continuation: first.continuation! }
+    const second = yield* reads.view(view.id, next)
+    expect(second.total).toBe(first.total)
+    expect(second.continuation).toBeNull()
+    expect([...first.items, ...second.items].map((item) => item.id)).toEqual([
+      "h",
+      "e",
+      "f",
+      "g",
+      "a",
+      "c",
+      "d"
+    ])
+
+    yield* sql`UPDATE subscription SET unsubscribed_at = 1 WHERE id = 'gone'`
+    expect((yield* Effect.flip(reads.view(view.id, next)))._tag).toBe("ReadChanged")
+    const after = yield* reads.view(view.id, {})
+    // The Star and Playlist Entry retain e and f. Only g disappears.
+    expect(after.items.map((item) => item.id)).toEqual(["h", "e", "f", "a", "c", "d"])
+    expect(after.total).toBe(after.items.length)
+    expect(after.continuation).toBeNull()
+  }).pipe(Effect.provide(services))
+)
 
 it.effect(
   "continuations bind query and size, reject tampering and restart on changed State or Library",
