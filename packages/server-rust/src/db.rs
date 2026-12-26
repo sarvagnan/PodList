@@ -5,7 +5,7 @@ use podlist_core::domain::{
 };
 use rusqlite::{OpenFlags, functions::FunctionFlags, params};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(serde::Deserialize)]
 struct Migration {
@@ -170,7 +170,62 @@ pub fn load(db: &Connection) -> Result<Library> {
     Ok(library)
 }
 
-pub fn save(tx: &Connection, before: &Library, after: &Library, ops: &[Operation]) -> Result<()> {
+// One exhaustive decision governs both replay and persistence. A new
+// change must declare its episode-state dependencies before it can compile.
+pub enum EpisodeChanges<'a> {
+    Independent,
+    ById(HashSet<&'a String>),
+    All,
+}
+
+pub fn episode_changes(ops: &[Operation]) -> EpisodeChanges<'_> {
+    let mut ids: Option<HashSet<_>> = None;
+    for op in ops {
+        match &op.change {
+            Change::MarkPlayed { episode_id, .. }
+            | Change::MarkUnplayed { episode_id }
+            | Change::SetStar { episode_id, .. } => {
+                ids.get_or_insert_default().insert(episode_id);
+            }
+            Change::MarkSubscriptionPlayed { .. } => {
+                // Expansion reads played status even when it generates no MarkPlayed.
+                ids.get_or_insert_default();
+            }
+            // Rewind may clear any episode in the selected playlist's history.
+            Change::Rewind { .. } => return EpisodeChanges::All,
+            Change::AddEntry { .. }
+            | Change::MoveEntry { .. }
+            | Change::RemoveEntry { .. }
+            | Change::SetCursor { .. }
+            | Change::ReportPosition { .. }
+            | Change::RecordListening { .. }
+            | Change::CreatePlaylist { .. }
+            | Change::RenamePlaylist { .. }
+            | Change::SetClearOnPlayed { .. }
+            | Change::DeletePlaylist { .. }
+            | Change::PurgePlaylist { .. }
+            | Change::RestorePlaylist { .. }
+            | Change::SetTrashDays { .. }
+            | Change::SetFeedRefreshInterval { .. }
+            | Change::SetActivePlaylist { .. }
+            | Change::SaveView { .. }
+            | Change::DeleteView { .. }
+            | Change::SetDownloadRule { .. }
+            | Change::SetAudioSettings { .. }
+            | Change::SetPlayChoices { .. }
+            | Change::SetPlaybackSettings { .. }
+            | Change::SetSubscriptionOverrides { .. } => {}
+        }
+    }
+    ids.map_or(EpisodeChanges::Independent, EpisodeChanges::ById)
+}
+
+pub fn save(
+    tx: &Connection,
+    before: &Library,
+    after: &Library,
+    episodes: EpisodeChanges<'_>,
+) -> Result<()> {
     let first: bool = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM setting)", [], |r| r.get(0))?;
     macro_rules! setting {
         ($field:ident,$key:literal) => {
@@ -255,28 +310,19 @@ pub fn save(tx: &Connection, before: &Library, after: &Library, ops: &[Operation
             }
         }
     }
+    let changed = match episodes {
+        EpisodeChanges::Independent => return Ok(()),
+        EpisodeChanges::ById(ids) => ids,
+        EpisodeChanges::All => before
+            .episode_states
+            .keys()
+            .chain(after.episode_states.keys())
+            .collect(),
+    };
     let mut put = tx.prepare_cached(
         "INSERT OR REPLACE INTO episode_state(episode_id, played_at, played_source, starred)
             VALUES (?, ?, ?, ?)",
     )?;
-    // Rewind can change any finished entry in the selected history. Other
-    // edits identify every affected episode, including expanded MarkPlayed.
-    let mut changed = std::collections::HashSet::new();
-    for op in ops {
-        match &op.change {
-            Change::MarkPlayed { episode_id, .. }
-            | Change::MarkUnplayed { episode_id }
-            | Change::SetStar { episode_id, .. } => {
-                changed.insert(episode_id);
-            }
-            Change::Rewind { .. } => {
-                changed.extend(before.episode_states.keys());
-                changed.extend(after.episode_states.keys());
-                break;
-            }
-            _ => {}
-        }
-    }
     for id in changed {
         let new = after.episode_states.get(id);
         if new == before.episode_states.get(id) {
