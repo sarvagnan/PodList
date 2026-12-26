@@ -881,17 +881,34 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
         }
     }
 
-    @Synchronized
-    fun subscriptionRows(): List<Row> {
-        val rows = queryRows("""
+    // A loan can stop before Rust opens the Library. Portable migration 7 commits the
+    // backfill and all three triggers together. They keep working after Kotlin takes it back.
+    // Check the current snapshot, since Rust can migrate an already open Library.
+    private fun hasEpisodeTotals() = query("""
+        SELECT count(*) AS n FROM sqlite_schema
+        WHERE (type = 'table' AND name IN ('_podlist_migrations', 'episode_totals'))
+           OR (type = 'trigger' AND tbl_name = 'episode'
+               AND name IN ('episode_total_insert', 'episode_total_delete', 'episode_total_move'))
+    """.trimIndent()).single()["n"] == 5L &&
+        query("SELECT 1 FROM _podlist_migrations WHERE scope = 'portable' AND id = 7 AND name = 'episode_totals_by_subscription'").isNotEmpty()
+
+    internal fun subscriptionRowsSql(): String {
+        val counts = if (hasEpisodeTotals()) "episode_totals"
+            else "(SELECT subscription_id, count(*) AS episodes FROM episode GROUP BY subscription_id)"
+        return """
             SELECT s.*, f.failures AS refresh_failures, f.checked_at AS refresh_checked_at,
-              COALESCE(ec.cnt, 0) AS episode_count, rm.value AS refreshed_at
+              COALESCE(ec.episodes, 0) AS episode_count, rm.value AS refreshed_at
             FROM subscription s
             LEFT JOIN ${owner().feedChecks} f ON f.subscription_id = s.id
-            LEFT JOIN (SELECT subscription_id, count(*) AS cnt FROM episode GROUP BY subscription_id) ec ON ec.subscription_id = s.id
+            LEFT JOIN $counts ec ON ec.subscription_id = s.id
             LEFT JOIN sync_meta rm ON rm.key = 'feedRefreshed:' || s.id
             ORDER BY s.title COLLATE NOCASE, s.id
-        """.trimIndent())
+        """.trimIndent()
+    }
+
+    @Synchronized
+    fun subscriptionRows(): List<Row> {
+        val rows = queryRows(subscriptionRowsSql())
         val overrides = pendingSubscriptionOverrides().associateBy { it.subscriptionId }
         for (row in rows) {
             row["refreshed_at"] = (row["refreshed_at"] as? String)?.toLongOrNull()
