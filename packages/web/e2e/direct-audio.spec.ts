@@ -8,6 +8,31 @@ test.beforeEach(async () => {
 })
 test.afterEach(() => demo.stop())
 
+test("the playlist opens while core.wasm is pending and Play uses that same load", async ({
+  page
+}) => {
+  const core = /\/core-[^/]+\.wasm$/
+  const pending = Promise.withResolvers<void>()
+  let requests = 0
+  await page.route(core, async (route) => {
+    requests++
+    await pending.promise
+    await route.continue()
+  })
+  try {
+    await page.goto(`${demo.base}/playlists/default`)
+    const play = page.getByRole("button", { name: "Play Joinery without screws from here" })
+    await expect(play).toBeVisible()
+    expect(requests).toBe(1)
+    await play.click()
+  } finally {
+    pending.resolve()
+  }
+  const player = page.getByRole("region", { name: "Now playing" })
+  await expect(player.getByRole("button", { name: "Pause", exact: true })).toBeVisible()
+  expect(requests).toBe(1)
+})
+
 test("streams with the server unreachable and explains what still works", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${demo.base}/playlists/default`)

@@ -1,5 +1,27 @@
 import { expect, test } from "@playwright/test"
 
+test("a failed core download still leaves saved edits behind the upgrade gate", async ({
+  page
+}) => {
+  const journal = JSON.stringify([
+    { id: "unsent", change: { _tag: "SetStar", episodeId: "episode", starred: true } }
+  ])
+  await page.addInitScript((value) => localStorage.setItem("podlist:journal", value), journal)
+  const core = /\/core-[^/]+\.wasm$/
+  await page.route(core, (route) => route.abort())
+  const failed = page.waitForEvent("requestfailed", (request) => core.test(request.url()))
+  await page.goto("/")
+  await failed
+  await expect(page.getByText(/previous database could not be found/)).toBeVisible()
+  await expect(page.getByRole("navigation")).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem("podlist:journal"))).toBe(journal)
+
+  // Simulate recovery of the orphaned journal, then retry without WASM.
+  await page.evaluate(() => localStorage.removeItem("podlist:journal"))
+  await page.getByRole("button", { name: "Retry" }).click()
+  await expect(page.getByRole("navigation").first()).toBeVisible()
+})
+
 test("a returning browser unregisters its worker and clears old app caches", async ({ page }) => {
   await page.goto("/")
   // Finish this page's own startup cleanup before seeding the previous version.
