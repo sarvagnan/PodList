@@ -1410,6 +1410,14 @@ export function buildPlayingDeviceVectors() {
     event(2_500, { _tag: "Prepared", id: 3 })
   )
   add(
+    "The Episode that plays there is picked from another Playlist, while controlling",
+    ...connected(status(1, mac())),
+    choose(500, "control"),
+    press(1_000, pick(item("e", 20, { playlistId: "walk" })), {
+      requests: [command(1_000, 1, pick(item("e", 20, { playlistId: "walk" })))]
+    })
+  )
+  add(
     "A chapter of the Episode that plays there, while controlling",
     ...connected(status(1, mac({ item: item("e", 100, { speed: 1.5 }) }))),
     choose(100, "control"),

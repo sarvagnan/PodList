@@ -14628,6 +14628,107 @@
       ]
     },
     {
+      "name": "The Episode that plays there is picked from another Playlist, while controlling",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1000000,
+              "revision": 1,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": []
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 500,
+          "event": {
+            "_tag": "Choose",
+            "choice": "control"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1000,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "PlayEntry",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "walk",
+                "position": 20,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [],
+          "requests": [
+            {
+              "id": 1,
+              "action": {
+                "_tag": "Command",
+                "takeover": 7,
+                "episodeId": "e",
+                "id": "tab-1",
+                "pressedAt": 1001000,
+                "button": {
+                  "_tag": "PlayEntry",
+                  "item": {
+                    "episodeId": "e",
+                    "playlistId": "walk",
+                    "position": 20,
+                    "duration": 3600,
+                    "speed": 1,
+                    "sleep": null
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "A chapter of the Episode that plays there, while controlling",
       "steps": [
         {

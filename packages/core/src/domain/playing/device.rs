@@ -940,6 +940,9 @@ impl PlayingRules {
         if let Some(device) = self.controlled(at) {
             let other_episode = matches!(&button, PlayingButton::PlayEntry { item }
                 if item.episode_id != device.item.episode_id);
+            // An Episode has its own place in each Playlist.
+            let other_playlist = matches!(&button, PlayingButton::PlayEntry { item }
+                if item.playlist_id.is_some() && item.playlist_id != device.item.playlist_id);
             let button = match button {
                 PlayingButton::PlayEntry { item } if other_episode && can_ask => {
                     let device_id = device.id.clone();
@@ -959,7 +962,9 @@ impl PlayingRules {
                         },
                     }
                 }
-                PlayingButton::PlayEntry { .. } if !other_episode => PlayingButton::Play {},
+                PlayingButton::PlayEntry { .. } if !other_episode && !other_playlist => {
+                    PlayingButton::Play {}
+                }
                 button => button,
             };
             self.command(at, button);

@@ -113,6 +113,7 @@ The simplest safe behaviour, where the cases above left something open.
 | Play here while a Rewind waits for the other Device | Does nothing. The places change with the Rewind, so an older one would be saved again |
 | A jump or a Rewind here during a move | The jump does nothing: the place is only known when playback is here. A Rewind of that Playlist ends the move |
 | A Chapter of the same Episode is chosen while controlling | The other Device plays from there |
+| The same Episode is picked from another Playlist while controlling | The other Device plays it there, from its place in that Playlist |
 | The server is put back to an older version | Noticed 5 seconds after connecting. From then on everything is as before, also after a wake |
 | An app quits, or changes its server, while playback is there | It says that it paused. It waits for that for 1 second at most |
 | More than 16 commands wait for a Device | The next is refused, as if it didn't answer |
