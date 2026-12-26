@@ -34,6 +34,41 @@ class DatabaseTest {
         }
     }
 
+    @Test
+    fun `In Progress counts each unplayed episode once across playlists and keeps unsubscribed entries`() {
+        LocalDatabase(":memory:").use { db ->
+            db.execute("""INSERT INTO subscription (id, feed_url, title, subscribed_at, unsubscribed_at)
+                VALUES ('s', 'feed', 'Show', 1, NULL), ('old', 'old-feed', 'Old show', 1, 2)""")
+            db.execute("""INSERT INTO episode (id, subscription_id, guid, title, description, published, audio_url)
+                VALUES ('b', 's', 'b', 'B', '', 20, ''),
+                       ('a', 'old', 'a', 'A', '', 20, ''),
+                       ('c', 's', 'c', 'C', '', 10, ''),
+                       ('played', 's', 'd', 'Played', '', 30, ''),
+                       ('zero', 's', 'e', 'Zero', '', 40, '')""")
+            db.execute("""INSERT INTO entry_index (playlist_id, episode_id, ordinal, position)
+                VALUES ('p', 'a', 0, 0), ('q', 'a', 0, 0.5),
+                       ('p', 'b', 1, 2), ('q', 'b', 1, 3),
+                       ('p', 'c', 2, 4), ('p', 'played', 3, 5), ('q', 'zero', 2, 0)""")
+            db.execute("INSERT INTO episode_state (episode_id, played_at, starred) VALUES ('played', 1, 1), ('c', NULL, 1)")
+
+            val filter = ViewFilter(played = PlayedFilter.InProgress)
+            val view = View("v", "In Progress", filter, ViewSort.PublishedDesc, null)
+            assertEquals(listOf("a", "b", "c"), db.evaluate(view, 0).map { it["id"] })
+            val page = db.evaluatePaged(view, 0, pageLimit = 2)
+            assertEquals(listOf("a", "b"), page.rows.map { it["id"] })
+            assertEquals(3, page.totalCount)
+            assertEquals(2, db.evaluatePaged(view.copy(limit = 2), 0, pageLimit = 1).totalCount)
+            assertEquals(listOf("c"), db.evaluate(view.copy(filter = filter.copy(starred = true)), 0).map { it["id"] })
+            assertTrue(db.evaluate(view.copy(filter = filter.copy(notInAnyPlaylist = true)), 0).isEmpty())
+
+            for (query in listOf(ViewQuery.compile(view.copy(limit = 200), 0), ViewQuery.compileCount(filter, 0))) {
+                val plan = db.query("EXPLAIN QUERY PLAN ${query.sql}", query.params).joinToString("\n") { it["detail"].toString() }
+                assertTrue(plan.contains("SEARCH e ") && !plan.contains("CORRELATED"),
+                    "Expected episode lookups by in-progress ID, got:\n$plan")
+            }
+        }
+    }
+
     @TestFactory
     fun `every sync State survives SQLite document and index mapping`() = Files.walk(protocol.resolve("vectors")).use { paths ->
         paths.filter { Files.isRegularFile(it) && it.toString().endsWith(".json") }.sorted().toList()
