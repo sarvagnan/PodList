@@ -673,19 +673,22 @@ export class Playback extends Context.Service<
           )
         })
 
-        /** Creates the contract on first use. Without `core.wasm` the rest of the app works, and
-         * the next Play tries to fetch it again. */
-        const ready = Effect.gen(function* () {
-          if (contract !== null) return true
-          const core = yield* Effect.promise(() => loadCore().catch(() => null))
-          if (core !== null) {
-            contract ??= createPlaybackContract(core)
-            client.begin(core)
-          }
-          return core !== null
-        })
+        // A Play can retry a failed download. Following its Cursor change or connecting
+        // in the background must share the result, even when the download failed.
+        const prepareCore = (retry: boolean) =>
+          Effect.gen(function* () {
+            if (contract !== null) return true
+            const core = yield* Effect.promise(() => loadCore({ retry }).catch(() => null))
+            if (core !== null) {
+              contract ??= createPlaybackContract(core)
+              client.begin(core)
+            }
+            return core !== null
+          })
+        const ready = prepareCore(true)
+        const background = prepareCore(false)
         // Also with nothing to play, to see what plays on another Device.
-        if (engine.connectPlaying) yield* Effect.forkScoped(ready)
+        if (engine.connectPlaying) yield* Effect.forkScoped(background)
 
         const target = (state: State.State) => {
           const playlist = state.playlists.find((p) => p.id === state.activePlaylistId)
@@ -839,6 +842,8 @@ export class Playback extends Context.Service<
             const current = yield* SubscriptionRef.get(now)
             const before = stops
             const seeded = episodeSummarySeed.get(entry.episodeId)
+            // Refreshing the same Entry after an edit must keep the retry button.
+            const missing = current?.error === playerMissing && sameEntry(current, entry)
             // A timer in minutes carries on to the next Episode; the others were for this one.
             const sleep = current?.sleep?._tag === "At" ? current.sleep : null
             if (seeded !== undefined) {
@@ -852,7 +857,7 @@ export class Playback extends Context.Service<
                 chapters: [],
                 playing: false,
                 position: from,
-                error: null,
+                error: missing ? playerMissing : null,
                 note: null,
                 speed: exactly?.speed ?? state.playbackSettings.speed,
                 sleep
@@ -872,13 +877,13 @@ export class Playback extends Context.Service<
                 ? settings.skipIntro
                 : from
             const speed = exactly?.speed ?? settings.speed
-            const canPlay = yield* ready
+            const canPlay = yield* background
             yield* SubscriptionRef.set(now, {
               ...entry,
               ...info,
               playing: false,
               position,
-              error: canPlay || !play ? null : playerMissing,
+              error: !canPlay && (play || missing) ? playerMissing : null,
               note: null,
               speed,
               sleep,
