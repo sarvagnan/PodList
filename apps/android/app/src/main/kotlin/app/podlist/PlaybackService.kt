@@ -589,7 +589,9 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         when (effect) {
             is CorePlayingEffect.Prepare -> prepare(effect.id, effect.item)
             is CorePlayingEffect.Abandon -> preparation.drop(effect.id)
-            is CorePlayingEffect.Start -> enqueue { startSound(effect.item, effect.picked) }
+            is CorePlayingEffect.Start -> model.session.value.let { from ->
+                enqueue { if (model.session.value === from) startSound(effect.item, effect.picked) }
+            }
             CorePlayingEffect.PauseAndReport -> enqueue { yieldSound() }
             is CorePlayingEffect.Do -> enqueue { carryOut(effect.button) }
             CorePlayingEffect.Rewind -> rewinds.removeFirstOrNull()?.let(::enqueue)

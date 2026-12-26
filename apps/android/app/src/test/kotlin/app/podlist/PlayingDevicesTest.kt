@@ -3,7 +3,9 @@ package app.podlist
 import android.media.AudioManager
 import android.os.Looper
 import androidx.media3.common.DeviceInfo
+import androidx.lifecycle.viewModelScope
 import app.podlist.domain.*
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -375,6 +377,61 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         fails("c", "with another Episode playing")
         audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         fails("c", "during a call")
+    }
+
+    /** The shared library's client, with a server that takes its time to hear goodbye. */
+    private class SlowClient(private val sent: (CorePlayingEvent) -> Unit) : CorePlayingInterface {
+        val goodbye = java.util.concurrent.CountDownLatch(1)
+        @Volatile var stopped = false
+        override fun send(event: CorePlayingEvent) = sent(event)
+        override fun view() = PlayingDevices.Hidden
+        override fun finish(waitMillis: UInt) = stop()
+        override fun stop() { goodbye.await(5, java.util.concurrent.TimeUnit.SECONDS); stopped = true }
+    }
+
+    @Test fun nothingWaitsForTheOldConnectionOrComesFromIt() {
+        val client = SlowClient {}
+        lateinit var old: CorePlayingHost
+        model.playing.open(PlayingDevices.Linked { old = it; client })
+        old.perform(CorePlayingEffect.Start(item("a", 10.0), true))
+        playing("a")
+        // On its way when the connection ends.
+        old.perform(CorePlayingEffect.Start(item("c", 1.0), true))
+        val before = System.nanoTime()
+        model.playing.open(rules)
+        assertTrue("The screen stands still", System.nanoTime() - before < 1_000_000_000)
+        old.perform(CorePlayingEffect.Start(item("b", 1.0), true))
+        old.show(mac(controlling = true))
+        settle()
+        assertEquals("a" to true, loaded() to model.playback.value?.playing)
+        assertEquals(PlayingDevices.Hidden, model.playing.view.value)
+        assertFalse(client.stopped)
+        client.goodbye.countDown()
+        await("ended") { client.stopped }
+    }
+
+    @Test fun aStartThatComesWhileTheLibraryClosesStaysSilent() {
+        lateinit var old: CorePlayingHost
+        val heard = mutableListOf<CorePlayingEvent>()
+        var closing = false
+        val client = SlowClient {
+            heard += it
+            // As if another Device picked this one just now.
+            if (closing) old.perform(CorePlayingEffect.Start(item("b", 1.0), true))
+        }.apply { goodbye.countDown() }
+        model.playing.open(PlayingDevices.Linked { old = it; client })
+        old.perform(CorePlayingEffect.Start(item("a", 10.0), true))
+        playing("a")
+        val before = model.session.value
+        closing = true
+        val focused = audio.lastAudioFocusRequest
+        model.localNetwork = LocalNetwork({ false })
+        model.viewModelScope.launch { model.activate(app.podlist.data.ServerAddress.parse("https://127.0.0.1:1", false)) }
+        await("the other Library") { model.session.value !== before }
+        repeat(3) { settle() }
+        assertTrue("The others heard that it stopped", heard.any { it is CorePlayingEvent.Player && !it.playing })
+        assertNotEquals(true, model.playback.value?.active)
+        assertSame("Nothing tried to play", focused, audio.lastAudioFocusRequest)
     }
 
     @Test fun aLibraryThatClosesSaysThatItStopped() {

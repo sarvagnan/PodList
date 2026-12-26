@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
+import uniffi.podlist_core_ffi.CorePlayingEffect
 import uniffi.podlist_core_ffi.CorePlayingMessage
 
 @Immutable
@@ -73,7 +74,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * the buttons here work it, and this Device's own otherwise. */
     internal val elsewhere = MutableStateFlow<PlaybackUi?>(null)
     internal val elsewhereProgress = MutableStateFlow(PlaybackProgress())
-    internal val playing = PlayingDevices(perform = { effect -> withPlayback { it.perform(effect) } }, syncWanted = ::syncNow)
+    internal val playing = PlayingDevices(perform = ::performPlaying, syncWanted = ::syncNow)
+    /** Starting the player can take a moment, and by then another Library may be open. */
+    private fun performPlaying(effect: CorePlayingEffect) {
+        val from = session.value
+        withPlayback { if (session.value === from && !playing.leaving) it.perform(effect) }
+    }
     private var onScreen = false
     internal fun onScreen(visible: Boolean) {
         onScreen = visible
@@ -990,11 +996,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun activate(address: ServerAddress?) {
+    internal suspend fun activate(address: ServerAddress?) {
         val previous = _session.value
         val next = sessionFor(address)
         val db = next.db
         // The other Devices hear that this one stopped before its connection ends.
+        playing.leave()
         playbackHost?.close()?.let { closing -> withTimeoutOrNull(3_000) { closing.join() } }
         playing.close()
         worker?.let { stop(it, previous) }
