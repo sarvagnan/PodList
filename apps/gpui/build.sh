@@ -10,11 +10,8 @@ if [ "${1:-}" = --test ]; then
     id=app.podlist.uitour.gpui.test
     name="PodList GPUI Test"
     features=verify
-elif [ "${1:-}" = --try ]; then
-    id=app.podlist.uitour.gpui.try
-    name="PodList GPUI Try"
 elif [ "$#" -ne 0 ]; then
-    echo "Usage: $0 [--test|--try]" >&2
+    echo "Usage: $0 [--test]" >&2
     exit 2
 fi
 

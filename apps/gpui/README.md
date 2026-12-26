@@ -74,22 +74,6 @@ Checked on 23 December 2026, on one Mac:
 
 In Settings → Automation, enable the MCP server and copy the client configuration for this build. The packaged `Contents/MacOS/podlist-mcp` bridge shares the 16 Mac tools. It uses the GPUI app's private socket and accesses its current Library. Keep the GPUI app running. Enable only for trusted clients because the tools can edit a connected Library and control playback. Disable in Settings to stop the listener. The **Command-Line Tool** setting is separate and also off by default. It lets [`podlist`](../cli/README.md) seek, set speed, Undo and Redo as well, through `podlist-mcp --cli` and its own `podlist-cli` socket or Windows port file. Settings shows the command's path and can copy a setup command.
 
-## Try the two Mac clients together
-
-GPUI runs the Rust desktop session and renders its own panels. The native Mac app continues to use SwiftUI. Each client can connect to the same Library with its own local profile.
-
-On the development Mac with the local `podlist-grading/try-mac` fixture, catalogue and benchmark apps installed, run one of these from the repository root.
-
-```sh
-podlist-grading/try-mac/open-benchmark.sh gpui 10000
-podlist-grading/try-mac/open-benchmark.sh both 100000
-podlist-grading/try-mac/open-benchmark.sh both /path/to/subscriptions.opml
-```
-
-The local shortcut calls `apps/gpui/try-mac.sh`. Choose `mac`, `gpui` or `both`. The launcher builds **PodList GPUI Try** if absent. Run `apps/gpui/build.sh --try` after source changes. This release build has a separate bundle ID and requires a temporary Library directory.
-
-All selected apps use one loopback server and separate profiles. Synthetic runs get fresh directories under `/private/tmp`. OPML mode fetches the feeds on first import, then reuses the saved server Library and per-client profiles. Quit the apps to stop the server.
-
 ## Verification
 
 With the repository Node dependencies installed, run the following from the repository root.
