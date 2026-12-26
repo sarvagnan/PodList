@@ -12,6 +12,9 @@ type Choices = Required<PlayChoices.PlayChoices>
 
 let shared: PlayChoices.PlayChoices | undefined
 let sharing = false
+/** Chosen before the server has said whether it shares them. Not from an earlier time, so they
+ * don't give way to what is shared. */
+let early: PlayChoices.PlayChoices | null = {}
 let current: Choices | null = null
 const listeners = new Set<() => void>()
 const changed = () => {
@@ -37,8 +40,10 @@ export const playChoices = {
   },
   /** Chooses one of them. Answers with what to record, if anything. */
   set: (choice: PlayChoices.PlayChoices): Operation.Change | null => {
-    if (!sharing) ownPlayChoices.set(choice)
-    else {
+    if (!sharing) {
+      if (early !== null) early = { ...early, ...choice }
+      ownPlayChoices.set(choice)
+    } else {
       // It takes the place of what was chosen here before.
       ownPlayChoices.set(Object.fromEntries(Object.keys(choice).map((key) => [key, undefined])))
       shared = { ...shared, ...choice }
@@ -67,8 +72,14 @@ export const keepPlayChoices = (
         if (Date.now() - askedAt < 60_000) return
         const version = yield* serverVersion
         askedAt = Date.now()
+        const chosen = early ?? {}
+        early = null
         if (version < 13) return
         sharing = true
+        if (Object.keys(chosen).length > 0) {
+          const change = playChoices.set(chosen)
+          if (change !== null) yield* data.record(change)
+        }
       }
       const state = yield* SubscriptionRef.get(data.state)
       if (JSON.stringify(state.playChoices) !== JSON.stringify(shared)) {
