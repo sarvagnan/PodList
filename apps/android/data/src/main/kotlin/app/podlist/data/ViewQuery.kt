@@ -22,7 +22,11 @@ object ViewQuery {
         }
 
     private fun buildWhere(filter: ViewFilter, now: Long, searchReady: Boolean): Pair<List<String>, List<Any?>> {
-        val where = mutableListOf("(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)")
+        val where = mutableListOf<String>()
+        // In Progress already requires a playlist entry, which keeps even unsubscribed episodes visible.
+        if (filter.played != PlayedFilter.InProgress) {
+            where += "(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)"
+        }
         val params = mutableListOf<Any?>()
         when (val published = filter.published) {
             is PublishedFilter.LastDays -> { where += "e.published >= ?"; params += now - published.days * 86_400_000L }
@@ -62,7 +66,8 @@ object ViewQuery {
         when (filter.played) {
             PlayedFilter.Unplayed -> where += "st.played_at IS NULL"
             PlayedFilter.Played -> where += "st.played_at IS NOT NULL"
-            PlayedFilter.InProgress -> where += "st.played_at IS NULL AND EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0)"
+            // Start from the partial index and match each episode once across all playlists.
+            PlayedFilter.InProgress -> where += "st.played_at IS NULL AND e.id IN (SELECT x.episode_id FROM entry_index x WHERE x.position > 0)"
             null -> Unit
         }
         filter.starred?.let { where += if (it) "st.starred = 1" else "COALESCE(st.starred, 0) = 0" }
