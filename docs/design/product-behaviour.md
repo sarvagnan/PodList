@@ -123,7 +123,7 @@ Automation says only what is true on that client. The Mac has the MCP server, th
 
 The setting is **Keep deleted Playlists**. Trash is the place they go.
 
-Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Playing from a Playlist, Resume with context, Load next Episode early and everything in Appearance belong to one Device and aren't synced.
+Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Playing from a Playlist and Resume with context are the same on every Device ([playing across devices](playing-across-devices.md)). Load next Episode early and everything in Appearance belong to one Device and aren't synced.
 
 Listening stats shows time listened, Episodes finished, top podcasts, daily listening and the current Listening streak, including this week, this month and all-time totals. Time listened comes from the permanent Listening log, including partial listening. Episodes finished counts playback-source Played facts; manual marks do not count, and Rewind or marking Unplayed can reduce that count. See client duties for date boundaries and retained Episode rows. An empty Listening log explains how to begin.
 

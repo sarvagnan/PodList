@@ -8,7 +8,7 @@
 | Enhance Speech | Off, Light, Strong | Same | Same | Same |
 | Mono Audio | Yes | Yes | Yes | Yes |
 | Trim Silence | Off, Gentle, Balanced, Aggressive | Same strengths | Same strengths | Same strengths |
-| Resume with context | Device preference | Device preference | Device preference | Device preference |
+| Resume with context | Shared since protocol 13 | Shared since protocol 13 | Shared since protocol 13 | Shared since protocol 13 |
 
 Set Library defaults in Playback Settings. In a podcast’s Subscription settings, choose Default to follow later changes or explicitly turn an effect off. A client preserves saved fields it does not play. The Mono Audio setting mixes both channels at equal weights. Normalize Volume takes precedence over the saved Volume Boost choice. Speed and skip intervals are independent.
 
