@@ -81,7 +81,7 @@ The simplest safe behaviour, where the cases above left something open.
 | Playback moves away from a Device that isn't connected | Nobody waits for it. The move is done at once, and it hears of it when it comes back |
 | Play while the other Device is paused or lost | Plays here without a question. A place that the person chose, like a Chapter, stays that place. Otherwise the newest place counts, see the next row |
 | Which place is the newest | What was heard here, a seek and a Rewind here count from that moment. The other Device's place counts if it is newer and it stopped less than 2 minutes ago: by then the Library here has synced. If the Library is behind by 20 seconds of audio or less, that is the same listening saved a little earlier, and the other place counts at any age. Continue here follows the same rule |
-| A question stands for a while, and the place of that Episode changes elsewhere meanwhile | The place from when Play was pressed counts. If the other Device got to that Episode itself, it goes on there |
+| A question stands for a while, and the place of that Episode changes elsewhere meanwhile | The place from when Play was pressed counts, or the newer one if that Episode is loaded here, paused. If the other Device got to that Episode itself, it goes on there |
 | A Device listened without a connection | The server takes the newer place from its synced Positions, so the bar and Continue here on every Device have it too. After a Rewind the Library's places count |
 | Another Device was further along, and this one won | Only the winner offers the jump, only for the same Episode, and only if the places are over a minute apart |
 | Two presses close together, and one Device was cut off meanwhile | It says whether Play was pressed there since it last held playback. If not, the order the server saw counts, not an age that a slow network made look younger |
@@ -100,6 +100,9 @@ The simplest safe behaviour, where the cases above left something open.
 | Another Episode is picked here during a move | It replaces the move without a question, and starts when the other Device has stopped |
 | A move is cancelled while the other Device stops | That one stays paused. What was loaded here stays loaded |
 | Play is pressed before the server has answered, just after launch | Plays here at once, as when offline. The latest press wins |
+| The Episode that already plays here is picked in a list | It goes on where it is: the place in the Library is up to 15 seconds old, or from another Device. A place that the person chose still counts |
+| Nothing plays any more when a move is ready, and the Library has a newer place | The newer place counts, for example after a Rewind elsewhere |
+| The server is gone, or has just restarted, when a move is ready | It goes on where the other Device was last heard. That can repeat what played since, and skips nothing |
 | The connection breaks | What was known counts for another 10 seconds. After that this Device is offline and the feature hides. The place it last heard of still counts, if it is the newest |
 | A phone call ends, and the server can't be reached | Goes on, as now: a phone without a network must not stay silent |
 | A computer wakes, and the server doesn't answer within 3 seconds | Stays paused |

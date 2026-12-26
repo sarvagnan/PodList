@@ -244,9 +244,7 @@ export function buildPlayingDeviceVectors() {
       4_000,
       { _tag: "Prepared", id: 1 },
       {
-        requests: [
-          take(2, item("e", 103), { continues: true, from: 7, pressed: 3_000, asked: 4_000 })
-        ]
+        requests: [take(2, item(), { continues: true, from: 7, pressed: 3_000, asked: 4_000 })]
       }
     ),
     received(4_100, status(2, here({ takeover: 8 }))),
@@ -265,9 +263,7 @@ export function buildPlayingDeviceVectors() {
       3_000,
       { _tag: "Prepared", id: 1 },
       {
-        requests: [
-          take(2, item("e", 102), { continues: true, from: 7, pressed: 2_000, asked: 3_000 })
-        ]
+        requests: [take(2, item(), { continues: true, from: 7, pressed: 2_000, asked: 3_000 })]
       }
     ),
     answered(
@@ -936,6 +932,86 @@ export function buildPlayingDeviceVectors() {
     news(3_000, { _tag: "Disconnected" })
   )
   add(
+    "A Rewind elsewhere reaches the Episode loaded here while its move waits: that place counts",
+    ...connected(status(1, mac())),
+    player(100, item("f", 300), false),
+    press(1_000, play),
+    player(1_500, item("f", 200), false),
+    choose(2_000, "playHere", { effects: [{ _tag: "Prepare", id: 1, item: item("f", 200) }] }),
+    event(
+      2_100,
+      { _tag: "Prepared", id: 1 },
+      { requests: [take(2, item("f", 200), { from: 7, pressed: 2_000, asked: 2_100 })] }
+    ),
+    player(2_200, item("f", 0), false),
+    answered(
+      2_300,
+      2,
+      {
+        _tag: "Taken",
+        takeover: 8,
+        item: item("f", 200),
+        exact: true,
+        status: status(2, here({ takeover: 8, item: item("f", 200) }))
+      },
+      { effects: [start(item("f", 0))] }
+    )
+  )
+  add(
+    "Nothing plays there any more when a move is ready, and the Library was rewound: that counts",
+    ...connected(status(1, mac())),
+    player(100, item("e", 90), false),
+    choose(1_000, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item("e", 101) }] }),
+    received(1_100, status(2, null)),
+    player(1_200, item("e", 0), false),
+    event(
+      1_500,
+      { _tag: "Prepared", id: 1 },
+      {
+        requests: [
+          take(2, item("e", 0), { continues: true, from: 7, pressed: 1_000, asked: 1_500 })
+        ]
+      }
+    )
+  )
+  add(
+    "The Episode that plays here is picked: it goes on, whatever the Library says by then",
+    ...playingHere,
+    press(5_000, pick(item("e", 0)), { effects: [start(item("e", 104.9), true)] })
+  )
+  add(
+    "The server forgot who plays during a move: it goes on where that was last heard, not guessed",
+    ...connected(status(1, mac())),
+    choose(20_000, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item("e", 120) }] }),
+    received(20_100, status(2, null)),
+    event(
+      20_500,
+      { _tag: "Prepared", id: 1 },
+      {
+        requests: [take(2, item(), { continues: true, from: 7, pressed: 20_000, asked: 20_500 })]
+      }
+    ),
+    answered(
+      20_600,
+      2,
+      {
+        _tag: "Taken",
+        takeover: 8,
+        item: item(),
+        exact: true,
+        status: status(3, here({ takeover: 8 }))
+      },
+      { effects: [start(item())] }
+    )
+  )
+  add(
+    "The connection breaks during a move: it goes on where the other Device was last heard",
+    ...connected(status(1, mac())),
+    choose(20_000, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item("e", 120) }] }),
+    news(20_100, { _tag: "Disconnected" }),
+    event(20_500, { _tag: "Prepared", id: 1 }, { effects: [start(item())] })
+  )
+  add(
     "Offline, Play plays here at once and the bar shows nothing",
     ...connected(status(1, mac())),
     news(1_000, { _tag: "Disconnected" }),
@@ -1325,9 +1401,7 @@ export function buildPlayingDeviceVectors() {
       200,
       { _tag: "Prepared", id: 1 },
       {
-        requests: [
-          take(2, item("e", 100.1), { continues: true, from: 7, pressed: 100, asked: 200 })
-        ]
+        requests: [take(2, item(), { continues: true, from: 7, pressed: 100, asked: 200 })]
       }
     ),
     received(220, status(2, here({ takeover: 8 })))

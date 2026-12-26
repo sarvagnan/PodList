@@ -646,7 +646,7 @@
                 "item": {
                   "episodeId": "e",
                   "playlistId": "default",
-                  "position": 103,
+                  "position": 100,
                   "duration": 3600,
                   "speed": 1,
                   "sleep": null
@@ -857,7 +857,7 @@
                 "item": {
                   "episodeId": "e",
                   "playlistId": "default",
-                  "position": 102,
+                  "position": 100,
                   "duration": 3600,
                   "speed": 1,
                   "sleep": null
@@ -9761,6 +9761,847 @@
       ]
     },
     {
+      "name": "A Rewind elsewhere reaches the Episode loaded here while its move waits: that place counts",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1000000,
+              "revision": 1,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": []
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 100,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "f",
+              "playlistId": "default",
+              "position": 300,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1000,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "Play"
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1500,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "f",
+              "playlistId": "default",
+              "position": 200,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 2000,
+          "event": {
+            "_tag": "Choose",
+            "choice": "playHere"
+          },
+          "effects": [
+            {
+              "_tag": "Prepare",
+              "id": 1,
+              "item": {
+                "episodeId": "f",
+                "playlistId": "default",
+                "position": 200,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            }
+          ],
+          "requests": []
+        },
+        {
+          "at": 2100,
+          "event": {
+            "_tag": "Prepared",
+            "id": 1
+          },
+          "effects": [],
+          "requests": [
+            {
+              "id": 2,
+              "action": {
+                "_tag": "Take",
+                "item": {
+                  "episodeId": "f",
+                  "playlistId": "default",
+                  "position": 200,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "playing": true,
+                "continues": false,
+                "from": 7,
+                "pressedAt": 1002000,
+                "askedAt": 1002100
+              }
+            }
+          ]
+        },
+        {
+          "at": 2200,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "f",
+              "playlistId": "default",
+              "position": 0,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 2300,
+          "news": {
+            "_tag": "Answered",
+            "id": 2,
+            "answer": {
+              "_tag": "Taken",
+              "takeover": 8,
+              "item": {
+                "episodeId": "f",
+                "playlistId": "default",
+                "position": 200,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "exact": true,
+              "status": {
+                "clock": 1002300,
+                "revision": 2,
+                "device": {
+                  "id": "phone",
+                  "name": "iPhone",
+                  "kind": "web",
+                  "here": true,
+                  "takeover": 8,
+                  "state": "playing",
+                  "reachable": true,
+                  "item": {
+                    "episodeId": "f",
+                    "playlistId": "default",
+                    "position": 200,
+                    "duration": 3600,
+                    "speed": 1,
+                    "sleep": null
+                  },
+                  "itemAgoMillis": 0,
+                  "heardAgoMillis": 0,
+                  "problem": null,
+                  "handled": []
+                },
+                "offer": null,
+                "recent": null,
+                "commands": 0
+              }
+            }
+          },
+          "effects": [
+            {
+              "_tag": "Start",
+              "item": {
+                "episodeId": "f",
+                "playlistId": "default",
+                "position": 0,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "picked": false
+            }
+          ],
+          "requests": []
+        }
+      ]
+    },
+    {
+      "name": "Nothing plays there any more when a move is ready, and the Library was rewound: that counts",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1000000,
+              "revision": 1,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": []
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 100,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "e",
+              "playlistId": "default",
+              "position": 90,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1000,
+          "event": {
+            "_tag": "Choose",
+            "choice": "moveHere"
+          },
+          "effects": [
+            {
+              "_tag": "Prepare",
+              "id": 1,
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 101,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            }
+          ],
+          "requests": []
+        },
+        {
+          "at": 1100,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1001100,
+              "revision": 2,
+              "device": null,
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1200,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "e",
+              "playlistId": "default",
+              "position": 0,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": false
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 1500,
+          "event": {
+            "_tag": "Prepared",
+            "id": 1
+          },
+          "effects": [],
+          "requests": [
+            {
+              "id": 2,
+              "action": {
+                "_tag": "Take",
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 0,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "playing": true,
+                "continues": true,
+                "from": 7,
+                "pressedAt": 1001000,
+                "askedAt": 1001500
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "The Episode that plays here is picked: it goes on, whatever the Library says by then",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1000000,
+              "revision": 1,
+              "device": null,
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "PlayEntry",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [
+            {
+              "_tag": "Start",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "picked": true
+            }
+          ],
+          "requests": [
+            {
+              "id": 1,
+              "action": {
+                "_tag": "Take",
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "playing": true,
+                "continues": false,
+                "from": null,
+                "pressedAt": 1000000,
+                "askedAt": 1000000
+              }
+            }
+          ]
+        },
+        {
+          "at": 100,
+          "event": {
+            "_tag": "Player",
+            "item": {
+              "episodeId": "e",
+              "playlistId": "default",
+              "position": 100,
+              "duration": 3600,
+              "speed": 1,
+              "sleep": null
+            },
+            "playing": true
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 200,
+          "news": {
+            "_tag": "Answered",
+            "id": 1,
+            "answer": {
+              "_tag": "Taken",
+              "takeover": 5,
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "exact": true,
+              "status": {
+                "clock": 1000200,
+                "revision": 2,
+                "device": {
+                  "id": "phone",
+                  "name": "iPhone",
+                  "kind": "web",
+                  "here": true,
+                  "takeover": 5,
+                  "state": "playing",
+                  "reachable": true,
+                  "item": {
+                    "episodeId": "e",
+                    "playlistId": "default",
+                    "position": 100,
+                    "duration": 3600,
+                    "speed": 1,
+                    "sleep": null
+                  },
+                  "itemAgoMillis": 0,
+                  "heardAgoMillis": 0,
+                  "problem": null,
+                  "handled": []
+                },
+                "offer": null,
+                "recent": null,
+                "commands": 0
+              }
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 5000,
+          "event": {
+            "_tag": "Press",
+            "button": {
+              "_tag": "PlayEntry",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 0,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            },
+            "canAsk": true,
+            "exact": false
+          },
+          "effects": [
+            {
+              "_tag": "Start",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 104.9,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "picked": true
+            }
+          ],
+          "requests": []
+        }
+      ]
+    },
+    {
+      "name": "The server forgot who plays during a move: it goes on where that was last heard, not guessed",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1000000,
+              "revision": 1,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": []
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 20000,
+          "event": {
+            "_tag": "Choose",
+            "choice": "moveHere"
+          },
+          "effects": [
+            {
+              "_tag": "Prepare",
+              "id": 1,
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 120,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            }
+          ],
+          "requests": []
+        },
+        {
+          "at": 20100,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1020100,
+              "revision": 2,
+              "device": null,
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 20500,
+          "event": {
+            "_tag": "Prepared",
+            "id": 1
+          },
+          "effects": [],
+          "requests": [
+            {
+              "id": 2,
+              "action": {
+                "_tag": "Take",
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "playing": true,
+                "continues": true,
+                "from": 7,
+                "pressedAt": 1020000,
+                "askedAt": 1020500
+              }
+            }
+          ]
+        },
+        {
+          "at": 20600,
+          "news": {
+            "_tag": "Answered",
+            "id": 2,
+            "answer": {
+              "_tag": "Taken",
+              "takeover": 8,
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "exact": true,
+              "status": {
+                "clock": 1020600,
+                "revision": 3,
+                "device": {
+                  "id": "phone",
+                  "name": "iPhone",
+                  "kind": "web",
+                  "here": true,
+                  "takeover": 8,
+                  "state": "playing",
+                  "reachable": true,
+                  "item": {
+                    "episodeId": "e",
+                    "playlistId": "default",
+                    "position": 100,
+                    "duration": 3600,
+                    "speed": 1,
+                    "sleep": null
+                  },
+                  "itemAgoMillis": 0,
+                  "heardAgoMillis": 0,
+                  "problem": null,
+                  "handled": []
+                },
+                "offer": null,
+                "recent": null,
+                "commands": 0
+              }
+            }
+          },
+          "effects": [
+            {
+              "_tag": "Start",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "picked": false
+            }
+          ],
+          "requests": []
+        }
+      ]
+    },
+    {
+      "name": "The connection breaks during a move: it goes on where the other Device was last heard",
+      "steps": [
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Connected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 0,
+          "news": {
+            "_tag": "Received",
+            "status": {
+              "clock": 1000000,
+              "revision": 1,
+              "device": {
+                "id": "mac",
+                "name": "Mac",
+                "kind": "desktop",
+                "here": false,
+                "takeover": 7,
+                "state": "playing",
+                "reachable": true,
+                "item": {
+                  "episodeId": "e",
+                  "playlistId": "default",
+                  "position": 100,
+                  "duration": 3600,
+                  "speed": 1,
+                  "sleep": null
+                },
+                "itemAgoMillis": 0,
+                "heardAgoMillis": 0,
+                "problem": null,
+                "handled": []
+              },
+              "offer": null,
+              "recent": null,
+              "commands": 0
+            }
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 20000,
+          "event": {
+            "_tag": "Choose",
+            "choice": "moveHere"
+          },
+          "effects": [
+            {
+              "_tag": "Prepare",
+              "id": 1,
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 120,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              }
+            }
+          ],
+          "requests": []
+        },
+        {
+          "at": 20100,
+          "news": {
+            "_tag": "Disconnected"
+          },
+          "effects": [],
+          "requests": []
+        },
+        {
+          "at": 20500,
+          "event": {
+            "_tag": "Prepared",
+            "id": 1
+          },
+          "effects": [
+            {
+              "_tag": "Start",
+              "item": {
+                "episodeId": "e",
+                "playlistId": "default",
+                "position": 100,
+                "duration": 3600,
+                "speed": 1,
+                "sleep": null
+              },
+              "picked": false
+            }
+          ],
+          "requests": []
+        }
+      ]
+    },
+    {
       "name": "Offline, Play plays here at once and the bar shows nothing",
       "steps": [
         {
@@ -13348,7 +14189,7 @@
                 "item": {
                   "episodeId": "e",
                   "playlistId": "default",
-                  "position": 100.1,
+                  "position": 100,
                   "duration": 3600,
                   "speed": 1,
                   "sleep": null
@@ -13612,7 +14453,7 @@
                 "item": {
                   "episodeId": "e",
                   "playlistId": "default",
-                  "position": 100.1,
+                  "position": 100,
                   "duration": 3600,
                   "speed": 1,
                   "sleep": null
