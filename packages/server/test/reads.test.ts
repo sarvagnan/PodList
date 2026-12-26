@@ -301,6 +301,41 @@ it.effect(
     )
 )
 
+it.effect("pages active subscriptions across title ties with sparse and dense play history", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at, unsubscribed_at)
+      VALUES ('gone', 'gone', 'A', 1, 2), ('b', 'b', 'SHOW', 1, NULL),
+             ('a', 'a', 'show', 1, NULL), ('empty', 'empty', 'Z', 1, NULL)`
+    yield* sql`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 100)
+      INSERT INTO episode (id, subscription_id, guid, title, description, published, audio_url)
+      SELECT 'e'||i, CASE WHEN i <= 3 THEN 'a' ELSE 'b' END, i, 'title', '', i, 'url' FROM n`
+    yield* sql`INSERT INTO episode_state (episode_id, played_at, starred)
+      VALUES ('e1', 0, 0), ('e2', NULL, 1), ('e4', 1, 0)`
+    const client = yield* api
+    for (const dense of [false, true]) {
+      if (dense)
+        yield* sql`INSERT OR IGNORE INTO episode_state (episode_id, played_at)
+          SELECT id, 1 FROM episode WHERE subscription_id = 'b'`
+      const first = yield* client.reads.subscriptions({ query: { pageSize: 1 } })
+      expect(first.total).toBe(3)
+      expect(first.items).toMatchObject([{ id: "a", episodes: 3, unplayed: 2 }])
+      const second = yield* client.reads.subscriptions({
+        query: { pageSize: 1, continuation: first.continuation! }
+      })
+      expect(second.items).toMatchObject([{ id: "b", episodes: 97, unplayed: dense ? 0 : 96 }])
+      const last = yield* client.reads.subscriptions({
+        query: { pageSize: 1, continuation: second.continuation! }
+      })
+      expect(last.total).toBe(3)
+      expect(last.items).toMatchObject([{ id: "empty", episodes: 0, unplayed: 0 }])
+      expect(last.continuation).toBeNull()
+      const whole = yield* client.reads.subscriptions({ query: {} })
+      expect(whole.items).toEqual([...first.items, ...second.items, ...last.items])
+    }
+  }).pipe(Effect.provide(services))
+)
+
 it.effect("bounds pages and keeps LastDays fixed while continuing", () => {
   let at = vectors.now
   return Effect.gen(function* () {
