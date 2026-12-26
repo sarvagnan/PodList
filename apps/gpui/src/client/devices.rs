@@ -1,6 +1,5 @@
-//! The Devices window and Bring Over, matching Electron's **Devices…** (the
-//! server's `/devices` page) and the web desktop `DesktopBringOver` dialog and
-//! Settings rows. All state comes from `podlist-core` `Devices` and `BringOver`
+//! The Devices window and Bring Over. Devices has what the server's `/devices`
+//! page has. All state comes from `podlist-core` `Devices` and `BringOver`
 //! events; the shell never holds a server credential. A created pairing link
 //! and a recovery code live only in the open window.
 

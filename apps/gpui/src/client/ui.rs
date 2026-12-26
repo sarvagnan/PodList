@@ -1,8 +1,7 @@
-//! Main window layout following the web desktop build (`packages/web`, as the
-//! Electron shell shows it): a 225 px sidebar with uppercase sections, the
-//! list column with its pane toggles, a right panel for the target Playlist or
-//! the open Episode, and the floating dark player bar. Colours are the web
-//! tokens from `packages/web/src/index.css`.
+//! Main window layout following the wide web layout (`packages/web`): a 225 px
+//! sidebar with uppercase sections, the list column with its pane toggles, a
+//! right panel for the target Playlist or the open Episode, and the floating
+//! dark player bar. Colours are the web tokens from `packages/web/src/index.css`.
 
 use super::assets::icon;
 use super::*;

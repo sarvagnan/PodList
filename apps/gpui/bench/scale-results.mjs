@@ -1,4 +1,5 @@
 // Pool scroll samples by client and size. Keep preloaded runs separate from fresh sync.
+// Older result files also hold runs of the removed Electron app, which made one jump.
 import { readFileSync } from "node:fs"
 import assert from "node:assert/strict"
 

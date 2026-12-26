@@ -1,6 +1,6 @@
 #!/bin/sh
 # Serial measured series. Usage: sh bench/series.sh <count> <origin> <results.jsonl> <client[:seed]>...
-# A client's seed is a database path, or "electron" for the staged Electron seed.
+# A client's seed is a database path.
 set -u
 count="$1"; origin="$2"; out="$3"; shift 3
 for spec in "$@"; do

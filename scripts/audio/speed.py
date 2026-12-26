@@ -47,7 +47,7 @@ UNVERIFIED = [
     "Rust engine through cpal. The worker ran on its virtual clock without a device",
     "AVPlayer live playback: rate changes, seeks, buffering and any difference from AVAssetReader",
     "Android playback: DefaultAudioSink, AudioTrack buffering, seeks, rate-change delay and OEM output",
-    "Safari, Firefox and the Electron build. Only the Chromium named above was captured",
+    "Safari and Firefox. Only the Chromium named above was captured",
     "Listener preference. Blind pairs are saved but unrated",
 ]
 

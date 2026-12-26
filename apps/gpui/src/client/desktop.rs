@@ -42,8 +42,8 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
     }
     wait(h, cx, "loaded", |c| c.library.total >= 515).await;
     if mode == "return" {
-        wait(h, cx, "Electron edit", |c| {
-            c.library.items.iter().any(|p| p.name == "Via Electron")
+        wait(h, cx, "Mac edit", |c| {
+            c.library.items.iter().any(|p| p.name == "Via Mac")
         })
         .await;
         let queue = h
@@ -51,7 +51,7 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
                 c.library
                     .items
                     .iter()
-                    .find(|p| p.name == "Via Electron")
+                    .find(|p| p.name == "Via Mac")
                     .unwrap()
                     .key
                     .clone()
@@ -59,7 +59,7 @@ pub async fn run(h: WindowHandle<Client>, cx: &mut AsyncApp, mode: &str) {
             .unwrap();
         send("browse", "playlist", &queue, 0.);
         wait(h, cx, "Mac position", |c| {
-            c.library.title == "Via Electron"
+            c.library.title == "Via Mac"
                 && c.current()
                     .is_some_and(|r| r.cursor && (41.0..=45.0).contains(&r.position))
         })

@@ -1,6 +1,5 @@
 import { silentMp3, startDemo } from "../../../packages/web/ui-flows/demo.mjs"
 import { spawn, execFileSync } from "node:child_process"
-import { createRequire } from "node:module"
 import { join } from "node:path"
 import { createServer, request } from "node:http"
 import { once } from "node:events"
@@ -11,7 +10,6 @@ import {
   rmSync,
   appendFileSync,
   copyFileSync,
-  cpSync,
   mkdirSync,
   constants,
   readdirSync,
@@ -28,9 +26,6 @@ const provenancePath = join(output, "../../../../provenance.json")
 const build = existsSync(provenancePath)
   ? JSON.parse(readFileSync(provenancePath, "utf8")).tree_sha256.slice(0, 12)
   : "working-tree"
-const electron = createRequire(new URL("../../../packages/desktop/package.json", import.meta.url))(
-  "electron"
-)
 const ids = { native: "app.podlist.uitour.desktopnative", gpui: "app.podlist.uitour.gpui.full" }
 const args = process.argv.slice(2)
 const result = process.env.PODLIST_TRIALS ?? join(output, "trials.jsonl")
@@ -98,11 +93,7 @@ async function launch(name, demo, mode = "full", iteration = 0) {
     PODLIST_URL: demo.base,
     PODLIST_HIDDEN_WINDOW: "1"
   }
-  delete env.ELECTRON_RUN_AS_NODE
-  delete env.PODLIST_WEB_ROOT
-  if (env.PODLIST_ELECTRON_SHELL) env.PODLIST_WEB_ROOT = join(env.PODLIST_ELECTRON_SHELL, "web")
-  const isElectron = name === "electron"
-  const binary = isElectron ? electron : join(output, name + ".app/Contents/MacOS", name)
+  const binary = join(output, name + ".app/Contents/MacOS", name)
   const data = {
     name,
     iteration,
@@ -113,34 +104,26 @@ async function launch(name, demo, mode = "full", iteration = 0) {
   }
   if (seed) {
     try {
-      if (isElectron) {
-        assert.equal(seed, "electron")
-        cpSync(join(output, "electron-seed", "Partitions"), join(profile, "Partitions"), {
-          recursive: true,
-          mode: constants.COPYFILE_FICLONE
-        })
+      assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(demo.base))
+      // A checkpointed, closed synthetic test database. Keep the original intact.
+      if (name === "gpui") {
+        mkdirSync(join(profile, gpuiStore(demo.base)))
+        copyFileSync(
+          seed,
+          join(profile, gpuiStore(demo.base), "library.sqlite"),
+          constants.COPYFILE_FICLONE
+        )
       } else {
-        assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(demo.base))
-        // A checkpointed, closed synthetic test database. Keep the original intact.
-        if (name === "gpui") {
-          mkdirSync(join(profile, gpuiStore(demo.base)))
-          copyFileSync(
-            seed,
-            join(profile, gpuiStore(demo.base), "library.sqlite"),
-            constants.COPYFILE_FICLONE
-          )
-        } else {
-          const id = "00000000-0000-4000-8000-000000000001"
-          copyFileSync(seed, join(profile, id + ".sqlite"), constants.COPYFILE_FICLONE)
-          execFileSync("defaults", [
-            "write",
-            ids[name],
-            "PodList.serverDatabases",
-            "-dict",
-            demo.base,
-            id
-          ])
-        }
+        const id = "00000000-0000-4000-8000-000000000001"
+        copyFileSync(seed, join(profile, id + ".sqlite"), constants.COPYFILE_FICLONE)
+        execFileSync("defaults", [
+          "write",
+          ids[name],
+          "PodList.serverDatabases",
+          "-dict",
+          demo.base,
+          id
+        ])
       }
       data.seeded = true
     } catch (error) {
@@ -151,7 +134,7 @@ async function launch(name, demo, mode = "full", iteration = 0) {
   }
   const start = performance.now()
   if (mode === "first") demo.start = start
-  const child = spawn(binary, isElectron ? [join(dir, "electron.mjs")] : [], {
+  const child = spawn(binary, [], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
     timeout:
@@ -231,7 +214,7 @@ async function launch(name, demo, mode = "full", iteration = 0) {
           data.IDLE &&
           data.IDLE_END &&
           data.ms?.length === 20 &&
-          data.jumps.length === (isElectron ? 1 : 3),
+          data.jumps.length === 3,
         JSON.stringify(lines)
       )
       console.log(
@@ -257,7 +240,7 @@ async function launch(name, demo, mode = "full", iteration = 0) {
         const a = data[phase],
           b = data[phase + "_END"]
         assert(
-          a.processes === b.processes && b.cpu >= a.cpu && (!isElectron || a.processes >= 3),
+          a.processes === b.processes && b.cpu >= a.cpu,
           "process change " + JSON.stringify(data)
         )
         data[phase + "cpu"] = (100 * (b.cpu - a.cpu)) / (b.now - a.now)
@@ -287,7 +270,7 @@ async function launch(name, demo, mode = "full", iteration = 0) {
               partial: "PARTIAL_OK",
               outbound: "OUTBOUND",
               return: "RETURNED",
-              handoff: isElectron ? "RENAMED" : "HANDOFF"
+              handoff: "HANDOFF"
             }[mode]
           )
         )
@@ -425,8 +408,7 @@ async function sync(demo) {
   for (const [name, mode, expected, position] of [
     ["gpui", "outbound", "From GPUI", 23],
     ["native", "handoff", "Via Mac", 42],
-    ["electron", "handoff", "Via Electron", 42],
-    ["gpui", "return", "Via Electron", 42]
+    ["gpui", "return", "Via Mac", 42]
   ]) {
     await launch(name, demo, mode)
     const { snapshot } = await (await fetch(demo.base + "/api/sync/pull?since=0")).json()
@@ -443,23 +425,7 @@ async function sync(demo) {
     console.log("Server confirmed", list.name, list.entries[0].position)
   }
 }
-if (args[0] === "electron-template") {
-  const base = args[1]
-  assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(base))
-  const profile = join(output, "electron-template")
-  mkdirSync(profile)
-  const env = {
-    ...process.env,
-    PODLIST_MODE: "template",
-    PODLIST_URL: base,
-    PODLIST_USER_DATA: profile,
-    PODLIST_HIDDEN_WINDOW: "1"
-  }
-  delete env.ELECTRON_RUN_AS_NODE
-  delete env.PODLIST_WEB_ROOT
-  if (env.PODLIST_ELECTRON_SHELL) env.PODLIST_WEB_ROOT = join(env.PODLIST_ELECTRON_SHELL, "web")
-  execFileSync(electron, [join(dir, "electron.mjs")], { env, timeout: 60000 })
-} else if (args[0] === "scale") {
+if (args[0] === "scale") {
   const [, count, base, ...clients] = args
   assert(["10000", "100000", "1000000"].includes(count) && /^http:\/\/127\.0\.0\.1:\d+$/.test(base))
   if (process.env.PODLIST_SAVE_SCALE_SEED)
@@ -473,8 +439,8 @@ if (args[0] === "electron-template") {
     })
   ).json()
   assert.equal(view.total, Number(count))
-  for (const name of clients.length ? clients : ["gpui", "native", "electron"]) {
-    assert(["gpui", "native", "electron"].includes(name))
+  for (const name of clients.length ? clients : ["gpui", "native"]) {
+    assert(["gpui", "native"].includes(name))
     try {
       await launch(name, { base }, "scale", 1)
     } catch (error) {
@@ -490,7 +456,7 @@ if (args[0] === "electron-template") {
 } else if (args[0] === "partial") await withDemo(partial)
 else if (args[0] === "sync") await withDemo(sync)
 else if (args[0] === "run") {
-  const order = ["native", "gpui", "electron"]
+  const order = ["native", "gpui"]
   for (let i = 0; i < Number(args[1] || 3); i++)
-    for (let j = 0; j < 3; j++) await withDemo((d) => launch(order[(i + j) % 3], d, "full", i + 1))
+    for (let j = 0; j < 2; j++) await withDemo((d) => launch(order[(i + j) % 2], d, "full", i + 1))
 } else for (const name of args) await withDemo((d) => launch(name, d))
