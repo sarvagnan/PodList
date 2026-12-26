@@ -2,7 +2,8 @@
 //! press acts over 5 seconds later, Play never goes back to an old place, a paused Device isn't
 //! shown as playing, and in the end one Device plays at most and the server agrees.
 //!
-//! `SEEDS=20000 cargo test --release --test playing_together` tries more, `SEED=17` only that one.
+//! `SEEDS=20000 cargo test --release --test playing_together` tries more, `FROM=20001` with it the
+//! next as many, `SEED=17` only that one.
 
 use crate::world::*;
 
@@ -164,12 +165,13 @@ fn whatever_people_do() {
         return;
     }
     let seeds = number("SEEDS").unwrap_or(2_000);
+    let first = number("FROM").unwrap_or(1);
     let threads = 4;
     let bad: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = (0..threads)
             .map(|t| {
                 scope.spawn(move || {
-                    let mine = (1..=seeds).filter(|seed| seed % threads == t);
+                    let mine = (first..first + seeds).filter(|seed| seed % threads == t);
                     mine.filter_map(story).collect::<Vec<_>>()
                 })
             })

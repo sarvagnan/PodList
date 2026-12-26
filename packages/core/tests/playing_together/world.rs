@@ -48,6 +48,7 @@ pub struct Dev {
     /// What it knew of the places when a person last did something.
     knew: Library,
     knew_at: i64,
+    pressed_at: Option<i64>,
     events: VecDeque<(i64, PlayingEvent)>,
     pub needs_click: bool,
     pub prepare_ms: i64,
@@ -86,7 +87,7 @@ pub struct World {
     /// What the server synced.
     library: Library,
     /// Where each Episode was really heard last, on whichever Device.
-    truth: Library,
+    truth: HashMap<String, Vec<(f64, i64)>>,
     /// Places that a person chose exactly.
     chosen: Vec<f64>,
     /// What must never happen.
@@ -106,6 +107,7 @@ fn dev(id: &str, instance: &str) -> Dev {
         library: HashMap::new(),
         knew: HashMap::new(),
         knew_at: 0,
+        pressed_at: None,
         events: VecDeque::new(),
         needs_click: false,
         prepare_ms: 200,
@@ -132,13 +134,25 @@ fn dev(id: &str, instance: &str) -> Dev {
 
 impl Dev {
     /// The newest place of every Episode, from the Library and from the server.
-    fn known(&self, now: i64) -> Library {
+    fn known(&self, now: i64, moves: bool) -> Library {
         let mut known = self.library.clone();
         if let Some(status) = &self.hears
             && let Some(device) = &status.device
         {
             let mut at = status.clock - BEGAN - device.item_ago_millis;
-            if device.state == PlayingState::Playing && self.connected_since.is_some() {
+            // Its own place it knows better than the server, which hears of it later.
+            let elsewhere = !device.here && device.id != self.who.device_id;
+            // Move here asks for the place there, also just after the connection broke, while the
+            // bar still says that it plays.
+            let connected = self.connected_since.is_some();
+            // And Continue here for the one that the bar shows. The rules know of no newer place
+            // of an Episode that isn't loaded here, without a connection.
+            let loaded = self.item.as_ref().map(|item| &item.episode_id);
+            let counts = match device.state {
+                PlayingState::Playing => moves || connected,
+                _ => moves && !connected && loaded != Some(&device.item.episode_id),
+            };
+            if elsewhere && counts {
                 // It goes on, but what it was heard to say is all that is sure.
                 at = now;
             }
@@ -150,14 +164,6 @@ impl Dev {
             }
         }
         known
-    }
-
-    /// Where the Playing Device is by now, for all that is known here.
-    fn guess(&self, now: i64) -> Option<f64> {
-        let status = self.hears.as_ref()?;
-        let device = status.device.as_ref()?;
-        let at = status.clock - BEGAN - device.item_ago_millis;
-        Some(device.item.position + (now - at) as f64 / 1000.0)
     }
 }
 
@@ -282,6 +288,15 @@ impl World {
         {
             self.chosen.push(item.position);
         }
+        if matches!(event, PlayingEvent::Press { .. }) {
+            self.devs[i].pressed_at = Some(now);
+        }
+        let moves = matches!(
+            event,
+            PlayingEvent::Choose {
+                choice: PlayingChoice::MoveHere | PlayingChoice::ContinueHere
+            }
+        );
         let acts = match event {
             PlayingEvent::Press { .. } | PlayingEvent::WantsToResume { .. } => true,
             // A question is about the place that the app had when it was asked.
@@ -289,9 +304,18 @@ impl World {
             _ => false,
         };
         if acts {
-            for d in &mut self.devs {
-                d.knew = d.known(now);
-                d.knew_at = now;
+            for j in 0..self.devs.len() {
+                if let Some(item) = self.place(j).filter(|_| self.plays(j)) {
+                    self.really(&item.episode_id, item.position);
+                }
+            }
+            for (j, d) in self.devs.iter_mut().enumerate() {
+                // What somebody does elsewhere is no news for a press that still waits here.
+                let view = d.rules.view(now);
+                if j == i || !view.moving && view.question.is_none() {
+                    d.knew = d.known(now, moves && j == i);
+                    d.knew_at = now;
+                }
             }
         }
         let out = self.devs[i].rules.event(now, event);
@@ -393,10 +417,15 @@ impl World {
     fn save(&mut self, i: usize) {
         if let Some(item) = self.place(i) {
             let place = (item.position, self.now);
-            self.truth.insert(item.episode_id.clone(), place);
+            self.really(&item.episode_id, place.0);
             self.devs[i].library.insert(item.episode_id, place);
             self.devs[i].last_save = self.now;
         }
+    }
+
+    fn really(&mut self, episode: &str, place: f64) {
+        let places = self.truth.entry(episode.into()).or_default();
+        places.push((place, self.now));
     }
 
     fn carry_out(&mut self, i: usize, out: PlayingOutput) {
@@ -453,7 +482,8 @@ impl World {
                     d.since = None;
                     for episode in ["e", "f", "g"] {
                         d.library.insert(episode.into(), (0.0, now));
-                        self.truth.insert(episode.into(), (0.0, now));
+                        let places = self.truth.entry(episode.into()).or_default();
+                        places.push((0.0, now));
                     }
                     if let Some(item) = &mut d.item {
                         item.position = 0.0;
@@ -480,15 +510,33 @@ impl World {
     fn check_place(&mut self, i: usize, started: &PlayingItem) {
         let d = &self.devs[i];
         let episode = &started.episode_id;
+        // What was really the newest when Play was pressed, or since: the other Device says where
+        // it stopped, and somebody may have touched it again, but nothing here can know that yet.
+        // The server may also have heard of it before this Device did.
+        let since = d.knew_at - 2_000;
+        let truth = self.truth.get(episode).map_or(&[][..], |places| {
+            let first = places.partition_point(|(_, at)| *at < since);
+            &places[first.saturating_sub(1)..]
+        });
         // What changed just now may still be on its way.
         let newest = d.knew.get(episode).copied();
         let newest = newest.filter(|(_, at)| *at < d.knew_at - 2_000 || *at == d.knew_at);
         let mut places = newest
             .iter()
-            .chain(self.truth.get(episode))
+            .chain(truth)
             .map(|(place, _)| *place)
-            .chain(self.chosen.iter().copied())
-            .chain(d.guess(d.knew_at));
+            .chain(self.chosen.iter().copied());
+        // Picked while it plays here: then only that place counts.
+        let picks = d.pressed_at == Some(self.now) && self.plays(i);
+        let here = self
+            .place(i)
+            .filter(|here| picks && here.episode_id == *episode);
+        let moved = here.is_some_and(|here| (started.position - here.position).abs() > 1.0);
+        if moved && !self.chosen.contains(&started.position) {
+            let wrong = format!("{} d{i} plays {episode}, and jumps", self.now);
+            self.wrong.push(wrong);
+            return;
+        }
         // Never further back than what is saved every 15 seconds.
         if newest.is_some() && !places.any(|place| (started.position - place).abs() <= 20.0) {
             self.wrong.push(format!(
@@ -704,6 +752,11 @@ impl World {
                         && let Some(loaded) = d.item.as_mut().filter(|l| l.episode_id == *id)
                     {
                         loaded.position = place.0;
+                        // And so does a Play that waits here.
+                        if self.now - place.1 > 2_000 {
+                            d.knew.insert(id.clone(), *place);
+                            d.knew_at = self.now;
+                        }
                         let event = PlayingEvent::Player {
                             item: d.item.clone(),
                             playing: false,
