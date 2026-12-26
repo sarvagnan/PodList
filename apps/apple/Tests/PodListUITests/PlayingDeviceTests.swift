@@ -442,4 +442,208 @@ struct PlayingDeviceTests {
         #expect(bench.player.display?.episodeID == "a" && bench.player.acceptsButtons)
         await bench.player.shutdown()
     }
+
+    // MARK: Calls and sleep
+
+    @Test func aCallPausesAndPlaybackGoesOnAfterIt() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        for _ in 0..<2 {
+            system.pauses(.interruption); await bench.settle()
+            #expect(bench.sounding.isEmpty)
+            system.goesOn(); await bench.settle()
+            #expect(bench.sounding.count == 1)
+        }
+        await bench.player.shutdown()
+    }
+
+    @Test func pausedDuringACallItStaysSilent() async throws {
+        for press in [{ $0.pause() }, { $0.stop() }] as [@MainActor (PlaybackController) -> Void] {
+            let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+            bench.player.play(); await bench.settle()
+            system.pauses(.interruption); await bench.settle()
+            PlayPress.$canAsk.withValue(false) { press(bench.player) }; await bench.settle()
+            system.goesOn(); await bench.settle()
+            #expect(bench.sounding.isEmpty)
+            await bench.player.shutdown()
+        }
+    }
+
+    @Test func headphonesPulledOutDuringACallLeaveItSilent() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        // What the audio session's route change does.
+        bench.player.pauseForOutputChange(); await bench.settle()
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    /// The same Bluetooth headphones have another name while they carry the call.
+    @Test func headphonesThatCarryTheCallAreNotGone() {
+        #expect(SystemPlayback.sameOutput(["00:11:22-tacl"], ["00:11:22-tsco"]))
+        #expect(!SystemPlayback.sameOutput(["00:11:22-tacl"], ["Speaker"]))
+        #expect(!SystemPlayback.sameOutput(["Wired Headphones"], ["Built-In Receiver"]))
+        #expect(!SystemPlayback.sameOutput([], ["Speaker"]))
+    }
+
+    /// iOS doesn't say it when another app never gives the sound back.
+    @Test func aCallThatNeverEndedStartsNothingAfterALaterOne() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty, "it was silent before the later call")
+        // Played by hand, and paused by hand before the next one.
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        bench.player.play(); await bench.settle()
+        #expect(bench.sounding.count == 1)
+        bench.player.pause(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    /// The first end arrives after playback went on by hand, and the sleep timer or the Playlist ended it.
+    @Test func aLateEndOfACallStartsNothing() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        bench.player.play(); await bench.settle()
+        bench.player.sleepAfter(minutes: 1); await bench.settle()
+        bench.clock.advance(61); bench.audio.tick(66); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    // MARK: While controlling
+
+    @Test func aSecondPressWhileControllingMeansTheOpposite() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 20); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        bench.hub.pixelIsSilent()
+        bench.player.toggle()
+        #expect(!bench.player.wantsPlayback, "at once")
+        await bench.settle()
+        #expect(bench.playing.there?.waiting == true && bench.playing.there?.playing == true)
+        #expect(!bench.player.wantsPlayback && bench.player.display?.playing == false)
+        // Also when the other Device takes its time.
+        bench.clock.advance(3); bench.hub.tick(); await bench.settle()
+        #expect(!bench.player.wantsPlayback)
+        bench.player.toggle(); await bench.settle()
+        #expect(bench.player.wantsPlayback && bench.player.display?.playing == true)
+        #expect(bench.hub.commands.map { $0["_tag"] as! String } == ["Pause", "Play"])
+        await bench.player.shutdown()
+    }
+
+    @Test func aPressThatIsNotAnsweredIsTakenBack() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 20); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        bench.hub.pixelIsSilent()
+        bench.player.toggle(); await bench.settle()
+        bench.clock.advance(7); bench.hub.tick(); await bench.settle()
+        #expect(bench.said == ["Pixel didn’t answer"] && bench.player.wantsPlayback)
+        await bench.player.shutdown()
+    }
+
+    /// Paused there and here at the same place, only the Device's name differs.
+    @Test func afterControlTheSystemNoLongerNamesTheOtherDevice() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 5); await bench.settle()
+        bench.playing.choose(.control); await bench.until { bench.playing.controlling && bench.player.chapterRows.count == 2 }
+        #expect(bench.player.systemDevice == "Pixel")
+        bench.player.toggle(); await bench.settle()
+        let shown = bench.player.display
+        #expect(shown?.playing == false)
+        bench.playing.choose(.releaseControl); await bench.settle()
+        #expect(!bench.playing.controlling && bench.player.display == shown, "nothing else changed")
+        #expect(bench.player.systemDevice == nil)
+        await bench.player.shutdown()
+    }
+
+    /// What the other Device does with it is up to the rules.
+    @Test func theSameEpisodeFromAnotherPlaylistIsAnotherPick() async throws {
+        let bench = try await PlayingBench()
+        try await bench.db.recordAll([.createPlaylist(playlistId: "commute", name: "Commute", clearOnPlayed: false),
+                                      .addEntry(playlistId: "commute", episodeId: "a", placement: .last)], at: 1)
+        bench.hub.pixelPlays("a", at: 20); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        func picks() -> [CorePlayingItem] {
+            bench.hub.events.compactMap { if case let .press(.playEntry(item), _, _) = $0 { item } else { nil } }
+        }
+        // From the Playlist that plays there, it only goes on.
+        bench.player.playEntry(playlist: "default", episode: "a"); await bench.settle()
+        #expect(picks().isEmpty)
+        bench.player.playEntry(playlist: "commute", episode: "a"); await bench.settle()
+        #expect(picks().map(\.playlistId) == ["commute"] && picks().map(\.episodeId) == ["a"])
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    // MARK: Another server, and failures
+
+    @Test func anotherServerDoesNotWaitForTheOldOne() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.stopTakes = 1
+        let start = ContinuousClock.now
+        bench.player.join(nil)
+        #expect(start.duration(to: .now) < .milliseconds(500))
+        for _ in 0..<200 where !bench.hub.stopped { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(bench.hub.stopped)
+        await bench.player.shutdown()
+    }
+
+    @Test func aStartFromTheOldConnectionPlaysNothing() async throws {
+        let bench = try await PlayingBench()
+        bench.player.play()
+        // After the main thread got the Start, and before it was carried out.
+        DispatchQueue.main.async { MainActor.assumeIsolated { bench.player.join(nil) } }
+        await bench.settle()
+        #expect(bench.player.playing == nil && bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    @Test func aPickThatCannotBeRecordedDoesNotCountAsPlaying() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        let picking = Task { await bench.editing.playFromHere(playlistID: "default", episodeID: "b") }
+        await bench.until { bench.playing.view.question != nil }
+        try await bench.db.recordAll([.removeEntry(playlistId: "default", episodeId: "b")], at: 1)
+        bench.playing.choose(.playHere)
+        #expect(await picking.value == false)
+        await bench.settle()
+        #expect(bench.sounding.isEmpty && bench.hub.owner == "here" && !bench.hub.playing)
+        #expect(bench.hub.events.contains { if case .startFailed = $0 { true } else { false } })
+        await bench.player.shutdown()
+    }
+
+    /// What played here before still does.
+    @Test func aPickThatCannotBeRecordedLeavesWhatPlays() async throws {
+        let bench = try await PlayingBench()
+        bench.player.play(); await bench.settle()
+        try await bench.db.recordAll([.removeEntry(playlistId: "default", episodeId: "b")], at: 1)
+        #expect(await bench.editing.playFromHere(playlistID: "default", episodeID: "b") == false)
+        await bench.settle()
+        #expect(bench.audio.isPlaying && bench.hub.playing && bench.hub.item["episodeId"] as? String == "a")
+        await bench.player.shutdown()
+    }
+
+    @Test func sameAsAllPodcastsEndsASpeedThatCameWithAMove() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("b", at: 40, speed: 1.5); await bench.settle()
+        bench.playing.choose(.moveHere); await bench.until { !bench.sounding.isEmpty }
+        #expect(bench.player.displaySpeed == 1.5)
+        bench.player.clearPodcastSpeed(); await bench.settle()
+        #expect(bench.player.displaySpeed == 1 && bench.hub.item["speed"] as? Double == 1)
+        #expect(try await bench.state.playbackSettings.speed == 1)
+        await bench.player.shutdown()
+    }
 }

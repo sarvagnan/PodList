@@ -357,7 +357,7 @@ public final class PlaybackController {
     }
     public func toggle() {
         if let playing { playing.toggle(playing: playsHere); return }
-        enqueue { if $0.playsHere { try await $0.pauseAudio() } else { try await $0.start(); $0.donatePlay() } }
+        enqueue { if $0.playsHere { $0.interrupted = nil; try await $0.pauseAudio() } else { try await $0.start(); $0.donatePlay() } }
     }
     public func play() {
         announcements.error(nil)
@@ -376,16 +376,28 @@ public final class PlaybackController {
     /// The same, for the look of the buttons.
     var acceptsButtons: Bool { hasDisplay && playing?.shownOnly != true }
     public func pause() {
+        interrupted = nil
         if let playing { playing.press(.pause) } else { pauseHere() }
     }
     private func pauseHere() { enqueue { try await $0.pauseAudio() } }
 
     @ObservationIgnored private var outputPauses = 0
 
+    /// Why this Device fell silent while it played: a call, or sleep. It goes on after that, unless
+    /// meanwhile someone paused, the headphones were pulled out or playback moved away.
+    @ObservationIgnored var interrupted: CoreResumeReason?
+    func interrupt(_ reason: CoreResumeReason) {
+        // Nothing to go on with means none from an earlier call either: iOS doesn't always say that one ended.
+        let played = playsHere
+        pauseForOutputChange()
+        interrupted = played ? reason : nil
+    }
+
     /// Silence the adapter immediately, before any queued database work.
     /// A pending source load must not start on the replacement route.
     func pauseForOutputChange() {
         guard !closed else { return }
+        interrupted = nil
         outputPauses += 1
         if playing?.view.moving == true { playing?.choose(.cancel) }
         let last = silence()
@@ -403,6 +415,7 @@ public final class PlaybackController {
         return last
     }
     public func stop() {
+        interrupted = nil
         playing?.press(.pause)
         guard playing?.controlling != true else { return }
         enqueue { try await $0.pauseAudio(); $0.unloadAudio(); $0.publish() }
@@ -467,7 +480,8 @@ public final class PlaybackController {
         if let podcast, scope == .thisPodcast || scope == nil && own != nil {
             var override = podcast.playbackSettings
             override.speed = speed == global.speed ? nil : speed
-            guard override.speed != own else { return }
+            // Nothing to save, but a speed that came along with a move ends all the same.
+            unchanged = override.speed == own
             subscription?.playbackSettings = override
             change = .setSubscriptionOverrides(subscriptionId: podcast.id, playbackSettings: override, playedThreshold: podcast.playedThreshold)
         } else {
@@ -589,12 +603,11 @@ public final class PlaybackController {
         picked(episode, in: playlist) { $0.playEntryHere(playlist: playlist, episode: episode, grant: $1) }
     }
     private func playEntryHere(playlist: String, episode: String, grant: PlayGrant) {
-        enqueue {
+        enqueuePick {
             try await $0.report()
             try await $0.edit([.setActivePlaylist(playlistId: playlist), .setCursor(playlistId: playlist, episodeId: episode)])
             $0.starting = true
             if let place = grant.place { try await $0.playItem(place) } else { try await $0.follow(force: true, play: true) }
-            $0.endStart()
             if $0.error == nil { $0.donate(.playInPlaylist(episode, playlist: playlist)) }
         }
     }
@@ -610,8 +623,16 @@ public final class PlaybackController {
             grant.finish()
         }
     }
+    /// The rules hear of it when a pick can't be recorded, or this Device would count as playing.
+    private func enqueuePick(_ action: @escaping @MainActor (PlaybackController) async throws -> Void) {
+        enqueue { controller in
+            do { try await action(controller) }
+            catch { controller.starting = true; await controller.failed(error) }
+            controller.endStart()
+        }
+    }
     private func playNowHere(_ id: String, grant: PlayGrant) {
-        enqueue {
+        enqueuePick {
             try await $0.report()
             let activeID = try await $0.db.activePlaylistID(), place = $0.playPlacement(), at = $0.clock.now()
             _ = try await $0.db.reversibleEditWithRevision(at: at, playlistTarget: .id(activeID)) { state in
@@ -624,7 +645,6 @@ public final class PlaybackController {
             if let place = grant.place { try await $0.playItem(place) }
             else if $0.episodeID == id && $0.playlistID == activeID && !$0.ended && $0.error == nil { try await $0.start() }
             else { try await $0.follow(force: true, play: true) }
-            $0.endStart()
             if $0.error == nil { $0.donate(.playEpisode(id, playlist: activeID)) }
         }
     }
@@ -883,10 +903,10 @@ public final class PlaybackController {
         // The other Device gets 3 seconds to stop, and this one has to load.
         for step in 0..<600 {
             try await Task.sleep(for: .milliseconds(20))
-            // Play while it plays does nothing, and says nothing.
+            // Play while it plays does nothing, and says nothing. A message comes just after its view.
             if step > 50, !remote, playing.idle { break }
             if playing.lastMessage.count != said { throw AutomationFailure(playing.lastMessage.text) }
-            if remote ? playing.shown != shown && playing.there?.waiting != true : playing.carriedOut != done && playing.idle || error != nil { break }
+            if remote ? playing.shown != shown && playing.there?.waiting != true && playing.idle : playing.carriedOut != done && playing.idle || error != nil { break }
         }
         await settle()
     }
@@ -912,7 +932,8 @@ public final class PlaybackController {
     /// Whether this Episode may play here now. Another Device that plays changes the answer, or a person.
     func ask(_ id: String, in playlist: String?, at place: Double? = nil) async -> PickOutcome {
         guard let playing else { return .play(PlayGrant()) }
-        if let there = playing.there, there.controlling, there.device.item.episodeId == id {
+        if let there = playing.there, there.controlling, there.device.item.episodeId == id,
+           playlist == nil || playlist == there.device.item.playlistId {
             if let place { playing.press(.seek(position: place), exact: true) }
             if !there.playing { playing.press(.play) }
             return .elsewhere
@@ -950,6 +971,12 @@ public final class PlaybackController {
         starting = false
         // A call that came in meanwhile isn't a failure.
         if outputPauses == 0 { playing?.startFailed() }
+    }
+
+    /// The pick that `grant` allowed couldn't be recorded, so it doesn't play. What played before still may.
+    func giveUp(_ grant: PlayGrant?) {
+        guard grant?.started == true else { return }
+        enqueue { if $0.playsHere { $0.playing?.reportAgain() } else { $0.playing?.startFailed() } }
     }
 
     /// Records a pick that was made on another Device as one from here would be: from its Playlist if
@@ -1031,6 +1058,7 @@ public final class PlaybackController {
 
     /// Playback moved away. Silent at once, and then everything that a pause does.
     func yieldPlayback() {
+        interrupted = nil
         outputPauses += 1
         let last = silence()
         enqueue { controller in
@@ -1051,7 +1079,7 @@ public final class PlaybackController {
     /// What a button does here. None of these starts sound.
     func carryOut(_ button: CorePlayingButton) {
         switch button {
-        case .pause: pauseHere()
+        case .pause: interrupted = nil; pauseHere()
         case let .seek(position): seekHere(position)
         case let .skip(seconds): skipHere(seconds)
         case .next: skipHere(30)
@@ -1191,7 +1219,7 @@ public final class PlaybackController {
         guard prepared, moment.opening == openings else { return }
         switch event {
         case .tick, .discontinuity: try await observe(moment)
-        case .playing: loadingAt = nil; stoppedAt = nil; starting = false; try await observe(moment)
+        case .playing: if playsHere { interrupted = nil }; loadingAt = nil; stoppedAt = nil; starting = false; try await observe(moment)
         case .waiting:
             guard running else { return }
             loadingAt = clock.uptime(); stoppedAt = nil
@@ -1501,15 +1529,19 @@ public final class PlaybackController {
         if speeds != nextSpeeds { speeds = nextSpeeds }
         let index = next?.chapterIndex
         if display?.episodeID == next?.episodeID, chapterIndex != index { chapterIndex = index }
-        guard display != next else { return }
+        let device = playing?.there.flatMap { $0.controlling ? $0.device.name : nil }
+        guard display != next || systemDevice != device else { return }
         if display?.episodeID != next?.episodeID { chapterIndex = nil }
-        display = next
+        if display != next { display = next }
         if chapterIndex != index { chapterIndex = index; display = next }
-        system?.update(playing?.controlling == true ? next : own, on: playing?.there.flatMap { $0.controlling ? $0.device.name : nil })
+        systemDevice = device
+        system?.update(playing?.controlling == true ? next : own, on: device)
     }
+    /// The Device that the system's Now Playing display names. This one's own Episode can look the same.
+    @ObservationIgnored private(set) var systemDevice: String?
 
     private func showIntent() {
-        let wants = playing?.view.moving == true || playing?.there.flatMap { $0.controlling ? $0.playing : nil } ?? playsHere
+        let wants = playing?.view.moving == true || playing?.playsThere ?? playsHere
         if wantsPlayback != wants { wantsPlayback = wants }
     }
 

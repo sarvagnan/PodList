@@ -21,10 +21,12 @@ enum PlayPress {
 @MainActor final class PlayGrant {
     /// Where to play if that isn't where a pick here would play.
     let place: CorePlayingItem?
+    /// The rules said `Start`, and count this Device as playing.
+    let started: Bool
     private var finished = false
     private var waiting: CheckedContinuation<Void, Never>?
 
-    init(place: CorePlayingItem? = nil) { self.place = place }
+    init(place: CorePlayingItem? = nil, started: Bool = false) { self.place = place; self.started = started }
     func finish() { finished = true; waiting?.resume(); waiting = nil }
     fileprivate func wait() async {
         guard !finished else { return }
@@ -89,8 +91,11 @@ public final class PlayingDevice {
         stop()
     }
 
+    /// Nothing reaches the player after this. The server still hears that it paused, which can take a
+    /// second, so that doesn't hold up the main thread either.
     func stop() {
-        link?.stop(); link = nil
+        if let link { Task.detached { link.stop() } }
+        link = nil
         ask(nil)
         reading?.cancel(); ticking?.cancel(); ticking = nil
         drop(); rewinds.forEach { $0.resume() }; rewinds = []
@@ -116,6 +121,11 @@ public final class PlayingDevice {
     var shownOnly: Bool { watching || lost != nil }
     /// The buttons here work the other Device.
     var controlling: Bool { there?.controlling == true }
+    /// While controlling, whether the other Device plays, or will once it has done what was pressed.
+    var playsThere: Bool? { there.flatMap { $0.controlling ? pressed ?? $0.playing : nil } }
+    private var pressed: Bool? {
+        intent.flatMap { there?.waiting == true || clock.uptime() - $0.at < 2 ? $0.play : nil }
+    }
     /// Another Device plays, and the buttons here don't work it.
     var watching: Bool { there?.controlling == false }
 
@@ -164,7 +174,7 @@ public final class PlayingDevice {
         mirror = PlaybackDisplay(episodeID: item.episodeId, playlistID: item.playlistId ?? "",
             title: known?.episode?.title ?? "Episode details pending sync", podcast: known?.subscription?.title ?? "Podcast details pending sync",
             position: position, duration: duration, speed: speed,
-            playing: controlling && plays, buffering: false, chapters: chapters,
+            playing: playsThere == true, buffering: false, chapters: chapters,
             artwork: artwork.flatMap { URL(string: $0.url) }, sleep: sleep)
     }
 
@@ -230,16 +240,17 @@ public final class PlayingDevice {
         // A Pause that hasn't taken effect yet counts already, or the rules would drop this Play.
         player?.reportToRules(paused: button == .play && intent.map { !$0.play && clock.uptime() - $0.at < 2 } == true)
         if button == .play || button == .pause { intent = (button == .play, clock.uptime()) }
+        if button == .pause { player?.interrupted = nil }
         link?.send(event: .press(button: button, canAsk: PlayPress.canAsk && canShowQuestion(), exact: exact))
         expect(button)
+        if controlling { reflect() }
     }
 
     func toggle(playing here: Bool) {
         if view.moving { press(.pause); return }
-        let now = clock.uptime()
-        let wanted = intent.flatMap { now - $0.at < 2 ? $0.play : nil } ?? (there.flatMap { $0.controlling ? $0.playing : nil } ?? here)
+        let wanted = pressed ?? playsThere ?? here
         if wanted { press(.pause) } else { player?.play() }
-        intent = (!wanted, now)
+        intent = (!wanted, clock.uptime())
     }
 
     private func expect(_ button: CorePlayingButton) {
@@ -266,6 +277,9 @@ public final class PlayingDevice {
         player?.reportToRules()
         link?.send(event: .choose(choice: choice))
     }
+
+    /// What was reported last may not be what the rules go by.
+    func reportAgain() { sent = nil; player?.reportToRules() }
 
     func prepared(_ id: UInt64) { link?.send(event: .prepared(id: id)) }
     func prepareFailed(_ id: UInt64) { link?.send(event: .prepareFailed(id: id)) }
@@ -337,7 +351,8 @@ public final class PlayingDevice {
         let before = view
         shown += 1
         if view != next { view = next }
-        intent = nil
+        // The button shows what was pressed until the other Device has done it.
+        if there.map({ $0.controlling && $0.waiting }) != true { intent = nil }
         if before.there?.id != next.there?.id { expected = nil }
         if case .playingOn(_, _, _, _, false) = next.bar { expected = nil }
         if let pick {
@@ -360,7 +375,7 @@ public final class PlayingDevice {
     }
 
     private func carryOut(_ effect: CorePlayingEffect) async {
-        guard let player else { return }
+        guard link != nil, let player else { return }
         switch effect {
         case let .prepare(id, item): player.prepare(id, item)
         case let .start(item, picked):
@@ -372,7 +387,7 @@ public final class PlayingDevice {
                 pick.answer.resume(returning: pick.item.episodeId == item.episodeId ? .elsewhere : .dropped)
                 return
             }
-            let grant = PlayGrant(place: Self.agree(pick.item, item) ? nil : item)
+            let grant = PlayGrant(place: Self.agree(pick.item, item) ? nil : item, started: true)
             pick.answer.resume(returning: .play(grant))
             await grant.wait()
         case let .abandon(id): player.abandon(id)

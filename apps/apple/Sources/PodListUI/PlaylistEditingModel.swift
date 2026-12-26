@@ -214,7 +214,11 @@ public final class PlaylistEditingModel {
             case .dropped: return false
             }
         }
-        defer { grant?.finish() }
+        var recorded = false
+        defer {
+            grant?.finish()
+            if !recorded { player()?.giveUp(grant) }
+        }
         guard !busy, !ended else { return false }
         busy = true; error = nil; retryAction = nil; retryKind = nil
         defer { busy = false }
@@ -245,6 +249,7 @@ public final class PlaylistEditingModel {
                 do { try await checkServerVersion(required.minimum) } catch { throw required }
                 try await attempt()
             }
+            recorded = true
             await changed()
             return true
         } catch is StalePlaylistEntry {
