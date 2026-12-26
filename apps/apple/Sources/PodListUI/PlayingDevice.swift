@@ -21,10 +21,12 @@ enum PlayPress {
 @MainActor final class PlayGrant {
     /// Where to play if that isn't where a pick here would play.
     let place: CorePlayingItem?
+    /// The rules said `Start`, and count this Device as playing.
+    let started: Bool
     private var finished = false
     private var waiting: CheckedContinuation<Void, Never>?
 
-    init(place: CorePlayingItem? = nil) { self.place = place }
+    init(place: CorePlayingItem? = nil, started: Bool = false) { self.place = place; self.started = started }
     func finish() { finished = true; waiting?.resume(); waiting = nil }
     fileprivate func wait() async {
         guard !finished else { return }
@@ -276,6 +278,9 @@ public final class PlayingDevice {
         link?.send(event: .choose(choice: choice))
     }
 
+    /// What was reported last may not be what the rules go by.
+    func reportAgain() { sent = nil; player?.reportToRules() }
+
     func prepared(_ id: UInt64) { link?.send(event: .prepared(id: id)) }
     func prepareFailed(_ id: UInt64) { link?.send(event: .prepareFailed(id: id)) }
     func startFailed() { link?.send(event: .startFailed(needsClick: false)) }
@@ -382,7 +387,7 @@ public final class PlayingDevice {
                 pick.answer.resume(returning: pick.item.episodeId == item.episodeId ? .elsewhere : .dropped)
                 return
             }
-            let grant = PlayGrant(place: Self.agree(pick.item, item) ? nil : item)
+            let grant = PlayGrant(place: Self.agree(pick.item, item) ? nil : item, started: true)
             pick.answer.resume(returning: .play(grant))
             await grant.wait()
         case let .abandon(id): player.abandon(id)

@@ -602,12 +602,11 @@ public final class PlaybackController {
         picked(episode, in: playlist) { $0.playEntryHere(playlist: playlist, episode: episode, grant: $1) }
     }
     private func playEntryHere(playlist: String, episode: String, grant: PlayGrant) {
-        enqueue {
+        enqueuePick {
             try await $0.report()
             try await $0.edit([.setActivePlaylist(playlistId: playlist), .setCursor(playlistId: playlist, episodeId: episode)])
             $0.starting = true
             if let place = grant.place { try await $0.playItem(place) } else { try await $0.follow(force: true, play: true) }
-            $0.endStart()
             if $0.error == nil { $0.donate(.playInPlaylist(episode, playlist: playlist)) }
         }
     }
@@ -623,8 +622,16 @@ public final class PlaybackController {
             grant.finish()
         }
     }
+    /// The rules hear of it when a pick can't be recorded, or this Device would count as playing.
+    private func enqueuePick(_ action: @escaping @MainActor (PlaybackController) async throws -> Void) {
+        enqueue { controller in
+            do { try await action(controller) }
+            catch { controller.starting = true; await controller.failed(error) }
+            controller.endStart()
+        }
+    }
     private func playNowHere(_ id: String, grant: PlayGrant) {
-        enqueue {
+        enqueuePick {
             try await $0.report()
             let activeID = try await $0.db.activePlaylistID(), place = $0.playPlacement(), at = $0.clock.now()
             _ = try await $0.db.reversibleEditWithRevision(at: at, playlistTarget: .id(activeID)) { state in
@@ -637,7 +644,6 @@ public final class PlaybackController {
             if let place = grant.place { try await $0.playItem(place) }
             else if $0.episodeID == id && $0.playlistID == activeID && !$0.ended && $0.error == nil { try await $0.start() }
             else { try await $0.follow(force: true, play: true) }
-            $0.endStart()
             if $0.error == nil { $0.donate(.playEpisode(id, playlist: activeID)) }
         }
     }
@@ -964,6 +970,12 @@ public final class PlaybackController {
         starting = false
         // A call that came in meanwhile isn't a failure.
         if outputPauses == 0 { playing?.startFailed() }
+    }
+
+    /// The pick that `grant` allowed couldn't be recorded, so it doesn't play. What played before still may.
+    func giveUp(_ grant: PlayGrant?) {
+        guard grant?.started == true else { return }
+        enqueue { if $0.playsHere { $0.playing?.reportAgain() } else { $0.playing?.startFailed() } }
     }
 
     /// Records a pick that was made on another Device as one from here would be: from its Playlist if

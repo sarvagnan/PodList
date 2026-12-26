@@ -610,4 +610,29 @@ struct PlayingDeviceTests {
         #expect(bench.player.playing == nil && bench.sounding.isEmpty)
         await bench.player.shutdown()
     }
+
+    @Test func aPickThatCannotBeRecordedDoesNotCountAsPlaying() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        let picking = Task { await bench.editing.playFromHere(playlistID: "default", episodeID: "b") }
+        await bench.until { bench.playing.view.question != nil }
+        try await bench.db.recordAll([.removeEntry(playlistId: "default", episodeId: "b")], at: 1)
+        bench.playing.choose(.playHere)
+        #expect(await picking.value == false)
+        await bench.settle()
+        #expect(bench.sounding.isEmpty && bench.hub.owner == "here" && !bench.hub.playing)
+        #expect(bench.hub.events.contains { if case .startFailed = $0 { true } else { false } })
+        await bench.player.shutdown()
+    }
+
+    /// What played here before still does.
+    @Test func aPickThatCannotBeRecordedLeavesWhatPlays() async throws {
+        let bench = try await PlayingBench()
+        bench.player.play(); await bench.settle()
+        try await bench.db.recordAll([.removeEntry(playlistId: "default", episodeId: "b")], at: 1)
+        #expect(await bench.editing.playFromHere(playlistID: "default", episodeID: "b") == false)
+        await bench.settle()
+        #expect(bench.audio.isPlaying && bench.hub.playing && bench.hub.item["episodeId"] as? String == "a")
+        await bench.player.shutdown()
+    }
 }
