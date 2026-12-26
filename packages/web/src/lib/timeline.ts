@@ -122,11 +122,17 @@ export const undoRewind = (
   const was = before.playlists.find((p) => p.id === playlistId)
   const now = after.playlists.find((p) => p.id === playlistId)
   if (was === undefined || now === undefined) return []
-  const had = new Set(was.entries.map((e) => e.episodeId))
+  // Keep the first match for each Episode, even if the rewound queue has duplicates.
+  const positions = new Map<string, number>()
+  for (const e of now.entries) {
+    if (!positions.has(e.episodeId)) positions.set(e.episodeId, e.position)
+  }
+  const had = new Set<string>()
   const ops: Array<Operation.Change> = []
   for (const e of was.entries) {
-    const moved = now.entries.find((n) => n.episodeId === e.episodeId)
-    if (moved !== undefined && moved.position !== e.position) {
+    had.add(e.episodeId)
+    const position = positions.get(e.episodeId)
+    if (position !== undefined && position !== e.position) {
       ops.push(
         change({
           _tag: "ReportPosition",
