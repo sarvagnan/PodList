@@ -404,7 +404,12 @@ const itemOf = (index, position, more = {}) => {
 /** Nothing plays anywhere, and nobody is controlled. */
 const quiet = async () => {
   for (const page of [mac.page, phone.page]) {
-    if (await dialog(page).isVisible()) await answer(page, "Cancel")
+    // One that was answered can still be on its way out.
+    if (await dialog(page).isVisible()) {
+      const cancel = dialog(page).getByRole("button", { name: "Cancel", exact: true })
+      await cancel.click({ timeout: 1000 }).catch(() => {})
+      await dialog(page).waitFor({ state: "hidden" })
+    }
     const release = button(page, "Stop controlling")
     if (await release.isVisible()) await release.click()
     if (await sounds(page)) await button(page, "Pause").click()
@@ -961,19 +966,18 @@ scenario(
     await button(mac.page, "Forward 30 seconds").click()
     await until("the skip", () => desk.state.player.position > before + 25)
     // Another Episode, picked in the browser.
+    await mac.page.goto(`${origin}/playlists/commute`)
+    await shows(mac.page, `Playing on ${desktopName}`)
+    // It says "from here" only while playing keeps the order, which is a choice.
     await mac.page
-      .getByRole("button", { name: /^Play .* from here$/ })
-      .nth(1)
+      .getByRole("button", { name: /^Play Inflation, explained/ })
+      .first()
       .click()
     await answer(mac.page, `Play on ${desktopName}`)
-    await until(
-      "the other Episode",
-      () =>
-        desk.state.player.id === library.playlists[0].entries[1].episodeId ||
-        desk.state.player.id === library.playlists[0].entries[2].episodeId
-    )
+    await until("the other Episode", () => desk.state.player.key === "commute")
     await desk.plays()
     assert.equal(await sounds(mac.page), null)
+    await mac.page.goto(`${origin}/playlists/default`)
   })
 )
 
@@ -1171,8 +1175,8 @@ scenario("desktop-choices", async () => {
     assert.deepEqual(Object.keys(desk.state.own), ["kind"])
     desk.send("settings")
     await until("the settings", () => desk.state.panel?.panel === "settings")
-    desk.send("playlistPlay", "top")
-    await until("saved", async () => (await state()).playChoices?.playlistPlay === "top")
+    desk.send("playlistPlay", "beforeCurrent")
+    await until("saved", async () => (await state()).playChoices?.playlistPlay === "beforeCurrent")
     // A change elsewhere arrives at once, over the live connection.
     const from = Date.now()
     await push([{ _tag: "SetPlayChoices", choices: { playlistPlay: "keep" }, ifUnset: false }])
@@ -1284,7 +1288,7 @@ const desktopHidden = withDesktop(async (desk) => {
   assert.equal((await desk.tool("now_playing")).structuredContent.playing_on, undefined)
   desk.send("settings")
   await until("the settings", () => desk.state.panel?.panel === "settings")
-  assert.equal(desk.state.panel.play_shared, Boolean(values.node))
+  assert.equal(desk.state.panel.play_shared, values.server === undefined)
   desk.send("playlistPlay", "top")
   if (values.node)
     await until("it is shared", async () => (await state()).playChoices?.playlistPlay === "top")
