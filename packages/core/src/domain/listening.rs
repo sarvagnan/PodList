@@ -95,15 +95,19 @@ pub fn sample(
 }
 
 pub fn add(log: &ListeningLog, amounts: &[ListeningAmount]) -> ListeningLog {
-    let mut next: ListeningLog = log.clone();
+    let mut next = log.clone();
+    add_in_place(&mut next, amounts);
+    next
+}
+
+pub(super) fn add_in_place(log: &mut ListeningLog, amounts: &[ListeningAmount]) {
     for amount in amounts {
-        let day_entry = next.entry(amount.day.clone()).or_default();
+        let day_entry = log.entry(amount.day.clone()).or_default();
         let entry = day_entry
             .entry(amount.subscription_id.clone())
             .or_insert(0.0);
         *entry += amount.seconds;
     }
-    next
 }
 
 /// The log is ordered by local calendar day. Skip zero-only and future days.
