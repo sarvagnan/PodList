@@ -35,6 +35,7 @@ class LocalNetworkFlowTest {
     @After fun tearDown() { compose.activityRule.scenario.close() }
 
     private fun launch(server: String? = null) {
+        answerRustHere()
         val app: Application = compose.activity.application
         shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
         if (!WorkManager.isInitialized()) WorkManager.initialize(app, Configuration.Builder().build())
