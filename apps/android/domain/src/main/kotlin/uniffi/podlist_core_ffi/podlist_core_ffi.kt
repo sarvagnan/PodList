@@ -6831,6 +6831,7 @@ data class CorePlayingOffer (
     var `id`: kotlin.Long,
     var `name`: kotlin.String,
     var `episodeId`: kotlin.String,
+    var `playlistId`: kotlin.String?,
     var `position`: kotlin.Double
 ) {
 
@@ -6846,6 +6847,7 @@ public object FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer<CorePlayi
             FfiConverterLong.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterDouble.read(buf),
         )
     }
@@ -6854,6 +6856,7 @@ public object FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer<CorePlayi
             FfiConverterLong.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`episodeId`) +
+            FfiConverterOptionalString.allocationSize(value.`playlistId`) +
             FfiConverterDouble.allocationSize(value.`position`)
     )
 
@@ -6861,6 +6864,7 @@ public object FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer<CorePlayi
             FfiConverterLong.write(value.`id`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`episodeId`, buf)
+            FfiConverterOptionalString.write(value.`playlistId`, buf)
             FfiConverterDouble.write(value.`position`, buf)
     }
 }
@@ -6928,7 +6932,8 @@ public object FfiConverterTypeCorePlayingOther: FfiConverterRustBuffer<CorePlayi
 data class CorePlayingQuestion (
     var `name`: kotlin.String,
     /**
-     * True: Move here or Control. False: play it here or there.
+     * The same Episode in the same Playlist. True: Move here or Control. False: play it here or
+     * there.
      */
     var `sameEpisode`: kotlin.Boolean,
     var `here`: CorePlayingItem,
@@ -9008,10 +9013,20 @@ sealed class CorePlayingEffect {
     }
 
     /**
-     * Go on with the Rewind.
+     * Go on with the oldest Rewind of this Playlist that waits.
      */
-    object Rewind : CorePlayingEffect()
+    data class Rewind(
+        val `playlistId`: kotlin.String) : CorePlayingEffect() {
+        companion object
+    }
 
+    /**
+     * That Rewind was pressed over 5 seconds ago. Forget it, and record nothing.
+     */
+    data class RewindDropped(
+        val `playlistId`: kotlin.String) : CorePlayingEffect() {
+        companion object
+    }
 
     /**
      * Say this once, briefly.
@@ -9047,8 +9062,13 @@ public object FfiConverterTypeCorePlayingEffect : FfiConverterRustBuffer<CorePla
             5 -> CorePlayingEffect.Do(
                 FfiConverterTypeCorePlayingButton.read(buf),
                 )
-            6 -> CorePlayingEffect.Rewind
-            7 -> CorePlayingEffect.Tell(
+            6 -> CorePlayingEffect.Rewind(
+                FfiConverterString.read(buf),
+                )
+            7 -> CorePlayingEffect.RewindDropped(
+                FfiConverterString.read(buf),
+                )
+            8 -> CorePlayingEffect.Tell(
                 FfiConverterTypeCorePlayingMessage.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -9096,6 +9116,14 @@ public object FfiConverterTypeCorePlayingEffect : FfiConverterRustBuffer<CorePla
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
+                + FfiConverterString.allocationSize(value.`playlistId`)
+            )
+        }
+        is CorePlayingEffect.RewindDropped -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`playlistId`)
             )
         }
         is CorePlayingEffect.Tell -> {
@@ -9137,10 +9165,16 @@ public object FfiConverterTypeCorePlayingEffect : FfiConverterRustBuffer<CorePla
             }
             is CorePlayingEffect.Rewind -> {
                 buf.putInt(6)
+                FfiConverterString.write(value.`playlistId`, buf)
+                Unit
+            }
+            is CorePlayingEffect.RewindDropped -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`playlistId`, buf)
                 Unit
             }
             is CorePlayingEffect.Tell -> {
-                buf.putInt(7)
+                buf.putInt(8)
                 FfiConverterTypeCorePlayingMessage.write(value.`message`, buf)
                 Unit
             }
@@ -9234,7 +9268,15 @@ sealed class CorePlayingEvent {
     }
 
     /**
-     * A person chose Rewind for this Playlist.
+     * The headphones were pulled out, or the speaker that played went away. Also while nothing
+     * plays here. What waits to start would come out of another one now.
+     */
+    object OutputLost : CorePlayingEvent()
+
+
+    /**
+     * A person chose Rewind for this Playlist. Exactly one `Rewind` or `RewindDropped` with the
+     * same Playlist follows, within 5 seconds unless the app was suspended.
      */
     data class WantsToRewind(
         val `playlistId`: kotlin.String) : CorePlayingEvent() {
@@ -9288,10 +9330,11 @@ public object FfiConverterTypeCorePlayingEvent : FfiConverterRustBuffer<CorePlay
             9 -> CorePlayingEvent.WantsToResume(
                 FfiConverterTypeCoreResumeReason.read(buf),
                 )
-            10 -> CorePlayingEvent.WantsToRewind(
+            10 -> CorePlayingEvent.OutputLost
+            11 -> CorePlayingEvent.WantsToRewind(
                 FfiConverterString.read(buf),
                 )
-            11 -> CorePlayingEvent.Tick
+            12 -> CorePlayingEvent.Tick
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -9363,6 +9406,12 @@ public object FfiConverterTypeCorePlayingEvent : FfiConverterRustBuffer<CorePlay
                 + FfiConverterTypeCoreResumeReason.allocationSize(value.`reason`)
             )
         }
+        is CorePlayingEvent.OutputLost -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
         is CorePlayingEvent.WantsToRewind -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -9428,13 +9477,17 @@ public object FfiConverterTypeCorePlayingEvent : FfiConverterRustBuffer<CorePlay
                 FfiConverterTypeCoreResumeReason.write(value.`reason`, buf)
                 Unit
             }
-            is CorePlayingEvent.WantsToRewind -> {
+            is CorePlayingEvent.OutputLost -> {
                 buf.putInt(10)
+                Unit
+            }
+            is CorePlayingEvent.WantsToRewind -> {
+                buf.putInt(11)
                 FfiConverterString.write(value.`playlistId`, buf)
                 Unit
             }
             is CorePlayingEvent.Tick -> {
-                buf.putInt(11)
+                buf.putInt(12)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

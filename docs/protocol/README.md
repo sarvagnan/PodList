@@ -305,7 +305,7 @@ The connection only delivers. A client that sends on it is disconnected.
 
 - Times from the server are ages in milliseconds. No clock of one Device is compared with another's.
 - Times from a client are on the server's clock, and never later than they were. Every status has that `clock`. Keep the largest difference with your own clock of the last minute, since the least delayed status says most, and start again after connecting. The connection repeats the status every 15 seconds for this.
-- A `Command` is refused as `late` 5 seconds after `pressedAt`, and a `Take` 5 seconds after `askedAt`. Those differ when the audio took time to get ready. `from` names the takeover that a person moved from: they saw it play, so they pressed later.
+- A `Command` is refused as `late` 5 seconds after `pressedAt`, and a `Take` 5 seconds after `askedAt`. Those differ when the audio took time to get ready. `from` names the `press` of the Playing Device that a person saw when they moved playback, so theirs is later. It rises with every press of Play there, also when the `takeover` stays the same.
 - `takeover` and `revision` only rise, also across restarts. Ignore a status with a lower `revision` than the last one on the same connection.
 - A Device that said it plays and isn't heard from for 30 seconds is `lost`. The connection's pings count as being heard.
 - Removing a pairing closes its connections and forgets what it played.

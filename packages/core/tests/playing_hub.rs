@@ -482,8 +482,9 @@ fn a_press_is_as_old_as_it_is_however_long_it_waited() {
     let ages: Vec<_> = commands.iter().map(|c| c.ago_millis).collect();
     assert_eq!(ages, [4_999, 1_999]);
     // A takeover too, by when it was asked: the audio may have taken its time before.
+    let seen = server.device(20_000).press;
     let mut take = |asked: i64| {
-        let from = Some(mac);
+        let from = Some(seen);
         server.take_at("phone", item("e", 0.0), true, from, (0, asked), 20_000)
     };
     assert!(late(*take(15_000).unwrap_err()));
@@ -494,6 +495,7 @@ fn a_press_is_as_old_as_it_is_however_long_it_waited() {
 fn of_two_presses_the_later_one_wins_in_whatever_order_they_arrive() {
     let mut server = Server::new();
     let mac = server.plays("mac", item("e", 100.0), 3_000);
+    let seen = server.device(3_000).press;
     let mut take = |from: Option<i64>, pressed: i64| {
         server.take_at(
             "phone",
@@ -511,13 +513,96 @@ fn of_two_presses_the_later_one_wins_in_whatever_order_they_arrive() {
     assert!(takeover < mac);
     assert_eq!(status.device.unwrap().takeover, mac);
     // It saw that one play, so its time is only a rough guess.
-    assert!(take(Some(mac), 2_000).is_ok());
+    assert!(take(Some(seen), 2_000).is_ok());
     // Nothing plays over there: then nobody is stopped by an old press.
     let mut server = Server::new();
     let mac = server.plays("mac", item("e", 100.0), 3_000);
     server.stop("mac", mac, item("e", 101.0), 3_500);
     let old = server.take_at("phone", item("f", 0.0), false, None, (2_000, 2_000), 4_000);
     assert!(old.is_ok());
+}
+
+/// The Mac plays, and the iPhone gets a move ready that began at 1,000 ms.
+fn a_move_from_the_mac() -> (Server, i64, i64) {
+    let mut server = Server::new();
+    let mac = server.plays("mac", item("e", 100.0), 0);
+    let seen = server.device(1_000).press;
+    (server, mac, seen)
+}
+fn finish_move(server: &mut Server, seen: i64) -> Result<i64, Box<PlayingAnswer>> {
+    let times = (1_000, 2_000);
+    server.take_at("phone", item("e", 100.0), true, Some(seen), times, 2_000)
+}
+
+#[test]
+fn a_press_on_the_playing_device_during_a_move_is_later_than_the_move() {
+    let (mut server, mac, seen) = a_move_from_the_mac();
+    // Somebody picks another Episode there.
+    server.announce_press("mac", Some(mac), item("f", 0.0), true, (50, true), 1_500);
+    let answer = *finish_move(&mut server, seen).unwrap_err();
+    assert!(
+        matches!(answer, PlayingAnswer::Superseded { .. }),
+        "{answer:?}"
+    );
+    let device = server.device(2_000);
+    assert_eq!((device.id.as_str(), device.takeover), ("mac", mac));
+    // What a controlling Device had sent before is still for this one.
+    let sent = server.press(mac, "f", "a", 2_000);
+    assert!(matches!(sent, PlayingAnswer::Accepted { .. }), "{sent:?}");
+}
+
+#[test]
+fn a_move_that_began_after_the_press_there_wins_whatever_the_times_say() {
+    let (mut server, mac, _) = a_move_from_the_mac();
+    server.announce_press("mac", Some(mac), item("f", 0.0), true, (0, true), 1_500);
+    // The iPhone has seen that. Its slow network makes its own press look older.
+    let seen = server.device(1_600).press;
+    assert!(finish_move(&mut server, seen).is_ok());
+}
+
+#[test]
+fn the_next_episode_during_a_move_is_no_press() {
+    let (mut server, mac, seen) = a_move_from_the_mac();
+    server.announce_press(
+        "mac",
+        Some(mac),
+        item("f", 0.0),
+        true,
+        (1_500, false),
+        1_500,
+    );
+    let phone = finish_move(&mut server, seen).unwrap();
+    server.stop("mac", mac, item("f", 0.5), 2_050);
+    assert_eq!(
+        server.taken("phone", phone, 2_050),
+        Some((item("f", 0.5), true))
+    );
+}
+
+#[test]
+fn a_place_is_only_offered_in_the_same_playlist() {
+    let walk = |position| PlayingItem {
+        playlist_id: Some("walk".into()),
+        ..item("e", position)
+    };
+    // Both played offline from each other, and the iPhone was pressed last.
+    let both = |there: PlayingItem| {
+        let mut server = Server::new();
+        server.plays("mac", there, 0);
+        let here = item("e", 100.0);
+        server.announce_press("phone", None, here, true, (0, true), 10_000)
+    };
+    let offer = both(item("e", 900.0)).offer.unwrap();
+    assert_eq!(offer.playlist_id.as_deref(), Some("default"));
+    assert_eq!(both(walk(900.0)).offer, None);
+    // One that was offered ends when the same Episode is played from another Playlist.
+    let mut server = Server::new();
+    server.plays("mac", item("e", 900.0), 0);
+    let first = item("e", 100.0);
+    let status = server.announce_press("phone", None, first, true, (0, true), 10_000);
+    let held = status.device.unwrap().takeover;
+    let status = server.announce_press("phone", Some(held), walk(5.0), true, (0, true), 11_000);
+    assert_eq!(status.offer, None);
 }
 
 #[test]
@@ -541,6 +626,12 @@ fn positions_that_were_heard_offline_are_newer_than_the_last_word() {
         server.device(100_000).item.position,
         900.0,
         "another Episode"
+    );
+    server.0.reported("pixel", "e", "walk", 7.0, 0, 100_000);
+    assert_eq!(
+        server.device(100_000).item.position,
+        900.0,
+        "another Playlist"
     );
     // An app that was closed while it played had saved more than it had said.
     let mut closed = Server::new();

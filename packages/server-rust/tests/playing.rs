@@ -349,7 +349,9 @@ impl PlayingHost for Host {
                 state.told.push(message);
                 None
             }
-            PlayingEffect::Abandon { .. } | PlayingEffect::Rewind {} => None,
+            PlayingEffect::Abandon { .. }
+            | PlayingEffect::Rewind { .. }
+            | PlayingEffect::RewindDropped { .. } => None,
         };
         drop(state);
         if let Some(event) = answer {

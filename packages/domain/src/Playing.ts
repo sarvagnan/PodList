@@ -29,6 +29,8 @@ const Millis = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))
 const Clock = Schema.Int
 /** Rises each time playback moves to another Device, also across restarts of the server. */
 const Takeover = Millis
+/** Rises with each press of Play that the server hears of, on any Device. */
+const Press = Millis
 /** Made up by a client: one running app or tab, or one command. */
 const Made = Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(64)))
 
@@ -104,8 +106,11 @@ export const Request = Schema.Union([
     playing: Schema.Boolean,
     /** Go on from the other Device's place, instead of from `item`. */
     continues: Schema.Boolean,
-    /** The takeover that the person saw playing and moved from, so they pressed after it. */
-    from: Schema.NullOr(Takeover),
+    /**
+     * The `press` of the Playing Device that the person saw and moved from, so they pressed after
+     * it, whatever the times say.
+     */
+    from: Schema.NullOr(Press),
     /** When Play was pressed. A later press elsewhere wins. */
     pressedAt: Clock,
     /**
@@ -149,6 +154,11 @@ export const Status = Schema.Struct({
       /** The Device and instance that asks. */
       here: Schema.Boolean,
       takeover: Takeover,
+      /**
+       * Which press of Play it goes by, there or on another Device. Stays when the next Episode
+       * starts by itself.
+       */
+      press: Press,
       /** Lost: it was playing, then stopped answering. */
       state: Schema.Literals(["playing", "paused", "lost"]),
       /** It is connected, so it can be controlled. */
@@ -166,7 +176,9 @@ export const Status = Schema.Struct({
     Schema.Struct({
       id: Schema.Int,
       name: Schema.String,
+      /** It is a place in this Entry. */
       episodeId: Schema.String,
+      playlistId: Schema.NullOr(Schema.String),
       position: Seconds
     })
   ),

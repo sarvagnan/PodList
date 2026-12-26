@@ -125,9 +125,10 @@ pub(super) struct Across {
     waiting: Option<u64>,
     yielding: Option<Yielding>,
     told: Option<Told>,
-    /// The Playlist and moment, and whether to sync first.
-    rewind: Option<(String, i64, bool)>,
-    rewind_after_sync: Option<(String, i64)>,
+    /// Rewinds that wait for the library's word: the Playlist and moment, and whether to sync
+    /// first.
+    rewinds: Vec<(String, i64, bool)>,
+    rewinds_after_sync: Vec<(String, i64)>,
     speed_for: SpeedFor,
     /// The next press goes to a place the listener chose.
     exact: bool,
@@ -163,8 +164,8 @@ impl Across {
             waiting: None,
             yielding: None,
             told: None,
-            rewind: None,
-            rewind_after_sync: None,
+            rewinds: Vec::new(),
+            rewinds_after_sync: Vec::new(),
             speed_for: SpeedFor::default(),
             exact: false,
             other: None,
@@ -243,7 +244,7 @@ impl Across {
             waiting,
             ..
         } = &mut view.bar
-            && device.item.episode_id == asked.item.episode_id
+            && device.item.same_entry(&asked.item)
             // The first view after the press may be from before it.
             && (*waiting || !asked.known && asked.at.elapsed() < PRESS_KNOWN)
         {
@@ -703,9 +704,9 @@ impl SessionActor {
         let is_shown = match self.across.controlled() {
             // A row that names no Playlist is for the Episode wherever it plays.
             Some((device, _)) => {
-                let there = device.item.playlist_id.as_ref();
                 device.item.episode_id == episode_id
-                    && (playlist_id.is_empty() || there.is_none_or(|there| *there == playlist))
+                    && (playlist_id.is_empty()
+                        || device.item.playlist_id.as_ref() == Some(&playlist))
             }
             None => {
                 self.active_track_loaded
@@ -830,7 +831,11 @@ impl SessionActor {
             }
             PlayingEffect::PauseAndReport {} => self.yield_playback(),
             PlayingEffect::Do { button } => self.work(button),
-            PlayingEffect::Rewind {} => self.go_on_rewinding(),
+            PlayingEffect::Rewind { playlist_id } => self.go_on_rewinding(&playlist_id),
+            // A message says that the other Device didn't answer.
+            PlayingEffect::RewindDropped { playlist_id } => {
+                self.take_rewind(&playlist_id);
+            }
             PlayingEffect::Tell { message } => {
                 let words = words(&message);
                 self.across.said = Some(words.clone());
@@ -1033,17 +1038,25 @@ impl SessionActor {
             .across
             .shown()
             .is_some_and(|(device, _)| device.item.playlist_id.as_deref() == playlist);
-        self.across.rewind = Some((playlist_id.to_owned(), to, plays_there));
+        let rewind = (playlist_id.to_owned(), to, plays_there);
+        self.across.rewinds.push(rewind);
         self.say(PlayingEvent::WantsToRewind {
             playlist_id: playlist_id.to_owned(),
         });
     }
 
-    fn go_on_rewinding(&mut self) {
-        match self.across.rewind.take() {
+    /// The oldest one of this Playlist that waits.
+    fn take_rewind(&mut self, playlist_id: &str) -> Option<(String, i64, bool)> {
+        let waiting = &mut self.across.rewinds;
+        let first = waiting.iter().position(|(id, ..)| id == playlist_id)?;
+        Some(waiting.remove(first))
+    }
+
+    fn go_on_rewinding(&mut self, playlist_id: &str) {
+        match self.take_rewind(playlist_id) {
             // Its last report has to be here, or the Undo wouldn't know of it.
             Some((playlist, to, true)) => {
-                self.across.rewind_after_sync = Some((playlist, to));
+                self.across.rewinds_after_sync.push((playlist, to));
                 self.trigger_sync();
             }
             Some((playlist, to, false)) => self.rewind_now(&playlist, to),
@@ -1168,7 +1181,7 @@ impl SessionActor {
 
     // Showing
 
-    fn show_across(&mut self, view: PlayingView) {
+    pub(super) fn show_across(&mut self, view: PlayingView) {
         let came = view.available && !self.across.view.available;
         self.across.view = self.across.as_asked(view);
         // The server is back, so what couldn't be synced can be now.
@@ -1404,7 +1417,7 @@ impl SessionActor {
 
     /// A sync has ended, whether it worked or not.
     pub(super) fn sync_ended(&mut self) {
-        if let Some((playlist, to)) = self.across.rewind_after_sync.take() {
+        for (playlist, to) in std::mem::take(&mut self.across.rewinds_after_sync) {
             self.rewind_now(&playlist, to);
         }
     }

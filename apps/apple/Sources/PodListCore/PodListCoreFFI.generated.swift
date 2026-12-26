@@ -4126,14 +4126,16 @@ public struct CorePlayingOffer {
     public var id: Int64
     public var name: String
     public var episodeId: String
+    public var playlistId: String?
     public var position: Double
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: Int64, name: String, episodeId: String, position: Double) {
+    public init(id: Int64, name: String, episodeId: String, playlistId: String?, position: Double) {
         self.id = id
         self.name = name
         self.episodeId = episodeId
+        self.playlistId = playlistId
         self.position = position
     }
 }
@@ -4154,6 +4156,9 @@ extension CorePlayingOffer: Equatable, Hashable {
         if lhs.episodeId != rhs.episodeId {
             return false
         }
+        if lhs.playlistId != rhs.playlistId {
+            return false
+        }
         if lhs.position != rhs.position {
             return false
         }
@@ -4164,6 +4169,7 @@ extension CorePlayingOffer: Equatable, Hashable {
         hasher.combine(id)
         hasher.combine(name)
         hasher.combine(episodeId)
+        hasher.combine(playlistId)
         hasher.combine(position)
     }
 }
@@ -4180,6 +4186,7 @@ public struct FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer {
                 id: FfiConverterInt64.read(from: &buf),
                 name: FfiConverterString.read(from: &buf),
                 episodeId: FfiConverterString.read(from: &buf),
+                playlistId: FfiConverterOptionString.read(from: &buf),
                 position: FfiConverterDouble.read(from: &buf)
         )
     }
@@ -4188,6 +4195,7 @@ public struct FfiConverterTypeCorePlayingOffer: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.episodeId, into: &buf)
+        FfiConverterOptionString.write(value.playlistId, into: &buf)
         FfiConverterDouble.write(value.position, into: &buf)
     }
 }
@@ -4329,7 +4337,8 @@ public func FfiConverterTypeCorePlayingOther_lower(_ value: CorePlayingOther) ->
 public struct CorePlayingQuestion {
     public var name: String
     /**
-     * True: Move here or Control. False: play it here or there.
+     * The same Episode in the same Playlist. True: Move here or Control. False: play it here or
+     * there.
      */
     public var sameEpisode: Bool
     public var here: CorePlayingItem
@@ -4339,7 +4348,8 @@ public struct CorePlayingQuestion {
     // declare one manually.
     public init(name: String,
         /**
-         * True: Move here or Control. False: play it here or there.
+         * The same Episode in the same Playlist. True: Move here or Control. False: play it here or
+         * there.
          */sameEpisode: Bool, here: CorePlayingItem, there: CorePlayingItem) {
         self.name = name
         self.sameEpisode = sameEpisode
@@ -6744,9 +6754,15 @@ public enum CorePlayingEffect {
     case `do`(button: CorePlayingButton
     )
     /**
-     * Go on with the Rewind.
+     * Go on with the oldest Rewind of this Playlist that waits.
      */
-    case rewind
+    case rewind(playlistId: String
+    )
+    /**
+     * That Rewind was pressed over 5 seconds ago. Forget it, and record nothing.
+     */
+    case rewindDropped(playlistId: String
+    )
     /**
      * Say this once, briefly.
      */
@@ -6783,9 +6799,13 @@ public struct FfiConverterTypeCorePlayingEffect: FfiConverterRustBuffer {
         case 5: return .`do`(button: try FfiConverterTypeCorePlayingButton.read(from: &buf)
         )
 
-        case 6: return .rewind
+        case 6: return .rewind(playlistId: try FfiConverterString.read(from: &buf)
+        )
 
-        case 7: return .tell(message: try FfiConverterTypeCorePlayingMessage.read(from: &buf)
+        case 7: return .rewindDropped(playlistId: try FfiConverterString.read(from: &buf)
+        )
+
+        case 8: return .tell(message: try FfiConverterTypeCorePlayingMessage.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -6822,12 +6842,18 @@ public struct FfiConverterTypeCorePlayingEffect: FfiConverterRustBuffer {
             FfiConverterTypeCorePlayingButton.write(button, into: &buf)
 
 
-        case .rewind:
+        case let .rewind(playlistId):
             writeInt(&buf, Int32(6))
+            FfiConverterString.write(playlistId, into: &buf)
+
+
+        case let .rewindDropped(playlistId):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(playlistId, into: &buf)
 
 
         case let .tell(message):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterTypeCorePlayingMessage.write(message, into: &buf)
 
         }
@@ -6912,7 +6938,13 @@ public enum CorePlayingEvent {
     case wantsToResume(reason: CoreResumeReason
     )
     /**
-     * A person chose Rewind for this Playlist.
+     * The headphones were pulled out, or the speaker that played went away. Also while nothing
+     * plays here. What waits to start would come out of another one now.
+     */
+    case outputLost
+    /**
+     * A person chose Rewind for this Playlist. Exactly one `Rewind` or `RewindDropped` with the
+     * same Playlist follows, within 5 seconds unless the app was suspended.
      */
     case wantsToRewind(playlistId: String
     )
@@ -6964,10 +6996,12 @@ public struct FfiConverterTypeCorePlayingEvent: FfiConverterRustBuffer {
         case 9: return .wantsToResume(reason: try FfiConverterTypeCoreResumeReason.read(from: &buf)
         )
 
-        case 10: return .wantsToRewind(playlistId: try FfiConverterString.read(from: &buf)
+        case 10: return .outputLost
+
+        case 11: return .wantsToRewind(playlistId: try FfiConverterString.read(from: &buf)
         )
 
-        case 11: return .tick
+        case 12: return .tick
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -7025,13 +7059,17 @@ public struct FfiConverterTypeCorePlayingEvent: FfiConverterRustBuffer {
             FfiConverterTypeCoreResumeReason.write(reason, into: &buf)
 
 
-        case let .wantsToRewind(playlistId):
+        case .outputLost:
             writeInt(&buf, Int32(10))
+
+
+        case let .wantsToRewind(playlistId):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(playlistId, into: &buf)
 
 
         case .tick:
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
 
         }
     }

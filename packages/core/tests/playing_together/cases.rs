@@ -301,3 +301,180 @@ fn many_buttons_on_a_slow_line() {
     assert_eq!(world.devs[0].log.iter().filter(skipped).count(), 14);
     assert_eq!(world.told(1), []);
 }
+
+// The same Episode in another Playlist
+
+#[test]
+fn an_episode_has_a_place_of_its_own_in_every_playlist() {
+    let mut world = playing(2);
+    world.run(20_000);
+    world.pause(0);
+    world.run(2_000);
+    let there = world.position(0);
+    world.pick(1, item("e@walk", 60.0));
+    world.run(2_000);
+    assert_eq!(world.starts(1)[0].1, item("e@walk", 60.0));
+    world.pause(1);
+    world.run(2_000);
+    // And back in the first Playlist it goes on where that was.
+    let listed = world.listed(1, "e");
+    world.pick(1, listed);
+    world.run(2_000);
+    let start = &world.starts(1)[1].1;
+    assert!((start.position - there).abs() < 0.1, "{start:?}");
+    right(&world);
+}
+
+#[test]
+fn two_playlists_rewound_offline_both_play_from_there() {
+    for entry in ["e", "e@walk"] {
+        let mut world = World::new(2);
+        world.pick(0, item(entry, 0.0));
+        world.run(20_000);
+        world.network(1, false);
+        world.run(15_000);
+        world.rewind_of(1, "default");
+        world.rewind_of(1, "walk");
+        world.run(500);
+        let listed = world.listed(1, entry);
+        world.pick(1, listed);
+        assert_eq!(world.starts(1)[0].1, item(entry, 0.0));
+    }
+}
+
+#[test]
+fn a_place_from_the_library_during_a_move_is_newer_than_the_one_seen_there() {
+    let mut world = playing(2);
+    world.devs[1].item = Some(item("e", 0.0));
+    world.run(12_000);
+    // The one that plays there is cut off, so it never says where it stopped.
+    world.choose(1, PlayingChoice::MoveHere);
+    let loaded = |position| PlayingEvent::Player {
+        item: Some(item("e", position)),
+        playing: false,
+    };
+    world.send(1, loaded(5.0));
+    world.network(0, false);
+    world.send(1, loaded(90.0));
+    world.run(6_000);
+    assert_eq!(world.starts(1)[0].1.position, 90.0);
+}
+
+// The latest press wins
+
+#[test]
+fn an_episode_picked_there_during_a_move_stays_there() {
+    let mut world = playing(2);
+    world.devs[1].prepare_ms = 3_000;
+    world.choose(1, PlayingChoice::MoveHere);
+    world.run(1_000);
+    world.pick(0, item("f", 7.0));
+    for _ in 0..200 {
+        world.run(50);
+        assert!(world.plays(0) && !world.plays(1));
+    }
+    assert_eq!(world.starts(1), []);
+    let name = "D0".into();
+    assert_eq!(world.told(1), [PlayingMessage::Moved { name }]);
+    // Without a press of anybody the move follows.
+    let mut world = playing(2);
+    world.devs[1].prepare_ms = 3_000;
+    world.choose(1, PlayingChoice::MoveHere);
+    world.run(1_000);
+    world.next_episode(0, "f");
+    world.run(10_000);
+    assert!(!world.plays(0) && world.plays(1));
+    assert_eq!(world.starts(1)[0].1.episode_id, "f");
+    right(&world);
+}
+
+#[test]
+fn a_press_there_just_as_playback_moves_away_wins() {
+    for after in (5..800).step_by(5) {
+        let mut world = playing(2);
+        world.choose(1, PlayingChoice::MoveHere);
+        world.run(after);
+        let button = PlayingButton::PlayEntry {
+            item: item("f", 7.0),
+        };
+        world.press(0, button, false, false);
+        world.run(10_000);
+        // It is the later press, wherever playback was by then.
+        assert!(world.plays(0) && !world.plays(1), "{after} ms after it");
+        right(&world);
+    }
+}
+
+#[test]
+fn of_three_that_press_together_again_and_again_one_plays() {
+    for (seed, latency) in [[5, 5, 5], [5, 20, 60], [60, 5, 20], [20, 200, 5], [1, 2, 3]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut world = World::new(3);
+        for (d, latency) in world.devs.iter_mut().zip(latency) {
+            d.latency = latency;
+        }
+        for round in 0..30 {
+            for i in 0..3 {
+                let item = item("e", 5.0);
+                world.press(
+                    (i + round) % 3,
+                    PlayingButton::PlayEntry { item },
+                    false,
+                    false,
+                );
+                world.run(5 * ((seed + round) % 4) as i64);
+            }
+            world.run(8_000);
+            let plays: Vec<_> = (0..3).filter(|i| world.plays(*i)).collect();
+            assert_eq!(plays.len(), 1, "{latency:?}, round {round}");
+            for i in (0..3).filter(|i| !plays.contains(i)) {
+                let bar = world.view(i).bar;
+                assert!(matches!(bar, PlayingBar::PlayingOn { .. }), "{bar:?}");
+            }
+            right(&world);
+        }
+    }
+}
+
+// Headphones
+
+#[test]
+fn headphones_pulled_out_after_a_call_leave_it_silent() {
+    for pulled in [false, true] {
+        let mut world = playing(2);
+        world.interrupt(0);
+        world.run(5_000);
+        world.devs[0].still = true;
+        let reason = ResumeReason::Interruption;
+        world.send(0, PlayingEvent::WantsToResume { reason });
+        world.run(500);
+        if pulled {
+            world.output_lost(0);
+        }
+        world.devs[0].still = false;
+        world.run(10_000);
+        assert_eq!(world.plays(0), !pulled);
+        right(&world);
+    }
+}
+
+#[test]
+fn headphones_pulled_out_end_a_move_and_leave_what_is_controlled_alone() {
+    let mut world = playing(2);
+    world.devs[0].latency = 1_000;
+    world.choose(1, PlayingChoice::MoveHere);
+    world.run(500);
+    world.output_lost(1);
+    world.run(10_000);
+    assert!(!world.plays(1));
+    right(&world);
+    let mut world = playing(2);
+    world.choose(1, PlayingChoice::Control);
+    world.run(500);
+    world.output_lost(1);
+    world.run(5_000);
+    assert!(world.plays(0));
+    right(&world);
+}

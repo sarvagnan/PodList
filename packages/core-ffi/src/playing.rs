@@ -126,7 +126,11 @@ pub enum CorePlayingEvent {
     WantsToResume {
         reason: CoreResumeReason,
     },
-    /// A person chose Rewind for this Playlist.
+    /// The headphones were pulled out, or the speaker that played went away. Also while nothing
+    /// plays here. What waits to start would come out of another one now.
+    OutputLost {},
+    /// A person chose Rewind for this Playlist. Exactly one `Rewind` or `RewindDropped` with the
+    /// same Playlist follows, within 5 seconds unless the app was suspended.
     WantsToRewind {
         playlist_id: String,
     },
@@ -181,8 +185,10 @@ pub enum CorePlayingEffect {
     PauseAndReport {},
     /// What this button does on this Device.
     Do { button: CorePlayingButton },
-    /// Go on with the Rewind.
-    Rewind {},
+    /// Go on with the oldest Rewind of this Playlist that waits.
+    Rewind { playlist_id: String },
+    /// That Rewind was pressed over 5 seconds ago. Forget it, and record nothing.
+    RewindDropped { playlist_id: String },
     /// Say this once, briefly.
     Tell { message: CorePlayingMessage },
 }
@@ -247,7 +253,8 @@ pub enum CorePlayingBar {
 #[uniffi::remote(Record)]
 pub struct CorePlayingQuestion {
     pub name: String,
-    /// True: Move here or Control. False: play it here or there.
+    /// The same Episode in the same Playlist. True: Move here or Control. False: play it here or
+    /// there.
     pub same_episode: bool,
     pub here: CorePlayingItem,
     pub there: CorePlayingItem,
@@ -258,6 +265,7 @@ pub struct CorePlayingOffer {
     pub id: i64,
     pub name: String,
     pub episode_id: String,
+    pub playlist_id: Option<String>,
     pub position: f64,
 }
 

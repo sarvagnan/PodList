@@ -10,10 +10,12 @@ const BEGAN: i64 = 1_800_000_000_000;
 const SAVE: i64 = 15_000;
 const TIMEOUT: i64 = 8_000;
 
-pub fn item(episode: &str, position: f64) -> PlayingItem {
+/// "e" is in the Playlist "default", and "e@walk" the same Episode in another one.
+pub fn item(entry: &str, position: f64) -> PlayingItem {
+    let (episode, playlist) = entry.split_once('@').unwrap_or((entry, "default"));
     PlayingItem {
         episode_id: episode.into(),
-        playlist_id: Some("default".into()),
+        playlist_id: Some(playlist.into()),
         position,
         duration: Some(36_000.0),
         speed: 1.0,
@@ -21,7 +23,15 @@ pub fn item(episode: &str, position: f64) -> PlayingItem {
     }
 }
 
-/// Position and when it was listened to.
+/// The same as [`item`] was given.
+pub fn entry(item: &PlayingItem) -> String {
+    match item.playlist_id.as_deref() {
+        Some("default") => item.episode_id.clone(),
+        playlist => format!("{}@{}", item.episode_id, playlist.unwrap_or_default()),
+    }
+}
+
+/// Position of each Entry and when it was listened to.
 type Library = HashMap<String, (f64, i64)>;
 
 #[allow(clippy::large_enum_variant, reason = "one for each Device")]
@@ -52,6 +62,10 @@ pub struct Dev {
     events: VecDeque<(i64, PlayingEvent)>,
     pub needs_click: bool,
     pub prepare_ms: i64,
+    /// Rewinds that wait for their one end, by Playlist.
+    rewinding: Vec<String>,
+    /// The headphones were pulled out, and nobody has pressed Play since.
+    pub no_output: bool,
     /// Last time that audio for a move got ready.
     ready_at: i64,
     last_report: i64,
@@ -86,7 +100,7 @@ pub struct World {
     pub devs: Vec<Dev>,
     /// What the server synced.
     library: Library,
-    /// Where each Episode was really heard last, on whichever Device.
+    /// Where each Entry was really heard last, on whichever Device.
     truth: HashMap<String, Vec<(f64, i64)>>,
     /// Places that a person chose exactly.
     chosen: Vec<f64>,
@@ -111,6 +125,8 @@ fn dev(id: &str, instance: &str) -> Dev {
         events: VecDeque::new(),
         needs_click: false,
         prepare_ms: 200,
+        rewinding: vec![],
+        no_output: false,
         ready_at: 0,
         last_report: 0,
         reports_at: None,
@@ -145,20 +161,20 @@ impl Dev {
             // Move here asks for the place there, also just after the connection broke, while the
             // bar still says that it plays.
             let connected = self.connected_since.is_some();
+            let settled = self.connected_since.is_some_and(|at| now - at > 2_000);
             // And Continue here for the one that the bar shows. The rules know of no newer place
             // of an Episode that isn't loaded here, without a connection.
-            let loaded = self.item.as_ref().map(|item| &item.episode_id);
+            let loaded = self.item.as_ref();
             let counts = match device.state {
                 PlayingState::Playing => moves || connected,
-                _ => moves && !connected && loaded != Some(&device.item.episode_id),
+                // The server needs a moment to hear what was listened to without it.
+                _ => moves && !settled && loaded.is_none_or(|l| !l.same_entry(&device.item)),
             };
             if elsewhere && counts {
                 // It goes on, but what it was heard to say is all that is sure.
                 at = now;
             }
-            let place = known
-                .entry(device.item.episode_id.clone())
-                .or_insert((0.0, i64::MIN));
+            let place = known.entry(entry(&device.item)).or_insert((0.0, i64::MIN));
             if at > place.1 {
                 *place = (device.item.position, at);
             }
@@ -259,7 +275,7 @@ impl World {
         new.item = old.item.clone().map(|loaded| PlayingItem {
             position: old
                 .library
-                .get(&loaded.episode_id)
+                .get(&entry(&loaded))
                 .map_or(0.0, |(position, _)| *position),
             ..loaded
         });
@@ -291,6 +307,12 @@ impl World {
         if matches!(event, PlayingEvent::Press { .. }) {
             self.devs[i].pressed_at = Some(now);
         }
+        if matches!(
+            event,
+            PlayingEvent::Press { .. } | PlayingEvent::Choose { .. }
+        ) {
+            self.devs[i].no_output = false;
+        }
         let moves = matches!(
             event,
             PlayingEvent::Choose {
@@ -306,7 +328,7 @@ impl World {
         if acts {
             for j in 0..self.devs.len() {
                 if let Some(item) = self.place(j).filter(|_| self.plays(j)) {
-                    self.really(&item.episode_id, item.position);
+                    self.really(&entry(&item), item.position);
                 }
             }
             for (j, d) in self.devs.iter_mut().enumerate() {
@@ -344,8 +366,30 @@ impl World {
         self.send(i, PlayingEvent::Choose { choice });
     }
     pub fn rewind(&mut self, i: usize) {
-        let playlist_id = "default".into();
+        self.rewind_of(i, "default");
+    }
+    pub fn rewind_of(&mut self, i: usize, playlist: &str) {
+        self.devs[i].rewinding.push(playlist.into());
+        let playlist_id = playlist.into();
         self.send(i, PlayingEvent::WantsToRewind { playlist_id });
+    }
+    fn rewind_ended(&mut self, i: usize, playlist: &str) {
+        let waiting = &mut self.devs[i].rewinding;
+        match waiting.iter().position(|p| p == playlist) {
+            Some(first) => drop(waiting.remove(first)),
+            None => {
+                let wrong = format!("{} d{i} ends a Rewind that nobody waits for", self.now);
+                self.wrong.push(wrong);
+            }
+        }
+    }
+    pub fn rewinds(&self, i: usize) -> usize {
+        self.devs[i].rewinding.len()
+    }
+    /// The headphones are pulled out. While it plays, the player here stops at once.
+    pub fn output_lost(&mut self, i: usize) {
+        self.devs[i].no_output = true;
+        self.send(i, PlayingEvent::OutputLost {});
     }
     /// The Episode as a list in the app would play it.
     pub fn listed(&self, i: usize, episode: &str) -> PlayingItem {
@@ -416,9 +460,9 @@ impl World {
 
     fn save(&mut self, i: usize) {
         if let Some(item) = self.place(i) {
-            let place = (item.position, self.now);
-            self.really(&item.episode_id, place.0);
-            self.devs[i].library.insert(item.episode_id, place);
+            let (place, entry) = ((item.position, self.now), entry(&item));
+            self.really(&entry, place.0);
+            self.devs[i].library.insert(entry, place);
             self.devs[i].last_save = self.now;
         }
     }
@@ -434,6 +478,15 @@ impl World {
         for effect in out.effects {
             if let PlayingEffect::Start { item, .. } = &effect {
                 self.check_place(i, item);
+                if self.devs[i].no_output {
+                    let wrong = format!("{} d{i} starts without its headphones", self.now);
+                    self.wrong.push(wrong);
+                }
+            }
+            if let PlayingEffect::Rewind { playlist_id }
+            | PlayingEffect::RewindDropped { playlist_id } = &effect
+            {
+                self.rewind_ended(i, playlist_id);
             }
             self.devs[i].log.push((now, effect.clone()));
             let place = self.place(i);
@@ -478,22 +531,31 @@ impl World {
                         _ => {}
                     }
                 }
-                PlayingEffect::Rewind {} => {
-                    d.since = None;
+                PlayingEffect::Rewind { playlist_id } => {
+                    let there =
+                        |item: &PlayingItem| item.playlist_id.as_ref() == Some(&playlist_id);
                     for episode in ["e", "f", "g"] {
-                        d.library.insert(episode.into(), (0.0, now));
-                        let places = self.truth.entry(episode.into()).or_default();
+                        let mut item = item(episode, 0.0);
+                        item.playlist_id = Some(playlist_id.clone());
+                        d.library.insert(entry(&item), (0.0, now));
+                        let places = self.truth.entry(entry(&item)).or_default();
                         places.push((0.0, now));
                     }
-                    if let Some(item) = &mut d.item {
+                    if let Some(item) = d.item.as_mut().filter(|item| there(item)) {
                         item.position = 0.0;
+                        d.since = None;
+                    } else {
+                        d.item = place;
+                        d.since = d.since.map(|_| now);
                     }
                     let hub_now = self.hub_now();
                     if self.devs[i].up && !self.devs[i].still {
-                        self.hub.rewound("default", hub_now);
+                        self.hub.rewound(&playlist_id, hub_now);
                     }
                 }
-                PlayingEffect::Abandon { .. } | PlayingEffect::Tell { .. } => continue,
+                PlayingEffect::Abandon { .. }
+                | PlayingEffect::RewindDropped { .. }
+                | PlayingEffect::Tell { .. } => continue,
             }
             if self.devs[i].since.is_none() {
                 self.devs[i].silent_since = now;
@@ -509,7 +571,7 @@ impl World {
     /// that is older than the newest of it.
     fn check_place(&mut self, i: usize, started: &PlayingItem) {
         let d = &self.devs[i];
-        let episode = &started.episode_id;
+        let episode = &entry(started);
         // What was really the newest when Play was pressed, or since: the other Device says where
         // it stopped, and somebody may have touched it again, but nothing here can know that yet.
         // The server may also have heard of it before this Device did.
@@ -521,8 +583,18 @@ impl World {
         // What changed just now may still be on its way.
         let newest = d.knew.get(episode).copied();
         let newest = newest.filter(|(_, at)| *at < d.knew_at - 2_000 || *at == d.knew_at);
+        // Without a connection, what the other Device said last while it played counts, unless
+        // something is known that is clearly newer.
+        let said = d.hears.as_ref().and_then(|status| {
+            let device = status.device.as_ref()?;
+            let counts = !device.here
+                && device.item.same_entry(started)
+                && newest.is_none_or(|(_, at)| at < status.clock - BEGAN + 2_000);
+            counts.then_some((device.item.position, 0))
+        });
         let mut places = newest
             .iter()
+            .chain(&said)
             .chain(truth)
             .map(|(place, _)| *place)
             .chain(self.chosen.iter().copied());
@@ -530,7 +602,7 @@ impl World {
         let picks = d.pressed_at == Some(self.now) && self.plays(i);
         let here = self
             .place(i)
-            .filter(|here| picks && here.episode_id == *episode);
+            .filter(|here| picks && here.same_entry(started));
         let moved = here.is_some_and(|here| (started.position - here.position).abs() > 1.0);
         if moved && !self.chosen.contains(&started.position) {
             let wrong = format!("{} d{i} plays {episode}, and jumps", self.now);
@@ -719,6 +791,14 @@ impl World {
                 return;
             }
         };
+        // Play from afar comes out of what is left, as somebody there wants it.
+        if let PlayingNews::Answered {
+            answer: PlayingAnswer::Commands { commands, .. },
+            ..
+        } = &news
+        {
+            self.devs[i].no_output &= commands.is_empty();
+        }
         let out = self.devs[i].rules.news(now, news);
         self.carry_out(i, out);
     }
@@ -741,15 +821,18 @@ impl World {
             for (id, (position, at)) in news {
                 self.library.insert(id.clone(), (position, at));
                 let ago = self.now - at;
+                let item = item(&id, position);
+                let playlist = item.playlist_id.unwrap_or_default();
+                let device = &d.who.device_id;
                 self.hub
-                    .reported(&d.who.device_id, &id, "default", position, ago, hub_now);
+                    .reported(device, &item.episode_id, &playlist, position, ago, hub_now);
             }
             for (id, place) in &self.library {
                 if d.library.get(id).is_none_or(|p| p.1 < place.1) {
                     d.library.insert(id.clone(), *place);
                     // A paused Device follows.
                     if d.since.is_none()
-                        && let Some(loaded) = d.item.as_mut().filter(|l| l.episode_id == *id)
+                        && let Some(loaded) = d.item.as_mut().filter(|l| entry(l) == *id)
                     {
                         loaded.position = place.0;
                         // And so does a Play that waits here.
@@ -805,7 +888,7 @@ impl World {
                     effect,
                     PlayingEffect::Start { .. }
                         | PlayingEffect::Do { .. }
-                        | PlayingEffect::Rewind {}
+                        | PlayingEffect::Rewind { .. }
                 );
                 if acts && at - person.max(d.ready_at) > COMMAND_LIFE_MILLIS {
                     self.wrong

@@ -51,6 +51,8 @@ struct Holder {
     /// The pairing it came in with, to close it when that is removed.
     access: String,
     takeover: i64,
+    /// Which press of Play it goes by.
+    press: i64,
     /// The takeover it said it held when this server first heard of it, if it went on from that.
     claim: Option<i64>,
     item: PlayingItem,
@@ -101,6 +103,7 @@ pub struct Hub {
     /// Devices see began with.
     first: i64,
     takeover: i64,
+    press: i64,
     revision: i64,
     holder: Option<Holder>,
     yields: Vec<Yielding>,
@@ -119,6 +122,7 @@ impl Hub {
         Self {
             first,
             takeover: first,
+            press: first,
             revision: first,
             holder: None,
             yields: Vec::new(),
@@ -229,7 +233,9 @@ impl Hub {
         let at = now - ago.max(0);
         if self.modern.contains(device_id) {
             if let Some(h) = self.holder.as_mut().filter(|h| {
+                // The same Episode in another Playlist has a place of its own.
                 h.item.episode_id == episode_id
+                    && h.item.playlist_id.as_deref() == Some(playlist_id)
                     && (!h.playing
                         || lost(h, now)
                         || h.left_at.is_some() && h.who.device_id == device_id)
@@ -313,6 +319,7 @@ impl Hub {
                 kind,
                 here: h.who == *who,
                 takeover: h.takeover,
+                press: h.press,
                 state: match h.playing {
                     true if lost(h, now) => PlayingState::Lost,
                     true => PlayingState::Playing,
@@ -486,11 +493,15 @@ impl Hub {
             problem,
             handled,
         } = said;
+        // Commands on their way and a Device that controls this one are still right about it, so
+        // the takeover stays. Only a move that began before this press comes too late.
+        let press = pressed_since.then(|| self.pressed());
         if let Some(h) = self.holder.as_mut().filter(|h| h.who == *who) {
-            // A new Episode is not what was offered a jump in.
-            if h.item.episode_id != item.episode_id {
+            // Another Entry is not what was offered a jump in.
+            if !h.item.same_entry(&item) {
                 self.offer = None;
             }
+            h.press = press.unwrap_or(h.press);
             h.item = item;
             h.item_at = now;
             h.awaits = 0;
@@ -535,6 +546,7 @@ impl Hub {
             who: who.clone(),
             access: access.to_owned(),
             takeover: number,
+            press: self.pressed(),
             claim: takeover.filter(|_| !pressed_since),
             item,
             item_at: now,
@@ -570,17 +582,18 @@ impl Hub {
         from: &Who,
         now: i64,
     ) -> Option<PlayingOffer> {
-        (holder.item.episode_id == other.episode_id
-            && (place(holder, now) - other.position).abs() > JUMP)
-            .then(|| PlayingOffer {
+        (holder.item.same_entry(other) && (place(holder, now) - other.position).abs() > JUMP).then(
+            || PlayingOffer {
                 id: self.revision,
                 name: self
                     .names
                     .get(&from.device_id)
                     .map_or_else(|| "Another Device".to_owned(), |n| n.0.clone()),
                 episode_id: other.episode_id.clone(),
+                playlist_id: other.playlist_id.clone(),
                 position: other.position,
-            })
+            },
+        )
     }
 
     /// Starts a takeover and answers its number. The other Device hears of it at once. Then
@@ -605,10 +618,10 @@ impl Hub {
             && h.who != *who
             && h.playing
             && !lost(h, now)
-            && taking.from != Some(h.takeover)
+            && taking.from != Some(h.press)
             && h.pressed_at > pressed_at
         {
-            // Play was pressed over there since. This Device comes just before it.
+            // Play was pressed over there since, which this Device hadn't seen. This Device comes just before it.
             let takeover = h.takeover - 1;
             return Err(Box::new(PlayingAnswer::Superseded {
                 takeover,
@@ -653,6 +666,7 @@ impl Hub {
             who: who.clone(),
             access: access.to_owned(),
             takeover: number,
+            press: self.pressed(),
             claim: None,
             item,
             item_at: now,
@@ -738,6 +752,8 @@ impl Hub {
         {
             return None;
         }
+        // Not the Entry: a Pause for the Episode that is heard is still right when it was picked
+        // from another Playlist meanwhile, and so is a place in it.
         if holder.item.episode_id != command.episode_id {
             return Some(PlayingRefusal::Episode);
         }
@@ -778,6 +794,12 @@ impl Hub {
     fn number(&mut self, above: Option<i64>) -> i64 {
         self.takeover = self.takeover.max(above.unwrap_or(0)) + 1;
         self.takeover
+    }
+
+    /// Play was pressed.
+    fn pressed(&mut self) -> i64 {
+        self.press += 1;
+        self.press
     }
 
     fn touch(&mut self) {
