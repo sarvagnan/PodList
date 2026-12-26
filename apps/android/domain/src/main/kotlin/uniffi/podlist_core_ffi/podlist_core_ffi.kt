@@ -1064,6 +1064,8 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1260,6 +1262,8 @@ fun uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_apply(
 fun uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_prefetch(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status(
+): Short
+fun uniffi_podlist_core_ffi_checksum_method_coreplaying_finish(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_method_coreplaying_send(
 ): Short
@@ -1515,6 +1519,8 @@ fun uniffi_podlist_core_ffi_fn_method_coreplaybackcontract_status(`ptr`: Pointer
 fun uniffi_podlist_core_ffi_fn_clone_coreplaying(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
 ): Pointer
 fun uniffi_podlist_core_ffi_fn_free_coreplaying(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+fun uniffi_podlist_core_ffi_fn_method_coreplaying_finish(`ptr`: Pointer,`waitMillis`: Int,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
 fun uniffi_podlist_core_ffi_fn_method_coreplaying_send(`ptr`: Pointer,`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
@@ -2035,10 +2041,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaybackcontract_status() != 14623.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_finish() != 21688.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_send() != 1697.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_stop() != 3640.toShort()) {
+    if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_stop() != 1854.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_coreplaying_view() != 43749.toShort()) {
@@ -2310,6 +2319,29 @@ public object FfiConverterUShort: FfiConverter<UShort, Short> {
 
     override fun write(value: UShort, buf: ByteBuffer) {
         buf.putShort(value.toShort())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUInt: FfiConverter<UInt, Int> {
+    override fun lift(value: Int): UInt {
+        return value.toUInt()
+    }
+
+    override fun read(buf: ByteBuffer): UInt {
+        return lift(buf.getInt())
+    }
+
+    override fun lower(value: UInt): Int {
+        return value.toInt()
+    }
+
+    override fun allocationSize(value: UInt) = 4UL
+
+    override fun write(value: UInt, buf: ByteBuffer) {
+        buf.putInt(value.toInt())
     }
 }
 
@@ -5314,12 +5346,19 @@ public object FfiConverterTypeCorePlaybackContract: FfiConverter<CorePlaybackCon
 public interface CorePlayingInterface {
 
     /**
+     * For an app that quits: the same, but it waits up to `wait_millis` on a slow network, and
+     * 5 seconds at most. Without anything to say it returns at once.
+     */
+    fun `finish`(`waitMillis`: kotlin.UInt)
+
+    /**
      * Something happened in the app. Never blocks. What follows from it comes to the host.
      */
     fun `send`(`event`: CorePlayingEvent)
 
     /**
-     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     * Disconnects. If playback is here, the server first hears that it paused, so this can take
+     * up to a second. Afterwards the host hears nothing more, apart from a call under way.
      */
     fun `stop`()
 
@@ -5419,6 +5458,21 @@ open class CorePlaying: Disposable, AutoCloseable, CorePlayingInterface
 
 
     /**
+     * For an app that quits: the same, but it waits up to `wait_millis` on a slow network, and
+     * 5 seconds at most. Without anything to say it returns at once.
+     */override fun `finish`(`waitMillis`: kotlin.UInt)
+        =
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_coreplaying_finish(
+        it, FfiConverterUInt.lower(`waitMillis`),_status)
+}
+    }
+
+
+
+
+    /**
      * Something happened in the app. Never blocks. What follows from it comes to the host.
      */override fun `send`(`event`: CorePlayingEvent)
         =
@@ -5433,7 +5487,8 @@ open class CorePlaying: Disposable, AutoCloseable, CorePlayingInterface
 
 
     /**
-     * Disconnects. The host hears nothing more, apart from a call that is under way.
+     * Disconnects. If playback is here, the server first hears that it paused, so this can take
+     * up to a second. Afterwards the host hears nothing more, apart from a call under way.
      */override fun `stop`()
         =
     callWithPointer {
