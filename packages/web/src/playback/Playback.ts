@@ -1079,19 +1079,21 @@ export class Playback extends Context.Service<
             }
           })
 
-        const askToPick = (pick: Pick, how?: Press) =>
+        /** `done` hears as soon as it is saved, or that it won't play here. */
+        const askToPick = (pick: Pick, how?: Press, done = Deferred.makeUnsafe<Picked | null>()) =>
           Effect.gen(function* () {
             yield* written
             if (!(yield* ready)) {
               const before = yield* SubscriptionRef.get(engine.state)
               if (!(yield* recordPick(pick))) return null
+              const after = yield* SubscriptionRef.get(engine.state)
+              yield* Deferred.succeed(done, { before, after })
               yield* follow("play")
-              return { before, after: before, started: Effect.void }
+              return { before, after, started: Effect.void }
             }
             const { playlistId, episodeId } = pick
             const sent = yield* itemOf({ playlistId, episodeId })
             dropPick()
-            const done = Deferred.makeUnsafe<Picked | null>()
             const mine = { ...pick, sent, done }
             picked = mine
             const started = yield* press({ _tag: "PlayEntry", item: sent }, how)
@@ -1117,15 +1119,18 @@ export class Playback extends Context.Service<
             )
           )
 
+        /** Answers once it is saved: its Undo is there while the audio is still on its way. */
         const pick = (request: Pick) =>
           Effect.gen(function* () {
-            const fiber = yield* Effect.forkIn(askToPick(request), scope, {
-              startImmediately: true
-            })
-            const done = yield* Fiber.join(fiber)
-            if (done === null) return null
-            yield* done.started
-            return { before: done.before, after: done.after }
+            const done = Deferred.makeUnsafe<Picked | null>()
+            yield* askToPick(request, {}, done).pipe(
+              Effect.tap((picked) => Deferred.succeed(done, picked)),
+              Effect.flatMap((picked) => picked?.started ?? Effect.void),
+              Effect.onError((cause) => Deferred.failCause(done, cause)),
+              Effect.forkIn(scope, { startImmediately: true })
+            )
+            const picked = yield* Deferred.await(done)
+            return picked && { before: picked.before, after: picked.after }
           })
 
         // The rest carries out what the rules of the Playing Device say.
@@ -1443,8 +1448,13 @@ export class Playback extends Context.Service<
           yield* current?.playing ? pause : play
         })
 
+        /** Unlike `pick`, waits for its audio: a move right after it is for this Entry. */
         const playEntry = (playlistId: string, episodeId: string) =>
-          Effect.asVoid(pick({ playlistId, episodeId }))
+          detached(
+            askToPick({ playlistId, episodeId }).pipe(
+              Effect.map((picked) => picked?.started ?? Effect.void)
+            )
+          )
 
         const heard = (event: PlayerEvent) =>
           Effect.gen(function* () {

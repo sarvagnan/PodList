@@ -1212,6 +1212,50 @@ describe("Playback", () => {
       })
   )
 
+  it.live("a pick answers, for its Undo, before its audio is there", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePlayer
+      const release = yield* Deferred.make<void>()
+      const slowData = Layer.effect(
+        DataLayer,
+        Effect.map(DataLayer, (inner) =>
+          DataLayer.of({
+            ...inner,
+            playbackEpisode: (id) =>
+              id === "e1"
+                ? Effect.andThen(Deferred.await(release), inner.playbackEpisode(id))
+                : inner.playbackEpisode(id)
+          })
+        )
+      ).pipe(
+        Layer.provideMerge(
+          testDataLayer({ defaults, chapters: offline }).pipe(Layer.provideMerge(Reactivity.layer))
+        )
+      )
+      const layer = Playback.layer({ audioUrl: (id) => `/audio/${id}` }).pipe(
+        Layer.provideMerge(slowData),
+        Layer.provide(Layer.succeed(Player, fake.player))
+      )
+      yield* Effect.gen(function* () {
+        yield* arrive()
+        const engine = yield* TestData
+        const playback = yield* Playback
+        yield* engine.record(add("default", "e1"))
+        yield* engine.record(add("default", "e2"))
+        yield* engine.record(change({ _tag: "SetCursor", playlistId: "default", episodeId: "e2" }))
+        yield* eventually(now, (n) => n?.episodeId === "e2")
+        const picked = yield* playback
+          .pick({ playlistId: "default", episodeId: "e1" })
+          .pipe(Effect.timeoutOption("2 seconds"))
+        expect(picked._tag).toBe("Some")
+        expect((yield* state).playlists[0]?.cursor).toBe("e1")
+        expect(fake.loads.some((track) => track.url.includes("e1"))).toBe(false)
+        yield* Deferred.succeed(release, undefined)
+        yield* eventually(now, (n) => n?.episodeId === "e1" && n.playing)
+      }).pipe(Effect.provide(layer))
+    })
+  )
+
   const settled = Effect.sleep("30 millis")
   const heard = (command: number, seconds: number) =>
     PlayerEvent.State({ command, seconds, duration: 600, playing: true })
