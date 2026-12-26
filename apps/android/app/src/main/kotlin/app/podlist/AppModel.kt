@@ -528,10 +528,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** What someone chose on this Device before Devices shared these choices, or with a server that is
      * too old for that. See "Play choices" in docs/protocol/client-duties.md. */
     private var ownChoices = PlayChoices()
+    /** Those made while nobody knew whether the server is still too old. They are newer than what the
+     * other Devices chose, so they count for all once it isn't. */
+    private var newChoices = PlayChoices()
     private var sharedChoices: PlayChoices? = null
 
     private fun showPlayChoices() {
-        val now = PlayChoices.settle(sharedChoices, ownChoices).now
+        val now = PlayChoices.settle(sharedChoices, ownChoices).now.with(newChoices)
         _playPlacement.value = now.playPlacement ?: PlayPlacement.Default
         _playlistPlay.value = now.playlistPlay ?: PlaylistPlay.Default
         resumeContext.value = now.resumeContext ?: false
@@ -542,9 +545,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         sharedChoices = shared
         showPlayChoices()
     }
-    private suspend fun keepOwnChoices(own: PlayChoices) {
-        withContext(Dispatchers.IO) { deviceSettings.playChoices = own }
+    private suspend fun keepOwnChoices(own: PlayChoices, new: PlayChoices) {
+        withContext(Dispatchers.IO) { deviceSettings.keepPlayChoices(own, new) }
         ownChoices = own
+        newChoices = new
     }
     private suspend fun savePlayChoice(choice: PlayChoices) {
         val current = session.value ?: return
@@ -553,12 +557,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             catch (_: UnsupportedServerChange) { false }
         }
         // A newer choice for everyone leaves nothing of this Device's own to carry over.
-        keepOwnChoices(if (shared) ownChoices.without(choice) else ownChoices.with(choice))
+        if (shared) keepOwnChoices(ownChoices.without(choice), newChoices.without(choice))
+        else {
+            keepOwnChoices(ownChoices.with(choice), newChoices.with(choice))
+            // It may have been updated since it was last asked.
+            (current.source as? ServerLibrary)?.askHealthAgain()
+            requestSync()
+        }
         readPlayChoices(current)
     }
     /** After a complete sync: brings this Device's own choices to the others, once, and says what had to give way. */
     private suspend fun carryPlayChoices(current: Session) = editLock.withLock {
         if (session.value !== current || ownChoices == PlayChoices()) return@withLock
+        if (newChoices != PlayChoices()) {
+            val new = Change.SetPlayChoices(newChoices, ifUnset = false)
+            val shared = withContext(Dispatchers.IO) {
+                current.db.accepts(new).also { if (it) current.db.record(new, System.currentTimeMillis()) }
+            }
+            if (shared) keepOwnChoices(ownChoices.without(newChoices), PlayChoices())
+            // It has said since then that it is still too old. From now on another Device's choice can be newer.
+            else if ((current.source as? ServerLibrary)?.needsHealthRefresh != true) keepOwnChoices(ownChoices, PlayChoices())
+        }
         val own = ownChoices
         val settled = withContext(Dispatchers.IO) {
             val db = current.db
@@ -571,7 +590,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         if (session.value !== current) return@withLock
         if (settled != null) {
-            keepOwnChoices(PlayChoices())
+            keepOwnChoices(PlayChoices(), PlayChoices())
             replacedMessage(settled.replaced)?.let(messages::trySend)
         }
         readPlayChoices(current)
@@ -703,6 +722,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         preferences.edit().remove("resumeContext").commit()
                     }
                     ownChoices = deviceSettings.playChoices
+                    newChoices = deviceSettings.newPlayChoices
                     preferences.getString("server", null) to preferences.getBoolean("standalone", false)
                 }
                 showPlayChoices()

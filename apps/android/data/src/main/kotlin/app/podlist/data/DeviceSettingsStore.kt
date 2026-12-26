@@ -59,8 +59,20 @@ class DeviceSettingsStore(private val file: File) {
             PlayPlacement.entries.find { it.key == values.getProperty("playPlacement") },
             PlaylistPlay.entries.find { it.key == values.getProperty("playlistPlay") },
             values.getProperty("resumeContext")?.toBooleanStrictOrNull())
-        @Synchronized set(value) = putAll(mapOf("playPlacement" to value.playPlacement?.key,
-            "playlistPlay" to value.playlistPlay?.key, "resumeContext" to value.resumeContext?.toString()))
+        set(value) = keepPlayChoices(value, new = PlayChoices())
+
+    /** Those of [playChoices] that someone made since the server last said that it can't share them. */
+    val newPlayChoices: PlayChoices
+        @Synchronized get() {
+            val names = values.getProperty("newPlayChoices").orEmpty().split(',')
+            return playChoices.run { PlayChoices(playPlacement.takeIf { "playPlacement" in names },
+                playlistPlay.takeIf { "playlistPlay" in names }, resumeContext.takeIf { "resumeContext" in names }) }
+        }
+
+    @Synchronized fun keepPlayChoices(all: PlayChoices, new: PlayChoices) = putAll(mapOf(
+        "playPlacement" to all.playPlacement?.key, "playlistPlay" to all.playlistPlay?.key, "resumeContext" to all.resumeContext?.toString(),
+        "newPlayChoices" to listOfNotNull(new.playPlacement?.let { "playPlacement" }, new.playlistPlay?.let { "playlistPlay" },
+            new.resumeContext?.let { "resumeContext" }).joinToString(",").ifEmpty { null }))
 
     @Synchronized fun directoryLayout(page: DirectoryPage): DirectoryLayout = DirectoryLayout(
         DirectoryStyle.entries.find { it.name == values.getProperty("layout${page.name}Style") } ?: DirectoryLayout.Default.style,

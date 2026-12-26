@@ -43,6 +43,10 @@ class DeviceSettingsStoreTest {
         // A default that was picked is still a choice.
         store.playChoices = PlayChoices(PlayPlacement.BeforeCurrent)
         assertEquals(PlayChoices(PlayPlacement.BeforeCurrent), DeviceSettingsStore(file).playChoices)
+        store.keepPlayChoices(chosen, new = PlayChoices(resumeContext = false))
+        assertEquals(chosen to PlayChoices(resumeContext = false), DeviceSettingsStore(file).run { playChoices to newPlayChoices })
+        store.playChoices = chosen
+        assertEquals(chosen to PlayChoices(), DeviceSettingsStore(file).run { playChoices to newPlayChoices })
         file.writeText("playPlacement=elsewhere\nplaylistPlay=elsewhere\n")
         assertEquals(PlayChoices(), DeviceSettingsStore(file).playChoices)
     }

@@ -49,6 +49,67 @@ class ServerConnectionTest : PlaybackServiceHarness() {
     private fun saved() = if (file.exists()) file.readText() else ""
     private fun shared() = server.log.mapNotNull { it.change as? Change.SetPlayChoices }
 
+    @Test fun anUpdatedServerIsNoticedAtLaunch() {
+        file.writeText("playPlacement=top\n")
+        // It is all the app knew when it was last open.
+        beforehand { it.setMeta("serverProtocolVersion", "12") }
+        server.protocol = 13
+        launch()
+        await("carried") { shared().isNotEmpty() && "playPlacement" !in saved() }
+        assertEquals(listOf(Change.SetPlayChoices(PlayChoices(PlayPlacement.Top), ifUnset = true)), shared())
+        model.setPlaylistPlay(PlaylistPlay.Top)
+        await("shared") { shared().lastOrNull() == Change.SetPlayChoices(PlayChoices(playlistPlay = PlaylistPlay.Top), ifUnset = false) }
+    }
+
+    @Test fun aChoiceMadeBeforeTheUpdateIsNoticedCounts() {
+        knowsVersion12()
+        // The server is updated, and another Device is first.
+        server.record(Change.SetPlayChoices(PlayChoices(PlayPlacement.BeforeCurrent, resumeContext = true), ifUnset = false))
+        server.protocol = 13
+        model.setPlayPlacement(PlayPlacement.Top)
+        await("shared") { shared().lastOrNull() == Change.SetPlayChoices(PlayChoices(PlayPlacement.Top), ifUnset = false) }
+        await("settled") { "playPlacement" !in saved() && db.outbox().isEmpty() }
+        synced()
+        assertEquals(PlayPlacement.Top to true, model.playPlacement.value to model.resumeContext.value)
+        assertEquals(PlayChoices(PlayPlacement.Top, null, true), db.loadState().playChoices)
+        while (true) {
+            val message = model.messages.tryReceive().getOrNull() ?: break
+            assertFalse("Nothing gave way", message.resource in listOf(R.string.play_choice_replaced, R.string.play_choices_replaced))
+        }
+    }
+
+    @Test fun aChoiceIsNotUndoneWhileTheAnswerIsOnItsWay() {
+        knowsVersion12()
+        server.record(Change.SetPlayChoices(PlayChoices(PlayPlacement.BeforeCurrent), ifUnset = false))
+        server.protocol = 13
+        val answer = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        server.before = { if (it == "/api/library/changes") { asked.countDown(); answer.await(10, TimeUnit.SECONDS) } }
+        model.syncNow()
+        await("syncing") { asked.count == 0L }
+        // This sync asked nothing about the version, and brings the other Device's choice.
+        model.setPlayPlacement(PlayPlacement.Top)
+        await("chosen") { model.playPlacement.value == PlayPlacement.Top }
+        val seen = mutableSetOf<PlayPlacement>()
+        answer.countDown()
+        await("shared") { seen += model.playPlacement.value; shared().lastOrNull()?.choices == PlayChoices(PlayPlacement.Top) && db.outbox().isEmpty() }
+        assertEquals(setOf(PlayPlacement.Top), seen)
+    }
+
+    @Test fun aChoiceForAnOldServerGivesWayToALaterOneForAll() {
+        knowsVersion12()
+        model.setPlayPlacement(PlayPlacement.Top)
+        await("the server said that it is still too old") {
+            "playPlacement=top" in saved() && DeviceSettingsStore(file).newPlayChoices == PlayChoices() && model.status.value == SyncStatus.Ready
+        }
+        server.record(Change.SetPlayChoices(PlayChoices(PlayPlacement.BeforeCurrent), ifUnset = false))
+        server.protocol = 13
+        model.retrySync()
+        await("replaced") { model.playPlacement.value == PlayPlacement.BeforeCurrent }
+        assertEquals(PlayPlacement.BeforeCurrent, db.loadState().playChoices?.playPlacement)
+        assertTrue(shared().none { it.choices.playPlacement == PlayPlacement.Top && !it.ifUnset })
+    }
+
     @Test fun pairingAgainWithTheSameServerConnectsWithTheNewToken() {
         assumeTrue(BuildConfig.RUST_LIBRARY)
         var token = "old"
