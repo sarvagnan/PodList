@@ -201,12 +201,19 @@ const asItem = (item: {
   readonly sleep: { readonly _tag: string; readonly remainingSeconds?: number } | null
 }) => item as unknown as Playing.Item
 
+type Override = PlaybackSettings.PlaybackSettingsOverride
 const sameItem = (a: Playing.Item, b: Playing.Item) =>
   a.episodeId === b.episodeId &&
   a.playlistId === b.playlistId &&
   a.position === b.position &&
   a.speed === b.speed &&
   (a.sleep === null) === (b.sleep === null)
+
+const sameSettings = (a: Override, b: Override) =>
+  a.speed === b.speed &&
+  a.skipIntro === b.skipIntro &&
+  a.skipOutro === b.skipOutro &&
+  a.volumeBoost === b.volumeBoost
 
 /** A computer that was asleep for longer than this stopped playing. */
 const asleepMillis = 30_000
@@ -323,6 +330,9 @@ export class Playback extends Context.Service<
         let lastReportAt = 0
         /** The speed that is saved for the loaded Entry. */
         let savedSpeed: number | null = null
+        /** The podcast's settings from before those saved here. They can still be read until the
+         * server has these. */
+        let replacedSettings: Array<Override> = []
         /** An Entry that is over, until playback has moved on from it. */
         let over: { readonly entry: EntryRef; readonly play: boolean } | null = null
         yield* Effect.addFinalizer(() =>
@@ -884,6 +894,7 @@ export class Playback extends Context.Service<
             // Stored Chapters show now; looking for others waits until it plays.
             chaptersLookup = null
             savedSpeed = settings.speed
+            replacedSettings = []
             placeChosen = false
             const started = yield* apply(() => {
               opening = null
@@ -1259,6 +1270,7 @@ export class Playback extends Context.Service<
             // The speed of all podcasts needs no copy here.
             const { playbackSettings } = yield* SubscriptionRef.get(engine.state)
             const next = how?.clear || speed === playbackSettings.speed ? rest : { ...rest, speed }
+            replacedSettings.push(override, loaded.override)
             loaded = { ...loaded, override: next }
             yield* publish(undefined)
             yield* engine.record(
@@ -1575,6 +1587,17 @@ export class Playback extends Context.Service<
           Effect.forkScoped
         )
 
+        /** A speed saved anywhere counts at once. One that came along from another Device stays
+         * until then. */
+        const followSpeed = Effect.gen(function* () {
+          const { playbackSettings } = yield* SubscriptionRef.get(engine.state)
+          if (loaded === null || savedSpeed === null) return
+          const speed = loaded.override.speed ?? playbackSettings.speed
+          if (speed === savedSpeed) return
+          savedSpeed = speed
+          yield* give({ _tag: "SetSpeed", speed })
+        })
+
         // Follow the Active Playlist's Cursor (edits here or synced from another Device),
         // except while playing: what this Device is playing wins until it pauses.
         yield* SubscriptionRef.changes(engine.state).pipe(
@@ -1589,15 +1612,7 @@ export class Playback extends Context.Service<
                 }
                 yield* player.setEffects(effects)
               }
-              // A speed saved anywhere counts at once. One that came along from another Device
-              // stays until then.
-              if (loaded !== null && savedSpeed !== null) {
-                const speed = loaded.override.speed ?? state.playbackSettings.speed
-                if (speed !== savedSpeed) {
-                  savedSpeed = speed
-                  yield* give({ _tag: "SetSpeed", speed })
-                }
-              }
+              yield* followSpeed
               yield* follow("state")
             })
           ),
@@ -1610,9 +1625,26 @@ export class Playback extends Context.Service<
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
             if (current === null || loaded === null || !sameEntry(current, loaded)) return
-            const details = yield* engine.playbackEpisode(loaded.episodeId)
+            const read = yield* engine.playbackEpisode(loaded.episodeId)
+            const { override } = loaded
+            const old =
+              !sameSettings(read.override, override) &&
+              replacedSettings.some((settings) => sameSettings(settings, read.override))
+            // Without a podcast it couldn't be read.
+            const known = read.subscriptionId !== null && !old
+            if (known) replacedSettings = []
+            const details = known ? read : { ...read, override }
             const replaced = details.audioUrl !== null && details.audioUrl !== loaded.audioUrl
-            if (catalogue && !replaced && loaded.audioUrl !== null && current.title !== "") return
+            // The Podcast's own settings, as saved on its page or on another Device.
+            const changed = !sameSettings(details.override, loaded.override)
+            if (
+              catalogue &&
+              !replaced &&
+              !changed &&
+              loaded.audioUrl !== null &&
+              current.title !== ""
+            )
+              return
             const found = yield* look(loaded, details)
             const { info } = found
             const before = loaded
@@ -1645,6 +1677,10 @@ export class Playback extends Context.Service<
                     }
                   : null
               )
+            }
+            if (changed) {
+              yield* publish(undefined)
+              yield* followSpeed
             }
             if (!replaced && next.track.effects) {
               yield* player.setEffects?.(next.track.effects) ?? Effect.void

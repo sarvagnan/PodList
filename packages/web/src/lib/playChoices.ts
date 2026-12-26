@@ -78,7 +78,19 @@ export const keepPlayChoices = (
         sharing = true
         if (Object.keys(chosen).length > 0) {
           const change = playChoices.set(chosen)
-          if (change !== null) yield* data.record(change)
+          const saved =
+            change === null ||
+            (yield* data.record(change).pipe(
+              Effect.as(true),
+              Effect.catchCause(() => Effect.succeed(false))
+            ))
+          if (!saved) {
+            // The connection broke just now. It stays a choice of this moment for the next time.
+            sharing = false
+            askedAt = 0
+            playChoices.set((early = chosen))
+            return
+          }
         }
       }
       const state = yield* SubscriptionRef.get(data.state)

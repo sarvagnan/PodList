@@ -196,6 +196,8 @@ const withDevice = <A, E>(
     readonly player?: Player["Service"]
     readonly episodes?: ReadonlyArray<Library.Episode>
     readonly connectPlaying?: (link: PlayingLink) => void
+    /** As a browser without a connection: nothing new is saved. */
+    readonly refuse?: { now: boolean }
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -211,6 +213,10 @@ const withDevice = <A, E>(
             DataLayer.of({
               ...data,
               record: options.record?.(data.record) ?? data.record,
+              recordBatch: (plan) =>
+                options.refuse?.now
+                  ? Effect.die(new Error("No connection"))
+                  : data.recordBatch!(plan),
               ...(options.connectPlaying ? { connectPlaying: options.connectPlaying } : {})
             })
           )
@@ -1726,8 +1732,16 @@ describe("Playing across Devices", () => {
         readonly press: (button: unknown) => void
         readonly asked: Array<Record<string, unknown>>
       }
-    ) => Effect.Effect<void, unknown, Playback | SyncEngine | SqlClient.SqlClient>,
-    options: { readonly first?: unknown; readonly prepared?: boolean } = {}
+    ) => Effect.Effect<
+      void,
+      unknown,
+      Playback | SyncEngine | SqlClient.SqlClient | Reactivity.Reactivity
+    >,
+    options: {
+      readonly first?: unknown
+      readonly prepared?: boolean
+      readonly refuse?: { now: boolean }
+    } = {}
   ) =>
     Effect.gen(function* () {
       const asked: Array<Record<string, unknown>> = []
@@ -1794,6 +1808,7 @@ describe("Playing across Devices", () => {
           }),
         {
           player: Player.of(player),
+          ...(options.refuse ? { refuse: options.refuse } : {}),
           connectPlaying: (made) => {
             link = made
           }
@@ -1985,6 +2000,72 @@ describe("Playing across Devices", () => {
       })
     )
   )
+
+  it.live("a podcast speed saved on another Device counts for the loaded Episode", () =>
+    withServer((fake, server) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* playback.play
+        yield* eventually(
+          Effect.sync(() => server.asked.map((a) => a._tag)),
+          (asked) => asked.includes("Take")
+        )
+        yield* Effect.sleep("20 millis")
+        const sql = yield* SqlClient.SqlClient
+        // As it comes with the catalogue.
+        const saved = (settings: object) =>
+          Effect.gen(function* () {
+            yield* sql`UPDATE subscription SET playback_settings = ${JSON.stringify(settings)}`
+            yield* Reactivity.invalidate([catalogueKey])
+          })
+        yield* saved({ speed: 1.25 })
+        yield* eventually(now, (n) => n?.speed === 1.25 && n.ownSpeed === 1.25)
+        expect(fake.rates.at(-1)).toBe(1.25)
+        // So a later speed is for this podcast, and not for all.
+        server.press({ _tag: "SetSpeed", speed: 2 })
+        yield* eventually(now, (n) => n?.speed === 2 && n.ownSpeed === 2)
+        expect((yield* state).playbackSettings.speed).toBe(1.5)
+        // The catalogue still has the older one until the server has heard of this.
+        yield* saved({ speed: 1.25 })
+        yield* Effect.sleep("50 millis")
+        expect(yield* now).toMatchObject({ speed: 2, ownSpeed: 2 })
+        yield* saved({ speed: 2 })
+        yield* Effect.sleep("20 millis")
+        yield* saved({})
+        yield* eventually(now, (n) => n?.speed === 1.5 && n.ownSpeed === null)
+        // It went on playing all the while.
+        expect(plays(fake)).toBe(1)
+        expect(fake.loads).toHaveLength(1)
+      })
+    )
+  )
+
+  it.live("a pick that can't be saved plays nothing, says so, and nobody sees it play", () => {
+    const refuse = { now: false }
+    return withServer(
+      (fake, server) =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          refuse.now = true
+          expect(yield* playback.pick({ playlistId: "default", episodeId: "e1" })).toBeNull()
+          expect((yield* SubscriptionRef.get(playback.told))?.message).toEqual({ _tag: "NotSaved" })
+          const last = Effect.sync(() => server.asked.at(-1))
+          yield* eventually(last, (a) => a?._tag === "Announce" && a.playing === false)
+          expect(plays(fake)).toBe(0)
+          expect(yield* now).toMatchObject({ episodeId: "e2", playing: false })
+
+          // What plays goes on, and the others know.
+          yield* playback.play
+          yield* eventually(last, (a) => a?.playing === true)
+          yield* playback.playEntry("default", "e1")
+          yield* Effect.sleep("50 millis")
+          expect(yield* now).toMatchObject({ episodeId: "e2", playing: true })
+          yield* eventually(last, (a) => a?.playing === true)
+          expect(server.asked.at(-1)).toMatchObject({ item: { episodeId: "e2" } })
+        }),
+      { refuse }
+    )
+  })
 
   it.live("a media key without a question moves playback here", () =>
     withServer(
