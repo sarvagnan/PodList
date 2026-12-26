@@ -152,6 +152,8 @@ internal fun serverReadTimeoutMillis(method: String, path: String, subscriptionR
     path == "/api/subscriptions/import" -> 120_000
     path == "/api/podcasts/read" || path == "/api/podcasts/episodes" -> 30_000
     path.startsWith("/api/sync/") || path.startsWith("/api/library/changes") -> 30_000
+    // The server may have to read a whole tag from the publisher first.
+    path.startsWith("/api/episodes/") && path.endsWith("/chapters") -> 40_000
     path == "/api/subscriptions" -> subscriptionReadTimeoutMillis
     else -> 2_000
 }

@@ -104,6 +104,8 @@ internal interface PlaybackHost {
 internal fun nowPlayingArtworkUri(context: Context, source: LibrarySource, url: String): Uri {
     val file = artworkCacheFile(context, source, url, LargeArtworkPixels)
     return if (file.isFile) CarArtworkProvider.cachedUri(context, file)
+    // Only the app can take a picture out of audio.
+    else if (PictureInAudio.at(url) != null) CarArtworkProvider.uri(context, url, LargeArtworkPixels)
     else source.artwork(url, LargeArtworkPixels).toUri()
 }
 
@@ -1013,12 +1015,12 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         }
     }
     private val chapterLookups = ChapterLookups()
-    /** At a play start: the loaded Episode's Chapters, unless it has some or a lookup answered. */
+    /** At a play start: the loaded Episode's Chapters, and its cover if the feed has none. It asks nobody
+     * about an Episode with a saved answer. */
     private fun resolveChapters() {
         val session = loadedSession ?: return
         val metadata = info ?: return
         val episode = metadata.episodeId
-        if (metadata.chapters.isNotEmpty()) return
         val request = chapterLookups.claim(episode) ?: return
         scope.launch {
             val stored = model.downloads(session).storedFile(episode)

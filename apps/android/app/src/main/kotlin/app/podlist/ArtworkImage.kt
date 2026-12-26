@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import app.podlist.data.LibrarySource
+import app.podlist.data.PictureInAudio
+import app.podlist.data.PublisherHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -393,7 +395,10 @@ internal fun fetchArtworkEntry(
                 val fromDisk = (if (file.exists()) decodeArtworkFile(file, bucket) else null)
                     ?: largerCachedArtworkFiles(context, source, url, bucket, direct)
                         .firstNotNullOfOrNull { decodeArtworkFile(it, bucket) }
-                val bitmap = fromDisk ?: run {
+                val inside = if (fromDisk == null) PictureInAudio.at(url) else null
+                val bitmap = fromDisk ?: inside?.let { pictureBytes(context, source, it, publisherSource) }?.let { bytes ->
+                    decodeArtwork(bytes, bucket)?.also { writeArtworkDiskFile(it, file) }
+                } ?: if (inside != null && publisherSource) null else run {
                     val connection = URI(endpoint).toURL().openConnection() as HttpURLConnection
                     var keepAlive = false
                     try {
@@ -423,6 +428,21 @@ internal fun fetchArtworkEntry(
             }.getOrNull()
         }
     }.getOrNull()
+}
+
+/** From the download, also offline, else from the publisher if no server can be asked. */
+private fun pictureBytes(context: Context, source: LibrarySource, picture: PictureInAudio, fromPublisher: Boolean): ByteArray? =
+    storedAudio(context, source, picture.audioUrl)?.let { runCatching { picture.read(it) }.getOrNull() }
+        ?: if (fromPublisher) picture.read(PublisherHttp()) else null
+
+/** The download of the audio at an address, in the Library that is open. */
+private fun storedAudio(context: Context, source: LibrarySource, audioUrl: String): File? {
+    val app = (context.applicationContext as? PodListApplication)?.takeIf { it.modelInitialized } ?: return null
+    val session = app.model.session.value?.takeIf { it.source === source } ?: return null
+    val episode = session.db.query(
+        "SELECT episode.id FROM download JOIN episode ON episode.id = download.episode_id WHERE episode.audio_url = ?", listOf(audioUrl),
+    ).firstOrNull()?.get("id") as String? ?: return null
+    return app.model.audioFiles(session).stored(episode)
 }
 
 /** Guarantees the WebP disk cache file exists even when the bitmap is warm in memory after disk eviction. */

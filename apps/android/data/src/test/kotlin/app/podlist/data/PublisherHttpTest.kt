@@ -23,8 +23,8 @@ class PublisherHttpTest {
             exchange.responseBody.use { it.write(bytes) }
         }
         server.createContext("/audio") { exchange ->
-            assertEquals("bytes=0-${Id3ProbeBytes - 1}", exchange.requestHeaders.getFirst("Range"))
-            val bytes = ByteArray(Id3ProbeBytes + 100)
+            assertEquals("bytes=0-${UnrangedLimitBytes - 1}", exchange.requestHeaders.getFirst("Range"))
+            val bytes = ByteArray(UnrangedLimitBytes + 100)
             exchange.sendResponseHeaders(200, bytes.size.toLong()) // Publisher ignores Range.
             exchange.responseBody.use { it.write(bytes) }
         }
@@ -36,8 +36,8 @@ class PublisherHttpTest {
             assertEquals("Podcast", parseFeed(response.body).title)
             assertEquals("version-one", response.etag)
             assertEquals(listOf("PodList Android", "PodList Android"), userAgents)
-            val probe = http.get("$base/audio", mapOf("Range" to "bytes=0-${Id3ProbeBytes - 1}"))
-            assertEquals(Id3ProbeBytes, probe.bytes!!.size)
+            val probe = http.get("$base/audio", mapOf("Range" to "bytes=0-${UnrangedLimitBytes - 1}"))
+            assertEquals(UnrangedLimitBytes, probe.bytes!!.size)
             assertTrue(probe.body.isEmpty())
             assertFails { http.get("file:///etc/passwd", emptyMap()) }
             assertFails { http.get("http://personal:secret@127.0.0.1/rss", emptyMap()) }

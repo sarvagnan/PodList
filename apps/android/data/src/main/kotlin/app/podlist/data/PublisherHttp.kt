@@ -1,5 +1,6 @@
 package app.podlist.data
 
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 
@@ -9,14 +10,28 @@ internal fun URI.isPublisherAddress() = scheme?.lowercase() in listOf("http", "h
 
 private val ByteRangePattern = Regex("^bytes=(\\d+)-(\\d+)$")
 
+/** Bytes of a file, as many as it has. */
+internal fun PublisherTransport.range(url: String, offset: Int, length: Int): ByteArray {
+    val response = get(url, mapOf("Range" to "bytes=$offset-${offset + length - 1}"))
+    if (response.status !in 200..299) throw IOException("No audio: ${response.status}")
+    val bytes = response.bytes ?: byteArrayOf()
+    // A host that doesn't know ranges starts at the beginning.
+    return if (response.status == HttpURLConnection.HTTP_PARTIAL || offset == 0) bytes
+    else bytes.copyOfRange(minOf(offset, bytes.size), minOf(offset + length, bytes.size))
+}
+
+/** The longest tag that is read (`packages/core` decides), and the most of an answer without a usable range. */
+private const val RangeLimitBytes = 32L * 1024 * 1024
+internal const val UnrangedLimitBytes = 512 * 1024
+
 internal fun rangeByteLimit(headers: Map<String, String>, status: Int): Int {
-    val range = headers.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value ?: return Id3ProbeBytes
-    val match = ByteRangePattern.matchEntire(range.trim()) ?: return Id3ProbeBytes
-    val start = match.groupValues[1].toLongOrNull() ?: return Id3ProbeBytes
-    val end = match.groupValues[2].toLongOrNull() ?: return Id3ProbeBytes
-    if (end < start) return Id3ProbeBytes
+    val range = headers.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value ?: return UnrangedLimitBytes
+    val match = ByteRangePattern.matchEntire(range.trim()) ?: return UnrangedLimitBytes
+    val start = match.groupValues[1].toLongOrNull() ?: return UnrangedLimitBytes
+    val end = match.groupValues[2].toLongOrNull() ?: return UnrangedLimitBytes
+    if (end < start) return UnrangedLimitBytes
     val requested = if (status == HttpURLConnection.HTTP_PARTIAL) end - start + 1 else end + 1
-    return minOf(requested, Id3ProbeBytes.toLong()).toInt()
+    return minOf(requested, RangeLimitBytes).toInt()
 }
 
 /** Publisher-only boundary: bounded bodies, bounded redirects, no credentials, generic identity. */

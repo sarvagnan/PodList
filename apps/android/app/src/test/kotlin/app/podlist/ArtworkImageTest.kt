@@ -170,4 +170,32 @@ class ArtworkImageTest {
             pool.shutdownNow()
         }
     }
+
+    @Test fun `without a server a picture inside audio is read from its bytes at the publisher`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val picture = java.io.ByteArrayOutputStream().also { Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        val audio = ByteArray(1_000) + picture + ByteArray(1_000)
+        val ranges = mutableListOf<String>()
+        val publisher = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        publisher.createContext("/") { exchange ->
+            ranges += exchange.requestHeaders.getFirst("Range")
+            val (first, last) = ranges.last().removePrefix("bytes=").split("-").map { it.toInt() }
+            exchange.sendResponseHeaders(206, (last - first + 1).toLong())
+            exchange.responseBody.use { it.write(audio, first, last - first + 1) }
+        }
+        publisher.start()
+        val url = "http://127.0.0.1:${publisher.address.port}/audio.mp3#podlist-picture=1000-${999 + picture.size}"
+        val source = FakeLibrarySource(null)
+        clearArtworkMemoryCache()
+        try {
+            // A controller would play the whole audio for this address: only the app can take it out.
+            assertEquals(CarArtworkProvider.uri(context, url, 512), nowPlayingArtworkUri(context, source, url))
+            assertEquals(512, checkNotNull(fetchArtworkEntry(context, source, url, 512)).bitmap.width)
+            assertEquals(listOf("bytes=1000-${999 + picture.size}"), ranges)
+        } finally {
+            publisher.stop(0)
+            clearArtworkMemoryCache()
+            artworkCacheFile(context, source, url, 512).delete()
+        }
+    }
 }

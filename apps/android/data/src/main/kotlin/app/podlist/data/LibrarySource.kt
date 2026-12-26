@@ -103,36 +103,10 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     }
     override fun importOpml(xml: String): ImportSummary = ProtocolJson.decodeFromString(http.request("POST", "/api/subscriptions/import", ProtocolJson.encodeToString(mapOf("opml" to xml))))
     override fun exportOpml(): String = http.request("GET", "/api/subscriptions/export", null)
-    override fun chapters(episodeId: String, stored: File?): List<Chapter> {
-        // Saved Chapters (the server's, with art and links, or an earlier lookup's) already answer.
-        val row = db.query("SELECT chapters, chapters_fetched_at, audio_url, audio_updated_at FROM episode WHERE id = ?", listOf(episodeId)).firstOrNull()
-        val saved = row?.get("chapters") as? String
-        saved?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
-        // A stored file answers first; the server is asked only when the file holds none. Catalogue
-        // rows carry no chapters_url to tell feed JSON apart (pod-b91).
-        val fromFile = stored?.let { runCatching { storedChapters(it) } }
-        val chapters = fromFile?.getOrNull().orEmpty().ifEmpty {
-            // A later download can add embedded Chapters, but an empty server answer
-            // remains valid until catalogue sync invalidates it for replacement audio.
-            if (row?.get("chapters_fetched_at") != null) return emptyList()
-            // Nothing found because a source couldn't be asked is not an answer: retry at the next play or download.
-            ProtocolJson.decodeFromString<List<Chapter>>(http.request("GET", episodePath(episodeId) + "/chapters", null))
-                .ifEmpty { fromFile?.getOrThrow().orEmpty() }
-        }
-        // Catalogue sync may replace the recording while the server or file is being read.
-        if (row == null) return chapters
-        val storedAnswer = db.transaction {
-            execute(
-                """UPDATE episode SET chapters = ?, chapters_fetched_at = ?
-                   WHERE id = ? AND audio_url = ? AND audio_updated_at IS ?""",
-                listOf(ProtocolJson.encodeToString(chapters), System.currentTimeMillis(), episodeId, row["audio_url"], row["audio_updated_at"]),
-            )
-            query("SELECT changes() AS saved").single()["saved"] == 1L
-        }
-        if (!storedAnswer) return emptyList()
-        db.notifyChanged()
-        return chapters
-    }
+    override fun chapters(episodeId: String, stored: File?): List<Chapter> =
+        lookUpChapters(db, episodeId, stored, System.currentTimeMillis(), askServer = {
+            ProtocolJson.decodeFromString(http.request("GET", episodePath(episodeId) + "/chapters", null))
+        })
     override fun artwork(url: String, size: Int) = server.artwork(url, size)
     override fun audioFallback(episodeId: String) = server.audio(episodeId)
 }
@@ -140,10 +114,10 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
 private const val SQL_SELECT_DEVICE_EPISODES = """SELECT id, guid, audio_url, title, published, duration, chapters_url, audio_updated_at, chapters_fetched_at
 FROM episode WHERE subscription_id = ?"""
 
-private const val SQL_UPSERT_DEVICE_EPISODE = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, description_folded, published, duration, audio_url, artwork_url, chapters_url, audio_updated_at, chapters_fetched_at, website_url)
+private val SQL_UPSERT_DEVICE_EPISODE = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description, description_folded, published, duration, audio_url, artwork_url, chapters_url, audio_updated_at, chapters_fetched_at, website_url)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded,
 description = excluded.description, description_folded = excluded.description_folded, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url,
-artwork_url = excluded.artwork_url, chapters_url = excluded.chapters_url, audio_updated_at = excluded.audio_updated_at, chapters_fetched_at = excluded.chapters_fetched_at, website_url = excluded.website_url"""
+artwork_url = $keptArtworkExpr, chapters_url = excluded.chapters_url, audio_updated_at = excluded.audio_updated_at, chapters_fetched_at = excluded.chapters_fetched_at, website_url = excluded.website_url"""
 
 private val hexDigits = "0123456789abcdef".toCharArray()
 
@@ -696,31 +670,8 @@ class DeviceLibrary(
             }
         }
     }
-    override fun chapters(episodeId: String, stored: File?): List<Chapter> = synchronized(lock) {
-        val row = db.query("SELECT chapters, chapters_url, chapters_fetched_at, audio_url FROM episode WHERE id = ?", listOf(episodeId)).single()
-        if (row["chapters_fetched_at"] != null) return@synchronized ProtocolJson.decodeFromString(row["chapters"] as String)
-        val url = row["chapters_url"] as? String
-        // A phone is often offline at first play, so only a completed lookup is remembered.
-        var failed = false
-        val fromJson = if (url == null) emptyList() else runCatching {
-            val response = http.get(url, mapOf("Accept" to "application/json"))
-            require(response.status in 200..299)
-            jsonChapters(response.body)
-        }.getOrElse { failed = true; emptyList() }
-        val chapters = fromJson.ifEmpty {
-            // A download answers for the audio; the publisher's copy has the same bytes.
-            if (stored != null) return@ifEmpty runCatching { storedChapters(stored) }.getOrElse { failed = true; emptyList() }
-            runCatching {
-                probeId3Chapters(row["audio_url"] as String, http)
-            }.getOrElse { failed = true; emptyList() }
-        }
-        // Nothing found because a source couldn't be asked is not an answer: the caller retries at
-        // the next play or download. Chapters found despite a failure are kept meanwhile.
-        if (failed && chapters.isEmpty()) throw IOException("Could not read Chapters")
-        db.execute("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE id = ?", listOf(ProtocolJson.encodeToString(chapters), if (failed) null else now(), episodeId))
-        db.notifyChanged()
-        chapters
-    }
+    override fun chapters(episodeId: String, stored: File?): List<Chapter> =
+        lookUpChapters(db, episodeId, stored, now(), publisher = http)
     companion object {
         /** How often the device wakes to check feeds: the shortest interval, so every choice is honoured. */
         const val PollMillis = FeedPolling.MinimumMillis

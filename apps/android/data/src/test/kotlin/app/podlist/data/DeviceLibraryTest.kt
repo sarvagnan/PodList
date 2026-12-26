@@ -267,7 +267,8 @@ class DeviceLibraryTest {
         val chapters = library.chapters(id)
         assertEquals(listOf(0.0, 20.0), chapters.map { it.start })
         assertEquals(Artwork("https://test/art"), chapters.last().artwork)
-        assertEquals("https://podcast.test/chapters", network.requests.last().first)
+        // The feed has no picture for it, so the audio was asked for its cover too.
+        assertEquals(listOf("https://podcast.test/chapters", "https://podcast.test/a"), network.requests.takeLast(2).map { it.first })
         val requests = network.requests.size
         assertEquals(chapters, library.chapters(id))
         assertEquals(requests, network.requests.size)

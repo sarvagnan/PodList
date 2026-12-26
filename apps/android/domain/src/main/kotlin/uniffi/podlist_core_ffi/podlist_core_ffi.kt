@@ -1066,6 +1066,12 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1086,6 +1092,10 @@ internal interface IntegrityCheckingUniffiLib : Library {
 fun uniffi_podlist_core_ffi_checksum_func_core_apply_operations_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_chapter_at_position_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_chapter_lookup_counts(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_chapter_lookup_time(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_compile_view_count_json(
 ): Short
@@ -1117,8 +1127,6 @@ fun uniffi_podlist_core_ffi_checksum_func_core_parse_duration(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_feed_json(
 ): Short
-fun uniffi_podlist_core_ffi_checksum_func_core_parse_id3_chapters_json(
-): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_json_chapters_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_opml_bytes_json(
@@ -1128,6 +1136,8 @@ fun uniffi_podlist_core_ffi_checksum_func_core_parse_pairing_link_json(
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_podlist_link_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_server_address(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_picture_in_audio(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_plain_show_notes(
 ): Short
@@ -1142,6 +1152,8 @@ fun uniffi_podlist_core_ffi_checksum_func_core_playback_should_report(
 fun uniffi_podlist_core_ffi_checksum_func_core_playback_source_candidates_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_protocol_version(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_read_id3_tag_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_required_protocol_version(
 ): Short
@@ -1442,7 +1454,7 @@ fun uniffi_podlist_core_ffi_fn_method_corelibrary_refresh_due_standalone_feeds(`
 ): Long
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_refresh_standalone_feed(`ptr`: Pointer,`subscriptionId`: RustBuffer.ByValue,`force`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-fun uniffi_podlist_core_ffi_fn_method_corelibrary_save_chapters(`ptr`: Pointer,`episodeId`: RustBuffer.ByValue,`chaptersJson`: RustBuffer.ByValue,`fetchedAt`: RustBuffer.ByValue,`ifChaptersUrl`: RustBuffer.ByValue,`ifAudioUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+fun uniffi_podlist_core_ffi_fn_method_corelibrary_save_chapters(`ptr`: Pointer,`episodeId`: RustBuffer.ByValue,`chaptersJson`: RustBuffer.ByValue,`artworkUrl`: RustBuffer.ByValue,`fetchedAt`: RustBuffer.ByValue,`ifChaptersUrl`: RustBuffer.ByValue,`ifAudioUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Byte
 fun uniffi_podlist_core_ffi_fn_method_corelibrary_save_state_json(`ptr`: Pointer,`stateJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Unit
@@ -1574,6 +1586,10 @@ fun uniffi_podlist_core_ffi_fn_func_core_apply_operations_json(`stateJson`: Rust
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_chapter_at_position_json(`chaptersJson`: RustBuffer.ByValue,`position`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_chapter_lookup_counts(`fetchedAt`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): Byte
+fun uniffi_podlist_core_ffi_fn_func_core_chapter_lookup_time(`now`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Long
 fun uniffi_podlist_core_ffi_fn_func_core_compile_view_count_json(`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,`allSubscribed`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_compile_view_json(`inputJson`: RustBuffer.ByValue,`now`: Long,`useFts5`: Byte,`allSubscribed`: Byte,uniffi_out_err: UniffiRustCallStatus,
@@ -1604,8 +1620,6 @@ fun uniffi_podlist_core_ffi_fn_func_core_parse_duration(`raw`: RustBuffer.ByValu
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_feed_json(`xml`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
-fun uniffi_podlist_core_ffi_fn_func_core_parse_id3_chapters_json(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
-): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_json_chapters_json(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_opml_bytes_json(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1615,6 +1629,8 @@ fun uniffi_podlist_core_ffi_fn_func_core_parse_pairing_link_json(`input`: RustBu
 fun uniffi_podlist_core_ffi_fn_func_core_parse_podlist_link_json(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_server_address(`input`: RustBuffer.ByValue,`allowInsecureLocalhost`: Byte,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_picture_in_audio(`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_plain_show_notes(`html`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -1630,6 +1646,8 @@ fun uniffi_podlist_core_ffi_fn_func_core_playback_source_candidates_json(`url`: 
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_protocol_version(uniffi_out_err: UniffiRustCallStatus,
 ): Long
+fun uniffi_podlist_core_ffi_fn_func_core_read_id3_tag_json(`bytes`: RustBuffer.ByValue,`audioUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_required_protocol_version(`tags`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 fun uniffi_podlist_core_ffi_fn_func_core_resolve_audio_settings_json(`currentJson`: RustBuffer.ByValue,`subscriptionId`: RustBuffer.ByValue,`legacyBoost`: Byte,uniffi_out_err: UniffiRustCallStatus,
@@ -1777,6 +1795,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_chapter_at_position_json() != 46484.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_chapter_lookup_counts() != 5824.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_chapter_lookup_time() != 39845.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_compile_view_count_json() != 13859.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1789,7 +1813,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_fold_mentions() != 42618.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size() != 56479.toShort()) {
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_id3_tag_size() != 39476.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_inverse_changes_json() != 18091.toShort()) {
@@ -1822,9 +1846,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_feed_json() != 10039.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_id3_chapters_json() != 3251.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_json_chapters_json() != 18163.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1838,6 +1859,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_server_address() != 24433.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_picture_in_audio() != 1435.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_plain_show_notes() != 12859.toShort()) {
@@ -1859,6 +1883,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_protocol_version() != 57339.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_read_id3_tag_json() != 17873.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_required_protocol_version() != 15169.toShort()) {
@@ -1957,7 +1984,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_refresh_standalone_feed() != 64037.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_save_chapters() != 21869.toShort()) {
+    if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_save_chapters() != 9743.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_method_corelibrary_save_state_json() != 17978.toShort()) {
@@ -3244,8 +3271,9 @@ public interface CoreLibraryInterface {
      * one by now or the Episode is gone.
      *
      * Without `fetched_at` the chapters are saved, and the next lookup still asks again.
+     * `artwork_url` is the cover from inside the audio. It never replaces the feed's.
      */
-    fun `saveChapters`(`episodeId`: kotlin.String, `chaptersJson`: kotlin.String, `fetchedAt`: kotlin.Long?, `ifChaptersUrl`: kotlin.String?, `ifAudioUrl`: kotlin.String): kotlin.Boolean
+    fun `saveChapters`(`episodeId`: kotlin.String, `chaptersJson`: kotlin.String, `artworkUrl`: kotlin.String?, `fetchedAt`: kotlin.Long?, `ifChaptersUrl`: kotlin.String?, `ifAudioUrl`: kotlin.String): kotlin.Boolean
 
     fun `saveStateJson`(`stateJson`: kotlin.String)
 
@@ -3752,13 +3780,14 @@ open class CoreLibrary: Disposable, AutoCloseable, CoreLibraryInterface
      * one by now or the Episode is gone.
      *
      * Without `fetched_at` the chapters are saved, and the next lookup still asks again.
+     * `artwork_url` is the cover from inside the audio. It never replaces the feed's.
      */
-    @Throws(CoreFfiException::class)override fun `saveChapters`(`episodeId`: kotlin.String, `chaptersJson`: kotlin.String, `fetchedAt`: kotlin.Long?, `ifChaptersUrl`: kotlin.String?, `ifAudioUrl`: kotlin.String): kotlin.Boolean {
+    @Throws(CoreFfiException::class)override fun `saveChapters`(`episodeId`: kotlin.String, `chaptersJson`: kotlin.String, `artworkUrl`: kotlin.String?, `fetchedAt`: kotlin.Long?, `ifChaptersUrl`: kotlin.String?, `ifAudioUrl`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_method_corelibrary_save_chapters(
-        it, FfiConverterString.lower(`episodeId`),FfiConverterString.lower(`chaptersJson`),FfiConverterOptionalLong.lower(`fetchedAt`),FfiConverterOptionalString.lower(`ifChaptersUrl`),FfiConverterString.lower(`ifAudioUrl`),_status)
+        it, FfiConverterString.lower(`episodeId`),FfiConverterString.lower(`chaptersJson`),FfiConverterOptionalString.lower(`artworkUrl`),FfiConverterOptionalLong.lower(`fetchedAt`),FfiConverterOptionalString.lower(`ifChaptersUrl`),FfiConverterString.lower(`ifAudioUrl`),_status)
 }
     }
     )
@@ -7286,6 +7315,45 @@ public object FfiConverterTypeCoreWalCheckpoint: FfiConverterRustBuffer<CoreWalC
             FfiConverterInt.write(value.`busy`, buf)
             FfiConverterInt.write(value.`logFrames`, buf)
             FfiConverterInt.write(value.`checkpointedFrames`, buf)
+    }
+}
+
+
+
+/**
+ * Bytes of an audio file.
+ */
+data class PictureInAudio (
+    var `audioUrl`: kotlin.String,
+    var `offset`: kotlin.ULong,
+    var `length`: kotlin.ULong
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePictureInAudio: FfiConverterRustBuffer<PictureInAudio> {
+    override fun read(buf: ByteBuffer): PictureInAudio {
+        return PictureInAudio(
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PictureInAudio) = (
+            FfiConverterString.allocationSize(value.`audioUrl`) +
+            FfiConverterULong.allocationSize(value.`offset`) +
+            FfiConverterULong.allocationSize(value.`length`)
+    )
+
+    override fun write(value: PictureInAudio, buf: ByteBuffer) {
+            FfiConverterString.write(value.`audioUrl`, buf)
+            FfiConverterULong.write(value.`offset`, buf)
+            FfiConverterULong.write(value.`length`, buf)
     }
 }
 
@@ -11564,6 +11632,38 @@ public object FfiConverterOptionalTypeCorePlayingQuestion: FfiConverterRustBuffe
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypePictureInAudio: FfiConverterRustBuffer<PictureInAudio?> {
+    override fun read(buf: ByteBuffer): PictureInAudio? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypePictureInAudio.read(buf)
+    }
+
+    override fun allocationSize(value: PictureInAudio?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypePictureInAudio.allocationSize(value)
+        }
+    }
+
+    override fun write(value: PictureInAudio?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypePictureInAudio.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeCoreFailureReason: FfiConverterRustBuffer<CoreFailureReason?> {
     override fun read(buf: ByteBuffer): CoreFailureReason? {
         if (buf.get().toInt() == 0) {
@@ -12119,6 +12219,31 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     }
 
 
+        /**
+         * Whether a chapter lookup saved at this time still answers. If not, it is made again at the next
+         * play.
+         */ fun `coreChapterLookupCounts`(`fetchedAt`: kotlin.Long?): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_chapter_lookup_counts(
+        FfiConverterOptionalLong.lower(`fetchedAt`),_status)
+}
+    )
+    }
+
+
+        /**
+         * What to save as the time of a chapter lookup made now, so that it counts.
+         */ fun `coreChapterLookupTime`(`now`: kotlin.Long): kotlin.Long {
+            return FfiConverterLong.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_chapter_lookup_time(
+        FfiConverterLong.lower(`now`),_status)
+}
+    )
+    }
+
+
     @Throws(CoreFfiException::class) fun `coreCompileViewCountJson`(`inputJson`: kotlin.String, `now`: kotlin.Long, `useFts5`: kotlin.Boolean, `allSubscribed`: kotlin.Boolean): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(CoreFfiException) { _status ->
@@ -12157,9 +12282,14 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     )
     }
 
- fun `coreId3TagSize`(`bytes`: kotlin.ByteArray): kotlin.ULong? {
+
+        /**
+         * How long the tag is that audio starting with `bytes` has, if it has one. Fails for one that is
+         * too long to read.
+         */
+    @Throws(CoreFfiException::class) fun `coreId3TagSize`(`bytes`: kotlin.ByteArray): kotlin.ULong? {
             return FfiConverterOptionalULong.lift(
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_id3_tag_size(
         FfiConverterByteArray.lower(`bytes`),_status)
 }
@@ -12266,16 +12396,6 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     }
 
 
-    @Throws(CoreFfiException::class) fun `coreParseId3ChaptersJson`(`bytes`: kotlin.ByteArray): kotlin.String {
-            return FfiConverterString.lift(
-    uniffiRustCallWithError(CoreFfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_id3_chapters_json(
-        FfiConverterByteArray.lower(`bytes`),_status)
-}
-    )
-    }
-
-
     @Throws(CoreFfiException::class) fun `coreParseJsonChaptersJson`(`raw`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCallWithError(CoreFfiException) { _status ->
@@ -12319,6 +12439,18 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_parse_server_address(
         FfiConverterString.lower(`input`),FfiConverterBoolean.lower(`allowInsecureLocalhost`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Where the picture at this artwork address is, if it is one inside an audio file.
+         */ fun `corePictureInAudio`(`url`: kotlin.String): PictureInAudio? {
+            return FfiConverterOptionalTypePictureInAudio.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_picture_in_audio(
+        FfiConverterString.lower(`url`),_status)
 }
     )
     }
@@ -12384,6 +12516,21 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_protocol_version(
         _status)
+}
+    )
+    }
+
+
+        /**
+         * What the tag at the start of the audio at `audio_url` says, as `{"chapters", "artwork"}`. Their
+         * pictures are addresses for [`core_picture_in_audio`]. Fails if `bytes` ends before the tag does:
+         * its chapters wouldn't be all of them. Audio without a tag has no chapters.
+         */
+    @Throws(CoreFfiException::class) fun `coreReadId3TagJson`(`bytes`: kotlin.ByteArray, `audioUrl`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_read_id3_tag_json(
+        FfiConverterByteArray.lower(`bytes`),FfiConverterString.lower(`audioUrl`),_status)
 }
     )
     }

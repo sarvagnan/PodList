@@ -91,6 +91,7 @@ class PodcastDirectoryTest {
             library.unsubscribe(sub.id)
             assertEquals("DELETE", requests.last().first)
             assertEquals(10L, db.query("SELECT unsubscribed_at FROM subscription").single()["unsubscribed_at"])
+            db.upsertLibrary(listOf(sub), listOf(Episode("e", "s", "g", "Episode", "", 0, null, "https://test/audio", null, emptyList(), null)))
             assertTrue(library.chapters("e").isEmpty())
             assertEquals("https://podlist.test/api/episodes/e/audio", library.audioFallback("e"))
             assertContains(library.artwork("https://publisher/art", 128), "/api/artwork?")

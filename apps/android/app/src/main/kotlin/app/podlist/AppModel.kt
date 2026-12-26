@@ -977,7 +977,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun showBringOver() { if (_bringOver.value != null) bringOverVisible.value = true }
     fun dismissBringOver() { bringOverVisible.value = false }
 
-    private fun audioFiles(session: Session) = AudioFiles(File(getApplication<Application>().filesDir, "audio/${digest(session.source.key)}"))
+    internal fun audioFiles(session: Session) = AudioFiles(File(getApplication<Application>().filesDir, "audio/${digest(session.source.key)}"))
 
     private suspend fun transfer(next: Session): BringOver {
         val source = sessionFor(null)

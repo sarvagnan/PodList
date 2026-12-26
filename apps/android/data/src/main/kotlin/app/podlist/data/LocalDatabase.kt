@@ -14,6 +14,9 @@ private const val sameAudio = "episode.audio_url = excluded.audio_url AND episod
 private const val keptChaptersExpr = "CASE WHEN excluded.chapters = '[]' AND episode.chapters_fetched_at IS NOT NULL AND $sameAudio THEN episode.chapters ELSE excluded.chapters END"
 private const val keptChaptersFetchedExpr = "CASE WHEN $sameAudio THEN episode.chapters_fetched_at END"
 
+// Nor of a cover that this device found in the audio. The feed's own always replaces it.
+internal val keptArtworkExpr = "coalesce(excluded.artwork_url, CASE WHEN $sameAudio AND ${PictureInAudio.isOne("episode.artwork_url")} THEN episode.artwork_url END)"
+
 private const val SQL_UPSERT_SUB_WITH_WEB = """INSERT INTO subscription (id, feed_url, title, title_folded, author, description, artwork_url, subscribed_at, unsubscribed_at, played_threshold, playback_settings, website_url)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET feed_url = excluded.feed_url, title = excluded.title, title_folded = excluded.title_folded, author = excluded.author, description = excluded.description, artwork_url = excluded.artwork_url, subscribed_at = excluded.subscribed_at, unsubscribed_at = excluded.unsubscribed_at, played_threshold = excluded.played_threshold, playback_settings = excluded.playback_settings, website_url = excluded.website_url"""
@@ -22,13 +25,13 @@ private const val SQL_UPSERT_SUB_NO_WEB = """INSERT INTO subscription (id, feed_
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET feed_url = excluded.feed_url, title = excluded.title, title_folded = excluded.title_folded, author = excluded.author, description = excluded.description, artwork_url = excluded.artwork_url, subscribed_at = excluded.subscribed_at, unsubscribed_at = excluded.unsubscribed_at, played_threshold = excluded.played_threshold, playback_settings = excluded.playback_settings"""
 
-private const val SQL_UPSERT_EP_WITH_WEB = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description_folded, description, published, duration, audio_url, artwork_url, chapters, audio_updated_at, website_url)
+private val SQL_UPSERT_EP_WITH_WEB = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description_folded, description, published, duration, audio_url, artwork_url, chapters, audio_updated_at, website_url)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded, description_folded = excluded.description_folded, description = excluded.description, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url, artwork_url = excluded.artwork_url, chapters = $keptChaptersExpr, audio_updated_at = excluded.audio_updated_at, website_url = excluded.website_url, chapters_fetched_at = $keptChaptersFetchedExpr"""
+ON CONFLICT (id) DO UPDATE SET subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded, description_folded = excluded.description_folded, description = excluded.description, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url, artwork_url = $keptArtworkExpr, chapters = $keptChaptersExpr, audio_updated_at = excluded.audio_updated_at, website_url = excluded.website_url, chapters_fetched_at = $keptChaptersFetchedExpr"""
 
-private const val SQL_UPSERT_EP_NO_WEB = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description_folded, description, published, duration, audio_url, artwork_url, chapters, audio_updated_at)
+private val SQL_UPSERT_EP_NO_WEB = """INSERT INTO episode (id, subscription_id, guid, title, title_folded, description_folded, description, published, duration, audio_url, artwork_url, chapters, audio_updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded, description_folded = excluded.description_folded, description = excluded.description, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url, artwork_url = excluded.artwork_url, chapters = $keptChaptersExpr, audio_updated_at = excluded.audio_updated_at, chapters_fetched_at = $keptChaptersFetchedExpr"""
+ON CONFLICT (id) DO UPDATE SET subscription_id = excluded.subscription_id, guid = excluded.guid, title = excluded.title, title_folded = excluded.title_folded, description_folded = excluded.description_folded, description = excluded.description, published = excluded.published, duration = excluded.duration, audio_url = excluded.audio_url, artwork_url = $keptArtworkExpr, chapters = $keptChaptersExpr, audio_updated_at = excluded.audio_updated_at, chapters_fetched_at = $keptChaptersFetchedExpr"""
 
 private const val SQL_GET_META = "SELECT value FROM sync_meta WHERE key = ?"
 private const val SQL_SET_META = "INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
