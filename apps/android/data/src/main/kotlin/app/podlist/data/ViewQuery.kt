@@ -7,6 +7,9 @@ data class CompiledQuery(val sql: String, val params: List<Any?>)
 
 object ViewQuery {
     private const val InEntry = "EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id)"
+    // LIMIT 1 keeps SQLite's membership check ahead of the subscription and state joins.
+    private const val HasPosition = "EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0 LIMIT 1)"
+    private val ProgressOnly = ViewFilter(played = PlayedFilter.InProgress)
     private val whitespace = Regex("[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+")
     private val trimWhitespace = Regex("^${whitespace.pattern}|${whitespace.pattern}$")
     private fun escapeLike(text: String) = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -21,8 +24,14 @@ object ViewQuery {
             ftsLiteral(word.substring(word.offsetByCodePoints(0, start), word.offsetByCodePoints(0, start + 3)))
         }
 
-    private fun buildWhere(filter: ViewFilter, now: Long, searchReady: Boolean): Pair<List<String>, List<Any?>> {
-        val where = mutableListOf("(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)")
+    private fun buildWhere(
+        filter: ViewFilter, now: Long, searchReady: Boolean, orderedProgress: Boolean = false,
+    ): Pair<List<String>, List<Any?>> {
+        val where = mutableListOf<String>()
+        // In Progress already requires a playlist entry, which keeps even unsubscribed episodes visible.
+        if (filter.played != PlayedFilter.InProgress) {
+            where += "(s.unsubscribed_at IS NULL OR st.starred = 1 OR $InEntry)"
+        }
         val params = mutableListOf<Any?>()
         when (val published = filter.published) {
             is PublishedFilter.LastDays -> { where += "e.published >= ?"; params += now - published.days * 86_400_000L }
@@ -62,7 +71,10 @@ object ViewQuery {
         when (filter.played) {
             PlayedFilter.Unplayed -> where += "st.played_at IS NULL"
             PlayedFilter.Played -> where += "st.played_at IS NOT NULL"
-            PlayedFilter.InProgress -> where += "st.played_at IS NULL AND EXISTS (SELECT 1 FROM entry_index x WHERE x.episode_id = e.id AND x.position > 0)"
+            PlayedFilter.InProgress -> {
+                where += "st.played_at IS NULL"
+                where += if (orderedProgress) HasPosition else "e.id IN (SELECT x.episode_id FROM entry_index x WHERE x.position > 0)"
+            }
             null -> Unit
         }
         filter.starred?.let { where += if (it) "st.starred = 1" else "COALESCE(st.starred, 0) = 0" }
@@ -86,15 +98,33 @@ object ViewQuery {
         return CompiledQuery(sql, params)
     }
 
-    fun compile(filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long, searchReady: Boolean = true): CompiledQuery {
-        val (where, rawParams) = buildWhere(filter, now, searchReady)
-        val params = rawParams.toMutableList()
+    // A short page can stop early in episode order when matches are common near the front.
+    // Skip the probe during index backfill. Android and Rust name the partial index differently.
+    // First check for 512 positive entries using that index. Then look for eight
+    // distinct, unplayed matches among the first 256 episodes. Neither probe limits results.
+    private fun denseProgress(order: String) = """SELECT 1
+        WHERE EXISTS (SELECT 1 FROM sqlite_schema WHERE name IN ('entry_index_in_progress', 'entry_in_progress'))
+        AND EXISTS (SELECT 1 FROM entry_index WHERE position > 0 LIMIT 1 OFFSET 511)
+        AND EXISTS (
+            SELECT 1 FROM (SELECT e.id FROM episode e ORDER BY $order LIMIT 256) e
+            LEFT JOIN episode_state st ON st.episode_id = e.id
+            WHERE st.played_at IS NULL AND $HasPosition LIMIT 1 OFFSET 7
+        )"""
+
+    fun compile(
+        filter: ViewFilter, sort: ViewSort, limit: Long?, now: Long, searchReady: Boolean = true,
+        hasRows: ((String) -> Boolean)? = null,
+    ): CompiledQuery {
         val order = when (sort) {
-            ViewSort.PublishedAsc -> "e.published ASC, e.id"
-            ViewSort.PublishedDesc -> "e.published DESC, e.id"
-            ViewSort.DurationAsc -> "e.duration ASC NULLS LAST, e.id"
-            ViewSort.DurationDesc -> "e.duration DESC NULLS LAST, e.id"
+            ViewSort.PublishedAsc -> "e.published ASC"
+            ViewSort.PublishedDesc -> "e.published DESC"
+            ViewSort.DurationAsc -> "e.duration ASC NULLS LAST"
+            ViewSort.DurationDesc -> "e.duration DESC NULLS LAST"
         }
+        val orderedProgress = filter == ProgressOnly && limit != null && limit in 1L..512L &&
+            hasRows?.invoke(denseProgress(order)) == true
+        val (where, rawParams) = buildWhere(filter, now, searchReady, orderedProgress)
+        val params = rawParams.toMutableList()
         // During backfill a rare word can require reading every description.
         // Visit the table in storage order instead of fetching one record at
         // a time through the publication index. Keep filtered Views selective.
@@ -105,7 +135,7 @@ object ViewQuery {
             FROM episode e$scan JOIN subscription s ON s.id = e.subscription_id
             LEFT JOIN episode_state st ON st.episode_id = e.id
             WHERE ${where.joinToString("\nAND ")}
-            ORDER BY $order""".trimIndent()
+            ORDER BY $order, e.id""".trimIndent()
         if (limit != null) { sql += "\nLIMIT ?"; params += limit }
         return CompiledQuery(sql, params)
     }

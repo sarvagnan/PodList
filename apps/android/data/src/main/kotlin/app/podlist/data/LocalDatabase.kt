@@ -907,7 +907,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
 
     @Synchronized
     fun evaluate(view: View, now: Long): List<Row> {
-        val compiled = ViewQuery.compile(view.filter, view.sort, view.limit, now, canSearchIndex(view.filter))
+        val compiled = ViewQuery.compile(view.filter, view.sort, view.limit, now, canSearchIndex(view.filter)) { query(it).isNotEmpty() }
         return query(compiled.sql, compiled.params)
     }
 
@@ -916,7 +916,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
     fun evaluatePaged(view: View, now: Long, pageLimit: Int): PagedRows {
         val ready = canSearchIndex(view.filter)
         val effectiveLimit = minOf(view.limit ?: Long.MAX_VALUE, pageLimit.toLong())
-        val compiled = ViewQuery.compile(view.filter, view.sort, effectiveLimit, now, ready)
+        val compiled = ViewQuery.compile(view.filter, view.sort, effectiveLimit, now, ready) { query(it).isNotEmpty() }
         val rows = query(compiled.sql, compiled.params)
         val total = if (rows.size < effectiveLimit) {
             rows.size
