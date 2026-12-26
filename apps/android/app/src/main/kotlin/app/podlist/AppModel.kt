@@ -712,7 +712,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         else this@AppModel.revision.collectLatest { readPlayChoices(current) }
                     }
                 }
-                if (saved != null) activate(ServerAddress.parse(saved, BuildConfig.DEBUG))
+                if (saved != null) activate(readAddress(saved))
                 else if (standalone) activate(null)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -832,6 +832,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Tests replace these.
+    internal var readAddress: (String) -> ServerAddress = { ServerAddress.parse(it, BuildConfig.DEBUG) }
+    internal var pair: (ServerAddress, String) -> Unit = { address, code -> getApplication<PodListApplication>().pairing.pair(address, code) }
     internal var localNetwork = LocalNetwork(application)
     /** Asks through the system dialog. True also lets it open Settings if Android won't ask again. */
     internal val localNetworkRequest = MutableStateFlow<OneShotEvent<Boolean>?>(null)
@@ -888,13 +891,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connecting.value = true
         connectionError.value = null
         return try {
-            val address = ServerAddress.parse(input, BuildConfig.DEBUG)
+            val address = readAddress(input)
             reaching(address) {
-                if (code.isNotBlank()) getApplication<PodListApplication>().pairing.pair(address, code)
+                if (code.isNotBlank()) pair(address, code)
                 checkHealth(flowRunTransport(address))
             }
             val fromStandalone = _session.value?.source?.server == null && _session.value != null
-            if (_session.value?.source?.server?.origin != address.origin) activate(address)
+            val current = _session.value
+            if (current?.source?.server?.origin != address.origin) activate(address)
+            else if (code.isNotBlank()) playingLink(current)?.let { link ->
+                // The connection to the other Devices keeps the token it started with.
+                if (_session.value === current) playing.open(link) else link.end()
+            }
             withContext(Dispatchers.IO) { check(preferences.edit().putString("server", address.origin).commit()) }
             if (fromStandalone && _bringOver.value != null && _bringOver.value?.job?.complete != true) bringOverVisible.value = true
             checkNotNull(serverDraftWriter).afterFlush { deviceSettings.writeServerDraft(ServerDraft(null, null)) }
