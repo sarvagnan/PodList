@@ -82,6 +82,16 @@ struct PlayingDeviceTests {
         await bench.player.shutdown()
     }
 
+    /// Or the others show it as playing until it counts as lost.
+    @Test func quittingWhilePlayingWaitsUntilThePauseIsSaid() async throws {
+        let bench = try await PlayingBench()
+        bench.player.play(); await bench.settle()
+        await bench.player.shutdown()
+        #expect(bench.hub.owner == "here" && !bench.hub.playing && bench.hub.finished)
+        guard case let .player(_, playing)? = bench.hub.events.last else { Issue.record("the last word is that it paused"); return }
+        #expect(!playing)
+    }
+
     /// The library waits up to 30 seconds between attempts, and starts anew when it hears this.
     @Test func aNetworkThatComesBackIsTriedAtOnce() async throws {
         let bench = try await PlayingBench()

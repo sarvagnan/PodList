@@ -8,6 +8,7 @@ import PodListDomain
 protocol PlayingConnection: AnyObject, Sendable {
     func send(event: CorePlayingEvent)
     func stop()
+    func finish(waitMillis: UInt32)
 }
 extension CorePlaying: PlayingConnection {}
 
@@ -77,6 +78,15 @@ public final class PlayingDevice {
          sync: @escaping () -> Void = {}, connect: Connect) throws {
         self.database = database; self.clock = clock; self.say = say; self.sync = sync
         link = try connect(PlayingRelay { [weak self] in self?.hear($0) })
+    }
+
+    /// Before the app quits. If it played, the others have to hear that it paused, also on a slow
+    /// network. That can take this long, so it doesn't hold up the main thread.
+    func finish() async {
+        guard let link else { return }
+        self.link = nil
+        await Task.detached { link.finish(waitMillis: 3_000) }.value
+        stop()
     }
 
     func stop() {

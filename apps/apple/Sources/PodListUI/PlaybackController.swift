@@ -693,7 +693,7 @@ public final class PlaybackController {
         await settle()
         closed = true; timerTask?.cancel(); timerTask = nil; chaptersTask?.cancel(); audio.stop(); audio.event = nil
         system?.close(); system = nil
-        playing?.stop(); playing = nil
+        await playing?.finish(); playing = nil
     }
     private func triggerImmediateSync(at: Int64? = nil) {
         lastSyncRequestedAt = at ?? clock.now()

@@ -8,6 +8,8 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
     typealias Object = [String: Any]
     private struct Hub {
         var takeover = 7, revision = 0
+        /// The server's clock.
+        var now: Int64 = 0
         /// Nil when nothing plays, "here" or "pixel".
         var owner: String?
         var item: Object = [:]
@@ -28,6 +30,8 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         var requests: [Object] = []
         var events: [CorePlayingEvent] = []
         var stopped = false
+        /// The app waited until everything was said before it quit.
+        var finished = false
     }
     private let rules = CorePlayingRules(deviceId: "here", instance: "app")
     private let host: any CorePlayingHost
@@ -81,6 +85,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
     var requests: [String] { state.requests.map { $0["_tag"] as! String } }
     var commands: [Object] { state.requests.filter { $0["_tag"] as? String == "Command" }.map { $0["button"] as! Object } }
     var events: [CorePlayingEvent] { state.events }
+    var finished: Bool { state.finished }
     var owner: String? { state.owner }
     var playing: Bool { state.playing }
     var item: Object { state.item }
@@ -92,15 +97,17 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
         step(["event": Self.json(event)])
     }
     func stop() { set { $0.stopped = true } }
+    func finish(waitMillis: UInt32) { set { $0.finished = !$0.stopped; $0.stopped = true } }
 
     // MARK: Rules and server
 
     private func set(_ change: (inout Hub) -> Void) { change(&state) }
-    private func told() { news(["_tag": "Received", "status": Self.status(&state)]) }
+    private func told() { set { $0.now = 1_000_000 + clock.clock.now() }; news(["_tag": "Received", "status": Self.status(&state)]) }
     private func news(_ news: Object) { step(["news": news]) }
 
     private func step(_ input: Object) {
         guard !state.stopped else { return }
+        set { $0.now = 1_000_000 + clock.clock.now() }
         let data = try! JSONSerialization.data(withJSONObject: input)
         let result = try! rules.stepJson(at: clock.clock.now(), input: String(decoding: data, as: UTF8.self))
         let out = try! JSONSerialization.jsonObject(with: Data(result.utf8)) as! Object
@@ -162,7 +169,7 @@ final class FakeHub: PlayingConnection, @unchecked Sendable {
             "id": here ? "here" : "pixel", "name": here ? "iPhone" : hub.name, "kind": here ? "pwa" : "android", "here": here,
             "takeover": hub.takeover, "state": hub.lost != nil && !here ? "lost" : hub.playing ? "playing" : "paused", "reachable": here || hub.lost == nil, "item": hub.item,
             "itemAgoMillis": here ? 0 : hub.lost ?? 0, "heardAgoMillis": here ? 0 : hub.lost ?? 0, "problem": NSNull(), "handled": hub.handled] as Object
-        return ["revision": hub.revision, "device": device, "offer": hub.offer ?? NSNull(), "recent": hub.recent ?? NSNull(), "commands": hub.waiting.count]
+        return ["clock": hub.now, "revision": hub.revision, "device": device, "offer": hub.offer ?? NSNull(), "recent": hub.recent ?? NSNull(), "commands": hub.waiting.count]
     }
 
     // MARK: JSON
