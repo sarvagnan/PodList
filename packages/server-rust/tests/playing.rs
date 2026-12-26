@@ -21,7 +21,7 @@ use podlist_core::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     process::{Child, Command, Stdio},
     sync::{
@@ -143,6 +143,14 @@ impl Server {
     fn app(&self, name: &str) -> App {
         App::open(self.join(name), name)
     }
+    /// An app whose way to the server goes over another port.
+    fn app_over(&self, port: u16, name: &str) -> App {
+        let paired = self.join(name);
+        let session = paired.access().lookup(paired.address().origin()).unwrap();
+        let address = at_port(port);
+        paired.access().save(address.origin(), session).unwrap();
+        App::open(HttpTransport::new(address, paired.access().clone()), name)
+    }
 }
 
 /// A cable between one Device and the server, to pull out.
@@ -191,6 +199,63 @@ impl Wire {
     }
     fn mend(&self) {
         self.cut.store(false, SeqCst);
+    }
+}
+
+/// A network that can stand still: what is sent waits, and still arrives after its sender gave up.
+struct Still {
+    port: u16,
+    still: Arc<AtomicBool>,
+}
+impl Still {
+    fn to(server: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let network = Self {
+            port: listener.local_addr().unwrap().port(),
+            still: Arc::default(),
+        };
+        let still = Arc::clone(&network.still);
+        thread::spawn(move || {
+            for near in listener.incoming() {
+                let near = near.unwrap();
+                let Ok(far) = TcpStream::connect(("127.0.0.1", server)) else {
+                    continue;
+                };
+                let back = (far.try_clone().unwrap(), near.try_clone().unwrap());
+                for (from, to) in [(near, far), back] {
+                    let still = Arc::clone(&still);
+                    thread::spawn(move || Self::carry(from, to, &still));
+                }
+            }
+        });
+        network
+    }
+    fn carry(mut from: TcpStream, mut to: TcpStream, still: &AtomicBool) {
+        from.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let (mut waiting, mut buffer) = (Vec::new(), [0; 4096]);
+        let mut open = true;
+        while open || !waiting.is_empty() {
+            match from.read(&mut buffer) {
+                Ok(0) => {
+                    open = false;
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Ok(n) => waiting.extend(&buffer[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+            if !still.load(SeqCst) && !waiting.is_empty() {
+                if to.write_all(&waiting).is_err() {
+                    break;
+                }
+                waiting.clear();
+            }
+        }
+        let _ = to.shutdown(Shutdown::Both);
+    }
+    fn stands(&self, still: bool) {
+        self.still.store(still, SeqCst);
     }
 }
 
@@ -335,6 +400,24 @@ impl App {
     }
     fn send(&self, event: PlayingEvent) {
         self.shell.client().send(event);
+    }
+    /// As the ordinary sync does.
+    fn report_position(&self, episode: &str, position: f64) {
+        let at = since_1970();
+        let push = json!({"operations": [{
+            "id": format!("{}-{at}", self.device_id), "deviceId": self.device_id,
+            "sequence": 1, "recordedAt": at,
+            "change": Change::ReportPosition {
+                playlist_id: "default".into(),
+                episode_id: episode.into(),
+                position,
+                listened_at: at,
+                listening: None,
+            },
+        }]});
+        self.transport
+            .request("POST", "/api/sync/push", Some(&push.to_string()))
+            .unwrap();
     }
     fn on_screen(&self, visible: bool) {
         self.send(PlayingEvent::OnScreen { visible });
@@ -602,14 +685,7 @@ fn of_two_that_start_at_once_one_goes_on() {
 fn after_both_played_apart_the_latest_press_wins() {
     let server = Server::start();
     let wire = Wire::to(server.port);
-    let paired = server.join("Phone");
-    let session = paired.access().lookup(paired.address().origin()).unwrap();
-    let address = at_port(wire.port);
-    paired.access().save(address.origin(), session).unwrap();
-    let phone = App::open(
-        HttpTransport::new(address, paired.access().clone()),
-        "Phone",
-    );
+    let phone = server.app_over(wire.port, "Phone");
     let mac = server.app("Mac");
     phone.until_ready();
     mac.until_ready();
@@ -656,6 +732,159 @@ fn after_both_played_apart_the_latest_press_wins() {
 }
 
 #[test]
+fn a_command_from_a_network_that_stood_still_does_nothing() {
+    let server = Server::start();
+    let network = Still::to(server.port);
+    let (phone, mac) = (server.app_over(network.port, "Phone"), server.app("Mac"));
+    phone.until_ready();
+    mac.until_ready();
+    mac.pick(item("one", 100.0));
+    phone.until_on("Mac");
+    phone.choose(PlayingChoice::Control);
+    phone.press(PlayingButton::Pause {}, true);
+    mac.until_silent();
+    phone.until("paused there", |s| {
+        matches!(
+            bar(s),
+            PlayingBar::PlayingOn {
+                playing: false,
+                waiting: false,
+                ..
+            }
+        )
+    });
+    network.stands(true);
+    phone.press(PlayingButton::Play {}, true);
+    thread::sleep(Duration::from_secs(1));
+    // This one waits behind the other, until long after it was pressed.
+    phone.press(PlayingButton::Play {}, true);
+    phone.until("gives up", |s| {
+        let no = |m: &&PlayingMessage| matches!(m, PlayingMessage::NoAnswer { .. });
+        s.told.iter().filter(no).count() == 2
+    });
+    thread::sleep(Duration::from_secs(2));
+    network.stands(false);
+    let starts = mac.see(|s| s.starts);
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(mac.see(|s| s.starts), starts, "sound from an old command");
+}
+
+#[test]
+fn a_takeover_from_a_network_that_stood_still_stops_nobody() {
+    let server = Server::start();
+    let network = Still::to(server.port);
+    let (phone, mac) = (server.app_over(network.port, "Phone"), server.app("Mac"));
+    phone.until_ready();
+    mac.until_ready();
+    network.stands(true);
+    phone.pick(item("one", 100.0));
+    phone.until_playing();
+    thread::sleep(Duration::from_millis(500));
+    phone.press(PlayingButton::Pause {}, true);
+    phone.until_silent();
+    thread::sleep(Duration::from_millis(500));
+    // Within 5 seconds of the press, but this one is newer.
+    mac.pick(item("two", 5.0));
+    mac.until_playing();
+    thread::sleep(Duration::from_millis(500));
+    network.stands(false);
+    phone.until_on("Mac");
+    thread::sleep(Duration::from_secs(1));
+    assert!(mac.plays(), "stopped by an older press");
+    assert_eq!(mac.see(|s| s.told.clone()), []);
+
+    // And one that was paused before anybody heard of it isn't shown as playing.
+    mac.press(PlayingButton::Pause {}, true);
+    phone.until("nothing plays", |s| on(s).is_none());
+    network.stands(true);
+    phone.pick(item("one", 100.0));
+    phone.until_playing();
+    phone.press(PlayingButton::Pause {}, true);
+    phone.until_silent();
+    thread::sleep(Duration::from_millis(500));
+    network.stands(false);
+    thread::sleep(Duration::from_secs(3));
+    assert!(
+        mac.see(|s| on(s).is_none()),
+        "{:?}",
+        mac.see(|s| bar(s).clone())
+    );
+}
+
+#[test]
+fn the_last_word_of_an_app_that_quits_is_that_it_paused() {
+    let server = Server::start();
+    let network = Still::to(server.port);
+    let (phone, mac) = (server.app_over(network.port, "Phone"), server.app("Mac"));
+    phone.until_ready();
+    mac.until_ready();
+    phone.pick(item("one", 100.0));
+    phone.until_playing();
+    mac.until_on("Phone");
+    phone.shell.state.lock().unwrap().pause();
+    phone.shell.report();
+    let began = Instant::now();
+    phone.shell.client().stop();
+    assert!(began.elapsed() < Duration::from_millis(800));
+    mac.until("paused there", |s| {
+        matches!(bar(s), PlayingBar::RecentlyPlayed { .. })
+    });
+
+    // Without a network it doesn't hold up the app.
+    let tablet = server.app_over(network.port, "Tablet");
+    tablet.until_ready();
+    tablet.pick(item("one", 100.0));
+    mac.until_on("Tablet");
+    network.stands(true);
+    let began = Instant::now();
+    tablet.shell.client().stop();
+    assert!(began.elapsed() < Duration::from_millis(1_500));
+    tablet.shell.changed.notify_all();
+    network.stands(false);
+
+    // An app may wait longer for a slow one.
+    let laptop = server.app_over(network.port, "Laptop");
+    laptop.until_ready();
+    laptop.pick(item("two", 100.0));
+    mac.until_on("Laptop");
+    network.stands(true);
+    let began = Instant::now();
+    thread::scope(|scope| {
+        scope.spawn(|| laptop.shell.client().finish(Duration::from_secs(4)));
+        thread::sleep(Duration::from_millis(1_500));
+        network.stands(false);
+    });
+    assert!(began.elapsed() < Duration::from_secs(3));
+    mac.until(
+        "paused there too",
+        |s| matches!(bar(s), PlayingBar::RecentlyPlayed { name, .. } if name == "Laptop"),
+    );
+}
+
+#[test]
+fn what_was_heard_offline_is_the_newest_place_for_everybody() {
+    let server = Server::start();
+    let (phone, mac) = (server.app("Phone"), server.app("Mac"));
+    phone.until_ready();
+    mac.until_ready();
+    phone.pick(item("one", 100.0));
+    mac.until_on("Phone");
+    phone.shell.state.lock().unwrap().pause();
+    phone.shell.report();
+    mac.until("paused there", |s| on(s).is_none());
+    // It played on without a connection. All the server gets of that is its Library.
+    thread::sleep(Duration::from_millis(50));
+    phone.report_position("one", 1_600.0);
+    mac.until(
+        "the newer place",
+        |s| matches!(bar(s), PlayingBar::RecentlyPlayed { position, .. } if *position == 1_600.0),
+    );
+    mac.pick(item("one", 100.0));
+    mac.until_playing();
+    assert!(position(&mac) >= 1_600.0);
+}
+
+#[test]
 fn after_a_restart_of_the_server_the_devices_say_who_plays() {
     let mut server = Server::start();
     let (mac, phone) = (server.app("Mac"), server.app("Phone"));
@@ -697,6 +926,7 @@ fn a_revoked_device_is_forgotten_and_cut_off() {
     let request = json!({
         "_tag": "Take", "deviceId": mac.device_id, "instance": "x",
         "item": item("one", 1.0), "playing": true, "continues": false,
+        "from": null, "pressedAt": since_1970(), "askedAt": since_1970(),
     });
     let refused = mac
         .transport
