@@ -228,6 +228,7 @@ impl Client {
                                     || player.sleep_mode != client.player.sleep_mode
                                     || player.elsewhere.is_worked()
                                         != client.player.elsewhere.is_worked()
+                                    || player.elsewhere.moving != client.player.elsewhere.moving
                                     || player.chapter_list.is_empty()
                                         != client.player.chapter_list.is_empty()
                                 {

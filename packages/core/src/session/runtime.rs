@@ -857,6 +857,7 @@ impl SessionActor {
         self.load_queue_target();
         self.restore_last_playback();
         self.look_at_position();
+        self.look_at_speed();
         Ok(())
     }
 
@@ -1130,7 +1131,11 @@ impl SessionActor {
             "playRow" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
             "playRow" => self.start_play(&cmd.id, &cmd.value, PlayOrder::Row, true),
             "playPlaylist" => self.play_playlist(&cmd.id),
-            "toggle" => self.handle_toggle(),
+            // `quietly` where no window may be there to ask in.
+            "toggle" => self.toggle(cmd.value != "quietly"),
+            // The other Device's Episode is shown, but these would change the one loaded here.
+            "skip" | "seek" | "speed" | "chapter" | "sleep" if self.only_watches() => {}
+            "stop" if self.only_watches() && !self.is_moving() => {}
             "stop" => self.handle_media_control(MediaControlAction::Stop),
             "skip" => self.press(
                 PlayingButton::Skip {
@@ -1156,21 +1161,29 @@ impl SessionActor {
             "networkCost" => self.set_network_cost(&cmd.value),
             "lookahead" => self.set_lookahead(cmd.number != 0.0),
             "ownPlayChoices" => self.take_own_choices(&cmd.value),
-            "resumeContext" => self.choose_play(PlayChoices {
-                resume_context: Some(cmd.number != 0.0),
-                ..Default::default()
-            }),
-            "playAtTop" => self.choose_play(PlayChoices {
-                play_placement: Some(match cmd.number != 0.0 {
-                    true => PlayPlacement::Top,
-                    false => PlayPlacement::BeforeCurrent,
-                }),
-                ..Default::default()
-            }),
-            "playlistPlay" => self.choose_play(PlayChoices {
-                playlist_play: Some(serde_json::from_value(cmd.value.into()).unwrap_or_default()),
-                ..Default::default()
-            }),
+            "resumeContext" => {
+                self.choose_play(PlayChoices {
+                    resume_context: Some(cmd.number != 0.0),
+                    ..Default::default()
+                });
+            }
+            "playAtTop" => {
+                self.choose_play(PlayChoices {
+                    play_placement: Some(match cmd.number != 0.0 {
+                        true => PlayPlacement::Top,
+                        false => PlayPlacement::BeforeCurrent,
+                    }),
+                    ..Default::default()
+                });
+            }
+            "playlistPlay" => {
+                self.choose_play(PlayChoices {
+                    playlist_play: Some(
+                        serde_json::from_value(cmd.value.into()).unwrap_or_default(),
+                    ),
+                    ..Default::default()
+                });
+            }
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -2365,7 +2378,8 @@ impl SessionActor {
     }
 
     /// What Play records for an Episode that was picked: its place and the Cursor.
-    fn record_play(&mut self, episode_id: &str, target_pl: &str, order: PlayOrder) {
+    /// Whether that could be saved.
+    fn record_play(&mut self, episode_id: &str, target_pl: &str, order: PlayOrder) -> bool {
         let choices = self.play_choices();
         let playlist = self.state.playlists.iter().find(|p| p.id == target_pl);
         let in_playlist =
@@ -2397,10 +2411,11 @@ impl SessionActor {
         if let Some(placed) = placed {
             changes.extend(placed);
             let undo = self.batch_inverse(&changes, now_millis());
-            self.record_changes(changes);
-            if moves {
+            let saved = self.try_record_changes(changes);
+            if saved && moves {
                 self.record_step("Play Now".into(), undo);
             }
+            saved
         } else {
             changes.push(if in_playlist {
                 Change::SetCursor {
@@ -2414,7 +2429,7 @@ impl SessionActor {
                     placement: Placement::Now,
                 }
             });
-            self.record_changes(changes);
+            self.try_record_changes(changes)
         }
     }
 
@@ -2430,8 +2445,11 @@ impl SessionActor {
     ) {
         self.flush_playback_state();
         let episode_id = detail.id.as_str();
-        if let Some(order) = order {
-            self.record_play(episode_id, &target_pl, order);
+        if order.is_some_and(|order| !self.record_play(episode_id, &target_pl, order)) {
+            // It says why. What played here stays loaded, paused.
+            self.send_playing(PlaybackCommand::Pause);
+            self.emit_player();
+            return self.start_failed();
         }
 
         let speed = item.speed.clamp(0.5, 3.0);
@@ -2515,6 +2533,7 @@ impl SessionActor {
 
         self.save_last_playback();
         self.look_at_position();
+        self.look_at_speed();
         self.emit_player();
         self.emit_library();
     }
@@ -2672,6 +2691,7 @@ impl SessionActor {
                 }
             }
         }
+        self.look_at_speed();
         self.emit_player();
         self.refresh_active_panel();
     }
@@ -2834,19 +2854,17 @@ impl SessionActor {
             MediaControlAction::Play | MediaControlAction::Pause if controlling => {
                 self.toggle(false)
             }
-            MediaControlAction::Play => {
-                if !self.wants_playback() && !self.is_getting_ready() {
-                    self.toggle(false);
-                }
-            }
-            MediaControlAction::Pause => {
-                if self.wants_playback() || self.is_getting_ready() {
-                    self.toggle(false);
-                }
-            }
+            MediaControlAction::Play => self.set_playing(true),
+            MediaControlAction::Pause => self.set_playing(false),
             MediaControlAction::Toggle => self.toggle(false),
-            MediaControlAction::Stop if controlling => self.press(PlayingButton::Pause {}, false),
-            MediaControlAction::Stop => self.handle_stop(),
+            MediaControlAction::Stop => {
+                let stays = controlling || self.is_moving();
+                // First, so that a start or a move that is under way ends too.
+                self.press(PlayingButton::Pause {}, false);
+                if !stays {
+                    self.handle_stop();
+                }
+            }
             MediaControlAction::Next => self.press(PlayingButton::Next {}, false),
             MediaControlAction::Previous => self.press(PlayingButton::Previous {}, false),
             MediaControlAction::Seek(pos) => self.press_place(pos, false),
@@ -3495,6 +3513,7 @@ impl SessionActor {
     // A changed intro belongs to the next start, never seek a listener backwards
     // when they edit preferences. The other settings can change during playback.
     fn apply_current_preferences(&mut self, update_speed: bool) {
+        self.look_at_speed();
         let Some(detail) = self.playback_detail(&self.player.id) else {
             return;
         };
@@ -3687,10 +3706,18 @@ impl SessionActor {
                 Ok(mcp_page(rows, total, offset, limit, "episodes"))
             }
             "now_playing" => Ok(self.mcp_now_playing()),
-            "play" | "pause" | "toggle" | "skip_back" | "skip_forward" => {
+            "skip_back" | "skip_forward" | "seek" | "set_speed" if self.only_watches() => {
+                let name = self.shown_player().elsewhere.name;
+                Err(format!(
+                    "This Episode is on {name}. Play moves it here. To work {name} itself, choose Control in PodList."
+                ))
+            }
+            "play" | "pause" => {
+                self.set_playing(tool == "play");
+                Ok(self.mcp_now_playing())
+            }
+            "toggle" | "skip_back" | "skip_forward" => {
                 self.handle_media_control(match tool {
-                    "play" => MediaControlAction::Play,
-                    "pause" => MediaControlAction::Pause,
                     "toggle" => MediaControlAction::Toggle,
                     "skip_back" => MediaControlAction::Skip(-15.0),
                     _ => MediaControlAction::Skip(30.0),

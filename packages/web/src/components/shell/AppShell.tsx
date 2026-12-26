@@ -495,6 +495,10 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
         className="@container surface-dark relative mx-2.5 overflow-hidden rounded-2xl bg-player p-2.5 text-player-foreground forced-colors:border forced-colors:border-[CanvasText]"
       >
         <ElsewhereLine className="mb-2 pl-1" />
+        {/* Beside the buttons there is no room for the name of the Device. */}
+        {recently && (
+          <p className="mb-1.5 truncate pl-1 text-small text-player-muted">{recently}</p>
+        )}
         <div className="flex items-center gap-2">
           {/* Tapping the bar outside its buttons opens Now Playing. */}
           <button

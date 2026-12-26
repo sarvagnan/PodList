@@ -215,6 +215,56 @@ fn history_item(verb: &str, title: Option<&str>, action: impl Action) -> MenuIte
     MenuItem::action(label, action).disabled(title.is_none())
 }
 
+fn controls(player: &super::Player) -> Menu {
+    // While another Device is only watched, these would work what is loaded behind its Episode.
+    let watching = !player.elsewhere.is_worked();
+    Menu {
+        name: "Controls".into(),
+        disabled: false,
+        items: vec![
+            MenuItem::action("Play/Pause", TogglePlayback),
+            // It ends a move too.
+            MenuItem::action("Stop", StopPlayback).disabled(watching && !player.elsewhere.moving),
+            MenuItem::separator(),
+            MenuItem::action("Back 15 Seconds", SkipBack).disabled(watching),
+            MenuItem::action("Forward 30 Seconds", SkipForward).disabled(watching),
+            MenuItem::separator(),
+            MenuItem::action("Previous Chapter", PreviousChapter).disabled(watching),
+            MenuItem::action("Next Chapter", NextChapter).disabled(watching),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu {
+                name: "Playback Speed".into(),
+                disabled: watching,
+                items: SPEEDS
+                    .iter()
+                    .map(|&s| {
+                        MenuItem::action(speed_label(s), SetSpeed(s))
+                            .checked((player.speed * 100.).round() == f64::from(s))
+                    })
+                    .collect(),
+            }),
+            MenuItem::submenu(Menu {
+                name: "Sleep Timer".into(),
+                disabled: watching,
+                items: SLEEP_MINUTES
+                    .iter()
+                    .map(|&m| MenuItem::action(format!("In {m} Minutes"), SleepAfter(m)))
+                    .chain([
+                        MenuItem::separator(),
+                        MenuItem::action("End of Chapter", SleepChapter)
+                            .checked(player.sleep_mode == "chapter")
+                            .disabled(player.chapter_list.is_empty()),
+                        MenuItem::action("End of Episode", SleepEpisode)
+                            .checked(player.sleep_mode == "episode"),
+                        MenuItem::action("Turn Off", SleepOff).disabled(!player.sleep),
+                    ])
+                    .collect(),
+            }),
+            MenuItem::action("Now Playing", NowPlaying),
+        ],
+    }
+}
+
 pub(super) fn update(
     cx: &mut App,
     library: &super::Library,
@@ -323,50 +373,7 @@ pub(super) fn update(
                 MenuItem::action("Cancel Feed Refresh", CancelPodcastRefresh).disabled(!refreshing),
             ],
         },
-        Menu {
-            name: "Controls".into(),
-            disabled: false,
-            items: vec![
-                MenuItem::action("Play/Pause", TogglePlayback),
-                MenuItem::action("Stop", StopPlayback),
-                MenuItem::separator(),
-                MenuItem::action("Back 15 Seconds", SkipBack),
-                MenuItem::action("Forward 30 Seconds", SkipForward),
-                MenuItem::separator(),
-                MenuItem::action("Previous Chapter", PreviousChapter),
-                MenuItem::action("Next Chapter", NextChapter),
-                MenuItem::separator(),
-                MenuItem::submenu(Menu {
-                    name: "Playback Speed".into(),
-                    disabled: !player.elsewhere.is_worked(),
-                    items: SPEEDS
-                        .iter()
-                        .map(|&s| {
-                            MenuItem::action(speed_label(s), SetSpeed(s))
-                                .checked((player.speed * 100.).round() == f64::from(s))
-                        })
-                        .collect(),
-                }),
-                MenuItem::submenu(Menu {
-                    name: "Sleep Timer".into(),
-                    disabled: !player.elsewhere.is_worked(),
-                    items: SLEEP_MINUTES
-                        .iter()
-                        .map(|&m| MenuItem::action(format!("In {m} Minutes"), SleepAfter(m)))
-                        .chain([
-                            MenuItem::separator(),
-                            MenuItem::action("End of Chapter", SleepChapter)
-                                .checked(player.sleep_mode == "chapter")
-                                .disabled(player.chapter_list.is_empty()),
-                            MenuItem::action("End of Episode", SleepEpisode)
-                                .checked(player.sleep_mode == "episode"),
-                            MenuItem::action("Turn Off", SleepOff).disabled(!player.sleep),
-                        ])
-                        .collect(),
-                }),
-                MenuItem::action("Now Playing", NowPlaying),
-            ],
-        },
+        controls(player),
         Menu {
             name: "Go".into(),
             disabled: false,
@@ -442,5 +449,42 @@ mod tests {
         assert!(super::SPEEDS.iter().all(|s| (50..=300).contains(s)));
         assert_eq!(super::speed_label(125), "1.25×");
         assert_eq!(super::speed_label(100), "1×");
+    }
+
+    #[test]
+    fn a_menu_works_another_device_only_while_it_is_controlled() {
+        use podlist_core::session::Elsewhere;
+        let on = |elsewhere: Elsewhere| -> Vec<String> {
+            let player = super::super::Player {
+                elsewhere,
+                ..Default::default()
+            };
+            let items = super::controls(&player).items.into_iter();
+            items
+                .filter_map(|item| match item {
+                    gpui::MenuItem::Action { name, disabled, .. } => (!disabled).then_some(name),
+                    gpui::MenuItem::Submenu(menu) => (!menu.disabled).then_some(menu.name),
+                    _ => None,
+                })
+                .map(|name| name.to_string())
+                .collect()
+        };
+        let there = Elsewhere {
+            status: "playing".into(),
+            ..Default::default()
+        };
+        assert_eq!(on(there.clone()), ["Play/Pause", "Now Playing"]);
+        let moving = Elsewhere {
+            moving: true,
+            ..there.clone()
+        };
+        assert_eq!(on(moving), ["Play/Pause", "Stop", "Now Playing"]);
+        let all = on(Elsewhere::default());
+        assert_eq!(all.len(), 9);
+        let controlling = Elsewhere {
+            controlling: true,
+            ..there
+        };
+        assert_eq!(on(controlling), all);
     }
 }

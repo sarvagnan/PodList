@@ -441,7 +441,8 @@ pub fn perform(request: Request, window: gpui::WindowHandle<super::Client>, cx: 
         }
         Request::Action(action) => {
             match action {
-                Action::PlayPause => send("toggle", "", "", 0.),
+                // The window may be hidden, so nothing is asked in it.
+                Action::PlayPause => send("toggle", "", "quietly", 0.),
                 Action::SkipBack => send("skip", "", "", -15.),
                 Action::SkipForward => send("skip", "", "", 30.),
                 Action::ActivePlaylist => {

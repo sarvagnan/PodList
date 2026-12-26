@@ -11,6 +11,7 @@ const opened = async (choices: PlayChoices.PlayChoices | undefined) => {
     /* @vite-ignore */ module
   )) as typeof import("./playChoices.ts")
   const recorded: Array<Operation.Change> = []
+  const offline = { now: false }
   const replaced: Array<string> = []
   const version = Effect.runSync(Deferred.make<number>())
   const state = Effect.runSync(
@@ -26,6 +27,7 @@ const opened = async (choices: PlayChoices.PlayChoices | undefined) => {
     serverVersion: Deferred.await(version),
     record: (change: Operation.Change) =>
       Effect.gen(function* () {
+        if (offline.now) return yield* Effect.die(new Error("New edits need a connection."))
         recorded.push(change)
         if (change._tag !== "SetPlayChoices") return
         yield* SubscriptionRef.update(state, (now) => ({
@@ -36,18 +38,23 @@ const opened = async (choices: PlayChoices.PlayChoices | undefined) => {
   const following = Effect.runFork(
     keepPlayChoices(data, (all) => replaced.push(...all.map((one) => one.setting)))
   )
+  const hears = async (number: number) => {
+    Effect.runSync(Deferred.succeed(version, number))
+    await new Promise((done) => setTimeout(done, 20))
+  }
   return {
     playChoices,
     recorded,
     replaced,
+    offline,
+    /** Something changed: the connection, or the State. */
+    wake: () => Effect.runPromise(SubscriptionRef.update(status, (now) => ({ ...now }))),
     /** The server says which version it is. */
     answers: async (number: number) => {
-      Effect.runSync(Deferred.succeed(version, number))
-      await vi.waitFor(() => {
-        expect(playChoices.shared()).toBe(number >= 13)
-      })
-      await new Promise((done) => setTimeout(done, 10))
+      await hears(number)
+      expect(playChoices.shared()).toBe(number >= 13)
     },
+    hears,
     close: () => Effect.runPromise(Fiber.interrupt(following))
   }
 }
@@ -86,5 +93,24 @@ it("with an older server a choice stays on this Device", async () => {
   expect(page.recorded).toEqual([])
   expect(page.playChoices.now().playPlacement).toBe("top")
   expect(localStorage.getItem("podlist:play-placement")).toBe("top")
+  await page.close()
+})
+
+it("a choice whose record fails is recorded once there is a connection again", async () => {
+  const page = await opened({ playPlacement: "top" })
+  page.playChoices.set({ playPlacement: "beforeCurrent" })
+  page.offline.now = true
+  await page.hears(13)
+  expect(page.playChoices.shared()).toBe(false)
+  expect(page.playChoices.now().playPlacement).toBe("beforeCurrent")
+  page.offline.now = false
+  await page.wake()
+  await vi.waitFor(() => {
+    expect(page.recorded).toEqual([
+      { _tag: "SetPlayChoices", choices: { playPlacement: "beforeCurrent" }, ifUnset: false }
+    ])
+  })
+  expect(page.playChoices.now().playPlacement).toBe("beforeCurrent")
+  expect(page.replaced).toEqual([])
   await page.close()
 })
