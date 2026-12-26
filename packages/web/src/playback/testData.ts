@@ -7,7 +7,7 @@ import {
   Units
 } from "@podlist/domain"
 import { Context, Effect, Layer, Semaphore, SubscriptionRef } from "effect"
-import { DataLayer, type DataStatus, type RecordBatch } from "../data/DataLayer.ts"
+import { DataLayer, type DataStatus, type RecordBatch, recordSteps } from "../data/DataLayer.ts"
 import { toPlayerChapter } from "../lib/chapters.ts"
 import type { Offline } from "../sync/Transport.ts"
 
@@ -76,7 +76,7 @@ export const testDataLayer = (options: {
       /** The State the plan sees has its earlier changes; others see them as they are made. */
       const recordBatch: RecordBatch = (plan) =>
         Effect.gen(function* () {
-          const steps = plan(yield* SubscriptionRef.get(state))
+          const steps = recordSteps(plan(yield* SubscriptionRef.get(state)))
           let step = steps.next()
           while (!step.done) {
             yield* record(step.value)

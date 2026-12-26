@@ -1,6 +1,7 @@
 import { PodListApi, Reads } from "@podlist/api"
 import {
   Device,
+  Ids,
   Listening,
   Operation,
   type PlaybackSettings,
@@ -26,6 +27,7 @@ import {
   playedKey,
   progressMembershipKey,
   type RecordBatch,
+  recordSteps,
   viewsKey
 } from "./DataLayer.ts"
 import type { PlayingLink } from "../platform/Playing.ts"
@@ -234,11 +236,8 @@ export const serverDataLayer = (options: {
       let catalogueGeneration = 0
       const summaryCache = new Map<string, Reads.EpisodeSummary>()
       let nextBatchId = 0
-      type Pending = {
-        readonly id: string
+      type Pending = Pick<Operation.Operation, "id" | "change" | "recordedAt"> & {
         readonly batchId: number
-        readonly recordedAt: number
-        readonly change: Operation.Change
         operation?: Operation.Operation
         allocating?: boolean
         pushed?: boolean
@@ -317,11 +316,7 @@ export const serverDataLayer = (options: {
       // Publish only a different State: readers re-render, and every publish is a change to them.
       const updateState = () =>
         SubscriptionRef.updateSome(state, (shown) => {
-          const next = pending.reduce(
-            (current, edit) =>
-              State.apply(current, edit.change, { at: Units.EpochMillis.make(edit.recordedAt) }),
-            confirmed
-          )
+          const next = pending.length ? State.applyOperations(confirmed, pending).state : confirmed
           return next === shown ? Option.none() : Option.some(next)
         })
       const failure = (error: unknown) => {
@@ -383,9 +378,7 @@ export const serverDataLayer = (options: {
           confirmed = pulled.snapshot ?? State.applyOperations(confirmed, pulled.operations).state
           cursor = pulled.cursor
           const acknowledged = new Set(pushed?.acknowledged ?? sent.map((edit) => edit.id))
-          pending = pending.filter(
-            (edit) => !acknowledged.has(edit.id as Operation.Operation["id"])
-          )
+          pending = pending.filter((edit) => !acknowledged.has(edit.id))
           yield* updateState()
           knownOffline = !navigator.onLine
           yield* SubscriptionRef.update(status, (s) => ({
@@ -420,7 +413,9 @@ export const serverDataLayer = (options: {
       const recordBatch: RecordBatch = (plan) =>
         Effect.gen(function* () {
           const before = yield* SubscriptionRef.get(state)
-          const iterator = plan(before)
+          const batch = plan(before)
+          const prepared = "changes" in batch
+          const iterator = recordSteps(batch)
           let step = iterator.next()
           if (step.done) return step.value
 
@@ -450,9 +445,16 @@ export const serverDataLayer = (options: {
                 return yield* Effect.die(new Error("Update the PodList server to save this change"))
               }
             }
-            const recordedAt = Date.now()
-            staged.push({ id: crypto.randomUUID(), batchId: nextBatchId + 1, recordedAt, change })
-            after = State.apply(after, change, { at: Units.EpochMillis.make(recordedAt) })
+            const recordedAt = Units.EpochMillis.make(Date.now())
+            staged.push({
+              id: Ids.OperationId.make(crypto.randomUUID()),
+              batchId: nextBatchId + 1,
+              recordedAt,
+              change
+            })
+            // Only a generator observes intermediate snapshots. Prepared edits are
+            // applied together with the rest of the pending queue in updateState.
+            if (!prepared) after = State.apply(after, change, { at: recordedAt })
             step = iterator.next(after)
           }
           nextBatchId += 1

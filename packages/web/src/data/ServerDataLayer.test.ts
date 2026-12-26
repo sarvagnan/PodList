@@ -10,6 +10,7 @@ import {
 import { Deferred, Effect, Fiber, Layer, Schema, Stream, SubscriptionRef } from "effect"
 import { FetchHttpClient } from "effect/http"
 import * as Reactivity from "effect/reactivity/Reactivity"
+import { bulkPlan } from "../lib/episodeActions.ts"
 import { Offline, SyncBlocked, Transport } from "../sync/Transport.ts"
 import {
   catalogueKey,
@@ -41,6 +42,7 @@ const setup = (serverVersion?: number) => {
   let pulls = 0
   let chapterRequests = 0
   let loseResponse = false
+  let pushLimit: number | undefined
   let delay: Effect.Effect<void> = Effect.void
   // The server's operation log: the operation at cursor n is log[n - 2].
   const log: Array<Operation.Operation> = []
@@ -56,7 +58,8 @@ const setup = (serverVersion?: number) => {
         submitted.push(operations)
         if (offline) return yield* Effect.fail(new Offline("offline"))
         yield* delay
-        const fresh = operations.filter((operation) => !committed.has(operation.id))
+        const accepted = operations.slice(0, pushLimit)
+        const fresh = accepted.filter((operation) => !committed.has(operation.id))
         for (const operation of fresh) committed.add(operation.id)
         confirmed = State.applyOperations(confirmed, fresh).state
         log.push(...fresh)
@@ -65,7 +68,7 @@ const setup = (serverVersion?: number) => {
         return new Sync.PushResponse({
           cursor,
           accepted: fresh.length,
-          ...(legacy ? {} : { acknowledged: operations.map((operation) => operation.id) })
+          ...(legacy ? {} : { acknowledged: accepted.map((operation) => operation.id) })
         })
       }),
     pull: (since) =>
@@ -96,6 +99,9 @@ const setup = (serverVersion?: number) => {
   return {
     layer,
     submitted,
+    limit: (count: number | undefined) => {
+      pushLimit = count
+    },
     legacy: () => {
       legacy = true
     },
@@ -118,6 +124,79 @@ const setup = (serverVersion?: number) => {
 }
 
 describe("online State adapter", () => {
+  it.effect("replays the unacknowledged tail and takes back a bulk edit in order", () => {
+    const server = setup()
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const before = yield* SubscriptionRef.get(data.state)
+      const ids = ["__proto__", "constructor", "toString", "e4"]
+      const undo = yield* recordBatch(
+        data,
+        bulkPlan(
+          ids.map((episodeId) => ({ _tag: "Star", episodeId, starred: true })),
+          "beforeCurrent"
+        )
+      )
+      const optimistic = yield* SubscriptionRef.get(data.state)
+      expect(Object.keys(before.episodeStates)).toEqual([])
+      expect(Object.getPrototypeOf(optimistic.episodeStates)).toBe(Object.prototype)
+      expect(Object.keys(optimistic.episodeStates)).toEqual(ids)
+      expect(undo).toEqual(
+        ids.toReversed().map((episodeId) => ({ _tag: "SetStar", episodeId, starred: false }))
+      )
+
+      server.limit(2)
+      yield* data.sync
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(2)
+      expect(Object.keys(server.confirmed().episodeStates)).toEqual(ids.slice(0, 2))
+      expect(yield* SubscriptionRef.get(data.state)).toEqual(optimistic)
+      yield* recordBatch(data, () => ({ changes: undo, result: undefined }))
+      expect(Object.keys((yield* SubscriptionRef.get(data.state)).episodeStates)).toEqual([])
+      expect(Object.keys(optimistic.episodeStates)).toEqual(ids)
+      server.limit(undefined)
+      yield* data.sync
+      expect(server.submitted[1]?.slice(0, 2)).toEqual(server.submitted[0]?.slice(2))
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(0)
+      expect(Object.keys(server.confirmed().episodeStates)).toEqual([])
+    }).pipe(Effect.provide(server.layer))
+  })
+
+  it.effect("retains immutable intermediate snapshots for dependent plans", () => {
+    const server = setup()
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const first = yield* recordBatch(data, function* () {
+        const starred: State.State = yield change({
+          _tag: "SetStar",
+          episodeId: "x",
+          starred: true
+        })
+        yield change({ _tag: "SetStar", episodeId: "x", starred: false })
+        return starred
+      })
+      expect(first.episodeStates.x?.starred).toBe(true)
+      expect((yield* SubscriptionRef.get(data.state)).episodeStates.x).toBeUndefined()
+    }).pipe(Effect.provide(server.layer))
+  })
+
+  it.effect("rejects a prepared batch atomically if a later edit needs a newer server", () => {
+    const server = setup(7)
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const before = yield* SubscriptionRef.get(data.state)
+      const changes = [create("first"), change({ _tag: "SetFeedRefreshInterval", minutes: 120 })]
+      const exit = yield* Effect.exit(recordBatch(data, () => ({ changes, result: undefined })))
+      expect(exit._tag).toBe("Failure")
+      expect(yield* SubscriptionRef.get(data.state)).toBe(before)
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(0)
+      yield* data.sync
+      expect(server.submitted).toEqual([])
+    }).pipe(Effect.provide(server.layer))
+  })
+
   it.effect(
     "keeps a failed optimistic edit, rejects new offline edits, and retries its stable operation",
     () => {

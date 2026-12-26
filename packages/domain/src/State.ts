@@ -313,7 +313,7 @@ const applyChange = (
         { starred: change.starred },
         draft
       )
-      return episodeStates === state.episodeStates && draft === undefined
+      return episodeStates === state.episodeStates && !draft?.episodeStates
         ? state
         : replace(state, { episodeStates })
     }
@@ -358,7 +358,7 @@ const applyChange = (
         { played: null },
         draft
       )
-      return episodeStates === state.episodeStates && draft === undefined
+      return episodeStates === state.episodeStates && !draft?.episodeStates
         ? state
         : replace(state, { episodeStates })
     }
@@ -543,11 +543,12 @@ export interface Replayed {
 /**
  * Replays operations in order, skipping any whose id was already applied, so the same
  * operation delivered twice (a retry after a dropped connection) takes effect once.
- * Each change uses its own recording time.
+ * Each change uses its own recording time. Optimistic edits can be replayed before
+ * the Device has allocated their sequence numbers.
  */
 export const applyOperations = (
   state: State,
-  operations: Iterable<Operation>,
+  operations: Iterable<Pick<Operation, "id" | "change" | "recordedAt">>,
   applied: ReadonlySet<string> = new Set()
 ): Replayed => {
   const seen = new Set(applied)
