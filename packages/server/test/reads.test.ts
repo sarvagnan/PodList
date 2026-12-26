@@ -19,7 +19,7 @@ import {
 import { Effect, Exit, Layer, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
-import { SqlClient } from "effect/sql"
+import { SqlClient, Statement } from "effect/sql"
 import artwork from "../../domain/protocol/artwork.json" with { type: "json" }
 import { buildViewVectors } from "../../domain/scripts/view-vectors.ts"
 import { insertRows, migratedDatabase } from "../../domain/test/support/sqlite.ts"
@@ -233,6 +233,44 @@ it.effect("uses fast page counts only while all podcasts are subscribed", () =>
     expect(after.items.map((item) => item.id)).toEqual(["h", "e", "f", "a", "c", "d"])
     expect(after.total).toBe(after.items.length)
     expect(after.continuation).toBeNull()
+  }).pipe(Effect.provide(services))
+)
+
+it.effect("skips the subscription scan for filtered or limited pages", () =>
+  Effect.gen(function* () {
+    yield* seed()
+    const sql = yield* SqlClient.SqlClient
+    const reads = yield* make
+    const input = Schema.decodeUnknownSync(Reads.FilterRequest)({
+      filter: { podcasts: { mode: "include", subscriptionIds: ["gone"] } },
+      sort: "publishedDesc",
+      limit: null
+    })
+    const statements: string[] = []
+    const record: Statement.Transformer = (statement) => {
+      statements.push(statement.compile()[0])
+      return Effect.succeed(statement)
+    }
+    const trace = Effect.provideService(Statement.CurrentTransformer, record)
+    const page = reads.filter(input).pipe(trace)
+    yield* sql`UPDATE subscription SET unsubscribed_at = NULL WHERE id = 'gone'`
+    const active = yield* page
+    expect(active.items.map((item) => item.id)).toEqual(["e", "f", "g"])
+    expect(active.total).toBe(3)
+    yield* reads.filter(new Reads.FilterRequest({ ...input, filter: {}, limit: 1 })).pipe(trace)
+    yield* reads
+      .filter(new Reads.FilterRequest({ ...input, filter: { starred: true } }))
+      .pipe(trace)
+    yield* reads.search(new Reads.SearchRequest({ q: "quiet" })).pipe(trace)
+    yield* sql`UPDATE subscription SET unsubscribed_at = 1 WHERE id = 'gone'`
+    const removed = yield* page
+    expect(removed.items.map((item) => item.id)).toEqual(["e", "f"])
+    expect(removed.total).toBe(2)
+    const count = ViewQuery.compileCount(input, Units.EpochMillis.make(0))
+    expect(statements).toContain(count.sql)
+    expect(statements).not.toContainEqual(
+      expect.stringContaining("FROM subscription WHERE unsubscribed_at IS NOT NULL")
+    )
   }).pipe(Effect.provide(services))
 )
 

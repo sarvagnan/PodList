@@ -249,7 +249,14 @@ export const make = Effect.gen(function* () {
       const validated = yield* decodeViewInput(input).pipe(
         Effect.mapError(() => new Api.InvalidReadQuery())
       )
-      const allSubscribed = yield* checkAllSubscribed
+      // A subscription scan can cost more than a selective or limited count. Reserve
+      // it for the whole-library count and the unplayed subtraction fast path.
+      const { played, ...otherFilters } = validated.filter
+      const allSubscribed =
+        validated.limit === null &&
+        (played === undefined || played === "unplayed") &&
+        Object.keys(otherFilters).length === 0 &&
+        (yield* checkAllSubscribed)
       return yield* Effect.try({
         try: (): PageQueries => {
           const epoch = Units.EpochMillis.make(at)
