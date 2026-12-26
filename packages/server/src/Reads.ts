@@ -127,9 +127,11 @@ const subscription = (r: SubscriptionRow) => {
 }
 
 interface PageQueries {
-  /** The final two parameters of the items query are the page size and offset. */
   readonly items: ViewQuery.CompiledQuery
   readonly count: ViewQuery.CompiledQuery
+  readonly hasInnerLimit?: boolean
+  /** The subscription query pages IDs before aggregating episode counts. */
+  readonly paged?: boolean
 }
 
 const dayMs = 24 * 60 * 60 * 1000
@@ -214,8 +216,13 @@ export const make = Effect.gen(function* () {
         .unsafe<{ total: number }>(compiled.count.sql, [...compiled.count.params])
         .pipe(Effect.orDie)
       const total = count?.total ?? 0
+      const itemsSql = compiled.paged
+        ? compiled.items.sql
+        : compiled.hasInnerLimit
+          ? `SELECT * FROM (${compiled.items.sql}) LIMIT ? OFFSET ?`
+          : `${compiled.items.sql}\nLIMIT ? OFFSET ?`
       const items = yield* sql
-        .unsafe<R>(compiled.items.sql, [...compiled.items.params, size, offset])
+        .unsafe<R>(itemsSql, [...compiled.items.params, size, offset])
         .pipe(Effect.orDie)
       const nextOffset = offset + items.length
       let continuation: string | null = null
@@ -249,11 +256,10 @@ export const make = Effect.gen(function* () {
         Effect.try({
           try: (): PageQueries => {
             const epoch = Units.EpochMillis.make(at)
-            const items = ViewQuery.compile(validated, epoch, serverCompileOptions)
-            const source = validated.limit === null ? items.sql : `SELECT * FROM (${items.sql})`
             return {
-              items: { sql: `${source}\nLIMIT ? OFFSET ?`, params: items.params },
-              count: ViewQuery.compileCount(validated, epoch, serverCompileOptions)
+              items: ViewQuery.compile(validated, epoch, serverCompileOptions),
+              count: ViewQuery.compileCount(validated, epoch, serverCompileOptions),
+              hasInnerLimit: validated.limit !== null
             }
           },
           catch: () => new Api.InvalidReadQuery()
@@ -488,6 +494,7 @@ export const make = Effect.gen(function* () {
       page<SubscriptionRow>("subscriptions", paging, () =>
         Effect.succeed({
           items: { sql: subscriptionsListQuery, params: [] },
+          paged: true,
           count: {
             sql: "SELECT count(*) AS total FROM subscription WHERE unsubscribed_at IS NULL",
             params: []
@@ -510,8 +517,8 @@ export const make = Effect.gen(function* () {
           items: {
             sql:
               kind === "podcasts"
-                ? "SELECT id, title FROM subscription ORDER BY id LIMIT ? OFFSET ?"
-                : "SELECT id, NULL AS title FROM episode ORDER BY id LIMIT ? OFFSET ?",
+                ? "SELECT id, title FROM subscription ORDER BY id"
+                : "SELECT id, NULL AS title FROM episode ORDER BY id",
             params: []
           },
           count: {
