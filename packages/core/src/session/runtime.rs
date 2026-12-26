@@ -1130,7 +1130,11 @@ impl SessionActor {
             "playRow" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
             "playRow" => self.start_play(&cmd.id, &cmd.value, PlayOrder::Row, true),
             "playPlaylist" => self.play_playlist(&cmd.id),
-            "toggle" => self.handle_toggle(),
+            // `quietly` where no window may be there to ask in.
+            "toggle" => self.toggle(cmd.value != "quietly"),
+            // The other Device's Episode is shown, but these would change the one loaded here.
+            "skip" | "seek" | "speed" | "chapter" | "sleep" if self.only_watches() => {}
+            "stop" if self.only_watches() && !self.is_moving() => {}
             "stop" => self.handle_media_control(MediaControlAction::Stop),
             "skip" => self.press(
                 PlayingButton::Skip {
@@ -2365,7 +2369,8 @@ impl SessionActor {
     }
 
     /// What Play records for an Episode that was picked: its place and the Cursor.
-    fn record_play(&mut self, episode_id: &str, target_pl: &str, order: PlayOrder) {
+    /// Whether that could be saved.
+    fn record_play(&mut self, episode_id: &str, target_pl: &str, order: PlayOrder) -> bool {
         let choices = self.play_choices();
         let playlist = self.state.playlists.iter().find(|p| p.id == target_pl);
         let in_playlist =
@@ -2397,10 +2402,11 @@ impl SessionActor {
         if let Some(placed) = placed {
             changes.extend(placed);
             let undo = self.batch_inverse(&changes, now_millis());
-            self.record_changes(changes);
-            if moves {
+            let saved = self.try_record_changes(changes);
+            if saved && moves {
                 self.record_step("Play Now".into(), undo);
             }
+            saved
         } else {
             changes.push(if in_playlist {
                 Change::SetCursor {
@@ -2414,7 +2420,7 @@ impl SessionActor {
                     placement: Placement::Now,
                 }
             });
-            self.record_changes(changes);
+            self.try_record_changes(changes)
         }
     }
 
@@ -2430,8 +2436,11 @@ impl SessionActor {
     ) {
         self.flush_playback_state();
         let episode_id = detail.id.as_str();
-        if let Some(order) = order {
-            self.record_play(episode_id, &target_pl, order);
+        if order.is_some_and(|order| !self.record_play(episode_id, &target_pl, order)) {
+            // It says why. What played here stays loaded, paused.
+            self.send_playing(PlaybackCommand::Pause);
+            self.emit_player();
+            return self.start_failed();
         }
 
         let speed = item.speed.clamp(0.5, 3.0);
@@ -2834,19 +2843,17 @@ impl SessionActor {
             MediaControlAction::Play | MediaControlAction::Pause if controlling => {
                 self.toggle(false)
             }
-            MediaControlAction::Play => {
-                if !self.wants_playback() && !self.is_getting_ready() {
-                    self.toggle(false);
-                }
-            }
-            MediaControlAction::Pause => {
-                if self.wants_playback() || self.is_getting_ready() {
-                    self.toggle(false);
-                }
-            }
+            MediaControlAction::Play => self.set_playing(true),
+            MediaControlAction::Pause => self.set_playing(false),
             MediaControlAction::Toggle => self.toggle(false),
-            MediaControlAction::Stop if controlling => self.press(PlayingButton::Pause {}, false),
-            MediaControlAction::Stop => self.handle_stop(),
+            MediaControlAction::Stop => {
+                let stays = controlling || self.is_moving();
+                // First, so that a start or a move that is under way ends too.
+                self.press(PlayingButton::Pause {}, false);
+                if !stays {
+                    self.handle_stop();
+                }
+            }
             MediaControlAction::Next => self.press(PlayingButton::Next {}, false),
             MediaControlAction::Previous => self.press(PlayingButton::Previous {}, false),
             MediaControlAction::Seek(pos) => self.press_place(pos, false),

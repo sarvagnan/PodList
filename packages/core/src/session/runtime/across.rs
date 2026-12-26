@@ -585,6 +585,27 @@ impl SessionActor {
         }
     }
 
+    /// Another Device's Episode is shown, and the buttons here don't work it.
+    pub(super) fn only_watches(&self) -> bool {
+        self.across.shown().is_some() && !self.controls_another()
+    }
+
+    /// Playback is on its way here.
+    pub(super) fn is_moving(&self) -> bool {
+        self.across.view.moving
+    }
+
+    /// Play or Pause as such. Nothing happens where it is so already.
+    pub(super) fn set_playing(&mut self, plays: bool) {
+        let already = match self.across.controlled() {
+            Some((_, playing)) => playing,
+            None => self.wants_playback() || self.is_getting_ready(),
+        };
+        if already != plays {
+            self.toggle(false);
+        }
+    }
+
     /// Play or Pause, whichever it is for what the player shows.
     pub(super) fn toggle(&mut self, can_ask: bool) {
         if let Some((_, playing)) = self.across.controlled() {
@@ -596,6 +617,13 @@ impl SessionActor {
         }
         if self.is_getting_ready() || self.wants_playback() {
             return self.press(PlayingButton::Pause {}, can_ask);
+        }
+        if can_ask && self.only_watches() {
+            // The question is about what the player shows, not what is loaded behind it.
+            let (id, key) = self.shown_entry();
+            let item = self.item_for(&id, &key);
+            self.across.pick = None;
+            return self.press(PlayingButton::PlayEntry { item }, can_ask);
         }
         if self.session.as_ref().is_some_and(|s| s.load_failed()) {
             // The engine has nothing to play. Load again from the Entry's Position.
@@ -857,7 +885,7 @@ impl SessionActor {
             self.play_when_described(playlist, order, item);
         } else {
             self.emit_error("Episode not found in Library.".into());
-            self.say(PlayingEvent::StartFailed { needs_click: false });
+            self.start_failed();
         }
     }
 
@@ -1086,8 +1114,10 @@ impl SessionActor {
     }
 
     /// The engine couldn't play what it was told to.
-    pub(super) fn start_failed(&self) {
+    pub(super) fn start_failed(&mut self) {
         self.say(PlayingEvent::StartFailed { needs_click: false });
+        // Then what is loaded here, which the rules took to be the other one.
+        self.across.told = None;
     }
 
     /// Before each message of the session.
