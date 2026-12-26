@@ -28,12 +28,15 @@ const item = (episodeId = "e", position = 100, more: Json = {}) => ({
   sleep: null,
   ...more
 })
-const mac = (more: Json = {}) => ({
+/** The press of Play that took playback there, a number of its own. */
+const pressOf = (takeover: number) => takeover + 100
+const mac = (more: Json & { readonly takeover?: number } = {}) => ({
   id: "mac",
   name: "Mac",
   kind: "desktop",
   here: false,
   takeover: 7,
+  press: pressOf(more.takeover ?? 7),
   state: "playing",
   reachable: true,
   item: item(),
@@ -43,7 +46,7 @@ const mac = (more: Json = {}) => ({
   handled: [],
   ...more
 })
-const here = (more: Json = {}) =>
+const here = (more: Json & { readonly takeover?: number } = {}) =>
   mac({ id: "phone", name: "iPhone", kind: "web", here: true, ...more })
 const status = (revision: number, device: Json | null, more: Json = {}) => ({
   revision,
@@ -100,6 +103,7 @@ const play = { _tag: "Play" }
 const pause = { _tag: "Pause" }
 const pick = (value: Json) => ({ _tag: "PlayEntry", item: value })
 const start = (value: Json, picked = false) => ({ _tag: "Start", item: value, picked })
+const rewind = (playlistId = "default") => ({ _tag: "Rewind", playlistId })
 const tell = (_tag: string, more: Json = { name: "Mac" }) => ({
   _tag: "Tell",
   message: { _tag, ...more }
@@ -108,6 +112,7 @@ const request = (id: number, _tag: string, more: Json = {}) => ({ id, action: { 
 interface Take {
   readonly continues?: boolean
   readonly playing?: boolean
+  /** The takeover that was seen, with the press it goes by. */
   readonly from?: number
   readonly pressed: number
   /** When that was later, after the audio got ready. */
@@ -122,7 +127,7 @@ const take = (
     item: value,
     playing,
     continues,
-    from: from ?? null,
+    from: from === undefined ? null : pressOf(from),
     pressedAt: clock(pressed),
     askedAt: clock(asked)
   })
@@ -571,10 +576,14 @@ export function buildPlayingDeviceVectors() {
       {
         _tag: "Announced",
         status: status(2, here({ takeover: 9, item: item("e", 160) }), {
-          offer: { id: 2, name: "Mac", episodeId: "e", position: 900 }
+          offer: { id: 2, name: "Mac", episodeId: "e", playlistId: "default", position: 900 }
         })
       },
-      { view: { offer: { id: 2, name: "Mac", episodeId: "e", position: 900 } } }
+      {
+        view: {
+          offer: { id: 2, name: "Mac", episodeId: "e", playlistId: "default", position: 900 }
+        }
+      }
     ),
     choose(65_000, "jump", {
       effects: [{ _tag: "Do", button: { _tag: "Seek", position: 900 } }],
@@ -619,6 +628,27 @@ export function buildPlayingDeviceVectors() {
       requests: [announce(3, { takeover: 9, item: item("e", 127.9), pressedAt: clock(20_000) })]
     })
   )
+  for (const [name, answer, effects] of [
+    ["the later press goes on", here({ takeover: 8, item: item("f", 0) }), []],
+    ["the earlier press stops", mac({ takeover: 7 }), [{ _tag: "PauseAndReport" }, tell("Moved")]]
+  ] as const)
+    add(
+      `Play here just as playback moves away: ${name}`,
+      ...playingHere,
+      press(2_000, pick(item("f", 0)), { effects: [start(item("f", 0), true)] }),
+      // The server hasn't heard of the press, so nothing stops yet.
+      received(2_050, status(3, mac({ takeover: 7 })), {
+        requests: [
+          announce(2, {
+            takeover: 5,
+            item: item("f", 0.05),
+            pressedAt: clock(2_000),
+            pressedSince: true
+          })
+        ]
+      }),
+      answered(2_150, 2, { _tag: "Announced", status: status(4, answer) }, { effects })
+    )
   add(
     "The server restarts: announce again, and nothing stops",
     ...playingHere,
@@ -1101,11 +1131,7 @@ export function buildPlayingDeviceVectors() {
     player(1_100, item(), true, { view: { available: false, ...bar("Nothing") } }),
     player(5_000, item("e", 104), false),
     event(6_000, { _tag: "WantsToResume", reason: "wake" }, { effects: [start(item("e", 104))] }),
-    event(
-      7_000,
-      { _tag: "WantsToRewind", playlistId: "default" },
-      { effects: [{ _tag: "Rewind" }] }
-    )
+    event(7_000, { _tag: "WantsToRewind", playlistId: "default" }, { effects: [rewind()] })
   )
   add(
     "An older app is only shown as recent",
@@ -1144,7 +1170,7 @@ export function buildPlayingDeviceVectors() {
   add(
     "Rewind while another Device plays that Playlist: it pauses first",
     ...connected(status(1, mac())),
-    event(500, { _tag: "WantsToRewind", playlistId: "other" }, { effects: [{ _tag: "Rewind" }] }),
+    event(500, { _tag: "WantsToRewind", playlistId: "other" }, { effects: [rewind("other")] }),
     event(
       1_000,
       { _tag: "WantsToRewind", playlistId: "default" },
@@ -1165,7 +1191,7 @@ export function buildPlayingDeviceVectors() {
         status: status(3, here({ takeover: 8, state: "paused" }))
       },
       {
-        effects: [{ _tag: "Rewind" }],
+        effects: [rewind()],
         requests: [announce(2, { takeover: 8, playing: false, pressedAt: null })]
       }
     )
@@ -1197,7 +1223,7 @@ export function buildPlayingDeviceVectors() {
         exact: true,
         status: status(3, here({ takeover: 8, state: "paused" }))
       },
-      { effects: [{ _tag: "Rewind" }] }
+      { effects: [rewind()] }
     ),
     player(1_500, item("e", 0), false, {
       requests: [announce(2, { takeover: 8, item: item("e", 0), playing: false, pressedAt: null })]
@@ -1242,11 +1268,7 @@ export function buildPlayingDeviceVectors() {
   add(
     "A Rewind here is newer too",
     ...connected(status(1, pausedThere())),
-    event(
-      1_000,
-      { _tag: "WantsToRewind", playlistId: "default" },
-      { effects: [{ _tag: "Rewind" }] }
-    ),
+    event(1_000, { _tag: "WantsToRewind", playlistId: "default" }, { effects: [rewind()] }),
     press(2_000, pick(item("e", 0)), {
       effects: [start(item("e", 0), true)],
       requests: [take(1, item("e", 0), { pressed: 2_000 })]
@@ -1536,6 +1558,390 @@ export function buildPlayingDeviceVectors() {
     ...connected(status(1, mac())),
     loaded(5, item()),
     news(10, { _tag: "Leaving" })
+  )
+  // What an answer says is from when it was sent
+  const tv = (more: Json = {}) =>
+    mac({ id: "tv", name: "TV", takeover: 9, item: item("g"), ...more })
+  const taken = (value: Json, more: Json = {}) => ({
+    _tag: "Taken",
+    takeover: 8,
+    item: value,
+    exact: true,
+    status: status(3, here({ takeover: 8, item: value, ...more }))
+  })
+  add(
+    "A third Device took over before the answer to a move got here: nothing starts",
+    ...connected(status(1, mac())),
+    choose(0, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item() }] }),
+    event(
+      200,
+      { _tag: "Prepared", id: 1 },
+      { requests: [take(2, item(), { continues: true, from: 7, pressed: 0, asked: 200 })] }
+    ),
+    received(500, status(4, tv())),
+    answered(850, 2, taken(item("e", 100.2)), {
+      effects: [{ _tag: "Abandon", id: 1 }, tell("Moved", { name: "TV" })],
+      // The TV may wait for the place.
+      requests: [request(3, "Yield", { takeover: 8, item: item("e", 100.2) })],
+      view: playingOn({ device: other(500, { id: "tv", name: "TV", item: item("g") }) })
+    }),
+    tick(1_000)
+  )
+  add(
+    "The same with sound that has started here: it stops",
+    ...playingHere.slice(0, 4),
+    received(150, status(3, mac())),
+    answered(
+      200,
+      1,
+      {
+        _tag: "Taken",
+        takeover: 5,
+        item: item(),
+        exact: true,
+        status: status(2, here({ takeover: 5 }))
+      },
+      {
+        effects: [{ _tag: "PauseAndReport" }, tell("Moved")],
+        view: playingOn({ device: other(150) })
+      }
+    ),
+    event(
+      250,
+      { _tag: "Yielded", item: item("e", 100.2) },
+      { requests: [request(2, "Yield", { takeover: 5, item: item("e", 100.2) })] }
+    )
+  )
+  const rewinds = (at: number, id: number, place: number) =>
+    event(
+      at,
+      { _tag: "WantsToRewind", playlistId: "default" },
+      {
+        requests: [
+          take(id, item("e", place), { continues: true, playing: false, from: 7, pressed: at })
+        ]
+      }
+    )
+  add(
+    "The same with a Rewind: it is done, and nothing starts",
+    ...connected(status(1, mac())),
+    rewinds(1_000, 1, 101),
+    received(1_300, status(4, tv())),
+    answered(1_400, 1, taken(item("e", 101.2), { state: "paused" }), {
+      effects: [rewind()],
+      requests: [request(2, "Yield", { takeover: 8, item: item("e", 101.2) })],
+      view: playingOn({ device: other(1_300, { id: "tv", name: "TV", item: item("g") }) })
+    })
+  )
+
+  // Each Playlist has its own place for an Episode
+  const walk = (position: number, more: Json = {}) =>
+    item("e", position, { playlistId: "walk", ...more })
+  add(
+    "The same Episode in another Playlist starts at its own place, not where it was paused",
+    ...connected(status(1, mac({ state: "paused", item: item("e", 1_200) }))),
+    press(1_000, pick(walk(60)), {
+      effects: [start(walk(60), true)],
+      requests: [take(1, walk(60), { pressed: 1_000 })]
+    })
+  )
+  add(
+    "So does one outside any Playlist",
+    ...connected(status(1, mac({ state: "paused", item: item("e", 1_200) }))),
+    press(1_000, pick(item("e", 60, { playlistId: null })), {
+      effects: [start(item("e", 60, { playlistId: null }), true)],
+      requests: [take(1, item("e", 60, { playlistId: null }), { pressed: 1_000 })]
+    })
+  )
+  add(
+    "The Episode that plays here is picked from another Playlist: it goes to the place there",
+    ...playingHere,
+    press(5_000, pick(walk(60)), { effects: [start(walk(60), true)] })
+  )
+  add(
+    "It plays elsewhere from another Playlist: that is another one, and has its own place here",
+    ...connected(status(1, mac())),
+    press(1_000, pick(walk(60)), {
+      view: {
+        question: { name: "Mac", sameEpisode: false, here: walk(60), there: item() }
+      }
+    }),
+    choose(2_000, "playHere", { effects: [{ _tag: "Prepare", id: 1, item: walk(60) }] }),
+    // Another place of the one that plays there says nothing about this one.
+    player(2_050, item("e", 700), false),
+    player(2_060, item("e", 800), false),
+    event(
+      2_100,
+      { _tag: "Prepared", id: 1 },
+      { requests: [take(2, walk(60), { from: 7, pressed: 2_000, asked: 2_100 })] }
+    ),
+    answered(2_300, 2, taken(walk(60)), { effects: [start(walk(60), true)] })
+  )
+  add(
+    "Or it is played there, from its place in that Playlist",
+    ...connected(status(1, mac())),
+    press(1_000, pick(walk(60))),
+    choose(2_000, "playThere", { requests: [command(2_000, 1, pick(walk(60)))] })
+  )
+  add(
+    "It is picked from another Playlist during a move: it takes the place of the move",
+    ...connected(status(1, mac())),
+    choose(0, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item() }] }),
+    press(100, pick(item("e", 3))),
+    press(200, pick(walk(60)), {
+      effects: [
+        { _tag: "Abandon", id: 1 },
+        { _tag: "Prepare", id: 2, item: walk(60) }
+      ]
+    })
+  )
+  add(
+    "The other Device went on to another Playlist while this one got ready: its place there counts",
+    ...connected(status(1, mac())),
+    choose(0, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item() }] }),
+    event(
+      200,
+      { _tag: "Prepared", id: 1 },
+      { requests: [take(2, item(), { continues: true, from: 7, pressed: 0, asked: 200 })] }
+    ),
+    answered(400, 2, taken(walk(60)), {
+      effects: [
+        { _tag: "Abandon", id: 1 },
+        { _tag: "Prepare", id: 3, item: walk(60) }
+      ]
+    }),
+    event(600, { _tag: "Prepared", id: 3 }, { effects: [start(walk(60))] })
+  )
+  add(
+    "Another Playlist's place is loaded here: Continue here takes the one of the Device that stopped",
+    ...connected(status(1, mac({ state: "lost", reachable: false, itemAgoMillis: 60_000 }))),
+    loaded(100, walk(95)),
+    press(
+      1_000,
+      { _tag: "Seek", position: 700 },
+      { effects: [{ _tag: "Do", button: { _tag: "Seek", position: 700 } }] }
+    ),
+    choose(2_000, "continueHere", {
+      effects: [start(item())],
+      requests: [take(1, item(), { pressed: 2_000 })]
+    })
+  )
+  add(
+    "A chapter of the Episode in another Playlist, while controlling: it plays there from that one",
+    ...connected(status(1, mac())),
+    choose(100, "control"),
+    press(
+      1_000,
+      pick(walk(900)),
+      { requests: [command(1_000, 1, pick(walk(900)))] },
+      { exact: true }
+    )
+  )
+  const offer = { id: 3, name: "Mac", episodeId: "e", playlistId: "default", position: 900 }
+  add(
+    "A jump that was offered in one Playlist isn't made in another",
+    ...playingHere,
+    received(1_000, status(3, here({ takeover: 5 }), { offer })),
+    player(2_000, walk(60), true, {
+      requests: [announce(2, { takeover: 5, item: walk(60) })]
+    }),
+    choose(2_100, "jump", { view: { offer: null } })
+  )
+
+  // Presses that overtake a move
+  add(
+    "Play was pressed there since a move began: the Take says which press the person had seen",
+    ...connected(status(1, mac())),
+    choose(1_000, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item("e", 101) }] }),
+    received(1_500, status(2, { ...mac({ item: item("f") }), press: 200 })),
+    event(
+      1_600,
+      { _tag: "Prepared", id: 1 },
+      { requests: [take(2, item(), { continues: true, from: 7, pressed: 1_000, asked: 1_600 })] }
+    ),
+    answered(
+      1_700,
+      2,
+      {
+        _tag: "Superseded",
+        takeover: 6,
+        status: status(2, { ...mac({ item: item("f") }), press: 200 })
+      },
+      { effects: [{ _tag: "Abandon", id: 1 }, tell("Moved")], view: { moving: false } }
+    )
+  )
+
+  // The headphones are pulled out
+  const lost = (at: number, expected?: Expected) => event(at, { _tag: "OutputLost" }, expected)
+  add(
+    "A phone call ends, and the headphones are pulled out before the server answers: no sound",
+    ...interrupted(20_000),
+    lost(20_100),
+    answered(20_200, 3, {
+      _tag: "Announced",
+      status: status(4, here({ takeover: 5, state: "paused" }))
+    }),
+    tick(23_000),
+    press(30_000, play, { effects: [start(item("e", 101))] })
+  )
+  add(
+    "The headphones are pulled out before a call ends without a network: no sound either",
+    ...interrupted(20_000),
+    failed(21_000, 3),
+    news(21_000, { _tag: "Disconnected" }),
+    lost(22_000),
+    tick(23_000)
+  )
+  add(
+    "The headphones are pulled out during a move: it ends",
+    ...waits,
+    lost(250, { effects: [{ _tag: "Abandon", id: 1 }], view: { moving: false } }),
+    answered(400, 2, arrived, {
+      requests: [announce(3, { takeover: 8, item: item("x", 15), playing: false, pressedAt: null })]
+    })
+  )
+  add(
+    "The headphones are pulled out while it plays, or before the first sound: it pauses",
+    ...playingHere,
+    lost(1_000, { effects: [{ _tag: "Do", button: pause }] }),
+    player(1_050, item("e", 101), false, {
+      requests: [announce(2, { takeover: 5, item: item("e", 101), playing: false })]
+    }),
+    press(2_000, play, { effects: [start(item("e", 101))] }),
+    lost(2_010, { effects: [{ _tag: "Do", button: pause }] })
+  )
+  add(
+    "The headphones are pulled out while another Device is controlled: that one plays on",
+    ...connected(status(1, mac())),
+    loaded(10, item("x", 15)),
+    choose(100, "control"),
+    lost(1_000, { view: playingOn({ controlling: true }) })
+  )
+
+  // Every Rewind ends
+  const dropped = { _tag: "RewindDropped", playlistId: "default" }
+  add(
+    "The app was suspended while a Rewind waited: it is dropped, and the app is told",
+    ...connected(status(1, mac())),
+    rewinds(1_000, 1, 101),
+    tick(6_000, { effects: [dropped, tell("NoAnswer")] }),
+    failed(6_100, 1),
+    // Nothing was rewound, so the place there still counts.
+    received(6_200, status(4, mac({ state: "paused", item: item("e", 105) })), {
+      requests: [announce(2, { playing: false, pressedAt: null, pressedSince: false })]
+    }),
+    press(6_300, pick(item("e", 90)), {
+      effects: [start(item("e", 105), true)],
+      requests: [take(3, item("e", 105), { pressed: 6_300 })]
+    })
+  )
+  add(
+    "The other Device doesn't stop: the Rewind is done after 4.5 seconds",
+    ...connected(status(1, mac())),
+    rewinds(1_000, 1, 101),
+    tick(5_499),
+    tick(5_500, { effects: [rewind()] }),
+    failed(9_000, 1)
+  )
+  add(
+    "Two Rewinds of one Playlist wait together, and one of another Playlist doesn't",
+    ...connected(status(1, mac())),
+    rewinds(1_000, 1, 101),
+    event(1_100, { _tag: "WantsToRewind", playlistId: "default" }),
+    event(1_200, { _tag: "WantsToRewind", playlistId: "walk" }, { effects: [rewind("walk")] }),
+    answered(1_400, 1, taken(item("e", 101.2), { state: "paused" }), {
+      effects: [rewind(), rewind()],
+      requests: [announce(2, { takeover: 8, playing: false, pressedAt: null })]
+    })
+  )
+  add(
+    "A Rewind while a move waits for the other Device to stop: it waits for that too",
+    ...waits,
+    event(
+      250,
+      { _tag: "WantsToRewind", playlistId: "default" },
+      { effects: [{ _tag: "Abandon", id: 1 }] }
+    ),
+    answered(400, 2, arrived, {
+      effects: [rewind()],
+      requests: [announce(3, { takeover: 8, item: item("x", 15), playing: false, pressedAt: null })]
+    })
+  )
+  add(
+    "The app stops while a Rewind waits",
+    ...connected(status(1, mac())),
+    rewinds(1_000, 1, 101),
+    news(
+      1_100,
+      { _tag: "Leaving" },
+      {
+        effects: [dropped],
+        requests: [announce(2, { playing: false, pressedAt: null, pressedSince: false })]
+      }
+    )
+  )
+
+  // Late, and nothing said so before
+  add(
+    "The audio is ready after 30 seconds, and nothing had noticed the time: the move is given up",
+    ...connected(status(1, mac())),
+    choose(0, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item() }] }),
+    event(
+      30_000,
+      { _tag: "Prepared", id: 1 },
+      {
+        effects: [{ _tag: "Abandon", id: 1 }, tell("CannotPlayHere", {})],
+        view: { moving: false }
+      }
+    )
+  )
+  add(
+    "Play is pressed again after a move had its time: that is a new press",
+    ...connected(status(1, mac())),
+    choose(0, "moveHere", { effects: [{ _tag: "Prepare", id: 1, item: item() }] }),
+    press(31_000, pick(item("e", 40)), {
+      effects: [{ _tag: "Abandon", id: 1 }, tell("CannotPlayHere", {})],
+      view: {
+        moving: false,
+        question: { name: "Mac", sameEpisode: true, here: item("e", 40), there: item() }
+      }
+    })
+  )
+  add(
+    "The app was suspended after a call ended: it stays silent",
+    ...interrupted(20_000),
+    tick(25_000),
+    answered(25_100, 3, {
+      _tag: "Announced",
+      status: status(4, here({ takeover: 5, state: "paused" }))
+    })
+  )
+
+  // An older version again
+  const older = (at: number): ReadonlyArray<Step> => [
+    news(at, { _tag: "Disconnected" }),
+    news(at + 100, { _tag: "Connected" })
+  ]
+  add(
+    "The server was put back to an older version: only the Library's places count",
+    ...connected(status(1, mac({ state: "paused", item: item("e", 1_200) }))),
+    ...older(100),
+    tick(5_200, { view: { available: false } }),
+    loaded(5_300, item("e", 1_190)),
+    press(5_400, play, { effects: [start(item("e", 1_190))] })
+  )
+  add(
+    "Also when a press comes before that was noticed, and nothing is asked",
+    ...connected(status(1, mac())),
+    ...older(100),
+    press(5_200, pick(item("e", 1_190)), { effects: [start(item("e", 1_190), true)] })
+  )
+  add(
+    "A connection that only broke keeps what was said",
+    ...connected(status(1, mac({ state: "paused", item: item("e", 1_200) }))),
+    ...older(100),
+    tick(5_099),
+    press(5_099, pick(item("e", 1_190)), { effects: [start(item("e", 1_200), true)] })
   )
   return { device: { deviceId: "phone", instance: "tab" }, cases }
 }

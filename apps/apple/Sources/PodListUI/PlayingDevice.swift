@@ -58,7 +58,7 @@ public final class PlayingDevice {
     @ObservationIgnored private let sync: () -> Void
     @ObservationIgnored private var effects: Task<Void, Never>?
     @ObservationIgnored private var pick: Pick?
-    @ObservationIgnored private var rewinds: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var rewinds: [(playlistID: String, answer: CheckedContinuation<Bool, Never>)] = []
     @ObservationIgnored private var sent: (item: CorePlayingItem?, playing: Bool, at: Int64)?
     /// Count what was done and shown for a press here, for callers that report the result.
     @ObservationIgnored private(set) var carriedOut = 0
@@ -98,7 +98,7 @@ public final class PlayingDevice {
         link = nil
         ask(nil)
         reading?.cancel(); ticking?.cancel(); ticking = nil
-        drop(); rewinds.forEach { $0.resume() }; rewinds = []
+        drop(); rewinds.forEach { $0.answer.resume(returning: false) }; rewinds = []
     }
 
     // MARK: What the other Device plays
@@ -294,10 +294,26 @@ public final class PlayingDevice {
         link?.send(event: .wantsToResume(reason: reason))
     }
 
-    /// Returns when the Rewind can be recorded: the Device that plays this Playlist has paused.
-    func askRewind(_ playlistID: String) async {
-        guard let link else { return }
-        await withCheckedContinuation { rewinds.append($0); link.send(event: .wantsToRewind(playlistId: playlistID)) }
+    /// The headphones are gone. What waits to start, after a call or on its way here, would come out
+    /// of the speaker. Never pauses a Device that is controlled.
+    func outputLost() {
+        ask(nil)
+        player?.reportToRules()
+        link?.send(event: .outputLost)
+    }
+
+    /// Returns when the Rewind can be recorded: the Device that plays this Playlist has paused. False
+    /// when that took too long, or this Library closes: then nothing may be recorded.
+    func askRewind(_ playlistID: String) async -> Bool {
+        guard let link else { return true }
+        return await withCheckedContinuation {
+            rewinds.append((playlistID, $0))
+            link.send(event: .wantsToRewind(playlistId: playlistID))
+        }
+    }
+    private func endRewind(_ playlistID: String, _ goesOn: Bool) {
+        guard let index = rewinds.firstIndex(where: { $0.playlistID == playlistID }) else { return }
+        rewinds.remove(at: index).answer.resume(returning: goesOn)
     }
 
     // MARK: Picks
@@ -353,7 +369,7 @@ public final class PlayingDevice {
         if view != next { view = next }
         // The button shows what was pressed until the other Device has done it.
         if there.map({ $0.controlling && $0.waiting }) != true { intent = nil }
-        if before.there?.id != next.there?.id { expected = nil }
+        if before.there?.id != next.there?.id || !Self.sameEntry(before.there?.item, next.there?.item) { expected = nil }
         if case .playingOn(_, _, _, _, false) = next.bar { expected = nil }
         if let pick {
             if next.question != nil || next.moving { pick.asked = true }
@@ -375,16 +391,23 @@ public final class PlayingDevice {
     }
 
     private func carryOut(_ effect: CorePlayingEffect) async {
-        guard link != nil, let player else { return }
+        guard link != nil else { return }
+        switch effect {
+        case let .rewind(playlistID): endRewind(playlistID, true); return
+        case let .rewindDropped(playlistID): endRewind(playlistID, false); return
+        default: break
+        }
+        guard let player else { return }
         switch effect {
         case let .prepare(id, item): player.prepare(id, item)
         case let .start(item, picked):
             intent = nil
             guard let pick else { player.startHere(item, picked: picked); return }
             self.pick = nil
-            guard picked, pick.item.episodeId == item.episodeId else {
+            let mine = Self.sameEntry(pick.item, item)
+            guard picked, mine else {
                 player.startHere(item, picked: picked)
-                pick.answer.resume(returning: pick.item.episodeId == item.episodeId ? .elsewhere : .dropped)
+                pick.answer.resume(returning: mine ? .elsewhere : .dropped)
                 return
             }
             let grant = PlayGrant(place: Self.agree(pick.item, item) ? nil : item, started: true)
@@ -393,7 +416,7 @@ public final class PlayingDevice {
         case let .abandon(id): player.abandon(id)
         case .pauseAndReport: player.yieldPlayback()
         case let .do(button): intent = nil; player.carryOut(button)
-        case .rewind: if !rewinds.isEmpty { rewinds.removeFirst().resume() }
+        case .rewind, .rewindDropped: break
         case let .tell(message):
             let text = message.text
             lastMessage = (lastMessage.count + 1, text)
@@ -401,6 +424,10 @@ public final class PlayingDevice {
         }
     }
 
+    /// The same Episode in another Playlist has a place of its own.
+    private static func sameEntry(_ a: CorePlayingItem?, _ b: CorePlayingItem?) -> Bool {
+        a?.episodeId == b?.episodeId && a?.playlistId == b?.playlistId
+    }
     static func agree(_ a: CorePlayingItem, _ b: CorePlayingItem) -> Bool {
         a.episodeId == b.episodeId && abs(a.position - b.position) < 1 && abs(a.speed - b.speed) < 0.001 && same(a.sleep, b.sleep)
     }

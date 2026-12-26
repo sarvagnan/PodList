@@ -154,6 +154,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
 
     private val devices get() = model.playing
     private lateinit var focus: PlaybackFocus
+    private lateinit var outputs: PlaybackOutputs
     private lateinit var preparation: PlaybackPreparation
     /** The source that worked while getting ready, by Episode. */
     private var ready: Pair<String, String>? = null
@@ -174,14 +175,13 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     /** The Episode that a seek on its way was meant for. */
     private var seekFor: String? = null
     private var pressedPlayAt = NotPressed
-    /** What a tap asked the other Device for, and when. */
-    private var askedThere: Pair<Boolean, Long>? = null
     /** A seek landed after Play was pressed, so the answer to that press has an older place. */
     private var seekAfterPress = false
     /** [CorePlayingEffect.Start] came, but no sound yet. */
     private var awaitingSound = false
     private var told: Told? = null
-    private val rewinds = ArrayDeque<suspend () -> Unit>()
+    /** Rewinds that wait for the rules' word, with their Playlists. */
+    private val rewinds = mutableListOf<Pair<String, suspend () -> Unit>>()
     private var other: OtherPlayback? = null
 
     override fun onCreate() {
@@ -213,6 +213,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             tell()
             devices.send(CorePlayingEvent.WantsToResume(CoreResumeReason.INTERRUPTION))
         } })
+        outputs = PlaybackOutputs(this, ::outputLost)
         preparation = PlaybackPreparation {
             ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, streams), podcastExtractors()))
                 .setAudioAttributes(audio.audioAttributes, false).build().also { it.setPriorityTaskManager(streams.playbackPriorities) }
@@ -548,9 +549,9 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         press(CorePlayingButton.Play, canAsk, exactPlace)
     }
     private fun pick(item: CorePlayingItem, how: How, canAsk: Boolean = true, exact: Boolean = false) {
-        picked = Pick(item.episodeId, how)
+        picked = Pick(item.episodeId, item.playlistId, how)
         pressedPlayAt = SystemClock.elapsedRealtime()
-        press(CorePlayingButton.PlayEntry(item), canAsk, exact || exactPlace && item.episodeId == info?.episodeId)
+        press(CorePlayingButton.PlayEntry(item), canAsk, exact || exactPlace && isLoaded(item))
     }
     /** With the place, speed and Sleep timer it would have here. Without a Playlist it is for the active one. */
     private suspend fun itemFor(session: Session, episode: String, playlist: String?, at: Double? = null): CorePlayingItem {
@@ -567,6 +568,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         is CoreSleepStatus.ChapterEnd -> CorePlayingSleep.ChapterEnd
         CoreSleepStatus.EpisodeEnd -> CorePlayingSleep.EpisodeEnd
     }
+    /** In another Playlist the same Episode has a place of its own. */
+    private fun isLoaded(item: CorePlayingItem) = item.episodeId == info?.episodeId && item.playlistId == playlistId
     private fun current(): CorePlayingItem? = info?.let {
         CorePlayingItem(it.episodeId, playlistId, position(), knownDuration(), shortSpeed(audio.playbackParameters.speed), currentSleep())
     }
@@ -594,7 +597,9 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             }
             CorePlayingEffect.PauseAndReport -> enqueue { yieldSound() }
             is CorePlayingEffect.Do -> enqueue { carryOut(effect.button) }
-            CorePlayingEffect.Rewind -> rewinds.removeFirstOrNull()?.let(::enqueue)
+            is CorePlayingEffect.Rewind -> takeRewind(effect.playlistId)?.let(::enqueue)
+            // A message says that the other Device didn't answer.
+            is CorePlayingEffect.RewindDropped -> takeRewind(effect.playlistId)
             is CorePlayingEffect.Tell -> model.tellPlaying(effect.message)
         }
     }
@@ -610,9 +615,9 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     }
     private suspend fun carryOutStart(answer: CorePlayingItem, isPick: Boolean) {
         val session = model.session.value ?: return
-        val item = if (seekAfterPress && !isPick && answer.episodeId == info?.episodeId) answer.copy(position = position()) else answer
+        val item = if (seekAfterPress && !isPick && isLoaded(answer)) answer.copy(position = position()) else answer
         seekAfterPress = false
-        val pick = picked?.takeIf { isPick && it.episode == item.episodeId }
+        val pick = picked?.takeIf { isPick && it.episode == item.episodeId && it.playlist == item.playlistId }
         picked = null; chosen = null; interrupted = false; pressedPlayAt = NotPressed
         preparation.drop()
         val allowed = focus.take()
@@ -742,6 +747,14 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             }
         }
     }
+    /** The headphones are gone. The player pauses itself for that, but only while it plays. After a call
+     * it may be about to go on, and playback may be on its way here: that would come out of the speaker. */
+    private fun outputLost() {
+        if (audio.playWhenReady) return
+        interrupted = false
+        devices.send(CorePlayingEvent.OutputLost)
+        enqueue { publish() }
+    }
     private fun silenced(forGood: Boolean) {
         val playing = wanted()
         // At once, because the queue can be busy. What it does meanwhile must not give the focus back.
@@ -858,13 +871,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         // A second tap can come before the answer to the first.
         val starting = SystemClock.elapsedRealtime() - pressedPlayAt < 500 && devices.view.value.question == null
         when {
-            there != null -> {
-                // Until it has answered, a second tap means the opposite of the first.
-                val now = SystemClock.elapsedRealtime()
-                val plays = askedThere?.takeIf { now - it.second < 2_000 }?.first ?: there.playing
-                askedThere = !plays to now
-                press(if (plays) CorePlayingButton.Pause else CorePlayingButton.Play)
-            }
+            there != null -> press(if (there.playing) CorePlayingButton.Pause else CorePlayingButton.Play)
             wanted() || starting || devices.view.value.moving -> press(CorePlayingButton.Pause)
             else -> pressPlay(canAsk = true)
         }
@@ -914,9 +921,12 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     override fun restore() = enqueue { if (info == null) follow() }
     override fun flush() = enqueue { coordinator.flush() }
     override fun rewind(playlist: String, action: suspend () -> Unit) {
-        rewinds += { reloadAround(playlist, action) }
+        rewinds += playlist to { reloadAround(playlist, action) }
         devices.send(CorePlayingEvent.WantsToRewind(playlist))
     }
+    /** The oldest one of this Playlist. */
+    private fun takeRewind(playlist: String) =
+        rewinds.indexOfFirst { it.first == playlist }.takeIf { it >= 0 }?.let { rewinds.removeAt(it).second }
     override fun playlistAction(affected: String?, action: suspend () -> Unit) = enqueue { reloadAround(affected, action) }
     private suspend fun reloadAround(affected: String?, action: suspend () -> Unit) {
         val reload = affected == null || affected == playlistId
@@ -1094,7 +1104,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         val on = bar as? CorePlayingBar.PlayingOn
         val device = on?.device ?: (bar as? CorePlayingBar.Lost)?.device
         val next = if (device == null || session == null) null else readOther(session, device, on)
-        next?.expected = other?.expected?.takeIf { on?.waiting == true }
+        // From here it counts at the speed of now, or stands still.
+        next?.expected = other?.takeIf { on?.waiting == true && it.expected != null && it.metadata.episodeId == next.metadata.episodeId }?.let {
+            if (it.playing == next.playing) it.expected else it.position() to SystemClock.elapsedRealtime()
+        }
         other = next
         if (next == null) {
             model.elsewhere.value = null
@@ -1182,6 +1195,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         coordinator.stop()
         preparation.drop()
         focus.give()
+        outputs.close()
         cancelPrefetch()
         scope.cancel()
         model.playbackHost = null
@@ -1332,7 +1346,7 @@ private const val SamePlace = 0.5
 
 /** How something was picked, which decides what Play records for it. */
 private enum class How { Now, Row, Entry, Switch }
-private class Pick(val episode: String, val how: How)
+private class Pick(val episode: String, val playlist: String?, val how: How)
 private class Chosen(val item: CorePlayingItem, val how: How, val at: Long)
 
 /** Media3 has speeds as Float, where 1.2 isn't the 1.2 that was saved. */

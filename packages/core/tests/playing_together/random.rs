@@ -31,9 +31,9 @@ fn story(seed: u64) -> Option<String> {
     }
     for _ in 0..14 {
         let i = dice.roll(3) as usize;
-        let episode = dice.of(&["e", "f"]);
+        let episode = dice.of(&["e", "f", "e@walk"]);
         let ask = dice.roll(3) > 0;
-        let what = dice.roll(22);
+        let what = dice.roll(24);
         let mut person = world.now;
         story.push(format!("{person} d{i} #{what} {episode} ask={ask}"));
         match what {
@@ -55,6 +55,16 @@ fn story(seed: u64) -> Option<String> {
             13 => world.relaunch(i),
             14 if dice.roll(3) == 0 => world.restart_server(),
             15 => world.rewind(i),
+            22 => {
+                world.rewind_of(i, "walk");
+                world.rewind_of(i, dice.of(&["default", "walk"]));
+            }
+            23 => {
+                world.output_lost(i);
+                person = world.now;
+                world.run(dice.of(&[20, 400]));
+                world.devs[i].no_output = false;
+            }
             // A call of 3 seconds.
             16 if world.plays(i) => {
                 world.interrupt(i);
@@ -137,7 +147,7 @@ fn settled(world: &mut World) {
             let real = world.place(*i).unwrap();
             let there = item.position + ago as f64 / 1000.0;
             if id != format!("d{i}")
-                || item.episode_id != real.episode_id
+                || !item.same_entry(&real)
                 || (there - real.position).abs() > 3.0
             {
                 let wrong = format!("d{i} plays {real:?}, the server says {id} {item:?}");
@@ -151,7 +161,7 @@ fn settled(world: &mut World) {
     }
     for i in 0..3 {
         let view = world.view(i);
-        if view.moving || !view.available {
+        if view.moving || !view.available || world.rewinds(i) > 0 {
             world.wrong.push(format!("d{i} hangs: {view:?}"));
         }
     }

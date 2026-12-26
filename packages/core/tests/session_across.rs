@@ -189,6 +189,7 @@ fn device(id: &str, item: PlayingItem) -> PlayingDevice {
         name: "Pixel".into(),
         kind: DeviceKind::Android,
         takeover: 9,
+        press: 109,
         here: id == "me",
         state: PlayingState::Playing,
         reachable: true,

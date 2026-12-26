@@ -389,17 +389,25 @@ public final class PlaybackController {
     func interrupt(_ reason: CoreResumeReason) {
         // Nothing to go on with means none from an earlier call either: iOS doesn't always say that one ended.
         let played = playsHere
-        pauseForOutputChange()
+        fallSilent()
         interrupted = played ? reason : nil
+        // What waits to start must not play into the call.
+        if !played { playing?.outputLost() }
     }
 
+    /// The headphones are gone. Also while this is silent: after a call it may be about to go on, and
+    /// playback may be on its way here.
+    func pauseForOutputChange() {
+        guard !closed else { return }
+        fallSilent()
+        playing?.outputLost()
+    }
     /// Silence the adapter immediately, before any queued database work.
     /// A pending source load must not start on the replacement route.
-    func pauseForOutputChange() {
+    private func fallSilent() {
         guard !closed else { return }
         interrupted = nil
         outputPauses += 1
-        if playing?.view.moving == true { playing?.choose(.cancel) }
         let last = silence()
         enqueue { controller in
             defer { controller.outputPauses -= 1 }
@@ -1093,8 +1101,9 @@ public final class PlaybackController {
     /// The end of a call, or a wake. `playing` decides whether this Device goes on.
     func goOn(after reason: CoreResumeReason) { playing?.wantsToResume(reason) }
 
-    /// Returns once the Device that plays this Playlist, if it is another one, has paused.
-    func prepareRewind(_ playlistID: String) async { await playing?.askRewind(playlistID) }
+    /// Returns once the Device that plays this Playlist, if it is another one, has paused. False when
+    /// the Rewind was dropped, which the player says.
+    func prepareRewind(_ playlistID: String) async -> Bool { await playing?.askRewind(playlistID) ?? true }
 
     // MARK: Player
 

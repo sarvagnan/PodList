@@ -58,8 +58,8 @@ public enum NowPlayingMapping {
             let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs.map(\.uid) ?? []
             let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid)
             MainActor.assumeIsolated {
-                // Headphones that carry the call now, and the sound again afterwards, aren't gone.
-                if self?.controller?.interrupted != nil, Self.sameOutput(before, now) { return }
+                // Headphones that carry the call now, or the sound again after it, aren't gone.
+                if self?.controller?.playsHere != true, Self.sameOutput(before, now) { return }
                 self?.controller?.pauseForOutputChange()
             }
         })

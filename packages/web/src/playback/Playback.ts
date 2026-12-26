@@ -249,8 +249,9 @@ export class Playback extends Context.Service<
     /** The last thing to say once, briefly. */
     readonly told: SubscriptionRef.SubscriptionRef<Told | null>
     readonly choose: (choice: PlayingChoice) => Effect.Effect<void>
-    /** Completes once nothing plays that Playlist elsewhere, so that it can be rewound. */
-    readonly beforeRewind: (playlistId: string) => Effect.Effect<void>
+    /** Completes once nothing plays that Playlist elsewhere, so that it can be rewound. False
+     * when that took too long: then nothing may be recorded, and `told` says so. */
+    readonly beforeRewind: (playlistId: string) => Effect.Effect<boolean>
     readonly play: Effect.Effect<void>
     readonly pause: Effect.Effect<void>
     readonly stop?: Effect.Effect<void>
@@ -354,6 +355,8 @@ export class Playback extends Context.Service<
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             client.stop()
+            for (const { done } of rewinding.splice(0))
+              Deferred.doneUnsafe(done, Effect.succeed(false))
           })
         )
         /** What the last effect set off, for whoever pressed to wait for. */
@@ -376,7 +379,11 @@ export class Playback extends Context.Service<
           if (dropped) run(Deferred.succeed(dropped.done, null))
         }
         let speedFor: { readonly scope: "all" | "podcast"; readonly clear: boolean } | null = null
-        let rewinding: Deferred.Deferred<void> | null = null
+        /** Rewinds that wait for the other Device, the oldest first. */
+        let rewinding: Array<{
+          readonly playlistId: string
+          readonly done: Deferred.Deferred<boolean>
+        }> = []
         let preparing: number | null = null
         /** The server took part, so playback may move while this computer sleeps. */
         let shared = false
@@ -1026,7 +1033,8 @@ export class Playback extends Context.Service<
           if (asked === null || bar._tag !== "PlayingOn" || !bar.controlling || !bar.waiting)
             return view
           const { item } = bar.device
-          if (item.episodeId !== asked.item.episodeId) return view
+          if (item.episodeId !== asked.item.episodeId || item.playlistId !== asked.item.playlistId)
+            return view
           const device = {
             ...bar.device,
             item: { ...item, position: asked.item.position },
@@ -1138,7 +1146,9 @@ export class Playback extends Context.Service<
         /** Starts sound. Nothing else does. */
         const begin = (item: Playing.Item, isPick: boolean) =>
           Effect.gen(function* () {
-            const mine = isPick && picked?.episodeId === item.episodeId ? picked : null
+            const isMine =
+              picked?.episodeId === item.episodeId && picked.playlistId === item.playlistId
+            const mine = isPick && isMine ? picked : null
             if (mine) picked = null
             else dropPick()
             opening = item
@@ -1335,10 +1345,12 @@ export class Playback extends Context.Service<
             case "PauseAndReport":
               run(yieldPlayback)
               return
-            case "Rewind": {
-              const waiting = rewinding
-              rewinding = null
-              if (waiting) run(Deferred.succeed(waiting, undefined))
+            case "Rewind":
+            case "RewindDropped": {
+              const waiting = rewinding.find((r) => r.playlistId === effect.playlistId)
+              if (waiting === undefined) return
+              rewinding = rewinding.filter((r) => r !== waiting)
+              run(Deferred.succeed(waiting.done, effect._tag === "Rewind"))
               return
             }
             case "Tell":
@@ -1409,14 +1421,15 @@ export class Playback extends Context.Service<
         const choose = (choice: PlayingChoice) => Effect.asVoid(send({ _tag: "Choose", choice }))
         const beforeRewind = (playlistId: string) =>
           Effect.gen(function* () {
-            if (!(yield* ready)) return
+            if (!(yield* ready)) return true
             const { bar } = client.view()
-            const done = Deferred.makeUnsafe<void>()
-            rewinding = done
+            const done = Deferred.makeUnsafe<boolean>()
+            rewinding.push({ playlistId, done })
             client.send({ _tag: "WantsToRewind", playlistId })
-            yield* Deferred.await(done)
+            if (!(yield* Deferred.await(done))) return false
             // Its last report, so that Undo knows of it.
             if (bar._tag === "PlayingOn") yield* Effect.ignore(engine.sync)
+            return true
           })
 
         const pause = Effect.flatten(press({ _tag: "Pause" }))

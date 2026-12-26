@@ -667,7 +667,7 @@ public final class PlaylistEditingModel {
     }
 
     public func rewind(_ id: String, to: Int64) async -> Bool {
-        await player()?.prepareRewind(id)
+        guard await player()?.prepareRewind(id) ?? true else { return false }
         return await edit([.rewind(playlistId: id, to: to)], name: "Rewind", reload: true)
     }
 
@@ -683,7 +683,7 @@ public final class PlaylistEditingModel {
 
     func rewind(_ id: String, to: Int64, confirming preview: RewindPreview) async -> RewindResult {
         var result = RewindResult.failed
-        await player()?.prepareRewind(id)
+        guard await player()?.prepareRewind(id) ?? true else { return .failed }
         let now = Self.now
         let succeeded = await performEdit(name: "Rewind", message: nil, reload: true, start: false,
                                           undoManager: nil, rewindChanged: { result = .changed($0) }) { state in

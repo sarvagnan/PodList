@@ -51,7 +51,7 @@ An iPhone or iPad is reachable while it plays. iOS suspends the app soon after a
 | Case | Result |
 | --- | --- |
 | Play on the same Episode that plays elsewhere | Ask: Move here, or Control |
-| Play on a different Episode | Ask: play it here (the other pauses), or play it there |
+| Play on a different Episode, or on the same one in another Playlist | Ask: play it here (the other pauses), or play it there |
 | Two Devices press Play together | The server takes them in order. The later one plays, the earlier one pauses |
 | The other Device played offline and reconnects while this one plays | The latest press of Play keeps playing and the other pauses and says why. If the two places differ by more than a minute, the other place is offered as a jump |
 | Both offline from each other | Both can play. Settled as above on reconnecting. Listening time from both is kept, as now |
@@ -59,6 +59,7 @@ An iPhone or iPad is reachable while it plays. iOS suspends the app soon after a
 | The other Device crashes, sleeps or runs out of battery | Becomes "lost" after 30 seconds, then Continue here |
 | A Mac wakes and wants to go on, but playback has moved | Stays paused |
 | A phone call or alarm ends after playback has moved | Stays paused |
+| The headphones are pulled out during a call, just after it, or while playback moves here | Stays silent. It would come out of the speaker |
 | A press arrives late | Dropped 5 seconds after it was made, wherever it waited. A Device must never start making noise minutes later |
 | A command meant for an earlier Episode | Refused, and the controls refresh |
 | Two Devices control the same one | Allowed. Commands are taken in order and both see the result |
@@ -80,10 +81,11 @@ The simplest safe behaviour, where the cases above left something open.
 | --- | --- |
 | Playback moves away from a Device that isn't connected | Nobody waits for it. The move is done at once, and it hears of it when it comes back |
 | Play while the other Device is paused or lost | Plays here without a question. A place that the person chose, like a Chapter, stays that place. Otherwise the newest place counts, see the next row |
+| The same Episode in two Playlists | Two Entries, each with its own Position ([ADR 0001](../adr/0001-position-is-per-entry.md)). A place in one says nothing about the other: not which is the newest, not for Move here, Continue here, the question or the jump. An Episode outside a Playlist is a third place. Only a command goes by the Episode alone: a Pause for what somebody hears is right, whichever Playlist it plays from by now |
 | Which place is the newest | What was heard here, a seek and a Rewind here count from that moment. The other Device's place counts if it is newer and it stopped less than 2 minutes ago: by then the Library here has synced. If the Library is behind by 20 seconds of audio or less, that is the same listening saved a little earlier, and the other place counts at any age. Continue here follows the same rule |
 | A question stands for a while, and the place of that Episode changes elsewhere meanwhile | The place from when Play was pressed counts, or the newer one if that Episode is loaded here, paused. If the other Device got to that Episode itself, it goes on there |
 | A Device listened without a connection | The server takes the newer place from its synced Positions, so the bar and Continue here on every Device have it too. After a Rewind the Library's places count |
-| Another Device was further along, and this one won | Only the winner offers the jump, only for the same Episode, and only if the places are over a minute apart |
+| Another Device was further along, and this one won | Only the winner offers the jump, only for the same Entry, and only if the places are over a minute apart |
 | Two presses close together, and one Device was cut off meanwhile | It says whether Play was pressed there since it last held playback. If not, the order the server saw counts, not an age that a slow network made look younger |
 | A Device reconnects while it plays, and the winner has paused since | A Device that playback was moved away from pauses. Only a new press of Play takes playback back. One that never held playback goes on: nothing else plays then |
 | Play was pressed here before the server heard of a newer press elsewhere | The newer press wins, whichever arrives first. A Device tells the time of a press by the server's clock, so its own clock doesn't matter |
@@ -95,26 +97,33 @@ The simplest safe behaviour, where the cases above left something open.
 | A Device takes long to fetch its commands | The time that took counts towards the 5 seconds |
 | The answer to a move takes over 5 seconds | The move is given up and says that the other Device didn't answer. If it had stopped by then, it stays paused |
 | The audio takes over 30 seconds to get ready | The move is given up, and the other Device goes on. Until then "moving" shows that it is on its way, and it can be cancelled. The 5 seconds of a press count from when the audio is ready |
-| The other Device goes on to its next Episode during a move | The next one is made ready here, then starts |
+| Playback was moved here, and moved on to a third Device before the answer got here | Nothing starts. What was said last is newer than the answer, so this Device only says where it moved to |
+| Play is pressed on the other Device during a move, for the same Episode or another | That press is later, so it wins: it plays there, and this one says so. The server gives every press on the Playing Device a number (`press`), and a move names the one it saw. The takeover number stays, so commands on their way and a Device that controls it stay right. A move begun after that press wins again |
+| Play is pressed on a Device just as playback moves away from it | It asks the server which press was later before it stops. Both can sound for that moment, as when two press Play together |
+| The other Device goes on to its next Episode during a move | The next one is made ready here, then starts. Next, pressed there, counts the same: nobody pressed Play |
 | Playback moves to a third Device during a move | That one plays, this one says so, also while the audio still gets ready here |
 | Another Episode is picked here during a move | It replaces the move without a question, and starts when the other Device has stopped |
 | A move is cancelled while the other Device stops | That one stays paused. What was loaded here stays loaded |
 | Play is pressed before the server has answered, just after launch | Plays here at once, as when offline. The latest press wins |
 | Another Episode is picked from afar | A sleep timer with a time that runs there goes on, as when it is picked there. "End of Chapter" and "end of Episode" end with the Episode before |
 | The Episode that already plays here is picked in a list | It goes on where it is: the place in the Library is up to 15 seconds old, or from another Device. A place that the person chose still counts |
-| Nothing plays any more when a move is ready, and the Library has a newer place | The newer place counts, for example after a Rewind elsewhere |
+| A move is ready, the Library has a newer place meanwhile, and nothing plays any more or nobody says where the other Device stopped | The newer place counts, for example after a Rewind elsewhere |
 | The server is gone, or has just restarted, when a move is ready | It goes on where the other Device was last heard. That can repeat what played since, and skips nothing |
 | The connection breaks | What was known counts for another 10 seconds. After that this Device is offline and the feature hides. The place it last heard of still counts, if it is the newest |
+| The app was suspended for 5 seconds or more just as it wanted to go on after a call | Stays paused |
 | A phone call ends, and the server can't be reached | Goes on, as now: a phone without a network must not stay silent |
 | A computer wakes, and the server doesn't answer within 3 seconds | Stays paused |
 | A Device pauses and leaves the screen | Stays connected for a minute, so it can be started from afar for that long |
 | A Device from before version 13 plays | "Played on Pixel 2 minutes ago", for an hour. Its Positions are all that is known, so it can't be paused from here |
 | Rewind while the other Device plays that Playlist | This Device takes over, paused. Then it rewinds, after 4.5 seconds at most |
+| A Rewind waited for over 5 seconds, because the app was suspended or its tab hidden | Dropped like any press that is over 5 seconds old. Nothing is recorded, and the app says that the other Device didn't answer |
+| Several Rewinds while the first still waits | They wait together, and each one goes on or is dropped. One of a Playlist that nobody else plays goes on at once |
 | Play here while a Rewind waits for the other Device | Does nothing. The places change with the Rewind, so an older one would be saved again |
-| A jump or a Rewind here during a move | The jump does nothing: the place is only known when playback is here. A Rewind of that Playlist ends the move |
+| A jump or a Rewind here during a move | The jump does nothing: the place is only known when playback is here. A Rewind of that Playlist ends the move, and waits for the other Device to stop if it was asked to already |
 | A Chapter of the same Episode is chosen while controlling | The other Device plays from there |
 | The same Episode is picked from another Playlist while controlling | The other Device plays it there, from its place in that Playlist |
-| The server is put back to an older version | Noticed 5 seconds after connecting. From then on everything is as before, also after a wake |
+| The server is put back to an older version | Noticed 5 seconds after connecting. From then on everything is as before, also after a wake. What the newer server said last is forgotten, so the Library's places count. A connection that only broke keeps it |
+| Something arrives after its deadline, before the app's clock has rung for it | The deadline counts: audio that got ready after 30 seconds moves nothing |
 | An app quits, or changes its server, while playback is there | It says that it paused. It waits for that for 1 second at most |
 | More than 16 commands wait for a Device | The next is refused, as if it didn't answer |
 
@@ -171,7 +180,8 @@ The library decides, the app plays. An app says what happened, and does what it 
 | `StartFailed(needsClick)` | The sound of `Start` didn't come |
 | `Yielded(item)` | The answer to `PauseAndReport`, with the exact place |
 | `WantsToResume(reason)` | Instead of playing when a call or another app's sound ends (`interruption`), or the computer wakes (`wake`). Pause and send `Player` when it begins |
-| `WantsToRewind(playlistId)` | A person chose Rewind, before anything is recorded |
+| `OutputLost` | The headphones were pulled out or switched off, or the speaker went away. Also while nothing plays here, and above all then: it ends a wish to go on and a move. It never pauses a Device that is controlled |
+| `WantsToRewind(playlistId)` | A person chose Rewind, before anything is recorded. Exactly one `Rewind` or `RewindDropped` with this Playlist follows |
 
 An `item` is the Episode, its Playlist (none if it plays outside one), the Position in seconds, the duration, the speed it plays at and the sleep timer.
 
@@ -184,7 +194,8 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `Abandon(id)` | Throw away what was prepared |
 | `PauseAndReport` | Pause, save the Position and listening time as on any pause, sync, and switch the sleep timer off. Then `Yielded`, with the sleep timer as it was before: it goes along |
 | `Do(button)` | What this button does on this Device today: `Pause`, `Seek`, `Skip`, `Next`, `Previous`, `SetSpeed`, `SetSleep`. While paused it doesn't start sound. After a `Pause`, the others are told at once that it is paused; if `Player` hasn't said so within a second, they are told that it plays on |
-| `Rewind` | Go on with the Rewind |
+| `Rewind(playlistId)` | Go on with the oldest Rewind of this Playlist that waits |
+| `RewindDropped(playlistId)` | Forget that one and record nothing. `Tell` says why. An app that ends its rules, for a change of server or on quitting, drops those that still wait itself |
 | `Tell(message)` | Say it once, briefly |
 
 **Only `Start` starts sound.** Nothing else in the app may: not a sync, a wake, a route change or the end of a call. An Episode that plays may go on to the next one.
@@ -207,11 +218,11 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `available` is false | Nothing of this feature |
 | `bar`: `Nothing` | This Device's own player |
 | `bar`: `PlayingOn(device, …)` | "Playing on Pixel", the Episode and its Position. **Move here** sends `moveHere`. **Control** sends `control`, and is off when `canControl` is false |
-| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. Show Play or Pause as pressed until then, or a quick second press repeats the first (the web and GPUI apps do). **Stop controlling** sends `releaseControl` |
+| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. Show Play or Pause as pressed until then, or a quick second press repeats the first. Go by the same value for what is shown and for what the next press means. It ends when `waiting` does, when another Entry plays there or the Device isn't controlled any more, and after half a second if `waiting` never came. **Stop controlling** sends `releaseControl` |
 | `bar`: `Lost(device)` | "Pixel stopped answering", when it was last heard (`heardAt`), and **Continue here**, which sends `continueHere` |
 | `bar`: `RecentlyPlayed(name, …)` | "Played on Pixel 2 minutes ago", quietly. This Device's own player stays |
-| `question`, `sameEpisode` | "Playing on Pixel": **Move here** (`moveHere`), **Control** (`control`), Cancel (`cancel`) |
-| `question`, another Episode | "Pixel is playing": **Play here** (`playHere`), **Play on Pixel** (`playThere`), Cancel (`cancel`) |
+| `question`, `sameEpisode`: the same Entry | "Playing on Pixel": **Move here** (`moveHere`), **Control** (`control`), Cancel (`cancel`) |
+| `question`, another Entry | "Pixel is playing": **Play here** (`playHere`), **Play on Pixel** (`playThere`), Cancel (`cancel`) |
 | `moving` | That playback is on its way here. A press of Pause or `cancel` stops it |
 | `offer` | "Jump to 34:10, from Pixel": `jump` or `dismissJump` |
 
@@ -245,9 +256,10 @@ A question that is gone from the view was settled: close it.
 - It knows that the computer slept when the clock on the wall ran 10 seconds ahead of the steady one. It then pauses before it asks to go on.
 - A paused Entry follows a Position that another Device reported, as in the web app, so Play goes on at the right place.
 - Quitting waits at most 1.5 seconds for the server to hear of the pause.
-- **While another Device plays and isn't controlled, only Play works here.** The menus switch off Stop, Back, Forward, the Chapters, speed and the sleep timer, and the session ignores them from anywhere else, as from the arrow keys. They would change an Episode that nobody sees. During a move, Stop and Pause end the move.
+- **While another Device plays and isn't controlled, only Play works here.** The menus switch off Stop, Back, Forward, the Chapters, speed and the sleep timer, and the session ignores them from anywhere else: the arrow keys, the media keys and the system's controls. They would change an Episode that nobody sees. During a move, Stop and Pause end the move.
 - Play asks about what the bar shows. Space, the menus and Play for the Active Playlist ask the same.
 - `podlist play` and `podlist pause`, and the same tools of MCP, do what they say, also for a controlled Device. Only the media keys switch, see [above](#media-keys-and-the-systems-controls). While another Device is only watched, `play` moves playback here, and the tools for seeking, skipping and speed answer that the Episode plays there.
+- It doesn't know when headphones are pulled out: the sound goes to the system's output of the moment, and nothing pauses for that. So it never sends `OutputLost`. The web app doesn't either: a browser pauses a page that plays by itself, and tells one that is silent nothing without the right to use the microphone.
 - Play in the Dock menu and the Jump List moves playback here without a question, as the window may be hidden.
 - A Play choice made before the server has said its version is kept as one that nobody has heard yet. If the server shares choices, it is recorded as a new choice, not as one from before they were shared. This also holds after a restart.
 - The rules and the player live in the session, so MCP and the command-line tool go through them too. Such a call is answered when it is known what became of it.
@@ -262,7 +274,7 @@ How each screen looks is in [mac.md](mac.md#player-bar), [iphone.md](iphone.md#l
 - **The system's Now Playing display** stays empty of the other Device's Episode while it only plays there. While controlling, it shows that Episode, with “on Pixel” after the podcast's name. The system sends the media keys, the headphone buttons and the lock screen's buttons only to the app that says it plays, and those have to control the other Device. So the display is needed, and the name says where the sound is. This app makes no sound meanwhile, and iOS can still give the display to another app that does.
 - The question on Play is a system alert. If no window can show it, it isn't asked, and playback moves here.
 - `PlayEntry` that arrives from another Device (Play on Pixel) is recorded here as a pick, like any other Play.
-- An interruption, a route change and sleep pause the player. After a call or a wake, the app sends `WantsToResume` and waits for `Start`. It doesn't if someone pressed Pause meanwhile, the headphones were pulled out, or playback moved away. iOS doesn't always say that a call or another app's sound ended, so one that never ended counts no more once playback goes on by hand, or another begins while it is silent here.
+- An interruption, a route change and sleep pause the player. After a call or a wake, the app sends `WantsToResume` and waits for `Start`. It doesn't if someone pressed Pause meanwhile, the headphones were pulled out, or playback moved away. Headphones that are pulled out while it waits for `Start`, or a new call, end that wait and a move with `OutputLost`. iOS doesn't always say that a call or another app's sound ended, so one that never ended counts no more once playback goes on by hand, or another begins while it is silent here.
 - While controlling, the Play and Pause buttons and the system's display show what was pressed until the other Device has done it, or didn't answer.
 - When a pick can't be recorded after its `Start`, for example because the Entry is gone, the app says `StartFailed`, or that the Episode from before still plays.
 - For a change of server, `stop()` runs away from the main thread. The app carries out no effect after it, also none that it already has.

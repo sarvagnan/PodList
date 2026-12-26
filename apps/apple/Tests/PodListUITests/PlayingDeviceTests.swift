@@ -357,9 +357,48 @@ struct PlayingDeviceTests {
     @Test func rewindWaitsUntilTheOtherDeviceHasPaused() async throws {
         let bench = try await PlayingBench()
         bench.hub.pixelPlays("b", at: 40); await bench.settle()
-        await bench.player.prepareRewind("default")
+        #expect(await bench.player.prepareRewind("default"))
         #expect(bench.hub.owner == "here" && !bench.hub.playing && bench.sounding.isEmpty)
         await bench.player.shutdown()
+    }
+
+    /// The app was suspended meanwhile. Nobody expects that Rewind any more.
+    @Test func aRewindThatWaitedTooLongIsDroppedAndSaysSo() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        bench.hub.pixelTakesLongToStop()
+        let editing = bench.editing
+        let late = Task { await editing.rewind("default", to: 0) }
+        await bench.until { bench.hub.requests.contains("Take") }
+        let before = try await bench.state
+        bench.clock.advance(6); bench.hub.tick()
+        #expect(await late.value == false)
+        await bench.settle()
+        #expect(bench.said == ["Pixel didn’t answer"])
+        #expect(try await bench.state == before, "nothing was recorded")
+        // The next one doesn't run the old one first.
+        bench.hub.pixelPlays("b", at: 40); await bench.settle()
+        #expect(await bench.player.prepareRewind("another"), "that Playlist plays nowhere")
+        await bench.player.shutdown()
+    }
+
+    @Test func everyRewindThatWaitsEndsOnce() async throws {
+        let bench = try await PlayingBench()
+        let player = bench.player
+        func rewind() -> Task<Bool, Never> { Task { await player.prepareRewind("default") } }
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        bench.hub.pixelTakesLongToStop()
+        let both = [rewind(), rewind()]
+        await bench.settle()
+        #expect(bench.hub.requests.filter { $0 == "Take" }.count == 1)
+        bench.hub.pixelHasStopped()
+        for one in both { #expect(await one.value) }
+        // Another Library opens, or the app quits.
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        let last = rewind()
+        await bench.settle()
+        await player.shutdown()
+        #expect(await last.value == false)
     }
 
     @Test func anEntryPlaysOnceItsQuestionIsAnswered() async throws {
@@ -477,6 +516,46 @@ struct PlayingDeviceTests {
         bench.player.pauseForOutputChange(); await bench.settle()
         system.goesOn(); await bench.settle()
         #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    /// The call is over, but whether this Device goes on isn't decided before the server answers.
+    @Test func headphonesPulledOutJustAfterACallLeaveItSilent() async throws {
+        let pull: @MainActor (PlaybackController, SystemPlayback) -> Void = { player, _ in player.pauseForOutputChange() }
+        let call: @MainActor (PlaybackController, SystemPlayback) -> Void = { _, system in system.pauses(.interruption) }
+        for (what, sounds) in [(nil, 1), (pull, 0), (call, 0)] as [((@MainActor (PlaybackController, SystemPlayback) -> Void)?, Int)] {
+            let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+            bench.player.play(); await bench.settle()
+            system.pauses(.interruption); await bench.settle()
+            bench.hub.disconnect(); await bench.settle()
+            system.goesOn(); await bench.settle()
+            #expect(bench.sounding.isEmpty)
+            what?(bench.player, system); await bench.settle()
+            bench.hub.connect(); await bench.settle()
+            #expect(bench.sounding.count == sounds)
+            await bench.player.shutdown()
+        }
+    }
+
+    @Test func headphonesPulledOutEndAMove() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        bench.hub.pixelTakesLongToStop()
+        bench.playing.choose(.moveHere)
+        await bench.until { bench.hub.requests.contains("Take") }
+        bench.player.pauseForOutputChange(); await bench.settle()
+        #expect(!bench.playing.view.moving)
+        bench.hub.pixelHasStopped(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    @Test func headphonesPulledOutHereDoNotPauseWhatIsControlled() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 40); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        bench.player.pauseForOutputChange(); await bench.settle()
+        #expect(bench.hub.commands.isEmpty && bench.playing.controlling && bench.player.wantsPlayback)
         await bench.player.shutdown()
     }
 

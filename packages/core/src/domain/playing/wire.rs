@@ -31,6 +31,14 @@ pub struct PlayingItem {
     pub sleep: Option<PlayingSleep>,
 }
 
+impl PlayingItem {
+    /// The same Episode in the same Playlist, or outside any. A Position belongs to that, and
+    /// says nothing about the Episode in another Playlist (ADR 0001).
+    pub fn same_entry(&self, other: &Self) -> bool {
+        self.episode_id == other.episode_id && self.playlist_id == other.playlist_id
+    }
+}
+
 /// The sleep timer that is running.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "_tag", rename_all_fields = "camelCase")]
@@ -113,7 +121,8 @@ pub enum PlayingAction {
         playing: bool,
         /// Go on from the other Device's place, instead of from `item`.
         continues: bool,
-        /// The takeover that the person saw playing and moved from, so they pressed after it.
+        /// The [`PlayingDevice::press`] that the person saw and moved from, so they pressed after
+        /// it, whatever the times say.
         from: Option<i64>,
         /// When Play was pressed, on the server's clock. A later press elsewhere wins.
         pressed_at: i64,
@@ -269,6 +278,9 @@ pub struct PlayingDevice {
     pub here: bool,
     /// Rises each time playback moves, also across restarts of the server.
     pub takeover: i64,
+    /// Which press of Play it goes by. Rises with each one that the server hears of, there or
+    /// on another Device, and stays when the next Episode starts by itself.
+    pub press: i64,
     pub state: PlayingState,
     /// It is connected, so it can be controlled.
     pub reachable: bool,
@@ -285,7 +297,9 @@ pub struct PlayingDevice {
 pub struct PlayingOffer {
     pub id: i64,
     pub name: String,
+    /// It is a place in this Entry.
     pub episode_id: String,
+    pub playlist_id: Option<String>,
     pub position: f64,
 }
 

@@ -2,6 +2,7 @@ package app.podlist
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import app.podlist.data.PortableLibrary
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,7 @@ import uniffi.podlist_core_ffi.CorePlayingEvent
 import uniffi.podlist_core_ffi.CorePlayingHost
 import uniffi.podlist_core_ffi.CorePlayingInterface
 import uniffi.podlist_core_ffi.CorePlayingItem
+import uniffi.podlist_core_ffi.CorePlayingSleep
 import uniffi.podlist_core_ffi.CorePlayingView
 
 /**
@@ -34,12 +36,19 @@ internal class PlayingDevices(
     private var visible = false
     private var player: CorePlayingEvent.Player? = null
 
-    /** The other Device while the buttons here work it. */
+    /** The Playlists of the Rewinds that wait for the rules' word. Each one gets it once, also when they end first. */
+    private val rewinding = mutableListOf<String>()
+    private var asked: Asked? = null
+
+    /** The other Device while the buttons here work it. It plays or not as was pressed last. */
     val controlled get() = (view.value.bar as? CorePlayingBar.PlayingOn)?.takeIf { it.controlling }
 
     fun send(event: CorePlayingEvent) {
         if (event is CorePlayingEvent.Player) player = event
+        if (event is CorePlayingEvent.WantsToRewind) rewinding += event.playlistId
+        val pressed = event is CorePlayingEvent.Press && expect(event.button)
         link.send(event)
+        if (pressed) put(said)
         if (event is CorePlayingEvent.Player) arrived()
     }
 
@@ -55,18 +64,71 @@ internal class PlayingDevices(
             is CorePlayingBar.Lost -> leaving
             else -> null
         }
-        if (kept == null || !next.moving && !before.moving) { view.value = next; return }
-        view.value = next.copy(bar = kept, moving = true)
+        if (kept == null || !next.moving && !before.moving) { put(next); return }
+        put(next.copy(bar = kept, moving = true))
         if (!next.moving) main.postDelayed(late, 400)
     }
     private var latest = Hidden
-    private val late = Runnable { view.value = latest }
+    private val late = Runnable { put(latest) }
     private fun arrived() {
         if (latest.moving) return
         main.removeCallbacks(late)
-        view.value = latest
+        put(latest)
     }
-    private fun carryOut(effect: CorePlayingEffect) { if (!leaving) perform(effect) }
+
+    /** What the library said last, before [asAsked]. */
+    private var said = Hidden
+    private fun put(next: CorePlayingView) {
+        said = next
+        view.value = asAsked(next)
+    }
+    /** Play or Pause was pressed for the other Device, which hasn't said yet that it did it. Until then
+     * everything shows what was asked, so that a second press means the opposite. */
+    private class Asked(val plays: Boolean, val item: CorePlayingItem, val asOf: Long) {
+        val at = SystemClock.elapsedRealtime()
+        /** The library knows of the press. */
+        var known = false
+    }
+    private fun expect(button: CorePlayingButton): Boolean {
+        if (button is CorePlayingButton.PlayEntry) asked = null
+        if (button != CorePlayingButton.Play && button != CorePlayingButton.Pause) return false
+        val there = controlled ?: return false
+        val now = System.currentTimeMillis()
+        val since = if (there.playing) (now - there.device.asOf).coerceAtLeast(0) / 1000.0 else 0.0
+        val item = there.device.item
+        val sleep = item.sleep.let { if (it is CorePlayingSleep.After) CorePlayingSleep.After((it.remainingSeconds - since).coerceAtLeast(0.0)) else it }
+        val place = item.position + since * item.speed
+        asked = Asked(button == CorePlayingButton.Play, item.copy(position = item.duration?.let(place::coerceAtMost) ?: place, sleep = sleep), now)
+        main.removeCallbacks(unknown)
+        main.postDelayed(unknown, PressKnownMillis)
+        return true
+    }
+    /** The press changed nothing there, so no view follows it. */
+    private val unknown = Runnable { put(said) }
+    private fun asAsked(next: CorePlayingView): CorePlayingView {
+        val asked = asked ?: return next
+        val bar = (next.bar as? CorePlayingBar.PlayingOn)?.takeIf {
+            it.controlling && it.device.item.episodeId == asked.item.episodeId && it.device.item.playlistId == asked.item.playlistId
+        }
+        if (bar?.waiting == true) asked.known = true
+        // The first view after the press may be from before it.
+        if (bar == null || !bar.waiting && (asked.known || SystemClock.elapsedRealtime() - asked.at >= PressKnownMillis)) {
+            this.asked = null
+            return next
+        }
+        val item = bar.device.item.copy(position = asked.item.position, sleep = asked.item.sleep)
+        return next.copy(bar = bar.copy(playing = asked.plays, device = bar.device.copy(item = item, asOf = asked.asOf)))
+    }
+
+    private fun carryOut(effect: CorePlayingEffect) {
+        if (leaving) return
+        when (effect) {
+            is CorePlayingEffect.Rewind -> rewinding.remove(effect.playlistId)
+            is CorePlayingEffect.RewindDropped -> rewinding.remove(effect.playlistId)
+            else -> Unit
+        }
+        perform(effect)
+    }
     fun choose(choice: CorePlayingChoice) = send(CorePlayingEvent.Choose(choice))
 
     fun onScreen(visible: Boolean) {
@@ -82,10 +144,14 @@ internal class PlayingDevices(
     }
     private fun replace(next: Link?) {
         link.end()
+        // The rules that they waited for are gone, and the Library may be another one.
+        val dropped = rewinding.toList()
+        rewinding.clear()
+        dropped.forEach { perform(CorePlayingEffect.RewindDropped(it)) }
         link = next ?: Alone(::carryOut)
         main.removeCallbacks(late)
         latest = next?.start(this) ?: Hidden
-        view.value = latest
+        put(latest)
         send(CorePlayingEvent.OnScreen(visible))
         player?.let(::send)
     }
@@ -149,7 +215,7 @@ internal class PlayingDevices(
                     else -> perform(CorePlayingEffect.Do(button))
                 }
                 is CorePlayingEvent.WantsToResume -> item?.takeUnless { playing }?.let { start(it, picked = false) }
-                is CorePlayingEvent.WantsToRewind -> perform(CorePlayingEffect.Rewind)
+                is CorePlayingEvent.WantsToRewind -> perform(CorePlayingEffect.Rewind(event.playlistId))
                 else -> Unit
             }
         }
@@ -160,6 +226,7 @@ internal class PlayingDevices(
     companion object {
         /** Nothing to show about other Devices. */
         val Hidden = CorePlayingView(false, CorePlayingBar.Nothing, null, false, null)
+        private const val PressKnownMillis = 500L
         /** Not held back until the next frame is drawn, because Play goes through it. */
         private val main = Handler.createAsync(Looper.getMainLooper())
     }
