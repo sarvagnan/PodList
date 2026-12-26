@@ -1326,7 +1326,8 @@ export class Playback extends Context.Service<
               ? {
                   title: details.title,
                   podcast: `On ${other.device.name}`,
-                  artworkUrl: lockScreenArt(details.artworkUrl)
+                  artworkUrl: lockScreenArt(details.artworkUrl),
+                  elsewhere: true
                 }
               : null
           const key = JSON.stringify(info)

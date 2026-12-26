@@ -222,6 +222,22 @@ describe("Player (<audio> + Media Session)", () => {
       expect(navigator.mediaSession.metadata?.title).toBe("t")
     }).pipe(Effect.provide(Player.layerWeb))
   )
+
+  it.effect("never says that another Device's Episode plays here", () =>
+    Effect.gen(function* () {
+      const player = yield* Player
+      const mine = { title: "t", podcast: "p", artworkUrl: null }
+      yield* player.load({ ...mine, url: silentWav(1), startAt: 0 })
+      // As Safari leaves it when the sound ended only a moment ago.
+      navigator.mediaSession.playbackState = "playing"
+      yield* player.describe({ ...mine, podcast: "On Pixel", elsewhere: true })
+      expect(navigator.mediaSession.metadata?.artist).toBe("On Pixel")
+      expect(navigator.mediaSession.playbackState).toBe("paused")
+      // With its own Episode the browser finds out by itself again.
+      yield* player.describe(mine)
+      expect(navigator.mediaSession.playbackState).toBe("none")
+    }).pipe(Effect.provide(Player.layerWeb))
+  )
 })
 
 it("detects right-channel speech, restores the user's speed and leaves dry samples intact", async () => {

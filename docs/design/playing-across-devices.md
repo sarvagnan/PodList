@@ -204,7 +204,7 @@ The web and GPUI apps show it like this:
 
 ### Media keys and the system's controls
 
-While another Device is controlled, Media Session in the browser and the system's media controls on the desktop show **that Device's Episode, with "On Pixel" for the artist, and never as playing**. The keys are sent only to an app that shows something there, so showing nothing would lose them. Saying "playing" would claim that the sound comes from here. As the system then thinks that nothing plays, it may only ever send Play, so Play and Pause both switch the other Device between playing and paused. When another Device plays but isn't controlled, they go on showing this Device's own Episode, paused, and Play moves playback here.
+While another Device is controlled, Media Session in the browser and the system's media controls on the desktop show **that Device's Episode, with "On Pixel" for the artist, and never as playing**. The web app has to say so itself: Safari can stay at "playing" when the sound here ended only a moment ago. The keys are sent only to an app that shows something there, so showing nothing would lose them. Saying "playing" would claim that the sound comes from here. As the system then thinks that nothing plays, it may only ever send Play, so Play and Pause both switch the other Device between playing and paused. When another Device plays but isn't controlled, they go on showing this Device's own Episode, paused, and Play moves playback here.
 
 While the other Device plays, its Position now is `item.position + (now − asOf) ÷ 1000 × item.speed`, up to the duration.
 A question that is gone from the view was settled: close it.

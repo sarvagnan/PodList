@@ -26,6 +26,8 @@ export interface TrackInfo {
   readonly title: string
   readonly podcast: string
   readonly artworkUrl: string | null
+  /** Another Device has it, so this one mustn't say that it plays. */
+  readonly elsewhere?: boolean
 }
 
 export interface Track extends TrackInfo {
@@ -633,8 +635,15 @@ export class Player extends Context.Service<
             })
         )
 
+        let elsewhere = false
         const showInfo = (info: TrackInfo) =>
           Effect.sync(() => {
+            if (session && elsewhere !== (info.elsewhere ?? false)) {
+              // Browsers find out by themselves whether the audio here plays. Safari can stay at
+              // "playing" when that ended only a moment ago.
+              elsewhere = !elsewhere
+              session.playbackState = elsewhere ? "paused" : "none"
+            }
             if (session && typeof MediaMetadata !== "undefined") {
               session.metadata = new MediaMetadata({
                 title: info.title,
