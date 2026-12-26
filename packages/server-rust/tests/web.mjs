@@ -14,7 +14,7 @@ const loader = registerHooks({
   }
 })
 const { Effect, Schema, Layer } = await import("effect")
-const { Device, Operation } = await import("@podlist/domain")
+const { Device, Operation, Protocol } = await import("@podlist/domain")
 const { Transport } = await import("../../web/src/sync/Transport.ts")
 const { LibraryClient } = await import("../../web/src/library/LibraryClient.ts")
 loader.deregister()
@@ -47,7 +47,12 @@ async function webSession(base, cookie, feedUrl) {
         )
         assert.equal((yield* library.search("fixture"))[0].feedUrl, feedUrl)
         const sub = yield* library.subscribe(feedUrl)
-        const catalogue = yield* sync.catalogue(0)
+        // Apps with their own database read the catalogue; the web client asks for its screens.
+        const catalogue = yield* Effect.promise(() =>
+          fetch(base + "/api/library/changes?since=0", {
+            headers: { [Protocol.versionHeader]: String(Protocol.version) }
+          }).then((response) => response.json())
+        )
         assert.equal(catalogue.episodes[0].subscriptionId, sub.id)
         const edits = Array.from({ length: 24 }, (_, i) =>
           Schema.decodeUnknownSync(Operation.Operation)({
