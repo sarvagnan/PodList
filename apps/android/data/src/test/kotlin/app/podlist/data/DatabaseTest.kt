@@ -69,6 +69,46 @@ class DatabaseTest {
         }
     }
 
+    @Test
+    fun `In Progress pages match the full list in every order as playlist density changes`() {
+        LocalDatabase(":memory:").use { db ->
+            db.execute("INSERT INTO subscription (id, feed_url, title, subscribed_at, unsubscribed_at) VALUES ('s', 'f', 'Show', 1, 2)")
+            db.execute("""WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 1200)
+                INSERT INTO episode (id, subscription_id, guid, title, description, published, duration, audio_url)
+                SELECT 'e'||n, 's', 'g'||n, 'Title', '', n/2, CASE WHEN n%7 <> 0 THEN n%13 END, '' FROM seq""")
+            db.execute("INSERT INTO entry_index SELECT 'p', id, rowid, 1 FROM episode")
+            db.execute("INSERT INTO entry_index SELECT 'q', id, rowid, 2 FROM episode WHERE rowid%3 = 0")
+            db.execute("INSERT INTO episode_state (episode_id, played_at) SELECT id, 1 FROM episode WHERE rowid%5 = 0")
+            val filter = ViewFilter(played = PlayedFilter.InProgress)
+            fun checkPages(count: Int, expectDense: Boolean) {
+                for (sort in ViewSort.entries) {
+                    val view = View("v", "", filter, sort, null)
+                    val all = db.evaluate(view, 0)
+                    assertEquals(count, all.size)
+                    val page = db.evaluatePaged(view, 0, pageLimit = 50)
+                    assertEquals(all.take(50), page.rows)
+                    assertEquals(count, page.totalCount)
+                    var dense: Boolean? = null
+                    val query = ViewQuery.compile(filter, sort, 50, 0) { probe ->
+                        db.query(probe).isNotEmpty().also { dense = it }
+                    }
+                    assertEquals(expectDense, dense)
+                    for (offset in listOf(count - 3, count)) {
+                        assertEquals(all.drop(offset), db.query("${query.sql} OFFSET ?", query.params + offset))
+                    }
+                    val car = CarLibrary.viewPage(view, 0, offset = 2, limit = 5) { db.query(it).isNotEmpty() }
+                    assertEquals(all.drop(2).take(5), db.query(car.sql, car.params))
+                }
+            }
+            checkPages(960, expectDense = true)
+            db.execute("UPDATE entry_index SET position = 0 WHERE ordinal > 10")
+            checkPages(8, expectDense = false)
+            db.execute("UPDATE entry_index SET position = 1")
+            db.execute("DROP INDEX entry_index_in_progress")
+            checkPages(960, expectDense = false)
+        }
+    }
+
     @TestFactory
     fun `every sync State survives SQLite document and index mapping`() = Files.walk(protocol.resolve("vectors")).use { paths ->
         paths.filter { Files.isRegularFile(it) && it.toString().endsWith(".json") }.sorted().toList()

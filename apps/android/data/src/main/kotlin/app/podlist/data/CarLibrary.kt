@@ -38,11 +38,14 @@ object CarLibrary {
     }
 
     /** A View's page: its own query, at most [Cap] rows and the View's limit, with LIMIT and OFFSET in SQL. */
-    fun viewPage(view: View, now: Long, offset: Int, limit: Int, searchReady: Boolean = true): CompiledQuery {
+    fun viewPage(
+        view: View, now: Long, offset: Int, limit: Int, searchReady: Boolean = true,
+        hasRows: ((String) -> Boolean)? = null,
+    ): CompiledQuery {
         val total = minOf(view.limit ?: Long.MAX_VALUE, Cap.toLong())
         val rows = (total - offset).coerceIn(0, limit.toLong())
-        val compiled = ViewQuery.compile(view.filter, view.sort, null, now, searchReady)
-        return CompiledQuery(compiled.sql + "\nLIMIT ? OFFSET ?", compiled.params + listOf(rows, offset))
+        val compiled = ViewQuery.compile(view.filter, view.sort, rows, now, searchReady, hasRows)
+        return CompiledQuery(compiled.sql + " OFFSET ?", compiled.params + offset)
     }
 
     fun searchView(query: String): View? = query.trim().takeIf { it.isNotEmpty() }
@@ -94,7 +97,7 @@ class DatabaseCarSource(private val db: LocalDatabase, private val now: () -> Lo
 
     private fun kotlinViewEpisodes(id: String, offset: Int, limit: Int): List<CarEpisode>? = db.transaction {
         val view = view(id) ?: return@transaction null
-        val page = CarLibrary.viewPage(view, now(), offset, limit, canSearchIndex(view.filter))
+        val page = CarLibrary.viewPage(view, now(), offset, limit, canSearchIndex(view.filter)) { query(it).isNotEmpty() }
         query(page.sql, page.params).map(CarLibrary::episode)
     }
 
