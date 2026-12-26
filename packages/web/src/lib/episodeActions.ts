@@ -1,5 +1,6 @@
 import { Ids, Operation, PlaylistPlay, PlayPlacement, type State } from "@podlist/domain"
 import { Schema } from "effect"
+import type { RecordPlan } from "../data/DataLayer.ts"
 
 // What can be done to an Episode from a list, and how to take it back. Each action
 // records its operations and answers with a confirmation and the operations that undo
@@ -27,6 +28,53 @@ export interface Outcome {
 }
 
 const change = Schema.decodeUnknownSync(Operation.Change)
+
+/** Star and Played only need the initial facts for distinct Episodes. Clear on Played
+ * can change another Entry's predecessor or Cursor, so keep those Undos sequential. */
+const independent = (actions: ReadonlyArray<EpisodeAction>, state: State.State) => {
+  const seen = new Set<string>()
+  const markingPlayed = new Set<string>()
+  for (const action of actions) {
+    if (action._tag !== "Star" && action._tag !== "Played") return false
+    if (seen.has(action.episodeId)) return false
+    seen.add(action.episodeId)
+    if (action._tag === "Played" && action.played) markingPlayed.add(action.episodeId)
+  }
+  if (markingPlayed.size === 0) return true
+  return !state.playlists.some(
+    (p) => p.clearOnPlayed && p.entries.some((e) => markingPlayed.has(e.episodeId))
+  )
+}
+
+function* sequential(
+  actions: ReadonlyArray<EpisodeAction>,
+  place: PlayPlacement.PlayPlacement,
+  state: State.State
+): Generator<Operation.Change, ReadonlyArray<Operation.Change>, State.State> {
+  const undos: Array<ReadonlyArray<Operation.Change>> = []
+  for (const action of actions) {
+    const before = state
+    for (const c of changesFor(action, before, place)) state = yield c
+    undos.push(undoFor(action, before, state, Date.now()))
+  }
+  return undos.reverse().flat()
+}
+
+export const bulkPlan =
+  (
+    actions: ReadonlyArray<EpisodeAction>,
+    place: PlayPlacement.PlayPlacement
+  ): RecordPlan<ReadonlyArray<Operation.Change>> =>
+  (state) => {
+    if (!independent(actions, state)) return sequential(actions, place, state)
+    const changes: Array<Operation.Change> = []
+    const undos: Array<ReadonlyArray<Operation.Change>> = []
+    for (const action of actions) {
+      changes.push(...changesFor(action, state, place))
+      undos.push(undoFor(action, state, state, Date.now()))
+    }
+    return { changes, result: undos.reverse().flat() }
+  }
 
 /** Puts the Episode back where it was in each Playlist, Position and Cursor included. */
 const restoreEntries = (before: State.State, after: State.State, episodeId: string, at: number) =>

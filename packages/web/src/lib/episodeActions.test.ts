@@ -1,7 +1,8 @@
 import { Operation, PlaybackSettings, State, Units } from "@podlist/domain"
 import { Schema } from "effect"
 import { describe, expect, it } from "vitest"
-import { changesFor, type EpisodeAction, undoFor } from "./episodeActions.ts"
+import { recordSteps } from "../data/DataLayer.ts"
+import { bulkPlan, changesFor, type EpisodeAction, undoFor } from "./episodeActions.ts"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
   speed: 1,
@@ -46,6 +47,52 @@ const shape = (s: State.State) =>
   }))
 
 describe("Episode actions and their undo", () => {
+  it("plans independent Star and Played changes without intermediate snapshots", () => {
+    const plan = bulkPlan(
+      [
+        { _tag: "Star", episodeId: "e2", starred: true },
+        { _tag: "Played", episodeId: "e4", played: true }
+      ],
+      "beforeCurrent"
+    )(start)
+    if (!("changes" in plan)) throw new Error("Expected a prepared batch")
+    const after = apply(start, plan.changes)
+    expect(after.episodeStates.e2?.starred).toBe(true)
+    expect(after.episodeStates.e4?.played?.source._tag).toBe("User")
+    expect(apply(after, plan.result).episodeStates).toEqual(start.episodeStates)
+  })
+
+  const runBulk = (actions: ReadonlyArray<EpisodeAction>) => {
+    const steps = recordSteps(bulkPlan(actions, "beforeCurrent")(start))
+    let current = start
+    let step = steps.next()
+    while (!step.done) {
+      current = apply(current, [step.value])
+      step = steps.next(current)
+    }
+    return { undo: step.value, undone: apply(current, step.value) }
+  }
+
+  it("uses the preceding Star value when an Episode occurs twice", () => {
+    const { undo } = runBulk([
+      { _tag: "Star", episodeId: "e1", starred: true },
+      { _tag: "Star", episodeId: "e1", starred: false }
+    ])
+    expect(undo).toEqual([
+      { _tag: "SetStar", episodeId: "e1", starred: true },
+      { _tag: "SetStar", episodeId: "e1", starred: false }
+    ])
+  })
+
+  it("restores adjacent Clear on Played removals with the original Cursor", () => {
+    const { undone } = runBulk([
+      { _tag: "Played", episodeId: "e2", played: true },
+      { _tag: "Played", episodeId: "e3", played: true }
+    ])
+    expect(shape(undone)).toEqual(shape(start))
+    expect(undone.episodeStates).toEqual(start.episodeStates)
+  })
+
   it("takes back adding a new Entry", () => {
     const { after, undone } = roundTrip({
       _tag: "Add",
