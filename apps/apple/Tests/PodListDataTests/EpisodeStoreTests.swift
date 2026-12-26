@@ -104,6 +104,42 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
     }
 }
 
+@Test func pendingStarredOrderUsesIndexAndAppliesEditsBeforeLimit() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.upsertLibrary(subscriptions: [subscription(0), subscription(2)], episodes: [
+        episode(1, published: 5), episode(2, published: 4),
+        episode(3, subscription: 2, published: 3), episode(4, published: 3), episode(5, published: 6)
+    ])
+    var state = State.initial()
+    for id in ["e1", "e2", "e4"] {
+        state.episodeStates[id] = EpisodeState(episodeId: id, played: nil, starred: true)
+    }
+    try await db.saveState(state)
+    let edits: [String: EpisodeListFactEdit] = [
+        "e1": .init(starred: false), "e2": .init(played: true),
+        "e3": .init(starred: true), "e4": .init(starred: true), "e5": .init(played: true)
+    ]
+    let encoded = try ProtocolJSON.encode(edits)
+    func order(_ filter: ViewFilter, limit: Int64? = nil) async throws -> [String] {
+        let view = View(id: "v", name: "Starred", filter: filter, sort: .publishedDesc, limit: limit)
+        let list = EpisodeListQuery.view(view, now: 6)
+        let ids = try await db.episodeStore.order(list, generation: 1, edits: edits).value
+        return try await db.episodeStore.summaries(list, rowIDs: ids, generation: 1).value.map(\.id)
+    }
+    let starred = ViewFilter(starred: true)
+    #expect(try await order(starred) == ["e2", "e3", "e4"])
+    #expect(try await order(starred, limit: 2) == ["e2", "e3"])
+    #expect(try await order(.init(played: .unplayed, starred: true)) == ["e3", "e4"])
+    #expect(try await order(.init(starred: false)) == ["e5", "e1"])
+
+    let count = ViewQuery.compile(filter: starred, sort: .publishedDesc, limit: 2, now: 6, mode: .count, edits: encoded)
+    #expect(try await db.query(count.sql, count.params).first?["count"]?.int == 2)
+    let query = ViewQuery.compile(filter: starred, sort: .publishedDesc, limit: nil, now: 6, mode: .ids, edits: encoded)
+    let plan = try await db.query("EXPLAIN QUERY PLAN " + query.sql, query.params).compactMap { $0["detail"]?.string }
+    #expect(plan.contains { $0.contains("episode_starred") }, "\(plan)")
+    #expect(!plan.contains { $0 == "SCAN e" || $0.hasPrefix("SCAN e ") }, "\(plan)")
+}
+
 @Test func viewportPositionsSelectionAndPinnedSummaries() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let a = episode(1, title: "Ámber", notes: "Show notes", published: 3, duration: 30)
