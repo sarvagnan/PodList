@@ -223,23 +223,49 @@ function wrapInstance(instance: WebAssembly.Instance): CoreWasmClient {
 
 let ready: CoreWasmClient | undefined
 let loading: Promise<CoreWasmClient> | undefined
+let failed = false
 
 /** Returns the initialized Rust WASM core synchronously once loaded. */
 export const getCoreWasm = () => ready
 
-/** Loads and instantiates `core.wasm` (singleton). */
-export function initCoreWasm(): Promise<CoreWasmClient> {
-  if (ready) return Promise.resolve(ready)
-  return (loading ??= fetch(wasmUrl)
-    .then(async (response) => {
-      const bytes = await response.arrayBuffer()
+// Bound silence before headers and during the download. A slow transfer that keeps
+// making progress can take longer, and compilation on a slow CPU has no deadline.
+async function downloadCore() {
+  const controller = new AbortController()
+  const watch = () => setTimeout(() => controller.abort(), 10_000)
+  let timer = watch()
+  try {
+    const response = await fetch(wasmUrl, { signal: controller.signal })
+    if (!response.ok || !response.body) throw new Error(`core.wasm: HTTP ${response.status}`)
+    const stream = response.body.pipeThrough(
+      new TransformStream({
+        transform(chunk, output) {
+          clearTimeout(timer)
+          timer = watch()
+          output.enqueue(chunk)
+        }
+      })
+    )
+    return await new Response(stream).arrayBuffer()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Share each attempt, including its failure, until a caller explicitly retries. */
+export function initCoreWasm({ retry = true } = {}): Promise<CoreWasmClient> {
+  if (loading && (!failed || !retry)) return loading
+  failed = false
+  loading = downloadCore()
+    .then(async (bytes) => {
       const { instance } = await WebAssembly.instantiate(bytes, {})
       const client = wrapInstance(instance)
       ready = client
       return client
     })
     .catch((error) => {
-      loading = undefined
+      failed = true
       throw error
-    }))
+    })
+  return loading
 }
