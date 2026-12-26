@@ -248,6 +248,44 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         }
     }
 
+    @Test fun aSpeedSavedElsewhereCountsForWhatIsLoaded() {
+        // The next Episode would start with the saved speed anyway.
+        fun follows(speed: Float, what: String) {
+            await(what) { model.playback.value?.speed == speed || loaded() != "a" }
+            assertEquals(what, "a" to speed, loaded() to model.playback.value?.speed)
+        }
+        fun save(speed: Double) = db.recordAll(listOf(Change.SetPlaybackSettings(db.loadState().playbackSettings.copy(speed = speed))), System.currentTimeMillis())
+        start("a", 10.0, speed = 1.5)
+        playing("a")
+        db.recordAll(listOf(Change.SetPlaybackSettings(db.loadState().playbackSettings.copy(skipOutro = 1.0))), System.currentTimeMillis())
+        settle()
+        assertEquals("What came along stays", 1.5f, model.playback.value?.speed)
+        save(2.0)
+        follows(2.0f, "for all podcasts")
+        assertEquals("The other Devices hear it", 2.0, last<CorePlayingEvent.Player>()?.item?.speed)
+        val own = PlaybackSettingsOverride(speed = 0.8)
+        db.recordAll(listOf(Change.SetSubscriptionOverrides("sub", own, null)), System.currentTimeMillis())
+        follows(0.8f, "for this podcast")
+        save(1.0)
+        settle()
+        assertEquals("This podcast has its own", 0.8f, model.playback.value?.speed)
+        assertEquals("a" to true, loaded() to model.playback.value?.playing)
+    }
+
+    @Test fun speedsPickedQuicklyDoNotGoBack() {
+        start("a", 10.0)
+        playing("a")
+        val seen = mutableListOf<Double>()
+        for (speed in listOf(1.1, 1.2, 1.3, 1.4, 1.5)) {
+            model.setGlobalSpeed(speed, currentPodcastHasOverride = false)
+            repeat(4) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1); model.playback.value?.let { seen += it.speed.toDouble() } }
+        }
+        await("saved") { db.loadState().playbackSettings.speed == 1.5 }
+        repeat(100) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1); model.playback.value?.let { seen += it.speed.toDouble() } }
+        assertEquals("$seen", seen.sorted(), seen)
+        assertEquals(1.5f, model.playback.value?.speed)
+    }
+
     @Test fun whileItMovesHereThePlayerKeepsShowingWhatMoves() {
         await("loaded") { model.restorePlayback(); loaded() == "a" }
         fun bar() = model.playing.view.value.bar

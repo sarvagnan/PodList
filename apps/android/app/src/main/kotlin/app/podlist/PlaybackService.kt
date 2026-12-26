@@ -123,6 +123,10 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     private var info: PlaybackMetadata? = null
     private var playlistId: String? = null
     private var settings = PlaybackSettings(1.0, 0.0, 0.0, false)
+    /** The saved speed that was last applied here, or that counts less than one that came along. */
+    private var savedSpeed = 1.0
+    /** A speed picked here that may not be saved yet, and when. */
+    private var pickedSpeed: Pair<Double, Long>? = null
     private var observedPlayed: Played? = null
     private var reportAt = 0L
     /** A queued action failed, for example on a full disk. */
@@ -402,6 +406,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         loadedOrder = PlaybackPolicy.finishing(state, playlist, episode)
         processor.beginEntry()
         updateSettings(state, metadata)
+        savedSpeed = settings.speed
         reportAt = System.currentTimeMillis()
         actionFailed = false
         observedPlayed = state.episodeStates[episode]?.played
@@ -866,6 +871,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     override fun speed(value: Float) = enqueue {
         if (!value.isFinite() || value !in 0.25f..4f) return@enqueue
         if (devices.controlled != null) return@enqueue press(CorePlayingButton.SetSpeed(shortSpeed(value)))
+        pickedSpeed = shortSpeed(value) to SystemClock.elapsedRealtime()
         if (value == audio.playbackParameters.speed) return@enqueue
         coordinator.send(CorePlaybackInput.SetSpeed(value.toDouble()))
         publish()
@@ -938,6 +944,17 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             enhancer = runCatching { LoudnessEnhancer(audio.audioSessionId).apply { setTargetGain(600); enabled = true } }.getOrNull()
         }
     }
+    /** A speed that came along when playback moved here stays until the saved one changes. */
+    private suspend fun followSpeed() {
+        val saved = settings.speed
+        if (saved == savedSpeed) return
+        val mine = pickedSpeed?.takeIf { SystemClock.elapsedRealtime() - it.second < 2_000 }?.first
+        // Of several picked in a row, this is an earlier one.
+        if (mine != null && mine != saved) return
+        pickedSpeed = null
+        savedSpeed = saved
+        if (shortSpeed(audio.playbackParameters.speed) != saved) coordinator.send(CorePlaybackInput.SetSpeed(saved))
+    }
     private suspend fun refreshMetadata() {
         val metadata = info ?: return
         val session = loadedSession ?: return
@@ -955,6 +972,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         observedPlayed = played
         updateSettings(state, fresh)
         if (fresh.subscriptionId == null) return
+        // Until now nobody knew which podcast's speed counts.
+        if (metadata.subscriptionId == null) savedSpeed = settings.speed else followSpeed()
         coordinator.catalogued(fresh.subscriptionId, fresh.playedThreshold, fresh.duration)
         info = fresh
         val replaced = fresh.audioUrl != null && (fresh.audioUrl != metadata.audioUrl || fresh.audioUpdatedAt != metadata.audioUpdatedAt)
