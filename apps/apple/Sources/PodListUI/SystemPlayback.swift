@@ -55,7 +55,13 @@ public enum NowPlayingMapping {
             object: session, queue: .main) { [weak self] note in
             guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-            MainActor.assumeIsolated { self?.controller?.pauseForOutputChange() }
+            let before = (note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?.outputs.map(\.uid) ?? []
+            let now = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid)
+            MainActor.assumeIsolated {
+                // Headphones that carry the call now, and the sound again afterwards, aren't gone.
+                if self?.controller?.interrupted != nil, Self.sameOutput(before, now) { return }
+                self?.controller?.pauseForOutputChange()
+            }
         })
         audioObservers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,
             object: session, queue: .main) { [weak self] note in
@@ -68,21 +74,26 @@ public enum NowPlayingMapping {
     private func interruption(_ type: AVAudioSession.InterruptionType?, resumes: Bool) {
         switch type {
         case .began: pauses(.interruption)
-        case .ended: if resumes { goesOn() } else { interrupted = nil }
+        case .ended: if resumes { goesOn() } else { controller?.interrupted = nil }
         default: break
         }
     }
     #endif
-    /// What was playing when a call came or the computer went to sleep.
-    private var interrupted: CoreResumeReason?
-    func pauses(_ reason: CoreResumeReason) {
-        if controller?.playsHere == true { interrupted = reason }
-        controller?.pauseForOutputChange()
-    }
+    /// A call comes, or the computer goes to sleep.
+    func pauses(_ reason: CoreResumeReason) { controller?.interrupt(reason) }
     func goesOn() {
-        guard let reason = interrupted else { return }
-        interrupted = nil
-        controller?.goOn(after: reason)
+        guard let controller, let reason = controller.interrupted else { return }
+        controller.interrupted = nil
+        controller.goOn(after: reason)
+    }
+
+    /// Bluetooth headphones have one name for music and another for calls: "00:11-tacl" and "00:11-tsco".
+    nonisolated static func sameOutput(_ before: [String], _ now: [String]) -> Bool {
+        func device(_ uid: String) -> String {
+            for end in ["-tacl", "-tsco"] where uid.hasSuffix(end) { return String(uid.dropLast(end.count)) }
+            return uid
+        }
+        return !Set(before.map(device)).isDisjoint(with: now.map(device))
     }
 
     #if os(macOS)

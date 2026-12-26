@@ -357,7 +357,7 @@ public final class PlaybackController {
     }
     public func toggle() {
         if let playing { playing.toggle(playing: playsHere); return }
-        enqueue { if $0.playsHere { try await $0.pauseAudio() } else { try await $0.start(); $0.donatePlay() } }
+        enqueue { if $0.playsHere { $0.interrupted = nil; try await $0.pauseAudio() } else { try await $0.start(); $0.donatePlay() } }
     }
     public func play() {
         announcements.error(nil)
@@ -376,16 +376,28 @@ public final class PlaybackController {
     /// The same, for the look of the buttons.
     var acceptsButtons: Bool { hasDisplay && playing?.shownOnly != true }
     public func pause() {
+        interrupted = nil
         if let playing { playing.press(.pause) } else { pauseHere() }
     }
     private func pauseHere() { enqueue { try await $0.pauseAudio() } }
 
     @ObservationIgnored private var outputPauses = 0
 
+    /// Why this Device fell silent while it played: a call, or sleep. It goes on after that, unless
+    /// meanwhile someone paused, the headphones were pulled out or playback moved away.
+    @ObservationIgnored var interrupted: CoreResumeReason?
+    func interrupt(_ reason: CoreResumeReason) {
+        // Nothing to go on with means none from an earlier call either: iOS doesn't always say that one ended.
+        let played = playsHere
+        pauseForOutputChange()
+        interrupted = played ? reason : nil
+    }
+
     /// Silence the adapter immediately, before any queued database work.
     /// A pending source load must not start on the replacement route.
     func pauseForOutputChange() {
         guard !closed else { return }
+        interrupted = nil
         outputPauses += 1
         if playing?.view.moving == true { playing?.choose(.cancel) }
         let last = silence()
@@ -403,6 +415,7 @@ public final class PlaybackController {
         return last
     }
     public func stop() {
+        interrupted = nil
         playing?.press(.pause)
         guard playing?.controlling != true else { return }
         enqueue { try await $0.pauseAudio(); $0.unloadAudio(); $0.publish() }
@@ -1031,6 +1044,7 @@ public final class PlaybackController {
 
     /// Playback moved away. Silent at once, and then everything that a pause does.
     func yieldPlayback() {
+        interrupted = nil
         outputPauses += 1
         let last = silence()
         enqueue { controller in
@@ -1051,7 +1065,7 @@ public final class PlaybackController {
     /// What a button does here. None of these starts sound.
     func carryOut(_ button: CorePlayingButton) {
         switch button {
-        case .pause: pauseHere()
+        case .pause: interrupted = nil; pauseHere()
         case let .seek(position): seekHere(position)
         case let .skip(seconds): skipHere(seconds)
         case .next: skipHere(30)
@@ -1191,7 +1205,7 @@ public final class PlaybackController {
         guard prepared, moment.opening == openings else { return }
         switch event {
         case .tick, .discontinuity: try await observe(moment)
-        case .playing: loadingAt = nil; stoppedAt = nil; starting = false; try await observe(moment)
+        case .playing: if playsHere { interrupted = nil }; loadingAt = nil; stoppedAt = nil; starting = false; try await observe(moment)
         case .waiting:
             guard running else { return }
             loadingAt = clock.uptime(); stoppedAt = nil

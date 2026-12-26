@@ -442,4 +442,83 @@ struct PlayingDeviceTests {
         #expect(bench.player.display?.episodeID == "a" && bench.player.acceptsButtons)
         await bench.player.shutdown()
     }
+
+    // MARK: Calls and sleep
+
+    @Test func aCallPausesAndPlaybackGoesOnAfterIt() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        for _ in 0..<2 {
+            system.pauses(.interruption); await bench.settle()
+            #expect(bench.sounding.isEmpty)
+            system.goesOn(); await bench.settle()
+            #expect(bench.sounding.count == 1)
+        }
+        await bench.player.shutdown()
+    }
+
+    @Test func pausedDuringACallItStaysSilent() async throws {
+        for press in [{ $0.pause() }, { $0.stop() }] as [@MainActor (PlaybackController) -> Void] {
+            let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+            bench.player.play(); await bench.settle()
+            system.pauses(.interruption); await bench.settle()
+            PlayPress.$canAsk.withValue(false) { press(bench.player) }; await bench.settle()
+            system.goesOn(); await bench.settle()
+            #expect(bench.sounding.isEmpty)
+            await bench.player.shutdown()
+        }
+    }
+
+    @Test func headphonesPulledOutDuringACallLeaveItSilent() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        // What the audio session's route change does.
+        bench.player.pauseForOutputChange(); await bench.settle()
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    /// The same Bluetooth headphones have another name while they carry the call.
+    @Test func headphonesThatCarryTheCallAreNotGone() {
+        #expect(SystemPlayback.sameOutput(["00:11:22-tacl"], ["00:11:22-tsco"]))
+        #expect(!SystemPlayback.sameOutput(["00:11:22-tacl"], ["Speaker"]))
+        #expect(!SystemPlayback.sameOutput(["Wired Headphones"], ["Built-In Receiver"]))
+        #expect(!SystemPlayback.sameOutput([], ["Speaker"]))
+    }
+
+    /// iOS doesn't say it when another app never gives the sound back.
+    @Test func aCallThatNeverEndedStartsNothingAfterALaterOne() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty, "it was silent before the later call")
+        // Played by hand, and paused by hand before the next one.
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        bench.player.play(); await bench.settle()
+        #expect(bench.sounding.count == 1)
+        bench.player.pause(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    /// The first end arrives after playback went on by hand, and the sleep timer or the Playlist ended it.
+    @Test func aLateEndOfACallStartsNothing() async throws {
+        let bench = try await PlayingBench(), system = SystemPlayback(controller: bench.player)
+        bench.player.play(); await bench.settle()
+        system.pauses(.interruption); await bench.settle()
+        bench.player.play(); await bench.settle()
+        bench.player.sleepAfter(minutes: 1); await bench.settle()
+        bench.clock.advance(61); bench.audio.tick(66); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        system.goesOn(); await bench.settle()
+        #expect(bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
 }

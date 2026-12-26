@@ -230,6 +230,7 @@ public final class PlayingDevice {
         // A Pause that hasn't taken effect yet counts already, or the rules would drop this Play.
         player?.reportToRules(paused: button == .play && intent.map { !$0.play && clock.uptime() - $0.at < 2 } == true)
         if button == .play || button == .pause { intent = (button == .play, clock.uptime()) }
+        if button == .pause { player?.interrupted = nil }
         link?.send(event: .press(button: button, canAsk: PlayPress.canAsk && canShowQuestion(), exact: exact))
         expect(button)
     }
