@@ -1515,15 +1515,19 @@ public final class PlaybackController {
         if speeds != nextSpeeds { speeds = nextSpeeds }
         let index = next?.chapterIndex
         if display?.episodeID == next?.episodeID, chapterIndex != index { chapterIndex = index }
-        guard display != next else { return }
+        let device = playing?.there.flatMap { $0.controlling ? $0.device.name : nil }
+        guard display != next || systemDevice != device else { return }
         if display?.episodeID != next?.episodeID { chapterIndex = nil }
-        display = next
+        if display != next { display = next }
         if chapterIndex != index { chapterIndex = index; display = next }
-        system?.update(playing?.controlling == true ? next : own, on: playing?.there.flatMap { $0.controlling ? $0.device.name : nil })
+        systemDevice = device
+        system?.update(playing?.controlling == true ? next : own, on: device)
     }
+    /// The Device that the system's Now Playing display names. This one's own Episode can look the same.
+    @ObservationIgnored private(set) var systemDevice: String?
 
     private func showIntent() {
-        let wants = playing?.view.moving == true || playing?.there.flatMap { $0.controlling ? $0.playing : nil } ?? playsHere
+        let wants = playing?.view.moving == true || playing?.playsThere ?? playsHere
         if wantsPlayback != wants { wantsPlayback = wants }
     }
 

@@ -116,6 +116,11 @@ public final class PlayingDevice {
     var shownOnly: Bool { watching || lost != nil }
     /// The buttons here work the other Device.
     var controlling: Bool { there?.controlling == true }
+    /// While controlling, whether the other Device plays, or will once it has done what was pressed.
+    var playsThere: Bool? { there.flatMap { $0.controlling ? pressed ?? $0.playing : nil } }
+    private var pressed: Bool? {
+        intent.flatMap { there?.waiting == true || clock.uptime() - $0.at < 2 ? $0.play : nil }
+    }
     /// Another Device plays, and the buttons here don't work it.
     var watching: Bool { there?.controlling == false }
 
@@ -164,7 +169,7 @@ public final class PlayingDevice {
         mirror = PlaybackDisplay(episodeID: item.episodeId, playlistID: item.playlistId ?? "",
             title: known?.episode?.title ?? "Episode details pending sync", podcast: known?.subscription?.title ?? "Podcast details pending sync",
             position: position, duration: duration, speed: speed,
-            playing: controlling && plays, buffering: false, chapters: chapters,
+            playing: playsThere == true, buffering: false, chapters: chapters,
             artwork: artwork.flatMap { URL(string: $0.url) }, sleep: sleep)
     }
 
@@ -233,14 +238,14 @@ public final class PlayingDevice {
         if button == .pause { player?.interrupted = nil }
         link?.send(event: .press(button: button, canAsk: PlayPress.canAsk && canShowQuestion(), exact: exact))
         expect(button)
+        if controlling { reflect() }
     }
 
     func toggle(playing here: Bool) {
         if view.moving { press(.pause); return }
-        let now = clock.uptime()
-        let wanted = intent.flatMap { now - $0.at < 2 ? $0.play : nil } ?? (there.flatMap { $0.controlling ? $0.playing : nil } ?? here)
+        let wanted = pressed ?? playsThere ?? here
         if wanted { press(.pause) } else { player?.play() }
-        intent = (!wanted, now)
+        intent = (!wanted, clock.uptime())
     }
 
     private func expect(_ button: CorePlayingButton) {
@@ -338,7 +343,8 @@ public final class PlayingDevice {
         let before = view
         shown += 1
         if view != next { view = next }
-        intent = nil
+        // The button shows what was pressed until the other Device has done it.
+        if there.map({ $0.controlling && $0.waiting }) != true { intent = nil }
         if before.there?.id != next.there?.id { expected = nil }
         if case .playingOn(_, _, _, _, false) = next.bar { expected = nil }
         if let pick {

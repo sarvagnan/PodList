@@ -521,4 +521,51 @@ struct PlayingDeviceTests {
         #expect(bench.sounding.isEmpty)
         await bench.player.shutdown()
     }
+
+    // MARK: While controlling
+
+    @Test func aSecondPressWhileControllingMeansTheOpposite() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 20); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        bench.hub.pixelIsSilent()
+        bench.player.toggle()
+        #expect(!bench.player.wantsPlayback, "at once")
+        await bench.settle()
+        #expect(bench.playing.there?.waiting == true && bench.playing.there?.playing == true)
+        #expect(!bench.player.wantsPlayback && bench.player.display?.playing == false)
+        // Also when the other Device takes its time.
+        bench.clock.advance(3); bench.hub.tick(); await bench.settle()
+        #expect(!bench.player.wantsPlayback)
+        bench.player.toggle(); await bench.settle()
+        #expect(bench.player.wantsPlayback && bench.player.display?.playing == true)
+        #expect(bench.hub.commands.map { $0["_tag"] as! String } == ["Pause", "Play"])
+        await bench.player.shutdown()
+    }
+
+    @Test func aPressThatIsNotAnsweredIsTakenBack() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 20); await bench.settle()
+        bench.playing.choose(.control); await bench.settle()
+        bench.hub.pixelIsSilent()
+        bench.player.toggle(); await bench.settle()
+        bench.clock.advance(7); bench.hub.tick(); await bench.settle()
+        #expect(bench.said == ["Pixel didn’t answer"] && bench.player.wantsPlayback)
+        await bench.player.shutdown()
+    }
+
+    /// Paused there and here at the same place, only the Device's name differs.
+    @Test func afterControlTheSystemNoLongerNamesTheOtherDevice() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("a", at: 5); await bench.settle()
+        bench.playing.choose(.control); await bench.until { bench.playing.controlling && bench.player.chapterRows.count == 2 }
+        #expect(bench.player.systemDevice == "Pixel")
+        bench.player.toggle(); await bench.settle()
+        let shown = bench.player.display
+        #expect(shown?.playing == false)
+        bench.playing.choose(.releaseControl); await bench.settle()
+        #expect(!bench.playing.controlling && bench.player.display == shown, "nothing else changed")
+        #expect(bench.player.systemDevice == nil)
+        await bench.player.shutdown()
+    }
 }
