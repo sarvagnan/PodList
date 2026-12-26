@@ -75,35 +75,46 @@ const toDomain = (chapters: ReadonlyArray<ChapterData>) =>
     })
   )
 
+// A length-tracking view grows with the response in place, so a full probe
+// never needs a second buffer to join its chunks.
+const makePrefix = (limit: number) => {
+  const buffer = new ArrayBuffer(0, { maxByteLength: limit })
+  const bytes = new Uint8Array(buffer)
+  const append = (chunk: Uint8Array) => {
+    const offset = bytes.length
+    const slice = chunk.subarray(0, limit - offset)
+    buffer.resize(offset + slice.length)
+    bytes.set(slice, offset)
+  }
+  return { bytes, append }
+}
+
 const readWebPrefix = async (
   body: ReadableStream<Uint8Array>,
   limit: number,
   signal: AbortSignal
 ): Promise<Uint8Array> => {
-  const prefix = new Uint8Array(limit)
+  const prefix = makePrefix(limit)
   const reader = body.getReader()
   const onAbort = () => {
     void reader.cancel().catch(() => undefined)
   }
   signal.addEventListener("abort", onAbort, { once: true })
-  let length = 0
   try {
-    while (length < limit) {
+    while (prefix.bytes.length < limit) {
       const { value, done } = await reader.read()
       if (done) break
-      const chunk = value.subarray(0, limit - length)
-      prefix.set(chunk, length)
-      length += chunk.length
+      prefix.append(value)
     }
   } finally {
     signal.removeEventListener("abort", onAbort)
     await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
-  return prefix.subarray(0, length)
+  return prefix.bytes
 }
 
-const readPrefix = (
+export const readPrefix = (
   response: HttpClientResponse.HttpClientResponse,
   limit: number
 ): Effect.Effect<Uint8Array, unknown> => {
@@ -121,19 +132,16 @@ const readPrefix = (
   return Effect.scoped(
     Effect.gen(function* () {
       const pull = yield* Stream.toPull(response.stream)
-      const prefix = new Uint8Array(limit)
-      let length = 0
-      while (length < limit) {
+      const prefix = makePrefix(limit)
+      while (prefix.bytes.length < limit) {
         const batch = yield* Pull.catchDone(pull, () => Effect.succeed(undefined))
         if (batch === undefined) break
         for (const chunk of batch) {
-          const slice = chunk.subarray(0, limit - length)
-          prefix.set(slice, length)
-          length += slice.length
-          if (length >= limit) break
+          prefix.append(chunk)
+          if (prefix.bytes.length >= limit) break
         }
       }
-      return prefix.subarray(0, length)
+      return prefix.bytes
     })
   )
 }
