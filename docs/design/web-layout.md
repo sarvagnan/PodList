@@ -28,6 +28,8 @@ On phones the compact bar keeps artwork, episode details, skip, Play/Pause, queu
 
 On desktop the floating bar follows the Mac layout. Artwork and transport sit on the left. The centre column uses the remaining width for the optional Chapter controls, Episode title, podcast name and seek track with elapsed and remaining time. The seek track stays put when the Chapter line disappears. Sleep, speed and Up next sit together on the right and wrap below on a narrow desktop. Sleep and speed retain their web menus.
 
+While another Device plays, a line at the top of the bar says so, with **Control** and **Move here** ([Playing across Devices](playing-across-devices.md#what-to-show)). On a narrow window the choices wrap below the words. The bar shows that Device's Episode and Position, and has its buttons back once that Device is controlled. The same line sits below the seek track in the drawer. The question on Play is a small dialog in the middle of the window: the first choice has the focus, Escape is Cancel, and the focus goes back where it was.
+
 Podcast names in Episode rows use the normal metadata style until hover or keyboard focus. Selecting the name still opens the podcast.
 
 ## Now Playing drawer (both)
