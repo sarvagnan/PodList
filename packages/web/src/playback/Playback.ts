@@ -1493,7 +1493,7 @@ export class Playback extends Context.Service<
             client.send({ _tag: "Player", item, playing: false })
           }
           // It isn't kept for the Back button, so this is the last chance to say it.
-          if (event.persisted === false) client.stop()
+          if (!event.persisted) client.stop()
         }
         const onHide = () => {
           const visible = document.visibilityState !== "hidden"

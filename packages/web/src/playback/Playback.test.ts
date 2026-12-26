@@ -307,7 +307,7 @@ describe("Playback", () => {
                   yield* playback.seek(Schema.decodeUnknownSync(Schema.Number)(step.position))
                   break
                 case "hidden":
-                  window.dispatchEvent(new Event("pagehide"))
+                  window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
                   break
                 case "changeEntry":
                   yield* playback.playEntry("default", "e1")
@@ -418,7 +418,7 @@ describe("Playback", () => {
                   throw new Error(`Unknown lifecycle action: ${step.action}`)
               }
               // Hiding the page stores what was counted, without waiting for a report to be due.
-              window.dispatchEvent(new Event("pagehide"))
+              window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))
               const logged = Effect.map(state, (s) =>
                 Object.values(s.listeningLog ?? {}).reduce(
                   (sum, amounts) => sum + (amounts[session.initial.subscriptionId] ?? 0),
@@ -822,8 +822,9 @@ describe("Playback", () => {
               })
             const hide = (type: "pagehide" | "visibilitychange") =>
               Effect.gen(function* () {
-                const target = type === "pagehide" ? window : document
-                target.dispatchEvent(new Event(type))
+                if (type === "pagehide")
+                  window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }))
+                else document.dispatchEvent(new Event(type))
                 yield* Effect.sleep("15 millis")
               })
             yield* engine.record(
