@@ -3,8 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
-use crate::domain::playing::wire::PlayingButton;
-use crate::domain::types::{Entry, Episode, Playlist, Subscription};
+use crate::domain::playing::device::{PlayingBar, PlayingOther, PlayingView};
+use crate::domain::playing::wire::{PlayingButton, PlayingItem};
+use crate::domain::types::{DeviceKind, Entry, Episode, Playlist, Subscription};
 use crate::playback::engine::PlaybackSnapshot;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -436,6 +437,62 @@ fn a_repeated_seek_is_not_answered_by_the_first() {
     h.say_playing(70.3);
     h.deliver();
     assert!(h.actor.player.playing && h.actor.player.position >= 70.3);
+}
+
+#[test]
+fn media_keys_leave_the_hidden_episode_alone_while_another_device_is_watched() {
+    let mut h = Held::new(Some(120));
+    h.actor.handle_play("a", "q");
+    h.say_playing(0.0);
+    h.deliver();
+    h.actor.handle_seek(70.0);
+    h.actor.set_playing(false);
+    let watched = |controlling| PlayingView {
+        available: true,
+        bar: PlayingBar::PlayingOn {
+            device: PlayingOther {
+                id: "pixel".into(),
+                name: "Pixel".into(),
+                kind: DeviceKind::Android,
+                item: PlayingItem {
+                    episode_id: "b".into(),
+                    playlist_id: Some("q".into()),
+                    position: 20.0,
+                    duration: Some(60.0),
+                    speed: 1.0,
+                    sleep: None,
+                },
+                as_of: 0,
+                heard_at: 0,
+            },
+            playing: true,
+            controlling,
+            can_control: true,
+            waiting: false,
+        },
+        question: None,
+        moving: false,
+        offer: None,
+    };
+    h.actor.show_across(watched(false));
+    for key in [
+        MediaControlAction::Next,
+        MediaControlAction::Previous,
+        MediaControlAction::Seek(10.0),
+        MediaControlAction::Skip(30.0),
+        MediaControlAction::Stop,
+    ] {
+        h.actor.handle_media_control(key.clone());
+        assert_eq!(h.actor.player.position, 70.0, "{key:?}");
+        assert!(h.actor.session.is_some(), "{key:?}");
+    }
+    // They work again once nothing is in front of it.
+    h.actor.show_across(PlayingView {
+        bar: PlayingBar::Nothing {},
+        ..watched(false)
+    });
+    h.actor.handle_media_control(MediaControlAction::Next);
+    assert_eq!(h.actor.player.position, 100.0);
 }
 
 #[test]

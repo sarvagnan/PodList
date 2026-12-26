@@ -1135,7 +1135,6 @@ impl SessionActor {
             "toggle" => self.toggle(cmd.value != "quietly"),
             // The other Device's Episode is shown, but these would change the one loaded here.
             "skip" | "seek" | "speed" | "chapter" | "sleep" if self.only_watches() => {}
-            "stop" if self.only_watches() && !self.is_moving() => {}
             "stop" => self.handle_media_control(MediaControlAction::Stop),
             "skip" => self.press(
                 PlayingButton::Skip {
@@ -2848,6 +2847,16 @@ impl SessionActor {
     /// Media keys, the system's controls and automation, none of which can ask.
     fn handle_media_control(&mut self, action: MediaControlAction) {
         let controlling = self.controls_another();
+        // Another Device's Episode is shown, and only Play works. The rest would change the one
+        // that is loaded here, which nobody sees. Stop still ends a move.
+        let plays = matches!(
+            action,
+            MediaControlAction::Play | MediaControlAction::Pause | MediaControlAction::Toggle
+        );
+        let ends_move = matches!(action, MediaControlAction::Stop) && self.is_moving();
+        if self.only_watches() && !plays && !ends_move {
+            return;
+        }
         match action {
             // The system thinks that nothing plays while another Device is controlled, so it
             // may only ever send one of them.
