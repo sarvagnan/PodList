@@ -767,6 +767,7 @@
     <string name="playlist_play_top_set">Playing from a Playlist moves the Episode to the top</string>
     <string name="playlist_play_help">When you play an Entry from its list.</string>
     <string name="episode_started_in">Started “%1$s” in “%2$s”</string>
+    <string name="play_choices_stay_here">On this device, until the server is updated.</string>
     <string name="context_resume">Resume with context</string>
     <string name="context_resume_help">After a pause of 10 seconds or more, replay up to 12 seconds.</string>
     <string name="play_choice_replaced">%1$s, as on your other devices</string>

@@ -88,19 +88,21 @@ internal fun PlaybackSettingsPage(data: ScreenData, session: Session) {
     val playPlacement by model.playPlacement.collectAsStateWithLifecycle()
     var choosePlaylistPlay by rememberSaveable { mutableStateOf(false) }
     val playlistPlay by model.playlistPlay.collectAsStateWithLifecycle()
+    val stayHere by model.playChoicesStayHere.collectAsStateWithLifecycle()
+    @Composable fun help(id: Int) = stringResource(id) + if (stayHere) " " + stringResource(R.string.play_choices_stay_here) else ""
     SettingsPageList(SettingsRows().apply {
         item(key = SettingKey.PlayPlacement) {
-            ValueRow(stringResource(R.string.play_placement), stringResource(playPlacementLabel(playPlacement)), help = stringResource(R.string.play_placement_help)) { choosePlacement = true }
+            ValueRow(stringResource(R.string.play_placement), stringResource(playPlacementLabel(playPlacement)), help = help(R.string.play_placement_help)) { choosePlacement = true }
         }
         item(key = SettingKey.PlaylistPlay) {
-            ValueRow(stringResource(R.string.playlist_play), stringResource(playlistPlayLabel(playlistPlay)), help = stringResource(R.string.playlist_play_help)) { choosePlaylistPlay = true }
+            ValueRow(stringResource(R.string.playlist_play), stringResource(playlistPlayLabel(playlistPlay)), help = help(R.string.playlist_play_help)) { choosePlaylistPlay = true }
         }
         listOf(SettingKey.Speed, SettingKey.SkipIntro, SettingKey.SkipOutro).forEach { key ->
             item(key = key) { PlaybackSettingsEditor(data.state.playbackSettings, key) }
         }
         item(key = SettingKey.ResumeContext) {
             val recovery by model.resumeContext.collectAsStateWithLifecycle()
-            SwitchRow(stringResource(R.string.context_resume), recovery, stringResource(R.string.context_resume_help), model::setResumeContext)
+            SwitchRow(stringResource(R.string.context_resume), recovery, help(R.string.context_resume_help), model::setResumeContext)
         }
         item { Section(stringResource(R.string.settings_sound)) }
         item(key = SettingKey.VolumeBoost) { PlaybackSettingsEditor(data.state.playbackSettings, SettingKey.VolumeBoost) }

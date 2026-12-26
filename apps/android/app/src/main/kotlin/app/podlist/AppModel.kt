@@ -532,6 +532,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * other Devices chose, so they count for all once it isn't. */
     private var newChoices = PlayChoices()
     private var sharedChoices: PlayChoices? = null
+    /** The server can't share these choices yet, so Settings says that they stay on this Device. */
+    internal val playChoicesStayHere = MutableStateFlow(false)
 
     private fun showPlayChoices() {
         val now = PlayChoices.settle(sharedChoices, ownChoices).now.with(newChoices)
@@ -540,9 +542,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         resumeContext.value = now.resumeContext ?: false
     }
     private suspend fun readPlayChoices(current: Session?) {
-        val shared = current?.let { withContext(Dispatchers.IO) { it.db.loadState().playChoices } }
+        val (shared, stay) = withContext(Dispatchers.IO) {
+            current?.db?.loadState()?.playChoices to (current?.db?.accepts(Change.SetPlayChoices(PlayChoices(), ifUnset = true)) == false)
+        }
         if (session.value !== current) return
         sharedChoices = shared
+        playChoicesStayHere.value = stay
         showPlayChoices()
     }
     private suspend fun keepOwnChoices(own: PlayChoices, new: PlayChoices) {

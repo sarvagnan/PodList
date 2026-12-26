@@ -57,6 +57,7 @@ class ServerConnectionTest : PlaybackServiceHarness() {
         launch()
         await("carried") { shared().isNotEmpty() && "playPlacement" !in saved() }
         assertEquals(listOf(Change.SetPlayChoices(PlayChoices(PlayPlacement.Top), ifUnset = true)), shared())
+        assertFalse(model.playChoicesStayHere.value)
         model.setPlaylistPlay(PlaylistPlay.Top)
         await("shared") { shared().lastOrNull() == Change.SetPlayChoices(PlayChoices(playlistPlay = PlaylistPlay.Top), ifUnset = false) }
     }
@@ -102,6 +103,7 @@ class ServerConnectionTest : PlaybackServiceHarness() {
         await("the server said that it is still too old") {
             "playPlacement=top" in saved() && DeviceSettingsStore(file).newPlayChoices == PlayChoices() && model.status.value == SyncStatus.Ready
         }
+        assertTrue(model.playChoicesStayHere.value)
         server.record(Change.SetPlayChoices(PlayChoices(PlayPlacement.BeforeCurrent), ifUnset = false))
         server.protocol = 13
         model.retrySync()
