@@ -84,6 +84,7 @@ The simplest safe behaviour, where the cases above left something open.
 | Two presses close together, and one Device was cut off meanwhile | It says whether Play was pressed there since it last held playback. If not, the order the server saw counts, not an age that a slow network made look younger |
 | A Device that played longest ago reconnects, and the winner has paused since | It still pauses. Only a new press of Play takes playback back |
 | Another tab of the same browser plays | Moves here without a question, as now |
+| The app was killed while it played, or the page reloaded | Nobody is left to move from. Play starts at once, from where this Device had stored it |
 | A command arrives twice, or the answer to it gets lost | Each is given out once. A person can press again |
 | A Device takes long to fetch its commands | The time that took counts towards the 5 seconds |
 | The answer to a move takes over 10 seconds | Playback has moved here, but stays paused |
