@@ -1,5 +1,5 @@
 import type { State, ViewQuery } from "@podlist/domain"
-import { Effect, Stream } from "effect"
+import { Effect, Option, Stream } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
 import {
   catalogueKey,
@@ -222,7 +222,26 @@ export const episodeDetailAtom = Atom.family((episodeId: string) =>
     )
 )
 
-/** Stats include stored Episodes and names of former Subscriptions. */
+// Take membership from the optimistic State so a local finish and a remote
+// Rewind both refresh stats. Positions, stars and sync acknowledgements need no read.
+const episodeStatesAtom = Atom.make(
+  (get) => AsyncResult.getOrElse(get(stateAtom), () => null)?.episodeStates
+)
+const playedIdsAtom = Atom.make((get): ReadonlyArray<string> => {
+  const facts = get(episodeStatesAtom)
+  const ids = Object.values(facts ?? {})
+    .filter((fact) => fact.played !== null)
+    .map((fact) => fact.episodeId)
+  const previous = Option.getOrUndefined(get.self<ReadonlyArray<string>>())
+  return previous?.length === ids.length && ids.every((id, i) => previous[i] === id)
+    ? previous
+    : ids
+})
+
+/** Stats include stored Played Episodes and names of former Subscriptions. */
 export const statsCatalogueAtom = runtime
-  .atom(Effect.flatMap(DataLayer, (data) => data.statsCatalogue))
+  .atom((get) => {
+    const ids = get(playedIdsAtom)
+    return Effect.flatMap(DataLayer, (data) => data.statsCatalogue(ids))
+  })
   .pipe(Atom.withReactivity([catalogueKey]))

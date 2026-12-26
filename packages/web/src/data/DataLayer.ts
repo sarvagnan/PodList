@@ -105,7 +105,8 @@ export interface EpisodeDetail {
 
 export interface StatsCatalogue {
   readonly podcasts: Map<string, string>
-  readonly episodes: Set<string>
+  /** Storage membership is guaranteed only for the requested Played IDs. */
+  readonly episodes: ReadonlySet<string>
 }
 
 export interface PlaybackEpisode {
@@ -159,7 +160,9 @@ export class DataLayer extends Context.Service<
     readonly viewCounts: Effect.Effect<Map<string, number>, unknown>
     /** The Episode alone: what a row's hover warms and the pane shows first. */
     readonly episodeDetail: (id: string) => Effect.Effect<EpisodeDetail | null, unknown>
-    readonly statsCatalogue: Effect.Effect<StatsCatalogue, unknown>
+    readonly statsCatalogue: (
+      playedIds: ReadonlyArray<string>
+    ) => Effect.Effect<StatsCatalogue, unknown>
     readonly episodeTitle: (id: string) => Effect.Effect<string | undefined, unknown>
     readonly playbackEpisode: (id: string) => Effect.Effect<PlaybackEpisode>
     /** Resolve Chapters for the open pane and the player, apart from the Episode read. They
