@@ -780,6 +780,55 @@ export function buildPlayingDeviceVectors() {
       }
     )
   )
+  const pickedFromAfar = (sleep: Json, brought: Json | null, then: Json | null) => {
+    const loaded = item("e", 100, { sleep })
+    const paused = here({ takeover: 5, state: "paused", item: loaded })
+    const button = pick(item("f", 50, { sleep: brought }))
+    return [
+      player(0, loaded, false),
+      ...connected(status(2, paused), {
+        requests: [
+          announce(1, { item: loaded, playing: false, pressedAt: null, pressedSince: false })
+        ]
+      }),
+      answered(0, 1, { _tag: "Announced", status: status(2, paused) }),
+      received(2_000, status(3, paused, { commands: 1 }), { requests: [request(2, "Claim")] }),
+      answered(
+        2_000,
+        2,
+        {
+          _tag: "Commands",
+          commands: [{ id: "c", episodeId: "e", button, agoMillis: 0 }],
+          status: status(4, paused)
+        },
+        {
+          effects: [start(item("f", 50, { sleep: then }), true)],
+          requests: [
+            announce(3, {
+              takeover: 5,
+              item: item("f", 50, { sleep: then }),
+              pressedAt: clock(2_000),
+              pressedSince: true,
+              handled: ["c"]
+            })
+          ]
+        }
+      )
+    ]
+  }
+  const timer = (remainingSeconds: number) => ({ _tag: "After", remainingSeconds })
+  add(
+    "Another Episode is picked from afar: a timer that runs here goes on",
+    ...pickedFromAfar(timer(600), null, timer(600))
+  )
+  add(
+    "Another Episode is picked from afar with a timer: that one counts",
+    ...pickedFromAfar(timer(600), timer(60), timer(60))
+  )
+  add(
+    "Another Episode is picked from afar: the end of the Chapter was about the one before",
+    ...pickedFromAfar({ _tag: "ChapterEnd" }, null, null)
+  )
   add(
     "A player that plays on after a Pause from afar is reported as playing",
     ...playingHere,

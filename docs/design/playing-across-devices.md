@@ -100,6 +100,7 @@ The simplest safe behaviour, where the cases above left something open.
 | Another Episode is picked here during a move | It replaces the move without a question, and starts when the other Device has stopped |
 | A move is cancelled while the other Device stops | That one stays paused. What was loaded here stays loaded |
 | Play is pressed before the server has answered, just after launch | Plays here at once, as when offline. The latest press wins |
+| Another Episode is picked from afar | A sleep timer with a time that runs there goes on, as when it is picked there. "End of Chapter" and "end of Episode" end with the Episode before |
 | The Episode that already plays here is picked in a list | It goes on where it is: the place in the Library is up to 15 seconds old, or from another Device. A place that the person chose still counts |
 | Nothing plays any more when a move is ready, and the Library has a newer place | The newer place counts, for example after a Rewind elsewhere |
 | The server is gone, or has just restarted, when a move is ready | It goes on where the other Device was last heard. That can repeat what played since, and skips nothing |

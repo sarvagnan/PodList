@@ -1811,7 +1811,11 @@ impl PlayingRules {
                         self.sound(at, item, false);
                     }
                 }
-                PlayingButton::PlayEntry { item } => {
+                PlayingButton::PlayEntry { mut item } => {
+                    // A timer that runs here goes on, as when the Episode is picked here.
+                    let runs = self.now(at).and_then(|here| here.sleep);
+                    let runs = runs.filter(|s| matches!(s, PlayingSleep::After { .. }));
+                    item.sleep = item.sleep.or(runs);
                     self.pressed_at = Some(at - ago);
                     self.sound(at, item, true);
                 }
