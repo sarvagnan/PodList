@@ -1925,7 +1925,10 @@ describe("Playing across Devices", () => {
             (info) => info?.podcast === "On Pixel"
           )
           yield* playback.toggle
+          // It hasn't said that it paused, but the button shows it, and the key goes by that.
+          expect((yield* view).bar).toMatchObject({ playing: false, waiting: true })
           fake.press("play")
+          yield* eventually(view, ({ bar }) => bar._tag === "PlayingOn" && bar.playing)
           yield* playback.setSpeed(2)
           const buttons = yield* eventually(
             Effect.sync(() =>
@@ -1933,8 +1936,11 @@ describe("Playing across Devices", () => {
             ),
             (sent) => sent.length >= 3
           )
-          expect(buttons).toContainEqual({ _tag: "Pause" })
-          expect(buttons).toContainEqual({ _tag: "SetSpeed", speed: 2 })
+          expect(buttons).toEqual([
+            { _tag: "Pause" },
+            { _tag: "Play" },
+            { _tag: "SetSpeed", speed: 2 }
+          ])
           expect(plays(fake)).toBe(0)
           expect((yield* state).playbackSettings.speed).toBe(1.5)
           yield* choose("releaseControl")

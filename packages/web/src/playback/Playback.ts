@@ -964,6 +964,7 @@ export class Playback extends Context.Service<
         const send = (event: PlayingEvent): Effect.Effect<Effect.Effect<void>> =>
           Effect.suspend(() => {
             work = null
+            if (event._tag === "Press") expectOf(event.button)
             client.send(event)
             const fiber: typeof work = work
             work = null
@@ -978,8 +979,44 @@ export class Playback extends Context.Service<
           })
         /** The Device whose buttons are worked from here. */
         const controlled = () => {
-          const { bar } = client.view()
+          const { bar } = asAsked(client.view())
           return bar._tag === "PlayingOn" && bar.controlling ? bar : null
+        }
+        /** Play or Pause was pressed for the other Device, which hasn't said yet that it did it.
+         * Until then the button shows what was asked, so that a second press means the opposite. */
+        let asked: {
+          readonly plays: boolean
+          readonly item: Playing.Item
+          readonly at: number
+        } | null = null
+        const expectOf = ({ _tag }: Playing.Button) => {
+          const other = controlled()
+          if (_tag === "PlayEntry") asked = null
+          if (other === null || (_tag !== "Play" && _tag !== "Pause")) return
+          const at = Date.now()
+          const { item, asOf } = other.device
+          const position = item.position + (other.playing ? ((at - asOf) / 1000) * item.speed : 0)
+          asked = {
+            plays: _tag === "Play",
+            item: {
+              ...item,
+              position: Math.min(position, item.duration ?? position) as Playing.Item["position"]
+            },
+            at
+          }
+        }
+        const asAsked = (view: PlayingView): PlayingView => {
+          const { bar } = view
+          if (asked === null || bar._tag !== "PlayingOn" || !bar.controlling || !bar.waiting)
+            return view
+          const { item } = bar.device
+          if (item.episodeId !== asked.item.episodeId) return view
+          const device = {
+            ...bar.device,
+            item: { ...item, position: asked.item.position },
+            asOf: asked.at
+          }
+          return { ...view, bar: { ...bar, playing: asked.plays, device } }
         }
 
         const askToPlay = (how?: Press) =>
@@ -1279,7 +1316,9 @@ export class Playback extends Context.Service<
           }
         }
 
-        const show = (view: PlayingView) => {
+        const show = (said: PlayingView) => {
+          if (said.bar._tag !== "PlayingOn" || !said.bar.waiting) asked = null
+          const view = asAsked(said)
           shared ||= view.available
           if (view.question === null && !view.moving) dropPick()
           run(SubscriptionRef.set(playing, view))

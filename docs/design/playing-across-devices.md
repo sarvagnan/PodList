@@ -202,7 +202,7 @@ An `item` is the Episode, its Playlist (none if it plays outside one), the Posit
 | `available` is false | Nothing of this feature |
 | `bar`: `Nothing` | This Device's own player |
 | `bar`: `PlayingOn(device, …)` | "Playing on Pixel", the Episode and its Position. **Move here** sends `moveHere`. **Control** sends `control`, and is off when `canControl` is false |
-| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. **Stop controlling** sends `releaseControl` |
+| The same, with `controlling` | The buttons show that Device's Episode, `playing`, speed and sleep timer. Send every press as usual: it goes there. `waiting` shows that it wasn't done yet. Show Play or Pause as pressed until then, or a quick second press repeats the first (the web and GPUI apps do). **Stop controlling** sends `releaseControl` |
 | `bar`: `Lost(device)` | "Pixel stopped answering", when it was last heard (`heardAt`), and **Continue here**, which sends `continueHere` |
 | `bar`: `RecentlyPlayed(name, …)` | "Played on Pixel 2 minutes ago", quietly. This Device's own player stays |
 | `question`, `sameEpisode` | "Playing on Pixel": **Move here** (`moveHere`), **Control** (`control`), Cancel (`cancel`) |

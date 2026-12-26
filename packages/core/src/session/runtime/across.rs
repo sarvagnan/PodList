@@ -9,7 +9,7 @@ use super::{InternalMsg, PlayOrder, SessionActor, ui_chapters};
 use crate::domain::play_choices::{self, PlayChoices, Replaced};
 use crate::domain::playing::device::{
     PlayingBar, PlayingChoice, PlayingEffect, PlayingEvent, PlayingMessage, PlayingOther,
-    PlayingView, ResumeReason,
+    PlayingView, ResumeReason, gone_on,
 };
 use crate::domain::playing::wire::{PlayingButton, PlayingItem, PlayingSleep};
 use crate::domain::types::{Change, DeviceKind};
@@ -50,6 +50,8 @@ const SLEPT: Duration = Duration::from_secs(10);
 const LAST_WORDS: Duration = Duration::from_millis(1_500);
 /// An engine that doesn't say where it stopped doesn't keep the other Device waiting.
 const STOP_WAIT: Duration = Duration::from_secs(1);
+/// A press is known to the library long before this.
+const PRESS_KNOWN: Duration = Duration::from_millis(500);
 /// The first protocol with Play choices in the State.
 const SHARES_CHOICES: i64 = 13;
 /// Without a live connection, and after a sync that failed.
@@ -96,9 +98,22 @@ impl Drop for Clock {
     }
 }
 
+/// Play or Pause was pressed for the other Device, which hasn't said yet that it did it. Until
+/// then the button shows what was asked, so that a second press means the opposite.
+struct Asked {
+    plays: bool,
+    /// Where the Episode was, and when.
+    item: PlayingItem,
+    as_of: i64,
+    at: Instant,
+    /// The library knows of the press.
+    known: bool,
+}
+
 pub(super) struct Across {
     client: Option<PlayingClient>,
     view: PlayingView,
+    asked: Option<Asked>,
     /// What was picked last, for the `Start` that follows.
     pick: Option<Pick>,
     preparing: Option<(u64, Arc<AtomicBool>)>,
@@ -136,6 +151,7 @@ impl Across {
     pub(super) fn new(controls: Option<Arc<Controls>>) -> Self {
         Self {
             client: None,
+            asked: None,
             view: nothing(),
             pick: None,
             preparing: None,
@@ -181,6 +197,60 @@ impl Across {
                 }
             )
         })
+    }
+
+    /// Before a button goes to the other Device.
+    fn expect(&mut self, button: &PlayingButton, now: i64) -> bool {
+        let plays = match button {
+            PlayingButton::Play {} => true,
+            PlayingButton::Pause {} => false,
+            PlayingButton::PlayEntry { .. } => {
+                self.asked = None;
+                return false;
+            }
+            _ => return false,
+        };
+        let Some((device, playing)) = self.controlled() else {
+            return false;
+        };
+        let item = match playing {
+            true => gone_on(&device.item, now - device.as_of),
+            false => device.item.clone(),
+        };
+        self.asked = Some(Asked {
+            plays,
+            item,
+            as_of: now,
+            at: Instant::now(),
+            known: false,
+        });
+        true
+    }
+
+    fn as_asked(&mut self, mut view: PlayingView) -> PlayingView {
+        let Some(asked) = &mut self.asked else {
+            return view;
+        };
+        if let PlayingBar::PlayingOn {
+            device,
+            playing,
+            controlling: true,
+            waiting,
+            ..
+        } = &mut view.bar
+            && device.item.episode_id == asked.item.episode_id
+            // The first view after the press may be from before it.
+            && (*waiting || !asked.known && asked.at.elapsed() < PRESS_KNOWN)
+        {
+            asked.known |= *waiting;
+            *playing = asked.plays;
+            device.item.position = asked.item.position;
+            device.item.sleep = asked.item.sleep;
+            device.as_of = asked.as_of;
+        } else {
+            self.asked = None;
+        }
+        view
     }
 
     pub(super) fn detail(&self, id: &str) -> Option<&PlaybackDetail> {
@@ -498,11 +568,15 @@ impl SessionActor {
             };
         }
         self.tell_player(true);
+        let asked = self.across.expect(&button, super::now_millis());
         self.say(PlayingEvent::Press {
             button,
             can_ask,
             exact,
         });
+        if asked {
+            self.show_across(self.across.view.clone());
+        }
     }
 
     fn say(&self, event: PlayingEvent) {
@@ -1048,7 +1122,7 @@ impl SessionActor {
 
     fn show_across(&mut self, view: PlayingView) {
         let came = view.available && !self.across.view.available;
-        self.across.view = view;
+        self.across.view = self.across.as_asked(view);
         // The server is back, so what couldn't be synced can be now.
         if came && self.live_retry.load(Ordering::Acquire) {
             self.trigger_sync();
@@ -1480,6 +1554,64 @@ mod tests {
             speed: 2.0,
             sleep: None,
         }
+    }
+
+    #[test]
+    fn a_button_shows_what_was_asked_until_the_other_device_did_it() {
+        let view = |playing, waiting| PlayingView {
+            available: true,
+            bar: PlayingBar::PlayingOn {
+                device: PlayingOther {
+                    id: "pixel".into(),
+                    name: "Pixel".into(),
+                    kind: DeviceKind::Android,
+                    item: item(100.0),
+                    as_of: 1_000,
+                    heard_at: 1_000,
+                },
+                playing,
+                controlling: true,
+                can_control: true,
+                waiting,
+            },
+            ..nothing()
+        };
+        let mut across = Across::new(None);
+        let show = |across: &mut Across, seen| {
+            across.view = across.as_asked(seen);
+            let shown = across.controlled();
+            shown.map(|(device, playing)| (playing, device.item.position, device.as_of))
+        };
+        assert_eq!(
+            show(&mut across, view(true, false)),
+            Some((true, 100.0, 1_000))
+        );
+        // 5 seconds later, at double speed.
+        assert!(across.expect(&PlayingButton::Pause {}, 6_000));
+        // Also on a view from before the press.
+        assert_eq!(
+            show(&mut across, view(true, false)),
+            Some((false, 110.0, 6_000))
+        );
+        assert_eq!(
+            show(&mut across, view(true, true)),
+            Some((false, 110.0, 6_000))
+        );
+        assert!(across.expect(&PlayingButton::Play {}, 7_000));
+        assert_eq!(
+            show(&mut across, view(false, true)),
+            Some((true, 110.0, 7_000))
+        );
+        // It has done both, or it didn't answer. What it says counts.
+        assert_eq!(
+            show(&mut across, view(false, false)),
+            Some((false, 100.0, 1_000))
+        );
+        assert_eq!(
+            show(&mut across, view(true, true)),
+            Some((true, 100.0, 1_000))
+        );
+        assert!(!across.expect(&PlayingButton::Skip { seconds: 30.0 }, 8_000));
     }
 
     #[test]
