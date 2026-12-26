@@ -172,6 +172,8 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
   const rewind = async (event: TimelineEvent) => {
     const to = momentOf(event)
     const before = await stopElsewhere(playlist.id)
+    // It took too long and was dropped. The player says so.
+    if (before === null) return
     const done = previewRewind(before, playlist.id, to, Date.now())
     if (done === null) return
     const origin = location.pathname + location.search + location.hash

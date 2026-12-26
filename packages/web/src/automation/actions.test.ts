@@ -48,7 +48,7 @@ const playback = Layer.effect(
       elsewhere: yield* SubscriptionRef.make<Elsewhere | null>(null),
       told: yield* SubscriptionRef.make<Told | null>(null),
       choose: () => Effect.void,
-      beforeRewind: () => Effect.void,
+      beforeRewind: () => Effect.succeed(true),
       play: Effect.void,
       pause: Effect.void,
       toggle: Effect.void,

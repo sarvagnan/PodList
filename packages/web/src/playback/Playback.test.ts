@@ -1708,6 +1708,7 @@ describe("Playing across Devices", () => {
     kind: here ? "web" : "android",
     here,
     takeover: here ? 6 : 5,
+    press: here ? 106 : 105,
     state: "playing",
     reachable: true,
     item,
@@ -1743,6 +1744,8 @@ describe("Playing across Devices", () => {
       readonly refuse?: { now: boolean }
       /** The other Device takes long to do what it is asked. */
       readonly slow?: boolean
+      /** The answer to a takeover comes after this. */
+      readonly late?: Promise<void>
     } = {}
   ) =>
     Effect.gen(function* () {
@@ -1755,7 +1758,11 @@ describe("Playing across Devices", () => {
         const request = JSON.parse(init.body as string) as Record<string, unknown>
         asked.push(request)
         if (request._tag === "Command" && options.slow) return new Promise(() => {})
-        if (request._tag === "Take") current = device(true, { item: request.item })
+        if (request._tag === "Take") {
+          await options.late
+          const state = request.playing ? "playing" : "paused"
+          current = device(true, { item: request.item, state })
+        }
         const claimed = request._tag === "Claim" ? pressed.splice(0) : []
         const answer = {
           Take: {
@@ -2097,6 +2104,48 @@ describe("Playing across Devices", () => {
       { first: device(false) }
     )
   )
+
+  it.live("two Rewinds while another Device plays each go on once it has stopped", () =>
+    withServer(
+      (_, server) =>
+        Effect.gen(function* () {
+          const { beforeRewind } = yield* Playback
+          expect(yield* beforeRewind("another")).toBe(true)
+          expect(server.asked).toEqual([])
+          const both = [beforeRewind("default"), beforeRewind("default")]
+          expect(yield* Effect.all(both, { concurrency: "unbounded" })).toEqual([true, true])
+          expect(server.asked.filter((a) => a._tag === "Take")).toHaveLength(1)
+        }),
+      { first: device(false) }
+    )
+  )
+
+  it.live("a Rewind that slept for over 5 seconds is dropped, and says so", () => {
+    let answer = () => {}
+    const late = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    return withServer(
+      (_, server) =>
+        Effect.gen(function* () {
+          const playback = yield* Playback
+          const rewound = yield* Effect.forkChild(playback.beforeRewind("default"))
+          yield* eventually(
+            Effect.sync(() => server.asked),
+            (asked) => asked.some((a) => a._tag === "Take")
+          )
+          const now = performance.now.bind(performance)
+          vi.spyOn(performance, "now").mockImplementation(() => now() + 6_000)
+          answer()
+          expect(yield* Fiber.join(rewound)).toBe(false)
+          const told = yield* eventually(SubscriptionRef.get(playback.told), (t) => t !== null)
+          expect(told?.message).toEqual({ _tag: "NoAnswer", name: "Pixel" })
+          // The next one has nothing to do with it.
+          expect(yield* playback.beforeRewind("default")).toBe(true)
+        }).pipe(Effect.ensuring(Effect.sync(() => vi.restoreAllMocks()))),
+      { first: device(false), late }
+    )
+  })
 
   it.live("another Device takes over: pause, report the exact place, sleep timer off", () =>
     withServer((fake, server) =>

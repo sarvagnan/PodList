@@ -23,6 +23,10 @@ export type PlayingEvent =
   | { readonly _tag: "StartFailed"; readonly needsClick: boolean }
   | { readonly _tag: "Yielded"; readonly item: Playing.Item }
   | { readonly _tag: "WantsToResume"; readonly reason: "interruption" | "wake" }
+  /** The output that played is gone, like headphones that were pulled out. A browser pauses by
+   * itself then, and doesn't say it of a silent page. */
+  | { readonly _tag: "OutputLost" }
+  /** One `Rewind` or `RewindDropped` of that Playlist follows, whatever happens. */
   | { readonly _tag: "WantsToRewind"; readonly playlistId: string }
   | { readonly _tag: "Tick" }
 
@@ -54,7 +58,8 @@ export type PlayingEffect =
   /** Pause, save the Position and listening time, switch the sleep timer off, answer `Yielded`. */
   | { readonly _tag: "PauseAndReport" }
   | { readonly _tag: "Do"; readonly button: Playing.Button }
-  | { readonly _tag: "Rewind" }
+  /** Go on with the oldest Rewind of that Playlist that waits, or forget it. */
+  | { readonly _tag: "Rewind" | "RewindDropped"; readonly playlistId: string }
   | { readonly _tag: "Tell"; readonly message: PlayingMessage }
 
 export type PlayingMessage =
@@ -100,6 +105,7 @@ export interface PlayingView {
   readonly bar: PlayingBar
   readonly question: {
     readonly name: string
+    /** The same Episode in the same Playlist. */
     readonly sameEpisode: boolean
     readonly here: Playing.Item
     readonly there: Playing.Item

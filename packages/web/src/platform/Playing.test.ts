@@ -66,6 +66,7 @@ const mac = {
   kind: "desktop",
   here: false,
   takeover: 5,
+  press: 105,
   state: "playing",
   reachable: true,
   item: { ...item, position: 500 },

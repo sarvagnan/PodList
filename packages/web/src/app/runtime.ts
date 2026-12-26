@@ -104,13 +104,16 @@ export const replacedChoicesAtom = runtime.atom(
 )
 
 /** Before a Rewind of this Playlist: what plays it elsewhere stops first. Answers with the State
- * after its last report. */
-export const beforeRewindAtom = runtime.fn((playlistId: string) =>
-  Effect.gen(function* () {
-    const playback = yield* Playback
-    yield* playback.beforeRewind(playlistId)
-    return yield* SubscriptionRef.get((yield* DataLayer).state)
-  })
+ * after its last report, or null when the Rewind was dropped. */
+export const beforeRewindAtom = runtime.fn(
+  (playlistId: string) =>
+    Effect.gen(function* () {
+      const playback = yield* Playback
+      if (!(yield* playback.beforeRewind(playlistId))) return null
+      return yield* SubscriptionRef.get((yield* DataLayer).state)
+    }),
+  // A second Rewind waits for its own answer and doesn't end the first one's wait.
+  { concurrent: true }
 )
 
 /** Records an edit (applied locally at once, synced in the background). */
