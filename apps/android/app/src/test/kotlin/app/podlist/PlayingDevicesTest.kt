@@ -321,6 +321,62 @@ class PlayingDevicesTest : PlaybackServiceHarness() {
         await("rewound") { ran }
     }
 
+    private fun otherPlaylist() = db.recordAll(listOf(Change.CreatePlaylist("q", "Other", false), Change.AddEntry("q", "b", Placement.Last)),
+        System.currentTimeMillis())
+
+    @Test fun theSameEpisodeFromAnotherPlaylistTakesItsPlaylistAlong() {
+        otherPlaylist()
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        val own = session.player
+        model.playing.show(mac(controlling = true))
+        await("the Mac") { session.player !== own }
+        model.playRow("q", "b")
+        await("asked") { presses().isNotEmpty() }
+        assertEquals("b" to "q", (presses().last().button as CorePlayingButton.PlayEntry).item.let { it.episodeId to it.playlistId })
+        sent.clear()
+        // Its row in the other Playlist isn't what plays.
+        model.pauseEntry("q", "b")
+        settle()
+        assertEquals(emptyList<Any>(), presses())
+        model.pauseEntry(DefaultPlaylistId, "b")
+        await("paused") { presses().lastOrNull()?.button == CorePlayingButton.Pause }
+
+        // The same on the Device that is controlled.
+        model.playing.show(PlayingDevices.Hidden)
+        start("b", 5.0, picked = true)
+        playing("b")
+        host.perform(CorePlayingEffect.Start(item("b", 6.0).copy(playlistId = "q"), picked = true))
+        await("from the other Playlist") { model.playback.value?.playlistId == "q" }
+        playing("b")
+        val state = db.loadState()
+        assertEquals("q" to "b", state.activePlaylistId to state.playlists.first { it.id == "q" }.cursor)
+        assertEquals("q", last<CorePlayingEvent.Player>()?.item?.playlistId)
+    }
+
+    @Test fun aStartThatCannotBeStoredFailsOnce() {
+        fun failures() = sent.count { it is CorePlayingEvent.StartFailed }
+        fun full() = db.execute("CREATE TRIGGER full BEFORE INSERT ON local_operation BEGIN SELECT RAISE(ABORT, 'full'); END")
+        fun fails(id: String, what: String) {
+            sent.clear()
+            start(id, 5.0, picked = true)
+            await("told, $what") { failures() > 0 }
+            settle()
+            assertEquals(what, 1, failures())
+            assertNotEquals(what, true, model.playback.value?.active)
+        }
+        full()
+        fails("b", "with nothing playing")
+        db.execute("DROP TRIGGER full")
+        sent.clear()
+        start("b", 5.0, picked = true)
+        playing("b")
+        assertEquals(0, failures())
+        full()
+        fails("c", "with another Episode playing")
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        fails("c", "during a call")
+    }
+
     @Test fun aLibraryThatClosesSaysThatItStopped() {
         start("a", 10.0, picked = true)
         playing("a")

@@ -598,6 +598,15 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     }
     /** The only way to sound. */
     private suspend fun startSound(answer: CorePlayingItem, isPick: Boolean) {
+        try { carryOutStart(answer, isPick) } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            // For example on a full disk. The rules wait for sound that won't come.
+            awaitingSound = false
+            devices.send(CorePlayingEvent.StartFailed(false))
+            throw failure
+        }
+    }
+    private suspend fun carryOutStart(answer: CorePlayingItem, isPick: Boolean) {
         val session = model.session.value ?: return
         val item = if (seekAfterPress && !isPick && answer.episodeId == info?.episodeId) answer.copy(position = position()) else answer
         seekAfterPress = false
@@ -826,7 +835,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     override fun pauseEntry(playlist: String, episode: String) = enqueue {
         // A row action can reach the player after auto-advance or an external pause.
         val there = devices.controlled
-        val playing = if (there != null) there.playing && there.device.item.episodeId == episode
+        val playing = if (there != null) there.playing && there.device.item.episodeId == episode &&
+                (other?.playlistId ?: playlist) == playlist
             else playlistId == playlist && info?.episodeId == episode && wanted()
         if (playing) press(CorePlayingButton.Pause)
     }
