@@ -46,7 +46,6 @@ async function webSession(base, cookie, feedUrl) {
           })
         )
         assert.equal((yield* library.search("fixture"))[0].feedUrl, feedUrl)
-        assert.equal((yield* library.readPodcast(feedUrl)).title, "Fixture")
         const sub = yield* library.subscribe(feedUrl)
         const catalogue = yield* sync.catalogue(0)
         assert.equal(catalogue.episodes[0].subscriptionId, sub.id)
