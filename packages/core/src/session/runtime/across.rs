@@ -54,6 +54,8 @@ const STOP_WAIT: Duration = Duration::from_secs(1);
 const PRESS_KNOWN: Duration = Duration::from_millis(500);
 /// The first protocol with Play choices in the State.
 const SHARES_CHOICES: i64 = 13;
+/// Where the Library keeps [`SessionActor::unheard`].
+const UNHEARD: &str = "unheardPlayChoices";
 /// Without a live connection, and after a sync that failed.
 const SYNC_EVERY: u64 = 300;
 const RETRY_FIRST: u64 = 15;
@@ -136,6 +138,8 @@ pub(super) struct Across {
     looked: Option<(Instant, SystemTime)>,
     /// The Entry's Position in the State when it was last looked at.
     followed: Option<(String, f64, i64)>,
+    /// The speed that the loaded Episode goes by, as it was saved when last looked at.
+    saved_speed: Option<(String, f64)>,
     /// Play choices from before they were shared, or for a server that can't.
     own: PlayChoices,
     /// The protocol of the server, once it has said so.
@@ -167,6 +171,7 @@ impl Across {
             ticking: None,
             looked: None,
             followed: None,
+            saved_speed: None,
             own: PlayChoices::default(),
             version: None,
             said: None,
@@ -1380,6 +1385,7 @@ impl SessionActor {
     pub(super) fn state_came(&mut self) {
         self.across.forget_podcast();
         self.follow_position();
+        self.follow_speed();
         self.settle_choices();
     }
 
@@ -1395,6 +1401,30 @@ impl SessionActor {
         self.across.followed = self
             .entry(&self.player.key, &self.player.id)
             .map(|e| (e.episode_id.clone(), e.position, e.position_at));
+    }
+
+    /// The speed that is saved for the loaded Episode, before anything newer comes.
+    pub(super) fn look_at_speed(&mut self) -> Option<f64> {
+        let id = &self.player.id;
+        let speed = self.playback_detail(id).map(|detail| {
+            let own = detail.playback_settings.speed;
+            own.unwrap_or(self.state.playback_settings.speed)
+        });
+        let was = std::mem::replace(
+            &mut self.across.saved_speed,
+            speed.map(|speed| (id.clone(), speed)),
+        );
+        let changed = was.is_some_and(|(of, was)| of == self.player.id && speed != Some(was));
+        speed.filter(|_| changed)
+    }
+
+    /// A speed saved on another Device counts at once. One that came along when playback moved
+    /// stays until then.
+    fn follow_speed(&mut self) {
+        if self.look_at_speed().is_some() {
+            self.apply_current_preferences(true);
+            self.emit_player();
+        }
     }
 
     /// While paused, the Entry goes where another Device listened to.
@@ -1478,6 +1508,10 @@ impl SessionActor {
     fn server_is(&mut self, version: i64) {
         let shared = self.shares_choices();
         self.across.version = Some(version);
+        if version < SHARES_CHOICES {
+            // From now on it is a choice from before they were shared.
+            self.set_unheard(&PlayChoices::default());
+        }
         if let Some(db) = &self.db
             && SyncClient::<HttpTransport>::server_protocol_version(db).ok() != Some(version)
         {
@@ -1498,9 +1532,31 @@ impl SessionActor {
         self.follow_choices();
     }
 
-    /// Someone chose how Play behaves.
-    pub(super) fn choose_play(&mut self, choices: PlayChoices) {
+    /// Chosen before the server said whether it shares the choices, so they are newer than what it
+    /// has. In the Library, as PodList may be closed before the server can be reached.
+    fn unheard(&self) -> PlayChoices {
+        let kept = self.db.as_ref().and_then(|db| db.get_meta(UNHEARD).ok()?);
+        kept.and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    fn set_unheard(&self, choices: &PlayChoices) {
+        if *choices != self.unheard()
+            && let (Some(db), Ok(json)) = (&self.db, serde_json::to_string(choices))
+        {
+            let _ = db.set_meta(UNHEARD, &json);
+        }
+    }
+
+    /// Someone chose how Play behaves. Answers whether that could be saved.
+    pub(super) fn choose_play(&mut self, choices: PlayChoices) -> bool {
         if self.shares_choices() {
+            if !self.try_record_changes(vec![Change::SetPlayChoices {
+                choices: choices.clone(),
+                if_unset: false,
+            }]) {
+                return false;
+            }
             // It takes the place of what was chosen here before.
             let own = &mut self.across.own;
             own.play_placement
@@ -1509,18 +1565,17 @@ impl SessionActor {
                 .take_if(|_| choices.playlist_play.is_some());
             own.resume_context
                 .take_if(|_| choices.resume_context.is_some());
-            self.record_changes(vec![Change::SetPlayChoices {
-                choices,
-                if_unset: false,
-            }]);
-        } else if let Some(next) =
-            play_choices::update(Some(self.across.own.clone()), &choices, false)
-        {
-            self.across.own = next;
+        } else {
+            let with = |old| play_choices::update(Some(old), &choices, false).unwrap_or_default();
+            if self.across.version.is_none() {
+                self.set_unheard(&with(self.unheard()));
+            }
+            self.across.own = with(self.across.own.clone());
         }
         self.keep_own_choices();
         self.follow_choices();
         self.refresh_active_panel();
+        true
     }
 
     fn keep_own_choices(&self) {
@@ -1540,6 +1595,10 @@ impl SessionActor {
     fn settle_choices(&mut self) {
         if self.across.own == PlayChoices::default() || !self.shares_choices() || self.unmerged() {
             return;
+        }
+        let unheard = self.unheard();
+        if unheard != PlayChoices::default() && self.choose_play(unheard) {
+            self.set_unheard(&PlayChoices::default());
         }
         let waits = self.db.as_ref().and_then(|db| db.load_outbox().ok());
         let waits = waits.is_none_or(|outbox| {

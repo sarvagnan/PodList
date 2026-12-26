@@ -857,6 +857,7 @@ impl SessionActor {
         self.load_queue_target();
         self.restore_last_playback();
         self.look_at_position();
+        self.look_at_speed();
         Ok(())
     }
 
@@ -1160,21 +1161,29 @@ impl SessionActor {
             "networkCost" => self.set_network_cost(&cmd.value),
             "lookahead" => self.set_lookahead(cmd.number != 0.0),
             "ownPlayChoices" => self.take_own_choices(&cmd.value),
-            "resumeContext" => self.choose_play(PlayChoices {
-                resume_context: Some(cmd.number != 0.0),
-                ..Default::default()
-            }),
-            "playAtTop" => self.choose_play(PlayChoices {
-                play_placement: Some(match cmd.number != 0.0 {
-                    true => PlayPlacement::Top,
-                    false => PlayPlacement::BeforeCurrent,
-                }),
-                ..Default::default()
-            }),
-            "playlistPlay" => self.choose_play(PlayChoices {
-                playlist_play: Some(serde_json::from_value(cmd.value.into()).unwrap_or_default()),
-                ..Default::default()
-            }),
+            "resumeContext" => {
+                self.choose_play(PlayChoices {
+                    resume_context: Some(cmd.number != 0.0),
+                    ..Default::default()
+                });
+            }
+            "playAtTop" => {
+                self.choose_play(PlayChoices {
+                    play_placement: Some(match cmd.number != 0.0 {
+                        true => PlayPlacement::Top,
+                        false => PlayPlacement::BeforeCurrent,
+                    }),
+                    ..Default::default()
+                });
+            }
+            "playlistPlay" => {
+                self.choose_play(PlayChoices {
+                    playlist_play: Some(
+                        serde_json::from_value(cmd.value.into()).unwrap_or_default(),
+                    ),
+                    ..Default::default()
+                });
+            }
             "star" => self.handle_star(&cmd.id, cmd.number != 0.0),
             "played" => self.handle_played(&cmd.id, cmd.number != 0.0),
             "create" => self.handle_create_playlist(&cmd.value),
@@ -2524,6 +2533,7 @@ impl SessionActor {
 
         self.save_last_playback();
         self.look_at_position();
+        self.look_at_speed();
         self.emit_player();
         self.emit_library();
     }
@@ -2681,6 +2691,7 @@ impl SessionActor {
                 }
             }
         }
+        self.look_at_speed();
         self.emit_player();
         self.refresh_active_panel();
     }
@@ -3502,6 +3513,7 @@ impl SessionActor {
     // A changed intro belongs to the next start, never seek a listener backwards
     // when they edit preferences. The other settings can change during playback.
     fn apply_current_preferences(&mut self, update_speed: bool) {
+        self.look_at_speed();
         let Some(detail) = self.playback_detail(&self.player.id) else {
             return;
         };
