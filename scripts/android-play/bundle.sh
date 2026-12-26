@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build an upload-signed Android App Bundle. Never publishes or touches the dogfood install.
+# Build an upload-signed Android App Bundle. Never publishes.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"

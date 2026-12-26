@@ -614,7 +614,7 @@ Build a development bundle:
 open .build/PodList.app
 ```
 
-For an installed dogfood build, use a Developer ID Application release.
+For the installed app, use a Developer ID Application release.
 
 ```sh
 PODLIST_BUILD_CONFIGURATION=release ./scripts/build-mac-app.sh

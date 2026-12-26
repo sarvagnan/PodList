@@ -40,16 +40,6 @@ android {
             "app.podlist.PodListTestRunner"
         }
     }
-    // Keep physical testing separate from personal Libraries. Use the release
-    // transport and local development signature, without instrumentation.
-    buildTypes.create("dogfood") {
-        initWith(buildTypes.getByName("release"))
-        applicationIdSuffix = ".dogfood"
-        versionNameSuffix = "-dogfood"
-        signingConfig = signingConfigs.getByName("debug")
-        matchingFallbacks.add("release")
-    }
-    sourceSets.getByName("dogfood").kotlin.directories.add("src/release/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("src/flowRun/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("../data/src/benchmark/kotlin")
     // The playback runner clears storage. Keep opt-in recording runs in a
@@ -66,7 +56,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-// Keep local debug and dogfood package IDs stable for upgrades and VM scripts.
+// Google Play knows the app as com.podlist.app. Debug builds keep app.podlist for the
+// emulator tests, which clear storage, so they can never touch an installed Library.
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
         variant.applicationId.set("com.podlist.app")

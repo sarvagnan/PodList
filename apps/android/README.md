@@ -315,27 +315,12 @@ The daemon discovers `PODLIST_JAVA_HOME` via `org.gradle.java.installations.from
 Set Android Studio's Gradle JDK to the same runtime. `local.properties` may instead
 supply `sdk.dir` locally; it is ignored. No signing credentials are needed for debug.
 
-Debug and VM tests use `app.podlist`. Play releases use `com.podlist.app`. All variants use minSdk 34 and targetSdk/compileSdk 37. The compile SDK selects minor API level 2 explicitly to use the installed
+There is one app, `com.podlist.app`, and it comes from Google Play. Debug builds use
+`app.podlist`, only for tests on emulators, because those clear storage. Both variants use minSdk 34 and targetSdk/compileSdk 37. The compile SDK selects minor API level 2 explicitly to use the installed
 `android-37.2` platform, while the target API remains 37.
 
-## Physical dogfooding
-
-For ongoing updates use [Google Play internal testing](#google-play-internal-testing). The separate APK below is useful for local test builds.
-
-From the repository root run `scripts/android-dogfood/package.sh` (append
-`--offline` with cached dependencies). This produces
-`dist/android/PodList-Test.zip` and `dist/android/PodList-Test/PodList-Test.apk`.
-The script uses SDK Build Tools 36.1.0. Set `BUILD_TOOLS` to the installed
-build-tools directory to override it. Keep the same local development key for updates.
-
-PodList Test uses the release transport and a separate non-debuggable
-`app.podlist.dogfood` install. The [kit guide](../../scripts/android-dogfood/README.md)
-explains installation, the [field checks](../../scripts/android-dogfood/TESTS.md),
-optional USB counters and the generated 500-Episode feed. Run
-`python3 scripts/android-dogfood/test_kit.py` for host checks without a device.
-Use a disposable install for the instrumentation upgrade benchmark. The regular
-instrumentation runner clears storage. A fresh test Library cannot establish
-upgrade timing for an older pre-index database.
+To try a change on a phone or tablet, publish it to
+[Google Play internal testing](#google-play-internal-testing).
 
 ## Build and test
 
@@ -1189,11 +1174,9 @@ Run it with `SheetFeedbackTest` for the instrumented component checks:
 
 ## Google Play internal testing
 
-The Play app uses the release package `com.podlist.app`. The local PodList Test APK
-uses `app.podlist.dogfood` and a development key. They can coexist. Sync the old
-install first, pair the Play install separately, and check that edits arrived
-before removing the old app. Local downloads and unsubmitted drafts stay in the
-old install.
+An old PodList Test install (`app.podlist.dogfood`) is no longer updated and has its
+own Library. Sync it and check that its edits arrived before removing it. Its
+downloads and unsubmitted drafts go with it.
 
 From the repository root on the Mac with the Android build toolchain, run
 `scripts/android-play/bundle.sh`. This builds the Rust libraries and release
