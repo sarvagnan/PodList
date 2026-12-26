@@ -253,7 +253,8 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
         const sql = yield* SqlClient.SqlClient
         yield* seedEpisode("retry-id3")
         const chapters = yield* Chapters
-        expect(yield* chapters.forEpisode("retry-id3")).toEqual([])
+        const failure = yield* chapters.forEpisode("retry-id3").pipe(Effect.flip)
+        expect(failure._tag).toBe("ChaptersUnavailable")
         expect(
           yield* sql`SELECT chapters, chapters_fetched_at FROM episode WHERE id = 'retry-id3'`
         ).toEqual([{ chapters: "[]", chapters_fetched_at: null }])
@@ -276,7 +277,7 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
     () =>
       Effect.gen(function* () {
         const ranges: Array<string | undefined> = []
-        const tag = id3([[2000, "Deep Chapter"]], 32 * 1024)
+        const tag = id3([[2000, "Deep Chapter"]], 1800 * 1024)
         const tagLength = id3TagByteLength(tag)!
         expect(tagLength).toBeGreaterThan(initialProbeBytes)
         const file = new Uint8Array(tagLength + 64 * 1024)

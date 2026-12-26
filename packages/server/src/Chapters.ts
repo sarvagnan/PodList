@@ -4,7 +4,7 @@ import {
   fromId3,
   id3TagByteLength,
   initialProbeBytes,
-  maxProbeBytes
+  maxTagBytes
 } from "@podlist/feeds/id3"
 import {
   Context,
@@ -26,17 +26,12 @@ import { SqlClient } from "effect/sql"
 // ID3 CHAP frames are read from the start of the MP3 using a two-stage adaptive Range
 // probe. The result is stored on the Episode, so clients receive it through catalogue sync.
 
-export {
-  type ChapterData,
-  fromId3,
-  id3ProbeBytes,
-  id3TagByteLength,
-  initialProbeBytes,
-  maxProbeBytes,
-  probeBytes
-} from "@podlist/feeds/id3"
+export { type ChapterData, fromId3, id3TagByteLength, initialProbeBytes } from "@podlist/feeds/id3"
 
 export class EpisodeNotFound extends Data.TaggedError("EpisodeNotFound")<{ readonly id: string }> {}
+
+/** Its audio couldn't be read. */
+export class ChaptersUnavailable extends Data.TaggedError("ChaptersUnavailable") {}
 
 const timeout = Duration.seconds(15)
 const jsonChaptersSizeLimit = 2 * 1024 * 1024
@@ -167,7 +162,7 @@ export class Chapters extends Context.Service<
     /** The Episode's Chapters, fetched and stored on first request. */
     readonly forEpisode: (
       episodeId: string
-    ) => Effect.Effect<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>
+    ) => Effect.Effect<ReadonlyArray<Domain.Chapter>, EpisodeNotFound | ChaptersUnavailable>
   }
 >()("@podlist/server/Chapters") {
   static readonly layer = Layer.effect(
@@ -178,7 +173,7 @@ export class Chapters extends Context.Service<
       const scope = yield* Effect.scope
       const inFlight = new Map<
         string,
-        Deferred.Deferred<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>
+        Deferred.Deferred<ReadonlyArray<Domain.Chapter>, EpisodeNotFound | ChaptersUnavailable>
       >()
 
       const decodeJsonChapters = Schema.decodeUnknownEffect(JsonChapters)
@@ -211,7 +206,9 @@ export class Chapters extends Context.Service<
           }
           if (stage1.length < initialProbeBytes) return null
 
-          const targetLength = Math.min(tagLength, maxProbeBytes)
+          // Part of a tag must never pass for all of its chapters.
+          if (tagLength > maxTagBytes) return null
+          const targetLength = tagLength
           const stage2Response = yield* http.execute(
             HttpClientRequest.get(audioUrl).pipe(
               HttpClientRequest.setHeader("range", `bytes=${stage1.length}-${targetLength - 1}`)
@@ -259,8 +256,8 @@ export class Chapters extends Context.Service<
                 : fetchId3(row.audio_url).pipe(Effect.orElseSucceed(() => null))
             )
           )
-          // An incomplete probe is retryable on the next play. Only a complete result is cached.
-          if (found === null) return []
+          // An empty list would say that there are none, and clients keep that.
+          if (found === null) return yield* new ChaptersUnavailable()
           const chapters = toDomain(found)
           yield* sql`UPDATE episode SET
               chapters = ${JSON.stringify(Schema.encodeSync(Schema.Array(Domain.Chapter))(chapters))},
@@ -277,7 +274,10 @@ export class Chapters extends Context.Service<
           Effect.gen(function* () {
             const existing = inFlight.get(episodeId)
             if (existing !== undefined) return yield* restore(Deferred.await(existing))
-            const deferred = Deferred.makeUnsafe<ReadonlyArray<Domain.Chapter>, EpisodeNotFound>()
+            const deferred = Deferred.makeUnsafe<
+              ReadonlyArray<Domain.Chapter>,
+              EpisodeNotFound | ChaptersUnavailable
+            >()
             inFlight.set(episodeId, deferred)
             // The chapter service owns the probe. Interrupting any one request only stops its wait.
             yield* resolveEpisode(episodeId).pipe(

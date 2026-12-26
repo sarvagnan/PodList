@@ -13,7 +13,7 @@ use crate::domain::edit_history::{
     inverse_changes, move_selection_to_boundary, next_free_playlist_name, play_changes,
     restore_playlist_changes, row_play_changes, undo_add_changes, undo_played_changes,
 };
-use crate::domain::id3_chapters;
+use crate::domain::id3_chapters::picture_in_audio;
 use crate::domain::links::{self, PodListLink};
 use crate::domain::listening;
 use crate::domain::play_choices::PlayChoices;
@@ -41,7 +41,8 @@ use crate::sync::client::{ImportHooks, ImportStep};
 use crate::sync::first_merge::{self, Recorded, Undo};
 use crate::sync::{
     HttpTransport, PairingLink, ServerAccess, ServerAddress, SyncClient, SyncError, SyncTransport,
-    export_opml, fetch_artwork_base64, fetch_episode_audio, refresh_due_feeds, subscribe_feed,
+    export_opml, fetch_artwork_base64, fetch_episode_audio, look_up_chapters, refresh_due_feeds,
+    subscribe_feed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -306,6 +307,8 @@ struct SessionActor {
     index_stop: Option<Arc<AtomicBool>>,
     library_error: String,
     in_flight_artwork: HashSet<String>,
+    /// The Episode whose chapters this load asked for.
+    chapters_asked: String,
 
     // Playback state
     playback: PlaybackEngine,
@@ -407,6 +410,7 @@ impl SessionActor {
             index_stop: None,
             library_error: String::new(),
             in_flight_artwork: HashSet::new(),
+            chapters_asked: String::new(),
             playback,
             player: Player {
                 speed: 1.0,
@@ -471,6 +475,8 @@ impl SessionActor {
                             self.library_error.clear();
                             self.server_heard();
                             self.state_pulled(!self.sync_pending);
+                            // The server may have found its cover meanwhile.
+                            self.show_chapters(&self.player.id.clone());
                         }
                         Err(err) => {
                             self.library_error = err;
@@ -541,14 +547,7 @@ impl SessionActor {
                             self.emit_error(format!("Download failed: {err}"));
                         }
                     }
-                    if self.player.id == episode_id
-                        && let Some(db) = self.db.as_ref()
-                        && let Ok(Some(detail)) = db.episode_detail(&episode_id)
-                    {
-                        self.player.chapter_list = ui_chapters(&detail.episode.chapters);
-                        self.player.chapters = self.player.chapter_list.len();
-                        self.emit_player();
-                    }
+                    self.show_chapters(&episode_id);
                     self.emit_library();
                 }
                 InternalMsg::DirectoryResults { query, result } => {
@@ -1568,6 +1567,7 @@ impl SessionActor {
         let server = self.server.clone();
         let access = self.access.clone();
         let url_owned = url.to_owned();
+        let stored = self.audio_of_picture(url);
         let epoch = self.profile_epoch;
         let msg_tx = self.msg_tx.clone();
 
@@ -1575,13 +1575,22 @@ impl SessionActor {
             .name("podlist-artwork".into())
             .spawn(move || {
                 let srv_ref = server.as_ref().map(|a| (a, &access));
-                let png = fetch_artwork_base64(&url_owned, srv_ref, cache.as_ref());
+                let png =
+                    fetch_artwork_base64(&url_owned, srv_ref, cache.as_ref(), stored.as_deref());
                 let _ = msg_tx.try_send(InternalMsg::ArtworkLoaded {
                     profile_epoch: epoch,
                     url: url_owned,
                     png,
                 });
             });
+    }
+
+    /// The download that a picture inside audio is in.
+    fn audio_of_picture(&self, url: &str) -> Option<PathBuf> {
+        let (audio, _) = picture_in_audio(url)?;
+        let id = self.db.as_ref()?.download_of(audio).ok()??;
+        let files = self.downloads.as_ref()?;
+        files.exists(&id).then(|| files.path_for(&id))
     }
 
     // ========================================================================
@@ -2492,6 +2501,7 @@ impl SessionActor {
         };
         self.active_track_loaded = true;
         self.last_reported_position = start_position;
+        self.chapters_asked.clear();
 
         let mut session = PlaybackSession::new(
             episode_id,
@@ -2771,6 +2781,9 @@ impl SessionActor {
 
                 self.apply_session_reports(reports);
 
+                if !was_playing && self.player.playing {
+                    self.look_up_chapters();
+                }
                 let stopped = was_playing && !self.player.playing;
                 let moved = (position - self.last_reported_position).abs() >= 10.0;
                 // A replay is behind the saved Position, and waiting for its audio is
@@ -3011,7 +3024,6 @@ impl SessionActor {
 
         let ep_id = episode_id.to_owned();
         let audio_url = detail.audio_url;
-        let has_chapters = !detail.chapters.is_empty();
         let server = self.server.clone();
         let access = self.access.clone();
         let epoch = self.profile_epoch;
@@ -3027,12 +3039,13 @@ impl SessionActor {
                     let len = bytes.len() as i64;
                     files.write(&ep_id, &bytes).map_err(|e| e.to_string())?;
                     let mut db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
-                    if !has_chapters {
-                        let parsed = id3_chapters::from_id3(&bytes);
-                        if !parsed.is_empty() {
-                            let _ = db.update_episode_chapters(&ep_id, &parsed, now_millis());
-                        }
-                    }
+                    // From the file. Only one without chapters asks the server, and what fails
+                    // is for the next play.
+                    let transport = server
+                        .as_ref()
+                        .map(|a| HttpTransport::new(a.clone(), access.clone()));
+                    let ask = transport.as_ref().map(|t| t as &dyn SyncTransport);
+                    let _ = look_up_chapters(&mut db, &ep_id, ask, Some(&files.path_for(&ep_id)));
                     db.record_download(&DownloadRecord {
                         episode_id: ep_id.clone(),
                         manual: true,
@@ -3048,6 +3061,59 @@ impl SessionActor {
                     result,
                 });
             });
+    }
+
+    /// Playback began: what the player's Episode has for chapters and a cover, unless that is known.
+    fn look_up_chapters(&mut self) {
+        let id = self.player.id.clone();
+        let Some(db_path) = self.db_path.clone().filter(|_| self.chapters_asked != id) else {
+            return;
+        };
+        self.chapters_asked.clone_from(&id);
+        let transport = (self.server.clone()).map(|a| HttpTransport::new(a, self.access.clone()));
+        let files = self.downloads.as_ref().filter(|files| files.exists(&id));
+        let stored = files.map(|files| files.path_for(&id));
+        let episode = id.clone();
+        self.spawn_task(
+            "podlist-chapters",
+            move || {
+                let ask = transport.as_ref().map(|t| t as &dyn SyncTransport);
+                LocalDatabase::open(&db_path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut db| look_up_chapters(&mut db, &episode, ask, stored.as_deref()))
+            },
+            move |session, found| match found {
+                Ok(true) => {
+                    session.show_chapters(&id);
+                    session.emit_library();
+                }
+                Ok(false) => {}
+                // The next play asks again.
+                Err(_) if session.chapters_asked == id => session.chapters_asked.clear(),
+                Err(_) => {}
+            },
+        );
+    }
+
+    /// The player takes the saved chapters and artwork of its Episode.
+    fn show_chapters(&mut self, episode_id: &str) {
+        if self.player.id != episode_id {
+            return;
+        }
+        let Some(detail) = self.playback_detail(episode_id) else {
+            return;
+        };
+        let chapters = ui_chapters(&detail.chapters);
+        let art = detail.artwork_url.unwrap_or_default();
+        if chapters == self.player.chapter_list && art == self.player.art {
+            return;
+        }
+        self.player.chapters = chapters.len();
+        self.player.chapter_list = chapters;
+        self.player.art = art;
+        self.playback
+            .send(PlaybackCommand::SetChapters(detail.chapters));
+        self.emit_player();
     }
 
     fn download_stored(&mut self, episode_id: String) {

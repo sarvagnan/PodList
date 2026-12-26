@@ -3,10 +3,12 @@
 
 use super::address::{ServerAccess, ServerAddress};
 use super::client::{SyncCompatibilityFailure, SyncError};
+use crate::domain::id3_chapters::picture_in_audio;
 use crate::domain::protocol::{PROTOCOL_VERSION, VERSION_HEADER};
 use crate::storage::ArtworkCache;
 use base64::prelude::*;
 use std::io::{self, Cursor, Read};
+use std::path::Path;
 use std::time::Duration;
 use ureq::http::{HeaderMap, Response, header};
 use ureq::{Agent, Body};
@@ -125,6 +127,10 @@ impl HttpTransport {
             // A takeover waits up to 3 seconds for the other Device.
             "/api/playing" => PLAYING_TIMEOUT,
             _ if route.starts_with("/api/reads/") => READ_TIMEOUT,
+            // The first lookup of an Episode reads its audio at the publisher.
+            _ if route.starts_with("/api/episodes/") && route.ends_with("/chapters") => {
+                Duration::from_secs(40)
+            }
             _ => Duration::from_secs(5),
         }
     }
@@ -290,10 +296,12 @@ fn is_same_origin(url: &Url, origin: &ServerAddress) -> bool {
 
 /// Fetch artwork (converting JPEG/WebP/GIF to PNG for GPUI), caching on disk.
 /// Bearer credentials are attached ONLY when the URL shares the PodList server's origin.
+/// `stored` is the download that a picture inside audio is read from.
 pub fn fetch_artwork_png(
     raw_url: &str,
     server: Option<(&ServerAddress, &ServerAccess)>,
     cache: Option<&ArtworkCache>,
+    stored: Option<&Path>,
 ) -> Option<Vec<u8>> {
     let parsed = Url::parse(raw_url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -303,6 +311,10 @@ pub fn fetch_artwork_png(
         && let Some(cached) = cache.read(raw_url)
     {
         return Some(cached);
+    }
+    if let Some((audio, range)) = picture_in_audio(raw_url) {
+        let picture = super::chapters::picture_bytes(audio, range, stored)?;
+        return keep_as_png(raw_url, &picture, cache);
     }
 
     let agent: Agent = Agent::config_builder()
@@ -326,12 +338,15 @@ pub fn fetch_artwork_png(
         .limit(8 * 1024 * 1024)
         .read_to_vec()
         .ok()?;
+    keep_as_png(raw_url, &bytes, cache)
+}
 
-    // Re-encode to PNG (and resize oversized covers to max 512px) so GPUI gets consistent PNG bytes.
-    let img = if let Ok(img) = image::load_from_memory(&bytes) {
+/// Re-encode to PNG (and resize oversized covers to max 512px) so GPUI gets consistent PNG bytes.
+fn keep_as_png(raw_url: &str, bytes: &[u8], cache: Option<&ArtworkCache>) -> Option<Vec<u8>> {
+    let img = if let Ok(img) = image::load_from_memory(bytes) {
         img
     } else {
-        rasterize_simple_svg(&bytes)?
+        rasterize_simple_svg(bytes)?
     };
     let resized = if img.width() > 512 || img.height() > 512 {
         img.thumbnail(512, 512)
@@ -376,8 +391,9 @@ pub fn fetch_artwork_base64(
     raw_url: &str,
     server: Option<(&ServerAddress, &ServerAccess)>,
     cache: Option<&ArtworkCache>,
+    stored: Option<&Path>,
 ) -> String {
-    fetch_artwork_png(raw_url, server, cache)
+    fetch_artwork_png(raw_url, server, cache, stored)
         .map(|bytes| BASE64_STANDARD.encode(bytes))
         .unwrap_or_default()
 }

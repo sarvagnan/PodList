@@ -7,12 +7,8 @@ export interface ChapterData {
 
 /** Initial bytes probed from the start of an MP3 to inspect its ID3v2 header. */
 export const initialProbeBytes = 16 * 1024
-/** Maximum bytes read from the start of an MP3 when looking for ID3 chapters. */
-export const maxProbeBytes = 512 * 1024
-/** Bytes read from the start of an MP3 when looking for ID3 chapters. */
-export const id3ProbeBytes = maxProbeBytes
-/** Alias for {@link maxProbeBytes}. */
-export const probeBytes = maxProbeBytes
+/** The longest tag that is read. Pictures make real ones a few megabytes. */
+export const maxTagBytes = 32 * 1024 * 1024
 
 const syncsafe = (b: Uint8Array, at: number) =>
   (((b[at] ?? 0) & 127) << 21) |
@@ -62,7 +58,7 @@ export const fromId3 = (bytes: Uint8Array): ReadonlyArray<ChapterData> => {
     ((bytes[5] ?? 0) & 0xc0) !== 0
   )
     return []
-  const end = Math.min(bytes.length, id3ProbeBytes, 10 + syncsafe(bytes, 6))
+  const end = Math.min(bytes.length, 10 + syncsafe(bytes, 6))
   const frameSize = (at: number) => (version === 4 ? syncsafe(bytes, at) : uint32(bytes, at))
   const chapters: Array<ChapterData> = []
   let at = 10

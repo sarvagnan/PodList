@@ -120,7 +120,13 @@ export const LibraryHandlers = HttpApiBuilder.group(
       chapters: ({ params }) =>
         chapters
           .forEpisode(params.id)
-          .pipe(Effect.mapError(() => new LibraryApi.EpisodeNotFound())),
+          .pipe(
+            Effect.mapError((e) =>
+              e._tag === "EpisodeNotFound"
+                ? new LibraryApi.EpisodeNotFound()
+                : new LibraryApi.ChaptersUnavailable()
+            )
+          ),
       changes: ({ query, headers }) => {
         const reader = Protocol.readerVersion(headers[Protocol.versionHeader])
         return catalogue

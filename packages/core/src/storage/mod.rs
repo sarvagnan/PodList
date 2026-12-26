@@ -25,7 +25,8 @@ pub(crate) use database::Importing;
 /// For a connection that isn't Rust's. Call it each time that one finds the Library locked.
 pub use database::turns::waiting as waiting_for_lock;
 pub use database::{
-    DownloadRecord, EpisodeDetail, EpisodeSummary, FeedPollRecord, LocalDatabase, StorageError,
+    ChapterLookup, DownloadRecord, EpisodeDetail, EpisodeSummary, FeedPollRecord, LocalDatabase,
+    StorageError,
 };
 pub(crate) use edit_state::EditState;
 pub use order::{

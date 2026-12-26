@@ -2,6 +2,7 @@
 //! standalone feed polling, podcast directory search, and OPML import/export (pod-ejn.4).
 
 pub mod address;
+pub mod chapters;
 pub mod client;
 // Only the desktop session keeps Undo steps in here.
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
@@ -16,6 +17,7 @@ pub mod standalone;
 pub mod transport;
 
 pub use address::{AccessError, PairingLink, ServerAccess, ServerAddress, ServerSession};
+pub use chapters::look_up_chapters;
 pub use client::{
     Health, ImportStep, LibraryPage, PullPage, SyncClient, SyncCompatibilityFailure, SyncError,
     spawn_live_updates,

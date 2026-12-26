@@ -189,6 +189,11 @@ impl Fixture {
             .map(|t| episode(&host, t.id, t.id, t.seconds))
             .collect();
         db.upsert_episodes(&episodes).unwrap();
+        // These count what a stream asks for. A chapter lookup would ask too.
+        for e in &episodes {
+            db.save_fetched_chapters(&e.id, &[], None, Some(i64::MAX), None, &e.audio_url)
+                .unwrap();
+        }
         let mut state = State::initial(PlaybackSettings::default());
         state.playlists.push(Playlist {
             id: "q".into(),

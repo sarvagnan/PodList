@@ -8,6 +8,7 @@ use super::notes::{Derived, NotesColumn};
 use super::order::EpisodeListQuery;
 use super::provisional::with_facts;
 use super::schema;
+use crate::domain::id3_chapters::{is_picture, kept_artwork};
 use crate::domain::mentions;
 use crate::domain::play_choices::PlayChoices;
 use crate::domain::types::{
@@ -93,6 +94,17 @@ pub struct EpisodeDetail {
     pub podcast_artwork: Option<String>,
     pub played_threshold: Option<f64>,
     pub playback_settings: PlaybackSettingsOverride,
+}
+
+/// An Episode as a chapter lookup finds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChapterLookup {
+    pub audio_url: String,
+    pub chapters_url: Option<String>,
+    pub chapters: Vec<Chapter>,
+    pub fetched_at: Option<i64>,
+    /// The feed gives it a picture. One from inside the audio doesn't count.
+    pub has_artwork: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -965,6 +977,12 @@ impl LocalDatabase {
     ) -> Result<(), StorageError> {
         let column = NotesColumn::of(tx)?;
         let notes = column.name();
+        // The server never learns of a cover that this Device found in a download.
+        let artwork = kept_artwork(
+            "excluded.artwork_url",
+            "episode.audio_url = excluded.audio_url
+             AND episode.audio_updated_at IS excluded.audio_updated_at",
+        );
         // An import may have no key for the id. The rowid that has it does as well then.
         let row = ById::now(tx)?.row("?1");
         let (key, rowid, row) = match &row {
@@ -988,7 +1006,7 @@ impl LocalDatabase {
                     duration = excluded.duration,
                     audio_url = excluded.audio_url,
                     website_url = excluded.website_url,
-                    artwork_url = excluded.artwork_url,
+                    artwork_url = {artwork},
                     chapters = CASE
                         WHEN excluded.chapters = '[]'
                              AND episode.audio_url = excluded.audio_url
@@ -1019,7 +1037,7 @@ impl LocalDatabase {
                     published = excluded.published,
                     duration = excluded.duration,
                     audio_url = excluded.audio_url,
-                    artwork_url = excluded.artwork_url,
+                    artwork_url = {artwork},
                     chapters = CASE
                         WHEN excluded.chapters = '[]'
                              AND episode.audio_url = excluded.audio_url
@@ -1413,49 +1431,74 @@ impl LocalDatabase {
         Ok(found.is_some())
     }
 
-    pub fn update_episode_chapters(
-        &mut self,
-        episode_id: &str,
-        chapters: &[Chapter],
-        fetched_at: i64,
-    ) -> Result<(), StorageError> {
-        let chapters = serde_json::to_string(chapters)?;
-        self.write(|conn| {
-            let same = ById::now(conn)?.is("episode", "?");
-            Ok(conn.execute(
-                &format!("UPDATE episode SET chapters = ?, chapters_fetched_at = ? WHERE {same}"),
-                rusqlite::params![chapters, fetched_at, episode_id],
-            )?)
-        })?;
-        self.bump_revision();
-        Ok(())
+    /// What a chapter lookup starts from.
+    pub fn chapter_lookup(&self, episode_id: &str) -> Result<Option<ChapterLookup>, StorageError> {
+        let _snapshot = self.snapshot()?;
+        let same = ById::now(&self.conn)?.is("episode", "?");
+        let cover = is_picture("artwork_url");
+        let found = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT audio_url, chapters_url, chapters, chapters_fetched_at,
+                        artwork_url IS NOT NULL AND NOT {cover} FROM episode WHERE {same}"
+                ),
+                [episode_id],
+                |r| {
+                    Ok(ChapterLookup {
+                        audio_url: r.get(0)?,
+                        chapters_url: r.get(1)?,
+                        chapters: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                        fetched_at: r.get(3)?,
+                        has_artwork: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// The downloaded Episode that has this audio.
+    pub fn download_of(&self, audio_url: &str) -> Result<Option<String>, StorageError> {
+        let sql = "SELECT d.episode_id FROM download d JOIN episode e ON e.id = d.episode_id
+            WHERE e.audio_url = ? LIMIT 1";
+        Ok(self
+            .conn
+            .query_row(sql, [audio_url], |r| r.get(0))
+            .optional()?)
     }
 
     /// Save chapters looked up at these addresses. False, and nothing changed, if the Episode is
     /// gone or either address is another one by now. Without `fetched_at` they are saved, and
-    /// the next lookup still asks again.
+    /// the next lookup still asks again. `artwork` is a cover from inside the audio: it replaces
+    /// an earlier one from there, never the feed's.
     pub fn save_fetched_chapters(
         &mut self,
         episode_id: &str,
         chapters: &[Chapter],
+        artwork: Option<&Artwork>,
         fetched_at: Option<i64>,
         if_chapters_url: Option<&str>,
         if_audio_url: &str,
     ) -> Result<bool, StorageError> {
         let chapters = serde_json::to_string(chapters)?;
         let saved = self.write(|conn| {
-            let same = ById::now(conn)?.is("episode", "?");
+            let same = ById::now(conn)?.is("episode", "?3");
+            let cover = is_picture("artwork_url");
             Ok(conn.execute(
                 &format!(
-                    "UPDATE episode SET chapters = ?, chapters_fetched_at = ?
-                 WHERE {same} AND chapters_url IS ? AND audio_url = ?"
+                    "UPDATE episode SET chapters = ?1, chapters_fetched_at = ?2,
+                    artwork_url = CASE WHEN ?6 IS NOT NULL AND (artwork_url IS NULL OR {cover})
+                        THEN ?6 ELSE artwork_url END
+                 WHERE {same} AND chapters_url IS ?4 AND audio_url = ?5"
                 ),
                 rusqlite::params![
                     chapters,
                     fetched_at,
                     episode_id,
                     if_chapters_url,
-                    if_audio_url
+                    if_audio_url,
+                    artwork.map(|a| &a.url)
                 ],
             )?)
         })? > 0;

@@ -872,7 +872,8 @@ fn no_lookup_reads_through(from: From) {
         db.lacks_episodes(&[id(77), id(78)]).unwrap();
         db.summaries_by_ids(&[id(77), id(3_599)], Some("default"))
             .unwrap();
-        db.update_episode_chapters(&id(77), &[], 1).unwrap();
+        db.save_fetched_chapters(&id(77), &[], None, Some(1), None, "")
+            .unwrap();
         db.list_episode_ids(&EpisodeListQuery::Playlist {
             playlist_id: "default".into(),
             search: None,

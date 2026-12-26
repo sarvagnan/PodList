@@ -261,6 +261,16 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "ChaptersUnavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChaptersUnavailableEncoded"
+                }
+              }
+            }
           }
         }
       }
@@ -7473,6 +7483,17 @@
           "chapters",
           "audioUpdatedAt"
         ],
+        "additionalProperties": false
+      },
+      "ChaptersUnavailableEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["ChaptersUnavailable"]
+          }
+        },
+        "required": ["_tag"],
         "additionalProperties": false
       },
       "EpisodeNotFoundEncoded": {

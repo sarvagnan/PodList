@@ -12,7 +12,10 @@ use podlist_core::domain::episode_identity::{
     EpisodeCandidateIndex, EpisodeIdentity, match_episode,
 };
 use podlist_core::domain::feeds::{feed_poll_decision, parse_duration, parse_feed};
-use podlist_core::domain::id3_chapters::{from_id3, id3_tag_byte_length, parse_json_chapters};
+use podlist_core::domain::id3_chapters::{
+    MAX_TAG_BYTES, id3_tag_byte_length, lookup_counts, parse_json_chapters, picture_in_audio,
+    read_tag,
+};
 use podlist_core::domain::links::PodListLink;
 use podlist_core::domain::listening;
 use podlist_core::domain::mentions;
@@ -28,8 +31,8 @@ use podlist_core::domain::protocol::{
 use podlist_core::domain::reducer::{apply, apply_operations, resolve_audio_settings};
 use podlist_core::domain::show_notes::plain_show_notes;
 use podlist_core::domain::types::{
-    AudioSettings, Change, Chapter, DeviceKind, ListeningLog, Operation, Played, State, ViewFilter,
-    ViewSort,
+    Artwork, AudioSettings, Change, Chapter, DeviceKind, ListeningLog, Operation, Played, State,
+    ViewFilter, ViewSort,
 };
 use podlist_core::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use podlist_core::platform::{SecretError, SecretsStore};
@@ -208,9 +211,14 @@ pub fn core_parse_duration(raw: String) -> Option<f64> {
     parse_duration(Some(&raw))
 }
 
+/// How long the tag is that audio starting with `bytes` has, if it has one. Fails for one that is
+/// too long to read.
 #[uniffi::export]
-pub fn core_id3_tag_size(bytes: Vec<u8>) -> Option<u64> {
-    id3_tag_byte_length(&bytes).map(|n| n as u64)
+pub fn core_id3_tag_size(bytes: Vec<u8>) -> Result<Option<u64>, CoreFfiError> {
+    match id3_tag_byte_length(&bytes) {
+        Some(n) if n > MAX_TAG_BYTES => Err(err_msg("The tag is too long")),
+        size => Ok(size.map(|n| n as u64)),
+    }
 }
 
 #[uniffi::export]
@@ -472,10 +480,38 @@ pub fn core_write_opml_xml(podcasts_json: String) -> Result<String, CoreFfiError
     Ok(opml::write(&podcasts))
 }
 
+/// What the tag at the start of the audio at `audio_url` says, as `{"chapters", "artwork"}`. Their
+/// pictures are addresses for [`core_picture_in_audio`]. Fails if `bytes` ends before the tag does:
+/// its chapters wouldn't be all of them. Audio without a tag has no chapters.
 #[uniffi::export]
-pub fn core_parse_id3_chapters_json(bytes: Vec<u8>) -> Result<String, CoreFfiError> {
-    let chapters = from_id3(&bytes);
-    serde_json::to_string(&chapters).map_err(err_msg)
+pub fn core_read_id3_tag_json(bytes: Vec<u8>, audio_url: String) -> Result<String, CoreFfiError> {
+    let tag = read_tag(&bytes, &audio_url).ok_or_else(|| err_msg("The tag is cut off"))?;
+    serde_json::to_string(&tag).map_err(err_msg)
+}
+
+/// Bytes of an audio file.
+#[derive(uniffi::Record)]
+pub struct PictureInAudio {
+    pub audio_url: String,
+    pub offset: u64,
+    pub length: u64,
+}
+
+/// Where the picture at this artwork address is, if it is one inside an audio file.
+#[uniffi::export]
+pub fn core_picture_in_audio(url: String) -> Option<PictureInAudio> {
+    picture_in_audio(&url).map(|(audio, range)| PictureInAudio {
+        audio_url: audio.into(),
+        offset: range.start as u64,
+        length: range.len() as u64,
+    })
+}
+
+/// Whether a chapter lookup saved at this time still answers. If not, it is made again at the next
+/// play.
+#[uniffi::export]
+pub fn core_chapter_lookup_counts(fetched_at: Option<i64>) -> bool {
+    lookup_counts(fetched_at)
 }
 
 fn serialize_stats(stats: listening::ListeningStats) -> Result<String, CoreFfiError> {
@@ -971,10 +1007,12 @@ impl CoreLibrary {
     /// one by now or the Episode is gone.
     ///
     /// Without `fetched_at` the chapters are saved, and the next lookup still asks again.
+    /// `artwork_url` is the cover from inside the audio. It never replaces the feed's.
     pub fn save_chapters(
         &self,
         episode_id: String,
         chapters_json: String,
+        artwork_url: Option<String>,
         fetched_at: Option<i64>,
         if_chapters_url: Option<String>,
         if_audio_url: String,
@@ -985,6 +1023,7 @@ impl CoreLibrary {
             .save_fetched_chapters(
                 &episode_id,
                 &chapters,
+                artwork_url.map(|url| Artwork { url }).as_ref(),
                 fetched_at,
                 if_chapters_url.as_deref(),
                 &if_audio_url,

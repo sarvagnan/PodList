@@ -2,9 +2,21 @@
 
 use super::types::{Artwork, Chapter};
 use serde_json::Value;
+use std::ops::Range;
 
+/// The first read of a client that asks twice. It says how long the tag is, and is often all of it.
 pub const INITIAL_PROBE_BYTES: usize = 16 * 1024;
-pub const MAX_PROBE_BYTES: usize = 512 * 1024;
+/// The longest tag that is read. Pictures make real ones a few megabytes. A longer one counts as
+/// unreadable: part of a tag must never pass for all of its chapters.
+pub const MAX_TAG_BYTES: usize = 32 * 1024 * 1024;
+/// Lookups saved before this moment (28 December 2026, UTC) read at most 512 KB of a tag, and ignored
+/// its pictures. They are made again at the next play.
+pub const WHOLE_TAGS_SINCE: i64 = 1_798_416_000_000;
+
+/// Whether a saved lookup still answers.
+pub fn lookup_counts(fetched_at: Option<i64>) -> bool {
+    fetched_at.is_some_and(|at| at >= WHOLE_TAGS_SINCE)
+}
 
 fn syncsafe(bytes: &[u8], at: usize) -> usize {
     (((bytes[at] as usize) & 0x7f) << 21)
@@ -79,50 +91,56 @@ fn decode_utf16(data: &[u8], little_endian: bool) -> String {
     String::from_utf16_lossy(&units)
 }
 
-pub fn from_id3(bytes: &[u8]) -> Vec<Chapter> {
-    if bytes.len() < 10 || &bytes[0..3] != b"ID3" {
-        return Vec::new();
-    }
-    let version = bytes[3];
-    if (version != 3 && version != 4) || (bytes[5] & 0xc0) != 0 {
-        return Vec::new();
-    }
-    let end = bytes
-        .len()
-        .min(MAX_PROBE_BYTES)
-        .min(10 + syncsafe(bytes, 6));
-    let frame_size = |at: usize| {
-        if version == 4 {
-            syncsafe(bytes, at)
-        } else {
-            uint32(bytes, at)
-        }
-    };
-
-    let mut chapters = Vec::new();
-    let mut at = 10usize;
-    while at + 10 <= end {
-        let id = &bytes[at..at + 4];
-        if !id
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        {
-            break;
-        }
-        let size = frame_size(at + 4);
-        let body_start = at + 10;
-        let Some(body_end) = body_start.checked_add(size) else {
-            break;
+/// The frames of `bytes[at..end]`: id, format flags, and where the body is.
+fn frames(
+    bytes: &[u8],
+    mut at: usize,
+    end: usize,
+) -> impl Iterator<Item = (&[u8], u8, Range<usize>)> {
+    std::iter::from_fn(move || {
+        let head = bytes[..end].get(at..at + 10)?;
+        let size = match bytes[3] {
+            4 => syncsafe(head, 4),
+            _ => uint32(head, 4),
         };
-        if size == 0 || body_end > end {
-            break;
+        let body = at + 10..(at + 10).checked_add(size)?;
+        let named = head[..4]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        if !named || size == 0 || body.end > end {
+            return None;
         }
-        let format_flags = bytes[at + 9];
-        at = body_end;
-        if id != b"CHAP" || format_flags != 0 {
+        at = body.end;
+        Some((&head[..4], head[9], body))
+    })
+}
+
+/// Where the frames of a tag that can be read end, within `bytes`.
+fn frames_end(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 10 || &bytes[0..3] != b"ID3" {
+        return None;
+    }
+    if !matches!(bytes[3], 3 | 4) || (bytes[5] & 0xc0) != 0 {
+        return None;
+    }
+    Some(bytes.len().min(10 + syncsafe(bytes, 6)))
+}
+
+pub fn from_id3(bytes: &[u8]) -> Vec<Chapter> {
+    chapters(bytes, None)
+}
+
+/// With `audio_url`, a chapter's own picture becomes its artwork.
+fn chapters(bytes: &[u8], audio_url: Option<&str>) -> Vec<Chapter> {
+    let Some(end) = frames_end(bytes) else {
+        return Vec::new();
+    };
+    let mut chapters = Vec::new();
+    for (id, flags, range) in frames(bytes, 10, end) {
+        if id != b"CHAP" || flags != 0 {
             continue;
         }
-        let body = &bytes[body_start..body_end];
+        let body = &bytes[range.clone()];
         let Some(id_end) = body.iter().position(|&b| b == 0) else {
             continue;
         };
@@ -131,24 +149,22 @@ pub fn from_id3(bytes: &[u8]) -> Vec<Chapter> {
         }
         let start = uint32(body, id_end + 1) as f64 / 1000.0;
         let mut title = String::new();
-        let mut sub = body_start + id_end + 17;
-        while sub + 10 <= body_end {
-            let sub_size = frame_size(sub + 4);
-            let Some(sub_end) = (sub + 10).checked_add(sub_size) else {
-                break;
-            };
-            if sub_size == 0 || sub_end > body_end {
-                break;
+        let mut artwork = None;
+        for (id, flags, sub) in frames(bytes, range.start + id_end + 17, range.end) {
+            match id {
+                b"TIT2" if flags == 0 => title = decode_id3_text(&bytes[sub]),
+                b"APIC" if flags == 0 && artwork.is_none() => {
+                    artwork = audio_url
+                        .zip(picture(bytes, sub))
+                        .map(|(url, picture)| picture.artwork(url));
+                }
+                _ => {}
             }
-            if &bytes[sub..sub + 4] == b"TIT2" && bytes[sub + 9] == 0 {
-                title = decode_id3_text(&bytes[sub + 10..sub_end]);
-            }
-            sub = sub_end;
         }
         chapters.push(Chapter {
             start,
             title,
-            artwork: None,
+            artwork,
             url: None,
         });
     }
@@ -158,6 +174,127 @@ pub fn from_id3(bytes: &[u8]) -> Vec<Chapter> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     chapters
+}
+
+/// What the tag at the start of an audio file says of its Episode.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct Tag {
+    pub chapters: Vec<Chapter>,
+    /// The cover inside the file.
+    pub artwork: Option<Artwork>,
+}
+
+/// The whole tag in the first bytes of the audio at `audio_url`. None if `bytes` ends before it
+/// does, so that a part of it never passes for everything. Audio without a tag has an empty one.
+pub fn read_tag(bytes: &[u8], audio_url: &str) -> Option<Tag> {
+    let Some(end) = frames_end(bytes) else {
+        return Some(Tag::default());
+    };
+    if end < 10 + syncsafe(bytes, 6) {
+        return None;
+    }
+    let covers = || {
+        frames(bytes, 10, end)
+            .filter(|(id, flags, _)| *id == b"APIC" && *flags == 0)
+            .filter_map(|(_, _, range)| picture(bytes, range))
+    };
+    Some(Tag {
+        chapters: chapters(bytes, Some(audio_url)),
+        artwork: covers()
+            .find(|picture| picture.front)
+            .or_else(|| covers().next())
+            .map(|picture| picture.artwork(audio_url)),
+    })
+}
+
+/// A picture inside a tag.
+struct Picture {
+    /// Marked as the front cover.
+    front: bool,
+    data: Range<usize>,
+}
+
+impl Picture {
+    fn artwork(&self, audio_url: &str) -> Artwork {
+        Artwork {
+            url: picture_url(audio_url, &self.data),
+        }
+    }
+}
+
+/// The picture in the APIC frame at `body`, unless it is too small to replace the Podcast's.
+fn picture(bytes: &[u8], body: Range<usize>) -> Option<Picture> {
+    let frame = &bytes[body.clone()];
+    let mime = 1 + frame.get(1..)?.iter().position(|&b| b == 0)?;
+    let front = *frame.get(mime + 1)? == 3;
+    let text = frame.get(mime + 2..)?;
+    // The description ends with one zero, or with two in UTF-16.
+    let described = match frame[0] {
+        1 | 2 => 2 + 2 * text.as_chunks::<2>().0.iter().position(|c| c == &[0, 0])?,
+        _ => 1 + text.iter().position(|&b| b == 0)?,
+    };
+    let data = body.start + mime + 2 + described..body.end;
+    let (width, height) = image_size(&bytes[data.clone()])?;
+    (width.min(height) >= LEAST_PICTURE_SIDE).then_some(Picture { front, data })
+}
+
+/// Players show artwork at up to 512 pixels.
+const LEAST_PICTURE_SIDE: usize = 300;
+
+/// Width and height of a JPEG or a PNG.
+fn image_size(data: &[u8]) -> Option<(usize, usize)> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") && data.len() >= 24 {
+        return Some((uint32(data, 16), uint32(data, 20)));
+    }
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        let marker = data.get(at..at + 9)?;
+        if marker[0] != 0xff {
+            return None;
+        }
+        let two = |i: usize| u16::from_be_bytes([marker[i], marker[i + 1]]) as usize;
+        match marker[1] {
+            // Fill before a marker.
+            0xff => at += 1,
+            // The frame headers. The others in this range are tables.
+            0xc0..=0xcf if !matches!(marker[1], 0xc4 | 0xc8 | 0xcc) => {
+                return Some((two(7), two(5)));
+            }
+            _ => at += 2 + two(2),
+        }
+    }
+}
+
+const PICTURE_MARK: &str = "#podlist-picture=";
+
+/// The address of a picture inside an audio file: the audio's own, with the bytes the picture is
+/// at. A fragment stays with the client, so the address without it still is the audio.
+fn picture_url(audio_url: &str, data: &Range<usize>) -> String {
+    let audio = audio_url.split('#').next().unwrap_or(audio_url);
+    format!("{audio}{PICTURE_MARK}{}-{}", data.start, data.end - 1)
+}
+
+/// The audio's address, and the bytes of the picture in it, if `url` is one from [`read_tag`].
+pub fn picture_in_audio(url: &str) -> Option<(&str, Range<usize>)> {
+    let (audio, range) = url.split_once(PICTURE_MARK)?;
+    let (first, last) = range.split_once('-')?;
+    let (first, last) = (first.parse().ok()?, last.parse::<usize>().ok()?);
+    (first <= last && last < MAX_TAG_BYTES).then_some((audio, first..last + 1))
+}
+
+/// The SQL condition that `column` is the address of a picture inside audio.
+pub fn is_picture(column: &str) -> String {
+    format!("coalesce(instr({column}, '{PICTURE_MARK}'), 0) > 0")
+}
+
+/// SQL for the artwork an Episode keeps when its feed gives `feed`: the feed's, or else the cover
+/// that a lookup found, while `same_audio`.
+pub fn kept_artwork(feed: &str, same_audio: &str) -> String {
+    let cover = is_picture("episode.artwork_url");
+    format!("coalesce({feed}, CASE WHEN {same_audio} AND {cover} THEN episode.artwork_url END)")
 }
 
 /// Parse Podcasting 2.0 JSON chapters (`{"chapters":[{"startTime":0,"title":"...","img":"...","url":"..."}]}`).
@@ -212,4 +349,149 @@ pub fn parse_json_chapters(raw: &str) -> Vec<Chapter> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     chapters
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const AUDIO: &str = "https://audio.example/e.mp3?key=1";
+
+    fn frame(version: u8, id: &str, body: &[u8]) -> Vec<u8> {
+        let n = body.len() as u32;
+        let size = match version {
+            4 => [n >> 21, n >> 14, n >> 7, n].map(|b| (b & 0x7f) as u8),
+            _ => n.to_be_bytes(),
+        };
+        [id.as_bytes(), &size, &[0, 0], body].concat()
+    }
+
+    fn tag(version: u8, frames: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = frame(version, "ID3?", &frames.concat());
+        // A tag's length is syncsafe in every version.
+        let n = out.len() as u32 - 10;
+        out[3..6].copy_from_slice(&[version, 0, 0]);
+        out[6..10].copy_from_slice(&[n >> 21, n >> 14, n >> 7, n].map(|b| (b & 0x7f) as u8));
+        out
+    }
+
+    /// The start of a JPEG of this size, padded to `bytes`.
+    fn jpeg(side: u16, bytes: usize) -> Vec<u8> {
+        let [high, low] = side.to_be_bytes();
+        let mut out = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xff];
+        out.extend([0xc0, 0, 11, 8, high, low, high, low, 1, 0, 0]);
+        out.resize(bytes, 7);
+        out
+    }
+
+    fn apic(version: u8, kind: u8, description: &[u8], image: &[u8]) -> Vec<u8> {
+        let encoding = if description.len() > 1 { 1 } else { 0 };
+        let body = [
+            &[encoding][..],
+            b"image/jpeg\0",
+            &[kind],
+            description,
+            image,
+        ]
+        .concat();
+        frame(version, "APIC", &body)
+    }
+
+    fn chapter(version: u8, seconds: u32, image: Option<&[u8]>) -> Vec<u8> {
+        let mut body = b"c\0".to_vec();
+        body.extend((seconds * 1000).to_be_bytes());
+        body.extend([255; 12]);
+        body.extend(frame(
+            version,
+            "TIT2",
+            format!("\x03At {seconds}").as_bytes(),
+        ));
+        if let Some(image) = image {
+            body.extend(apic(version, 0, b"\0", image));
+        }
+        frame(version, "CHAP", &body)
+    }
+
+    #[test]
+    fn a_tag_of_megabytes_gives_every_chapter_and_picture() {
+        for version in [3, 4] {
+            let pictures = [jpeg(1400, 450_000), jpeg(1080, 220_000), jpeg(640, 90_000)];
+            let cover = jpeg(1400, 500_000);
+            let mut frames = vec![apic(version, 0, b"\0", &jpeg(500, 40_000))];
+            for n in 0..10 {
+                let image = (n % 3 == 0).then(|| &pictures[n as usize % pictures.len()][..]);
+                frames.push(chapter(version, n * 60, image));
+            }
+            frames.push(apic(version, 3, b"\xff\xfeA\0\0\0", &cover));
+            let mut file = tag(version, &frames);
+            let whole = file.len();
+            assert!(whole > 2 * 512 * 1024);
+            file.extend([0xff, 0xfb, 0x90, 0]);
+
+            let read = read_tag(&file, AUDIO).unwrap();
+            assert_eq!(read.chapters.len(), 10);
+            assert_eq!(read.chapters[9].title, "At 540");
+            assert_eq!(read.chapters[1].artwork, None);
+            let bytes_of = |art: &Option<Artwork>| {
+                let url = &art.as_ref().unwrap().url;
+                let (audio, range) = picture_in_audio(url).unwrap();
+                assert_eq!(audio, AUDIO);
+                &file[range]
+            };
+            assert_eq!(bytes_of(&read.chapters[3].artwork), pictures[0]);
+            // The front cover, although another picture comes first.
+            assert_eq!(bytes_of(&read.artwork), cover);
+            // The chapters alone are the same ones, without pictures.
+            assert_eq!(from_id3(&file).len(), 10);
+
+            assert_eq!(read_tag(&file[..whole - 1], AUDIO), None, "cut off");
+            assert_eq!(read_tag(&file[..512 * 1024], AUDIO), None, "cut off");
+        }
+    }
+
+    #[test]
+    fn audio_without_a_tag_or_with_a_thumbnail_has_no_artwork() {
+        assert_eq!(
+            read_tag(b"\xff\xfb\x90\0audio", AUDIO),
+            Some(Tag::default())
+        );
+        assert_eq!(read_tag(b"", AUDIO), Some(Tag::default()));
+        let small = tag(3, &[apic(3, 3, b"\0", &jpeg(120, 900))]);
+        assert_eq!(read_tag(&small, AUDIO).unwrap().artwork, None);
+        let odd = tag(3, &[apic(3, 3, b"\0", b"not a picture")]);
+        assert_eq!(read_tag(&odd, AUDIO).unwrap().artwork, None);
+        let png = [
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x02\0\0\0\x02\0".as_slice(),
+            &[0; 9],
+        ]
+        .concat();
+        let found = tag(4, &[apic(4, 0, b"\0", &png)]);
+        assert!(read_tag(&found, AUDIO).unwrap().artwork.is_some());
+    }
+
+    #[test]
+    fn only_picture_addresses_name_a_part_of_the_audio() {
+        let url = picture_url("https://a.example/e.mp3#t=1", &(20..30));
+        assert_eq!(url, "https://a.example/e.mp3#podlist-picture=20-29");
+        assert_eq!(
+            picture_in_audio(&url),
+            Some(("https://a.example/e.mp3", 20..30))
+        );
+        for other in [
+            "https://a.example/cover.jpg",
+            "https://a.example/e.mp3#podlist-picture=30-20",
+            "https://a.example/e.mp3#podlist-picture=x-20",
+            "https://a.example/e.mp3#podlist-picture=0-99999999999",
+        ] {
+            assert_eq!(picture_in_audio(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn lookups_of_part_of_a_tag_are_made_again() {
+        assert!(!lookup_counts(None));
+        assert!(!lookup_counts(Some(WHOLE_TAGS_SINCE - 1)));
+        assert!(lookup_counts(Some(WHOLE_TAGS_SINCE)));
+    }
 }

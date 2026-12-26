@@ -446,7 +446,7 @@ fn multi_client_storage_and_sync_parity() {
         audio_updated_at: Some(1000),
     };
     db.upsert_episodes(std::slice::from_ref(&ep)).unwrap();
-    db.update_episode_chapters(&ep.id, &ep.chapters, 9999)
+    db.save_fetched_chapters(&ep.id, &ep.chapters, None, Some(9999), None, &ep.audio_url)
         .unwrap();
 
     // Catalogue update with empty chapters + same audio keeps local chapters & fetched_at.

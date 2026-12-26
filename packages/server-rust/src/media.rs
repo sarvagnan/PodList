@@ -73,104 +73,146 @@ pub async fn audio(
         ))
         .map_err(internal)
 }
-async fn prefix(mut r: reqwest::Response, n: usize) -> Option<Vec<u8>> {
+/// The tag at the start of the audio, whole. One request: it is read up to the tag's own end, and
+/// then dropped. None if it couldn't be read, or ended before the tag did.
+async fn tag(url: &str) -> Option<Vec<u8>> {
+    let mut r = HTTP
+        .get(url)
+        .header("accept-encoding", "identity")
+        .header("range", format!("bytes=0-{}", MAX_TAG_BYTES - 1))
+        .send()
+        .await
+        .ok()?;
     if !r.status().is_success() {
         return None;
     }
     let mut out = Vec::new();
-    while out.len() < n {
-        let Some(chunk) = r.chunk().await.ok()? else {
-            break;
-        };
-        out.extend_from_slice(&chunk[..chunk.len().min(n - out.len())]);
-    }
-    Some(out)
-}
-async fn probe(url: &str) -> Option<Vec<Chapter>> {
-    let r = HTTP
-        .get(url)
-        .header("range", format!("bytes=0-{}", INITIAL_PROBE_BYTES - 1))
-        .send()
-        .await
-        .ok()?;
-    let mut b = prefix(r, INITIAL_PROBE_BYTES).await?;
-    if let Some(n) = id3_tag_byte_length(&b)
-        && n > b.len()
-        && b[5] & 0xc0 == 0
-    {
-        if b.len() < INITIAL_PROBE_BYTES {
-            return None;
+    let mut end = None;
+    loop {
+        if end.is_none() && out.len() >= 10 {
+            let n = id3_tag_byte_length(&out).unwrap_or(0);
+            if n > MAX_TAG_BYTES {
+                return None;
+            }
+            end = Some(n);
         }
-        let n = n.min(MAX_PROBE_BYTES);
-        let r = HTTP
-            .get(url)
-            .header("range", format!("bytes={}-{}", b.len(), n - 1))
-            .send()
-            .await
-            .ok()?;
-        if r.status() != StatusCode::PARTIAL_CONTENT {
-            b.clear();
+        if end.is_some_and(|n| out.len() >= n) {
+            return Some(out);
         }
-        let rest = prefix(r, n - b.len()).await?;
-        b.extend(rest);
-        if b.len() != n {
-            return None;
+        match r.chunk().await.ok()? {
+            Some(chunk) => out.extend_from_slice(&chunk),
+            // Audio shorter than a tag's header has none.
+            None => return end.is_none().then_some(out),
         }
     }
-    Some(from_id3(&b))
 }
-async fn resolve(audio: &str, source: Option<&str>) -> Option<Vec<Chapter>> {
+/// What a lookup found, and whether it is final. Without `cover` the audio is read only for chapters.
+struct Lookup {
+    chapters: Vec<Chapter>,
+    artwork: Option<String>,
+    complete: bool,
+}
+async fn resolve(audio: &str, source: Option<&str>, cover: bool) -> Option<Lookup> {
+    let mut chapters = Vec::new();
     if let Some(url) = source
         && let Ok(r) = HTTP.get(url).send().await
         && let Some(data) = bytes(r, 2 * 1024 * 1024).await
     {
-        let chapters = parse_json_chapters(&String::from_utf8_lossy(&data));
-        if !chapters.is_empty() {
-            return Some(chapters);
+        chapters = parse_json_chapters(&String::from_utf8_lossy(&data));
+    }
+    let named = !chapters.is_empty();
+    if named && !cover {
+        return Some(Lookup {
+            chapters,
+            artwork: None,
+            complete: true,
+        });
+    }
+    let data = tag(audio).await;
+    let read = data.as_deref().and_then(|d| read_tag(d, audio));
+    let Some(read) = read else {
+        return named.then_some(Lookup {
+            chapters,
+            artwork: None,
+            complete: false,
+        });
+    };
+    if !named {
+        chapters = read.chapters;
+    }
+    let artwork = read.artwork.map(|a| a.url);
+    // They were read already, so the publisher isn't asked for each of them again.
+    let shown = chapters
+        .iter()
+        .filter_map(|c| c.artwork.as_ref().map(|a| &a.url));
+    for url in shown.chain(&artwork) {
+        if let Some((_, range)) = picture_in_audio(url)
+            && let Some(picture) = data.as_deref().and_then(|d| d.get(range))
+        {
+            let _ = tokio::fs::create_dir_all(artwork_folder()).await;
+            save(&artwork_file(url, "orig"), picture).await;
         }
     }
-    probe(audio).await
+    Some(Lookup {
+        chapters,
+        artwork,
+        complete: true,
+    })
 }
 pub async fn chapters(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response> {
     let _lock = library::lock(&format!("chapter:{id}")).await;
     let key = id.clone();
-    let (url, updated, stored, source, cached) = query(app.clone(), move |s| {
+    let (url, updated, stored, source, fetched, art) = query(app.clone(), move |s| {
         let sql = "SELECT audio_url,audio_updated_at,chapters,chapters_url,
-                 chapters_fetched_at IS NOT NULL FROM episode WHERE id=?";
+                 chapters_fetched_at,artwork_url FROM episode WHERE id=?";
         s.db.query_row(sql, [key], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<i64>>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
-                r.get::<_, bool>(4)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })
         .optional()?
         .ok_or(Fault(StatusCode::NOT_FOUND, "EpisodeNotFound"))
     })
     .await?;
-    if cached {
+    if lookup_counts(fetched) {
         return Ok(Json(serde_json::from_str::<Value>(&stored)?).into_response());
     }
-    let Some(data) = resolve(&url, source.as_deref()).await else {
-        return Ok(Json(json!([])).into_response());
+    let cover = art
+        .as_deref()
+        .is_none_or(|url| picture_in_audio(url).is_some());
+    // An empty list would say that there are none.
+    let Some(found) = resolve(&url, source.as_deref(), cover).await else {
+        return Err(Fault(StatusCode::BAD_GATEWAY, "ChaptersUnavailable"));
     };
     run(app, move |s| {
-        let sql = "UPDATE episode SET chapters=?,chapters_fetched_at=?
-            WHERE id=? AND audio_url=? AND chapters_url IS ? AND audio_updated_at IS ?";
+        let same = "id=?2 AND audio_url=?3 AND chapters_url IS ?4 AND audio_updated_at IS ?5";
         s.db.execute(
-            sql,
+            &format!("UPDATE episode SET chapters=?1,chapters_fetched_at=?6 WHERE {same}"),
             params![
-                serde_json::to_string(&data)?,
-                now_ms(),
+                serde_json::to_string(&found.chapters)?,
                 id,
                 url,
                 source,
-                updated
+                updated,
+                found.complete.then(now_ms)
             ],
         )?;
-        Ok(Json(data).into_response())
+        // Every Device gets the cover with its next sync.
+        if cover && found.complete {
+            s.db.execute(
+                &format!(
+                    "UPDATE episode SET artwork_url=?1 WHERE {same} AND artwork_url IS NOT ?1
+                     AND (artwork_url IS NULL OR artwork_url=?6)"
+                ),
+                params![found.artwork, id, url, source, updated, art],
+            )?;
+        }
+        Ok(Json(found.chapters).into_response())
     })
     .await
 }
@@ -224,6 +266,20 @@ fn resize(data: &[u8], size: u32, avif: bool) -> Option<Vec<u8>> {
         image.write_to(&mut out, image::ImageFormat::WebP).ok()?;
     }
     Some(out.into_inner())
+}
+fn artwork_folder() -> std::path::PathBuf {
+    env("ARTWORK_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(
+                env("DATABASE_PATH").unwrap_or_else(|| "data/podlist.db".into()),
+            )
+            .with_file_name("artwork")
+        })
+}
+fn artwork_file(url: &str, suffix: &str) -> std::path::PathBuf {
+    let hash = format!("{:x}", Sha256::digest(url.as_bytes()));
+    artwork_folder().join(format!("{}-{suffix}", &hash[..32]))
 }
 static IMAGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 async fn save(file: &std::path::Path, bytes: &[u8]) {
@@ -314,18 +370,9 @@ pub async fn artwork(
         .into_iter()
         .find(|n| *n as f64 >= requested)
         .unwrap_or(512);
-    let folder = env("ARTWORK_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(
-                env("DATABASE_PATH").unwrap_or_else(|| "data/podlist.db".into()),
-            )
-            .with_file_name("artwork")
-        });
-    let hash = format!("{:x}", Sha256::digest(url.as_bytes()));
     let avif = accepts_avif(&h);
     let format = if avif { "avif" } else { "webp" };
-    let path = |suffix: &str| folder.join(format!("{}-{suffix}", &hash[..32]));
+    let path = |suffix: &str| artwork_file(url, suffix);
     let file = path(&format!("{size}.{format}"));
     let orig = path("orig");
     let failed = path("failed-v2");
@@ -344,9 +391,13 @@ pub async fn artwork(
         return Err(failure());
     }
     let u = url.clone();
+    // A Device that read a download itself asks for pictures that no row names.
+    let picture = picture_in_audio(url);
+    let audio = picture.as_ref().map(|(audio, _)| audio.to_string());
     let (known, sub) = query(app, move |s| {
         let sql = "SELECT EXISTS(SELECT 1 FROM episode WHERE artwork_url=?1
-             UNION ALL SELECT 1 FROM episode WHERE chapters<>'[]' AND instr(chapters,?2)>0)";
+             UNION ALL SELECT 1 FROM episode WHERE chapters<>'[]' AND instr(chapters,?2)>0
+             UNION ALL SELECT 1 FROM episode WHERE audio_url=?3)";
         let sub =
             s.db.query_row(
                 "SELECT title,feed_url FROM subscription WHERE artwork_url=? LIMIT 1",
@@ -356,7 +407,7 @@ pub async fn artwork(
             .optional()?;
         let known = sub.is_some()
             || s.db
-                .query_row(sql, params![u, serde_json::to_string(&u)?], |r| {
+                .query_row(sql, params![u, serde_json::to_string(&u)?, audio], |r| {
                     r.get::<_, bool>(0)
                 })?;
         Ok((known, sub))
@@ -366,7 +417,7 @@ pub async fn artwork(
         return Ok((StatusCode::NOT_FOUND, "Not a catalogue image").into_response());
     }
     let _permit = IMAGES.acquire().await.map_err(internal)?;
-    let _ = tokio::fs::create_dir_all(&folder).await;
+    let _ = tokio::fs::create_dir_all(artwork_folder()).await;
     let cached = tokio::fs::read(&orig).await.ok();
     let mut encoded = if let Some(data) = cached {
         encode(data, size, avif).await
@@ -374,13 +425,21 @@ pub async fn artwork(
         None
     };
     if encoded.is_none() {
-        let r = HTTP
-            .get(url)
-            .header("accept", "image/webp,image/png,image/jpeg,image/gif")
-            .send()
-            .await
-            .map_err(|_| failure())?;
-        if let Some(data) = bytes(r, IMAGE_LIMIT).await {
+        let data = if let Some((audio, range)) = picture {
+            // The same request as a lookup's: the audio's host may not know ranges.
+            tag(audio)
+                .await
+                .and_then(|tag| tag.get(range).map(<[u8]>::to_vec))
+        } else {
+            let r = HTTP
+                .get(url)
+                .header("accept", "image/webp,image/png,image/jpeg,image/gif")
+                .send()
+                .await
+                .map_err(|_| failure())?;
+            bytes(r, IMAGE_LIMIT).await
+        };
+        if let Some(data) = data {
             encoded = encode(data, size, avif).await;
         }
         if encoded.is_none()

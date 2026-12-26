@@ -33,6 +33,7 @@ compatibility: build changing
 	$(CARGO) test $(CARGO_FLAGS) -- --include-ignored --skip rust_native_through_https_proxy --test-threads=1
 	$(CARGO) test $(CARGO_FLAGS) --manifest-path ../core/Cargo.toml --no-default-features --features sync --test conformance_vectors --test sync_vectors
 	node tests/compat.mjs
+	node tests/chapters.mjs
 
 # Only stage a new artifact. Never replace a running release or switch a service.
 stage: build

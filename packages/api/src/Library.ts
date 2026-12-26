@@ -68,12 +68,19 @@ export class EpisodeNotFound extends Schema.TaggedError<EpisodeNotFound>()(
   { httpApiStatus: 404 }
 ) {}
 
+/** The Episode's audio couldn't be read, so it may have Chapters. Ask again at the next play. */
+export class ChaptersUnavailable extends Schema.TaggedError<ChaptersUnavailable>()(
+  "ChaptersUnavailable",
+  {},
+  { httpApiStatus: 502 }
+) {}
+
 export class LibraryApi extends HttpApiGroup.make("library")
   .add(
     HttpApiEndpoint.get("chapters", "/episodes/:id/chapters", {
       params: { id: Schema.String },
       success: Schema.Array(Domain.Chapter),
-      error: EpisodeNotFound
+      error: [EpisodeNotFound, ChaptersUnavailable]
     })
   )
   .add(

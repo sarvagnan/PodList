@@ -126,6 +126,8 @@ pub enum PlaybackCommand {
     Skip(f64),
     SetSpeed(f64),
     SetSkipOutro(f64),
+    /// The loaded Episode's, found after it was loaded.
+    SetChapters(Vec<Chapter>),
     SetAudioSettings(ResolvedAudioSettings),
     SetSleep(Option<SleepMode>),
     JumpChapter(usize),
@@ -838,6 +840,7 @@ impl Player {
                 }
             }
             PlaybackCommand::SetSkipOutro(seconds) => self.skip_outro = seconds.max(0.),
+            PlaybackCommand::SetChapters(chapters) => self.snapshot.chapters = chapters,
             PlaybackCommand::SetSpeed(rate) => {
                 let clamped = rate.clamp(0.5, 3.0);
                 self.snapshot.speed = clamped;

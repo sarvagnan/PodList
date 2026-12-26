@@ -4,6 +4,7 @@ use futures_util::{StreamExt, stream};
 use podlist_core::domain::{
     episode_identity::{EpisodeCandidateIndex, EpisodeIdentity, match_episode},
     feeds::{self, FeedValidators, ParsedEpisode, ParsedFeed},
+    id3_chapters::kept_artwork,
     opml,
 };
 use rusqlite::{OptionalExtension, params};
@@ -373,6 +374,20 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
     let mut guids: HashSet<String> = f.episodes.iter().map(|e| e.guid.clone()).collect();
     let mut added = 0;
     let mut changed = 0;
+    // A cover found inside the audio lasts as long as the chapters found there.
+    let artwork = kept_artwork("?9", "(abs(duration-?7)>30) IS NOT TRUE");
+    let update = format!(
+        "UPDATE episode SET guid=?3, title=?4, title_folded=fold(?4), description=?5,
+            description_folded=fold(?5), published=?6,
+            duration=coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), audio_url=?8,
+            artwork_url={artwork},
+            website_url=?10, chapters_url=?11, audio_updated_at=CASE WHEN abs(duration-?7)>30 THEN
+            ?12 ELSE audio_updated_at END, chapters_fetched_at=CASE WHEN abs(duration-?7)>30 OR
+            chapters_url IS NOT ?11 THEN NULL ELSE chapters_fetched_at END WHERE subscription_id=?1
+            AND guid=?2 AND (guid, title, description, published, duration, audio_url, artwork_url,
+            website_url, chapters_url) IS NOT (?3, ?4, ?5, ?6,
+            coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), ?8, {artwork}, ?10, ?11)"
+    );
     for e in &f.episodes {
         let incoming = EpisodeIdentity {
             guid: e.guid.clone(),
@@ -403,32 +418,20 @@ fn store(db: &Connection, id: &str, result: Fetch) -> Result<Value> {
             added += 1;
         } else {
             guids.insert(guid.clone());
-            changed += db
-                .prepare_cached(
-                    "UPDATE episode SET guid=?3, title=?4, title_folded=fold(?4), description=?5,
-            description_folded=fold(?5), published=?6,
-            duration=coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), audio_url=?8, artwork_url=?9,
-            website_url=?10, chapters_url=?11, audio_updated_at=CASE WHEN abs(duration-?7)>30 THEN
-            ?12 ELSE audio_updated_at END, chapters_fetched_at=CASE WHEN abs(duration-?7)>30 OR
-            chapters_url IS NOT ?11 THEN NULL ELSE chapters_fetched_at END WHERE subscription_id=?1
-            AND guid=?2 AND (guid, title, description, published, duration, audio_url, artwork_url,
-            website_url, chapters_url) IS NOT (?3, ?4, ?5, ?6,
-            coalesce(?7, CASE WHEN audio_url=?8 THEN duration END), ?8, ?9, ?10, ?11)",
-                )?
-                .execute(params![
-                    id,
-                    guid,
-                    e.guid,
-                    e.title,
-                    e.description,
-                    e.published,
-                    e.duration.filter(|d| *d > 0.),
-                    e.audio_url,
-                    e.artwork_url,
-                    e.link,
-                    e.chapters_url,
-                    now_ms()
-                ])?;
+            changed += db.prepare_cached(&update)?.execute(params![
+                id,
+                guid,
+                e.guid,
+                e.title,
+                e.description,
+                e.published,
+                e.duration.filter(|d| *d > 0.),
+                e.audio_url,
+                e.artwork_url,
+                e.link,
+                e.chapters_url,
+                now_ms()
+            ])?;
         }
     }
     if added > 0 || changed > 0 {
@@ -870,6 +873,28 @@ mod tests {
         feed.episodes[0].duration = Some(3707.);
         refresh(&feed);
         assert_eq!(length(), Some(3707.));
+        let cover = "https://example.org/train.mp3#podlist-picture=20-90";
+        let artwork = || {
+            db.query_row("SELECT artwork_url FROM episode", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+        };
+        db.execute("UPDATE episode SET artwork_url=?", [cover])
+            .unwrap();
+        assert_eq!(refresh(&feed)["changed"], 0);
+        assert_eq!(artwork().as_deref(), Some(cover), "found in the audio");
+        feed.episodes[0].artwork_url = Some("https://example.org/own.jpg".into());
+        refresh(&feed);
+        assert_eq!(artwork(), feed.episodes[0].artwork_url);
+        feed.episodes[0].artwork_url = None;
+        refresh(&feed);
+        assert_eq!(artwork(), None);
+        db.execute("UPDATE episode SET artwork_url=?", [cover])
+            .unwrap();
+        feed.episodes[0].duration = Some(3000.);
+        refresh(&feed);
+        assert_eq!(artwork(), None, "another recording");
         feed.episodes[0].audio_url = "https://example.org/replacement.mp3".into();
         feed.episodes[0].duration = None;
         refresh(&feed);

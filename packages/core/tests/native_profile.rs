@@ -609,14 +609,10 @@ fn writes() -> Vec<(&'static str, Attempt)> {
             episode.title = "Late".into();
             db.upsert_episodes(&[episode])
         }),
-        attempt!("update_episode_chapters", |db| db.update_episode_chapters(
-            "e1",
-            &[],
-            99
-        )),
         attempt!("save_fetched_chapters", |db| db.save_fetched_chapters(
             "e1",
             &[],
+            None,
             Some(98),
             None,
             "https://example.test/a.mp3",
