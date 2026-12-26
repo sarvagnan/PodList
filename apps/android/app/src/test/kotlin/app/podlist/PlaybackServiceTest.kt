@@ -1,72 +1,19 @@
 package app.podlist
 
 import android.os.Looper
-import app.podlist.data.LocalDatabase
 import app.podlist.domain.*
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.*
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 
-/** The real service, ExoPlayer, queue and database on the JVM. MP3 has no decoder here, so ExoPlayer
- * reads and times it on the simulated clock without sound. */
 @RunWith(AudioTestRunner::class)
 @Config(application = PodListApplication::class)
-class PlaybackServiceTest {
-    private val model get() = (RuntimeEnvironment.getApplication() as PodListApplication).model
-    private val db: LocalDatabase get() = checkNotNull(model.session.value).db
-    @get:Rule val folder = TemporaryFolder()
-    private var service: ServiceController<PlaybackService>? = null
-
-    @Before fun library() {
-        if (!androidx.work.WorkManager.isInitialized()) androidx.work.WorkManager.initialize(RuntimeEnvironment.getApplication(), androidx.work.Configuration.Builder().build())
-        await("start") { !model.starting.value }
-        model.startOnPhone()
-        await("Library") { model.session.value != null }
-        val at = System.currentTimeMillis()
-        db.upsertLibrary(listOf(Subscription("sub", "http://127.0.0.1/feed", "Feed", null, null, null, at, null, null, PlaybackSettingsOverride())),
-            listOf("a" to 60, "b" to 50, "c" to 40).map { (id, seconds) ->
-                Episode(id, "sub", id, id, "", at, seconds.toDouble(), silence(id, seconds).path, null, emptyList(), null)
-            })
-        db.recordAll(listOf("a", "b", "c").map { Change.AddEntry(DefaultPlaylistId, it, Placement.Last) } + Change.SetClearOnPlayed(DefaultPlaylistId, true), at)
-        open()
-    }
-    @After fun close() {
-        service?.destroy()
-    }
-
-    private fun open() { service = Robolectric.buildService(PlaybackService::class.java).create() }
-    private fun await(what: String, condition: () -> Boolean) {
-        val until = System.nanoTime() + 15_000_000_000
-        while (System.nanoTime() < until) {
-            // Simulated time may only run ahead while audio plays. Loading takes real time.
-            val step = if (model.playback.value?.playing == true) 20L else 2L
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(step))
-            if (condition()) return
-            Thread.sleep(1)
-        }
-        fail("Timed out: $what. ${model.playback.value} ${model.playbackProgress.value} ${playlist()}")
-    }
-    private fun loaded() = model.playback.value?.metadata?.episodeId
-    private fun position() = model.currentPlaybackPosition(-1.0)
-    private fun playing(id: String) = await("$id plays") { loaded() == id && model.playback.value?.playing == true && position() > 0.5 }
-    private fun playlist() = db.loadState().playlists.first { it.id == DefaultPlaylistId }
-    private fun played(id: String) = db.query("SELECT operation FROM local_operation").count {
-        (Operation.decode(it["operation"] as String).change as? Change.MarkPlayed)?.episodeId == id
-    }
-    private fun stored() = playlist().entries.first().position
-
+class PlaybackServiceTest : PlaybackServiceHarness() {
     @Test fun playsSeeksChangesSpeedResumesAfterARestartAndAdvancesOnce() {
         model.playEntry(DefaultPlaylistId, "a")
         playing("a")
@@ -233,12 +180,5 @@ class PlaybackServiceTest {
         model.togglePlayback()
         await("the file plays from there") { duration() > 75 && model.playback.value?.playing == true && position() > paused + 0.5 }
         assertTrue("Went on at ${position()} after $paused", position() < paused + 5)
-    }
-
-    /** MPEG-1 Layer III, 128 kbps at 44.1 kHz: 1152 samples in 417 bytes, without a seek table. */
-    private fun silence(id: String, seconds: Int) = File(folder.root, "$id.mp3").apply {
-        val frames = ByteArray(seconds * 44_100 / 1152 * 417)
-        for (at in frames.indices step 417) byteArrayOf(0xff.toByte(), 0xfb.toByte(), 0x90.toByte(), 0).copyInto(frames, at)
-        writeBytes(frames)
     }
 }

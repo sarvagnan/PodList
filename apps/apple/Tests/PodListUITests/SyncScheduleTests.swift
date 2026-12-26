@@ -59,3 +59,20 @@ func nonTransientSyncFailuresKeepRegularPolling(error: any Error) {
     schedule.timeoutReached()
     #expect(schedule.phase == .settling)
 }
+
+@Test func whatAnotherDeviceDidIsFetchedAtOnce() {
+    var schedule = SyncSchedule()
+    schedule.begin()
+    // It comes during a sync, which may have asked too early.
+    let running = schedule.trigger(urgent: true)
+    #expect(!running)
+    #expect(schedule.finish(after: nil) == .zero)
+    #expect(schedule.phase == .settling)
+    schedule.begin()
+    #expect(schedule.finish(after: nil) == .seconds(60))
+    let waiting = schedule.trigger()
+    #expect(waiting)
+    // It doesn't wait for the edits that settle.
+    let settling = schedule.trigger(urgent: true)
+    #expect(settling)
+}

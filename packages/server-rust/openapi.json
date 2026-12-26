@@ -1738,6 +1738,11 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
+                            "clock": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
                             "device": {
                               "anyOf": [
                                 {
@@ -1994,7 +1999,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -2119,6 +2131,11 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
+                            "clock": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
                             "device": {
                               "anyOf": [
                                 {
@@ -2375,7 +2392,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -2402,6 +2426,11 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
+                            "clock": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
                             "device": {
                               "anyOf": [
                                 {
@@ -2658,7 +2687,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -2680,6 +2716,11 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
+                            "clock": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
                             "device": {
                               "anyOf": [
                                 {
@@ -2936,7 +2977,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -2958,6 +3006,11 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
+                            "clock": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
                             "device": {
                               "anyOf": [
                                 {
@@ -3214,7 +3267,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -3230,12 +3290,17 @@
                         },
                         "reason": {
                           "type": "string",
-                          "enum": ["nobody", "moved", "episode", "unreachable", "busy"]
+                          "enum": ["nobody", "moved", "episode", "unreachable", "busy", "late"]
                         },
                         "status": {
                           "type": "object",
                           "properties": {
                             "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "clock": {
                               "type": "integer",
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
@@ -3496,7 +3561,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -3793,6 +3865,11 @@
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
+                            "clock": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
                             "device": {
                               "anyOf": [
                                 {
@@ -4049,7 +4126,14 @@
                               "maximum": 9007199254740991
                             }
                           },
-                          "required": ["revision", "device", "offer", "recent", "commands"],
+                          "required": [
+                            "revision",
+                            "clock",
+                            "device",
+                            "offer",
+                            "recent",
+                            "commands"
+                          ],
                           "additionalProperties": false
                         }
                       },
@@ -4217,10 +4301,17 @@
                       "playing": {
                         "type": "boolean"
                       },
-                      "pressedAgoMillis": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 9007199254740991
+                      "pressedAt": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       },
                       "pressedSince": {
                         "type": "boolean"
@@ -4253,7 +4344,7 @@
                       "takeover",
                       "item",
                       "playing",
-                      "pressedAgoMillis",
+                      "pressedAt",
                       "pressedSince",
                       "problem",
                       "handled"
@@ -4377,9 +4468,41 @@
                       },
                       "continues": {
                         "type": "boolean"
+                      },
+                      "from": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "pressedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "askedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
                       }
                     },
-                    "required": ["_tag", "deviceId", "instance", "item", "playing", "continues"],
+                    "required": [
+                      "_tag",
+                      "deviceId",
+                      "instance",
+                      "item",
+                      "playing",
+                      "continues",
+                      "from",
+                      "pressedAt",
+                      "askedAt"
+                    ],
                     "additionalProperties": false
                   },
                   {
@@ -4534,6 +4657,11 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 64
+                      },
+                      "pressedAt": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
                       },
                       "button": {
                         "anyOf": [
@@ -4797,6 +4925,7 @@
                       "takeover",
                       "episodeId",
                       "id",
+                      "pressedAt",
                       "button"
                     ],
                     "additionalProperties": false
@@ -5359,6 +5488,11 @@
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
                 },
+                "clock": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
                 "device": {
                   "anyOf": [
                     {
@@ -5615,7 +5749,7 @@
                   "maximum": 9007199254740991
                 }
               },
-              "required": ["_tag", "revision", "device", "offer", "recent", "commands"],
+              "required": ["_tag", "revision", "clock", "device", "offer", "recent", "commands"],
               "additionalProperties": true
             }
           ]

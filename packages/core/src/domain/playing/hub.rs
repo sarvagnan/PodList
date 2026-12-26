@@ -15,6 +15,9 @@ const RECENT_MILLIS: i64 = 3_600_000;
 const LONGEST_AGO: i64 = 30 * 86_400_000;
 /// Devices remembered by name. Ids come from clients, so this can't grow without end.
 const NAMES: usize = 1_024;
+/// A player that left while another of the same Device is connected was closed, or started
+/// again. A connection that only broke is back by then.
+const GONE: i64 = 5_000;
 
 /// One running app or browser tab.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -29,6 +32,17 @@ pub enum TakeResult {
     /// Ask again when something changed, or at this time.
     Wait(i64),
     Answer(PlayingAnswer),
+}
+
+/// What a Device wants when it takes over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taking {
+    pub item: PlayingItem,
+    pub playing: bool,
+    pub continues: bool,
+    pub from: Option<i64>,
+    pub pressed_at: i64,
+    pub asked_at: i64,
 }
 
 #[derive(Debug)]
@@ -49,8 +63,11 @@ struct Holder {
     playing: bool,
     pressed_at: i64,
     heard_at: i64,
+    /// Its last connection closed.
+    left_at: Option<i64>,
     problem: Option<PlayingProblem>,
     handled: Vec<String>,
+    /// With the time of the press.
     commands: VecDeque<(PlayingCommand, i64)>,
 }
 
@@ -80,7 +97,8 @@ struct Recent {
 
 #[derive(Debug)]
 pub struct Hub {
-    /// Takeovers up to this one are of an earlier run of the server.
+    /// Takeovers up to this one are of an earlier run of the server. Also what the clock that
+    /// Devices see began with.
     first: i64,
     takeover: i64,
     revision: i64,
@@ -135,6 +153,9 @@ impl Hub {
         let connection = self.connections.entry(who.clone()).or_default();
         connection.open += 1;
         connection.heard_at = now;
+        if let Some(holder) = self.holder.as_mut().filter(|h| h.who == *who) {
+            holder.left_at = None;
+        }
         if self.modern.len() >= NAMES {
             self.modern.clear();
         }
@@ -144,13 +165,16 @@ impl Hub {
         self.touch();
     }
 
-    pub fn disconnected(&mut self, who: &Who) {
+    pub fn disconnected(&mut self, who: &Who, now: i64) {
         let Some(connection) = self.connections.get_mut(who) else {
             return;
         };
         connection.open -= 1;
         if connection.open == 0 {
             self.connections.remove(who);
+            if let Some(holder) = self.holder.as_mut().filter(|h| h.who == *who) {
+                holder.left_at = Some(now);
+            }
             // Nobody is left to answer.
             self.yields.retain(|y| y.who != *who || y.place.is_some());
             self.touch();
@@ -189,7 +213,9 @@ impl Hub {
         self.touch();
     }
 
-    /// A Device reported a Position. That is all that is known of a client before version 13.
+    /// A Device reported a Position. That is all that is known of a client before version 13. Of
+    /// a later one it is news when it listened without a connection, or its app was closed before
+    /// it could say so.
     pub fn reported(
         &mut self,
         device_id: &str,
@@ -199,11 +225,24 @@ impl Hub {
         ago: i64,
         now: i64,
     ) {
+        self.settle(now);
         let at = now - ago.max(0);
-        if ago > RECENT_MILLIS
-            || self.modern.contains(device_id)
-            || self.recent.as_ref().is_some_and(|r| r.at > at)
-        {
+        if self.modern.contains(device_id) {
+            if let Some(h) = self.holder.as_mut().filter(|h| {
+                h.item.episode_id == episode_id
+                    && (!h.playing
+                        || lost(h, now)
+                        || h.left_at.is_some() && h.who.device_id == device_id)
+                    && at > h.item_at
+                    && now >= h.awaits
+            }) {
+                h.item.position = position;
+                h.item_at = at;
+                self.touch();
+            }
+            return;
+        }
+        if ago > RECENT_MILLIS || self.recent.as_ref().is_some_and(|r| r.at > at) {
             return;
         }
         self.recent = Some(Recent {
@@ -216,13 +255,47 @@ impl Hub {
         self.touch();
     }
 
-    /// When a status changes without anything coming in.
-    pub fn changes_at(&self, now: i64) -> Option<i64> {
-        let holder = self.holder.as_ref()?;
-        (holder.playing && !lost(holder, now)).then_some(holder.heard_at + LOST_AFTER_MILLIS)
+    /// A person rewound this Playlist. The places of its Episodes come from the Library now, not
+    /// from who played last.
+    pub fn rewound(&mut self, playlist_id: &str, now: i64) {
+        self.settle(now);
+        if let Some(h) = self.holder.as_mut().filter(|h| {
+            h.item.playlist_id.as_deref() == Some(playlist_id) && (!h.playing || lost(h, now))
+        }) {
+            h.item_at = now - LONGEST_AGO;
+            h.playing = false;
+            self.touch();
+        }
     }
 
-    pub fn status(&self, who: &Who, now: i64) -> PlayingStatus {
+    /// When a status changes without anything coming in.
+    pub fn changes_at(&self, now: i64) -> Option<i64> {
+        let holder = self.holder.as_ref().filter(|h| h.playing)?;
+        let lost = (!lost(holder, now)).then_some(holder.heard_at + LOST_AFTER_MILLIS);
+        lost.into_iter().chain(self.gone_at(holder)).min()
+    }
+
+    fn gone_at(&self, holder: &Holder) -> Option<i64> {
+        let left = holder.left_at.filter(|_| holder.playing)?;
+        self.connections
+            .keys()
+            .any(|who| who.device_id == holder.who.device_id)
+            .then_some(left + GONE)
+    }
+
+    /// What time alone has changed.
+    fn settle(&mut self, now: i64) {
+        let gone = self.holder.as_ref().and_then(|h| self.gone_at(h));
+        if let Some(holder) = &mut self.holder
+            && gone.is_some_and(|gone| now >= gone)
+        {
+            holder.playing = false;
+            self.touch();
+        }
+    }
+
+    pub fn status(&mut self, who: &Who, now: i64) -> PlayingStatus {
+        self.settle(now);
         let ago = |at: i64| (now - at).max(0);
         let named = |id: &str| {
             let (name, kind) = self
@@ -276,6 +349,7 @@ impl Hub {
             });
         PlayingStatus {
             revision: self.revision,
+            clock: self.first + now,
             device,
             offer: self
                 .offer
@@ -300,18 +374,19 @@ impl Hub {
         now: i64,
     ) -> Option<PlayingAnswer> {
         self.heard(who, now);
+        self.settle(now);
         Some(match action {
             PlayingAction::Take { .. } => return None,
             PlayingAction::Announce {
                 takeover,
                 item,
                 playing,
-                pressed_ago_millis,
+                pressed_at,
                 pressed_since,
                 problem,
                 handled,
             } => {
-                let pressed_at = now - pressed_ago_millis.clamp(0, LONGEST_AGO);
+                let pressed_at = pressed_at.map_or(now - LONGEST_AGO, |at| self.time(at, now));
                 match item {
                     Some(item) => {
                         let said = Said {
@@ -363,9 +438,17 @@ impl Hub {
                 takeover,
                 episode_id,
                 id,
+                pressed_at,
                 button,
             } => {
-                let refused = self.command(takeover, episode_id, id, button, now);
+                let command = PlayingCommand {
+                    id,
+                    episode_id,
+                    button,
+                    ago_millis: 0,
+                };
+                let pressed_at = self.time(pressed_at, now);
+                let refused = self.command(takeover, command, pressed_at, now);
                 let status = self.status(who, now);
                 match refused {
                     None => PlayingAnswer::Accepted { status },
@@ -461,6 +544,7 @@ impl Hub {
             playing,
             pressed_at,
             heard_at: now,
+            left_at: self.left(who, now),
             problem,
             handled: newest(handled),
             commands: VecDeque::new(),
@@ -500,17 +584,37 @@ impl Hub {
     }
 
     /// Starts a takeover and answers its number. The other Device hears of it at once. Then
-    /// ask [`Hub::taken`] until it has an answer.
+    /// ask [`Hub::taken`] until it has an answer. An error is the answer already.
     pub fn take(
         &mut self,
         who: &Who,
         access: &str,
-        item: PlayingItem,
-        playing: bool,
-        continues: bool,
+        taking: Taking,
         now: i64,
-    ) -> i64 {
+    ) -> Result<i64, Box<PlayingAnswer>> {
         self.heard(who, now);
+        self.settle(now);
+        if now - self.time(taking.asked_at, now) >= COMMAND_LIFE_MILLIS {
+            return Err(Box::new(PlayingAnswer::Refused {
+                reason: PlayingRefusal::Late,
+                status: self.status(who, now),
+            }));
+        }
+        let pressed_at = self.time(taking.pressed_at, now);
+        if let Some(h) = &self.holder
+            && h.who != *who
+            && h.playing
+            && !lost(h, now)
+            && taking.from != Some(h.takeover)
+            && h.pressed_at > pressed_at
+        {
+            // Play was pressed over there since. This Device comes just before it.
+            let takeover = h.takeover - 1;
+            return Err(Box::new(PlayingAnswer::Superseded {
+                takeover,
+                status: self.status(who, now),
+            }));
+        }
         let number = self.number(None);
         let last = self.holder.take();
         // A takeover that nobody answered yet never made sound, so the one before counts.
@@ -519,8 +623,8 @@ impl Hub {
             self.yields.clear();
         }
         self.yields.retain(|y| y.who != *who);
-        let last = last.filter(|last| last.who != *who || unanswered);
         if let Some(last) = &last
+            && last.who != *who
             && last.playing
             && !unanswered
             && self.reachable(&last.who, now)
@@ -532,17 +636,17 @@ impl Hub {
                 place: None,
             });
         }
-        let continues = continues && last.is_some();
+        let continues = taking.continues && last.is_some();
         let (item, exact) = match last {
-            Some(last) if continues => (
-                last.item,
-                if unanswered {
-                    last.exact
-                } else {
-                    !last.playing
-                },
-            ),
-            _ => (item, true),
+            Some(last) if continues => {
+                let exact = match unanswered {
+                    true => last.exact,
+                    // It moved here before, and the person cancelled that.
+                    false => !last.playing || last.who == *who,
+                };
+                (last.item, exact)
+            }
+            _ => (taking.item, true),
         };
         self.offer = None;
         self.holder = Some(Holder {
@@ -555,15 +659,16 @@ impl Hub {
             exact,
             continues,
             awaits: self.yields.iter().map(|y| y.until).max().unwrap_or(now),
-            playing,
-            pressed_at: now,
+            playing: taking.playing,
+            pressed_at,
             heard_at: now,
+            left_at: self.left(who, now),
             problem: None,
             handled: Vec::new(),
             commands: VecDeque::new(),
         });
         self.touch();
-        number
+        Ok(number)
     }
 
     pub fn taken(&mut self, who: &Who, takeover: i64, now: i64) -> TakeResult {
@@ -614,9 +719,8 @@ impl Hub {
     fn command(
         &mut self,
         takeover: i64,
-        episode_id: String,
-        id: String,
-        button: PlayingButton,
+        command: PlayingCommand,
+        pressed_at: i64,
         now: i64,
     ) -> Option<PlayingRefusal> {
         let reachable = self
@@ -629,30 +733,40 @@ impl Hub {
         if holder.takeover != takeover {
             return Some(PlayingRefusal::Moved);
         }
-        if holder.handled.contains(&id) || holder.commands.iter().any(|(c, _)| c.id == id) {
+        if holder.handled.contains(&command.id)
+            || holder.commands.iter().any(|(c, _)| c.id == command.id)
+        {
             return None;
         }
-        if holder.item.episode_id != episode_id {
+        if holder.item.episode_id != command.episode_id {
             return Some(PlayingRefusal::Episode);
         }
         if !reachable {
             return Some(PlayingRefusal::Unreachable);
         }
+        let command = (command, pressed_at);
+        if !fresh(&command, now) {
+            return Some(PlayingRefusal::Late);
+        }
         holder.commands.retain(|c| fresh(c, now));
         if holder.commands.len() >= COMMANDS {
             return Some(PlayingRefusal::Busy);
         }
-        holder.commands.push_back((
-            PlayingCommand {
-                id,
-                episode_id,
-                button,
-                ago_millis: 0,
-            },
-            now,
-        ));
+        holder.commands.push_back(command);
         self.touch();
         None
+    }
+
+    /// A time that a Device gave on the clock it sees, on the one used here.
+    fn time(&self, clock: i64, now: i64) -> i64 {
+        clock
+            .saturating_sub(self.first)
+            .clamp(now - LONGEST_AGO, now)
+    }
+
+    /// It speaks without a connection.
+    fn left(&self, who: &Who, now: i64) -> Option<i64> {
+        (!self.connections.contains_key(who)).then_some(now)
     }
 
     fn reachable(&self, who: &Who, now: i64) -> bool {

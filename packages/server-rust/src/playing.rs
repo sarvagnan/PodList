@@ -4,7 +4,7 @@ use super::*;
 use axum::Extension;
 use podlist_core::domain::{
     playing::{
-        hub::{Hub, TakeResult, Who},
+        hub::{Hub, TakeResult, Taking, Who},
         wire::{PlayingAction, PlayingRequest, PlayingStatus},
     },
     types::DeviceKind,
@@ -90,6 +90,10 @@ pub fn reported(
     hub(|h, now| h.reported(device, episode, playlist, position, ago, now))
 }
 
+pub fn rewound(playlist: &str) -> Result<()> {
+    hub(|h, now| h.rewound(playlist, now))
+}
+
 pub async fn act(
     State(app): State<Shared>,
     Extension(access::Paired(paired)): Extension<access::Paired>,
@@ -105,13 +109,27 @@ pub async fn act(
         item,
         playing,
         continues,
+        from,
+        pressed_at,
+        asked_at,
     } = request.action
     else {
         let answer = hub(|h, now| h.act(&who, &paired, request.action, now))?;
         return Ok(Json(answer).into_response());
     };
     let mut changed = CHANGED.subscribe();
-    let number = hub(|h, now| h.take(&who, &paired, item, playing, continues, now))?;
+    let taking = Taking {
+        item,
+        playing,
+        continues,
+        from,
+        pressed_at,
+        asked_at,
+    };
+    let number = match hub(|h, now| h.take(&who, &paired, taking, now))? {
+        Ok(number) => number,
+        Err(answer) => return Ok(Json(*answer).into_response()),
+    };
     loop {
         changed.mark_unchanged();
         match hub(|h, now| h.taken(&who, number, now))? {
@@ -157,14 +175,15 @@ impl Listener {
             } => {}
         }
     }
-    pub fn message(&mut self) -> Result<Option<String>> {
+    /// `again` also when nothing happened, for the server's clock.
+    pub fn message(&mut self, again: bool) -> Result<Option<String>> {
         self.changed.mark_unchanged();
         let status = hub(|h, now| h.status(&self.who, now))?;
         let same = |a: &PlayingStatus, b: &PlayingStatus| {
             let state = |s: &PlayingStatus| s.device.as_ref().map(|d| (d.state, d.reachable));
             a.revision == b.revision && state(a) == state(b)
         };
-        if self.told.as_ref().is_some_and(|told| same(told, &status)) {
+        if !again && self.told.as_ref().is_some_and(|told| same(told, &status)) {
             return Ok(None);
         }
         let mut message = serde_json::to_value(&status)?;
@@ -175,6 +194,6 @@ impl Listener {
 }
 impl Drop for Listener {
     fn drop(&mut self) {
-        let _ = hub(|h, _| h.disconnected(&self.who));
+        let _ = hub(|h, now| h.disconnected(&self.who, now));
     }
 }

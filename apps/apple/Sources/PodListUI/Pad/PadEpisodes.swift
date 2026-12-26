@@ -316,7 +316,7 @@ struct PadEpisodeRow: View {
     let drag: PadEpisodeDrag
     let perform: (BrowseEpisodeActions.Item) -> Void
     @Environment(\.layoutDirection) private var layout
-    @AppStorage(PlaylistPlay.preference) private var playlistPlay = PlaylistPlay.keep
+    private var playlistPlay: PlaylistPlay { app.playChoices.playlistPlay }
     @Environment(\.editMode) private var editMode
 
     private struct Input: Equatable {

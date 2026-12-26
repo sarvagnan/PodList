@@ -22,7 +22,7 @@ These target the Active Playlist unless another Playlist is explicitly chosen. A
 
 - **Play Now:** put the Entry just before the Cursor and start it. It becomes the Cursor.
 
-  **Play puts an Episode** in Settings can say “At the top of the Playlist” instead of “Before the current Episode”, the default (owner, 24 Dec 2026). With 1 2 [3] 4 5 and 3 paused, Play on 6 gives 1 2 [6] 3 4 5, or [6] 1 2 3 4 5 at the top. 3 keeps its Position either way. This covers Play in a View, a Podcast, Search and Episode detail, and Play from Shortcuts, MCP and the command-line tool. Each Device keeps its own choice.
+  **Play puts an Episode** in Settings can say “At the top of the Playlist” instead of “Before the current Episode”, the default (owner, 24 Dec 2026). With 1 2 [3] 4 5 and 3 paused, Play on 6 gives 1 2 [6] 3 4 5, or [6] 1 2 3 4 5 at the top. 3 keeps its Position either way. This covers Play in a View, a Podcast, Search and Episode detail, and Play from Shortcuts, MCP and the command-line tool. The choice is the same on all Devices.
 
   **Playing from a Playlist**, the setting after it, says what starting an Episode from its row in a Playlist does (owner, 25 Dec 2026). With 1 2 [3] 4 5 and Play on 5:
 
@@ -30,7 +30,7 @@ These target the Active Playlist unless another Playlist is explicitly chosen. A
   - “Moves it before the current Episode”: 1 2 [5] 3 4
   - “Moves it to the top”: [5] 1 2 3 4
 
-  3 keeps its Position in each. It covers every way to start the row: its Play button, a double-click, Return, a swipe and Play Now in its menu. A Playlist that isn't the Active one becomes it. With no current Episode there is nothing to go before, so “before the current Episode” keeps the order. Each Device keeps its own choice.
+  3 keeps its Position in each. It covers every way to start the row: its Play button, a double-click, Return, a swipe and Play Now in its menu. A Playlist that isn't the Active one becomes it. With no current Episode there is nothing to go before, so “before the current Episode” keeps the order. The choice is the same on all Devices.
 
   A row's Play is called Play from Here while it keeps the order, and Play Now while it moves the Episode, since **Play from Here, Up Next, next and previous always keep the order**. Shortcuts, MCP and the command-line tool play an Episode by its id, not from a row, so “Play puts an Episode” covers them.
 
@@ -71,9 +71,11 @@ Rewind and marking Unplayed do not subtract time from the permanent Listening lo
 
 Provide Artwork, Play/Pause, back 15 seconds, forward 30 seconds and Position feedback while navigating elsewhere. Show the number of Entries after the current one and provide access to the Active Playlist's upcoming Entries. Stopping or dismissing the expanded presentation does not itself pause playback.
 
-Now Playing provides the resolved Artwork, Episode title and podcast name (only the compact phone collapsed mini player omits names), current Chapter title, previous/next Chapter, seeking with Chapter boundaries, elapsed/remaining time, back 15, Play/Pause, forward 30, speed and sleep timer. Sleep supports a duration, end of Chapter or end of Episode, and cancellation. The player's speed picker is for **All podcasts** (updating and syncing global Playback Settings), with **This podcast** as the second choice for a speed of its own. A podcast that has one keeps it when the speed for all is changed, and the picker says so. **Same as all podcasts** removes it. While another Device is controlled there is only the speed, for that Device to apply (owner, 26 Dec 2026).
+Now Playing provides the resolved Artwork, Episode title and podcast name (only the compact phone collapsed mini player omits names), current Chapter title, previous/next Chapter, seeking with Chapter boundaries, elapsed/remaining time, back 15, Play/Pause, forward 30, speed and sleep timer. Sleep supports a duration, end of Chapter or end of Episode, and cancellation. A speed picked in the player is saved for all podcasts, with this podcast as the second choice (owner, 26 Dec 2026). On Android, the web and the GPUI desktop app these are the tabs **All podcasts** and **This podcast**. On the Mac, iPhone and iPad they are the first list of the speed menu and its **This Podcast** submenu. A quick control without a list, like the Mac bar's **+** and **−**, changes the speed that is in use: this podcast's own if it has one, otherwise the one for all podcasts. A podcast that has a speed of its own keeps it when the speed for all is changed, and the web and GPUI pickers say so; there, **Same as all podcasts** removes it. While another Device is controlled there is only the speed, for that Device to apply.
 
 From Now Playing, open Chapters, Episode detail and the Active Playlist's Entries, including Play from here, reorder and Switch Playlist. Adding from Episode detail works without losing the listening context. Starting playback from one of these keeps the listening context in Now Playing. The owner decided on 6 Nov 2026 that, on both phone and desktop, clicking the playback bar opens Now Playing as a drawer that rises and can be dismissed, and that everything opened from it stays inside the drawer until it is dismissed. Each platform decides the drawer's layout and dismissal gestures: the web's nested drawer is specified in web-layout.md, and the Mac's pull-up sheet, whose top edge is the playback bar itself, in mac.md.
+
+One Device plays at a time. The others show it, and can control it or move playback to themselves: [playing across Devices](playing-across-devices.md).
 
 Played uses the Subscription's threshold or 30 seconds before the end by default. Continue the remaining audio after reaching that threshold; advance at the actual end or configured outro boundary, unless the sleep timer stops playback. Use the client duties for source fallback, Position reporting and errors. On offline clients, a stored download on this Device is preferred; direct streaming must still work when the server is unreachable but the podcast host is reachable. Preserve Position and speed on source fallback, and offer Retry on failure.
 
@@ -123,7 +125,7 @@ Automation says only what is true on that client. The Mac has the MCP server, th
 
 The setting is **Keep deleted Playlists**. Trash is the place they go.
 
-Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Playing from a Playlist and Resume with context are shared by all Devices since protocol 13 ([Playback settings](playing-across-devices.md#playback-settings)). With an older server they belong to one Device, and Settings says “On this Device”. Load next Episode early and everything in Appearance always belong to one Device and aren't synced.
+Playback Settings are Library defaults, inherited by each Subscription unless overridden. Play puts an Episode, Playing from a Playlist and Resume with context are the same on all Devices too (owner, 26 Dec 2026, [playing across devices](playing-across-devices.md)); they have no override per Subscription. While the server is older than protocol 13, each Device keeps its own choice, and Settings says so. Load next Episode early and everything in Appearance belong to one Device and aren't synced.
 
 Listening stats shows time listened, Episodes finished, top podcasts, daily listening and the current Listening streak, including this week, this month and all-time totals. Time listened comes from the permanent Listening log, including partial listening. Episodes finished counts playback-source Played facts; manual marks do not count, and Rewind or marking Unplayed can reduce that count. See client duties for date boundaries and retained Episode rows. An empty Listening log explains how to begin.
 

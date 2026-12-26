@@ -10,6 +10,7 @@ use podlist_core::domain::types::DeviceKind;
 use podlist_core::sync::playing::PlayingServer;
 use podlist_core::sync::{HttpTransport, PlayingClient, PlayingHost, ServerAddress};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 pub type CoreDeviceKind = DeviceKind;
 pub type CorePlayingItem = wire::PlayingItem;
@@ -298,6 +299,9 @@ impl PlayingHost for Host {
     }
 }
 
+/// Systems end an app that takes longer to quit.
+const LONGEST_FINISH: Duration = Duration::from_secs(5);
+
 /// This Device among the others of its Library. One for each running app, kept until the
 /// server or the profile changes.
 #[derive(uniffi::Object)]
@@ -317,9 +321,17 @@ impl CorePlaying {
         self.client.view()
     }
 
-    /// Disconnects. The host hears nothing more, apart from a call that is under way.
+    /// Disconnects. If playback is here, the server first hears that it paused, so this can take
+    /// up to a second. Afterwards the host hears nothing more, apart from a call under way.
     pub fn stop(&self) {
         self.client.stop();
+    }
+
+    /// For an app that quits: the same, but it waits up to `wait_millis` on a slow network, and
+    /// 5 seconds at most. Without anything to say it returns at once.
+    pub fn finish(&self, wait_millis: u32) {
+        let wait = Duration::from_millis(u64::from(wait_millis));
+        self.client.finish(wait.min(LONGEST_FINISH));
     }
 }
 

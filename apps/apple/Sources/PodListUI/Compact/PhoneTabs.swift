@@ -44,6 +44,7 @@ struct PhoneTabs: View {
                                     })
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             if let editing = app.editing { PhoneEpisodeEditStatus(app: app, editing: editing) }
+                            PhoneJumpOffer(playback: app.playback)
                             if #unavailable(iOS 26.1) { miniPlayer.background(.bar) }
                         }
                 }

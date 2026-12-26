@@ -163,11 +163,11 @@ async fn send(ws: &mut WebSocket, m: Message) -> bool {
         Ok(Ok(()))
     )
 }
-async fn tell(ws: &mut WebSocket, playing: &mut Option<playing::Listener>) -> bool {
+async fn tell(ws: &mut WebSocket, playing: &mut Option<playing::Listener>, again: bool) -> bool {
     let Some(listener) = playing else {
         return true;
     };
-    match listener.message() {
+    match listener.message(again) {
         Ok(Some(message)) => send(ws, Message::Text(message.into())).await,
         Ok(None) => true,
         Err(_) => false,
@@ -197,7 +197,7 @@ async fn session(app: Shared, mut ws: WebSocket, mut last: Cursors, who: Option<
                     _ => std::future::pending().await,
                 }
             } => {
-                if !tell(&mut ws, &mut playing).await {
+                if !tell(&mut ws, &mut playing, false).await {
                     break;
                 }
                 continue
@@ -247,7 +247,7 @@ async fn session(app: Shared, mut ws: WebSocket, mut last: Cursors, who: Option<
                 break;
             }
             last = next;
-            if initial && !tell(&mut ws, &mut playing).await {
+            if (initial || heartbeat) && !tell(&mut ws, &mut playing, true).await {
                 break;
             }
             initial = false;

@@ -1,6 +1,7 @@
 #if os(macOS)
-import SwiftUI
+import PodListCore
 import PodListDomain
+import SwiftUI
 
 extension EnvironmentValues {
     /// The floating bar's measured height, including its outer padding.
@@ -66,6 +67,12 @@ struct PlayerBar: SwiftUI.View {
         if let value = controller.metadata {
             let scaledRailWidth = Self.railWidth * textScale
             VStack(spacing: 0) {
+                if let playing = controller.playing, let status = playing.status {
+                    MacPlayingStatus(status: status, choose: playing.choose)
+                        // The button that closes Now Playing is in this corner.
+                        .padding(.trailing, close == nil ? 0 : 24)
+                    Divider()
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) {
                         transport(value)
@@ -138,7 +145,7 @@ struct PlayerBar: SwiftUI.View {
                     VStack(spacing: 1.5) {
                         Text(controller.metadata?.title ?? "")
                             .macContentFont(.headline).lineLimit(1)
-                        Text(controller.metadata?.podcast ?? "")
+                        PlayerSubtitle(controller: controller)
                             .macContentFont(.caption)
                             .foregroundStyle(MacReadableSecondaryStyle()).lineLimit(1)
                     }
@@ -153,6 +160,7 @@ struct PlayerBar: SwiftUI.View {
             }
             .frame(height: 48 * textScale, alignment: .center)
             PlayerSeek(controller: controller)
+                .disabled(!controller.acceptsButtons)
                 .frame(height: 18 * textScale)
         }
         .frame(height: 68 * textScale)
@@ -161,10 +169,72 @@ struct PlayerBar: SwiftUI.View {
 
     private var extras: some SwiftUI.View {
         HStack(spacing: Self.pillSpacing * textScale) {
-            PlayerSleepControl(controller: controller)
-            PlayerSpeedControl(controller: controller)
+            Group {
+                PlayerSleepControl(controller: controller)
+                PlayerSpeedControl(controller: controller)
+            }
+            .disabled(!controller.acceptsButtons)
             PlayerQueueControl(queue: queue, open: openQueue, focus: focus)
         }
+    }
+}
+
+/// The line about another Device, above the player: what it does, and what can be done about it.
+private struct MacPlayingStatus: SwiftUI.View {
+    let status: PlayingStatus
+    let choose: (CorePlayingChoice) -> Void
+    @Environment(\.macTextScale) private var textScale
+
+    var body: some SwiftUI.View {
+        HStack(spacing: 8) {
+            if status.busy || status.symbol != nil {
+                ZStack {
+                    if status.busy { ProgressView().controlSize(.mini) }
+                    else if let symbol = status.symbol { Image(systemName: symbol) }
+                }
+                .frame(width: 16 * textScale)
+                .accessibilityHidden(true)
+            }
+            HStack(spacing: 6) {
+                Text(status.title).fontWeight(.semibold)
+                if let detail = status.detail { Text(detail).foregroundStyle(MacReadableSecondaryStyle()) }
+            }
+            .lineLimit(1).truncationMode(.middle)
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(status.busy ? "In progress" : "")
+            .accessibilityIdentifier("player.elsewhere")
+            Spacer(minLength: 8)
+            ForEach(status.actions) { action in
+                Button { choose(action.choice) } label: {
+                    Text(action.title).macContentFont(.callout).fontWeight(action.main ? .semibold : .regular)
+                }
+                    .disabled(!action.enabled)
+                    .accessibilityLabel(action.spoken ?? action.title)
+                    .fixedSize()
+            }
+            if let dismiss = status.dismiss {
+                Button { choose(dismiss) } label: { MacIconLabel(title: "Dismiss", systemImage: "xmark") }
+                    .buttonStyle(.borderless).help("Dismiss").frame(height: 16 * textScale)
+            }
+        }
+        .macContentFont(.callout)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+}
+
+/// The podcast, and quietly what an older app or a paused Device played last.
+private struct PlayerSubtitle: SwiftUI.View {
+    let controller: PlaybackController
+
+    var body: some SwiftUI.View {
+        let podcast = controller.metadata?.podcast ?? ""
+        if controller.playedElsewhere(now: .now) != nil {
+            TimelineView(.everyMinute) { context in
+                Text("\(podcast) · \(controller.playedElsewhere(now: max(context.date, .now)) ?? "")")
+            }
+        } else { Text(podcast) }
     }
 }
 
@@ -172,6 +242,7 @@ private struct PlayerChapterControls: SwiftUI.View {
     let controller: PlaybackController
     let openChapters: () -> Void
     let focus: NowPlayingFocusBindings?
+    @Environment(\.macTextScale) private var textScale
 
     var body: some SwiftUI.View {
         if !controller.chapterRows.isEmpty {
@@ -180,7 +251,7 @@ private struct PlayerChapterControls: SwiftUI.View {
                 Button { controller.chapter(-1) } label: {
                     MacIconLabel(title: "Previous Chapter", systemImage: "backward.end.fill")
                 }
-                .disabled(!chapter.canGoBack).help("Previous Chapter")
+                .disabled(!chapter.canGoBack || !controller.acceptsButtons).help("Previous Chapter")
                 Button(action: openChapters) {
                     Text(chapter.title).fontWeight(.semibold).lineLimit(1)
                 }
@@ -190,10 +261,13 @@ private struct PlayerChapterControls: SwiftUI.View {
                 Button { controller.chapter(1) } label: {
                     MacIconLabel(title: "Next Chapter", systemImage: "forward.end.fill")
                 }
-                .disabled(!chapter.canGoForward).help("Next Chapter")
+                .disabled(!chapter.canGoForward || !controller.acceptsButtons).help("Next Chapter")
             }
             .macContentFont(.caption2).buttonStyle(.borderless)
             .foregroundStyle(MacRowAccentStyle())
+            .opacity(controller.acceptsButtons ? 1 : 0.5)
+            // The buttons are taller than the text, and would push the podcast into the seek bar.
+            .frame(height: 14 * textScale)
         }
     }
 }
@@ -352,6 +426,7 @@ struct TransportControls: SwiftUI.View {
             }
             .buttonStyle(.plain)
             .onHover { hoveredBack = $0 }
+            .disabled(!controller.acceptsButtons)
             .help("Go back 15 seconds")
 
             Button { controller.toggle() } label: {
@@ -373,6 +448,7 @@ struct TransportControls: SwiftUI.View {
             }
             .buttonStyle(.plain)
             .onHover { hoveredForward = $0 }
+            .disabled(!controller.acceptsButtons)
             .help("Go forward 30 seconds")
         }
         .labelStyle(.iconOnly)
@@ -445,11 +521,7 @@ struct SpeedMenu: SwiftUI.View {
     let controller: PlaybackController?
     var body: some SwiftUI.View {
         Menu("Playback Speed") {
-            Picker("Speed", selection: Binding(get: { controller?.displaySpeed ?? 1 }, set: { controller?.setSpeed($0) })) {
-                ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4], id: \.self) { speed in
-                    Text("\(speed.formatted())×").tag(speed)
-                }
-            }.pickerStyle(.inline)
+            if let controller { PlaybackSpeedItems(controller: controller) }
         }.menuStyle(.borderlessButton).fixedSize()
     }
 }
@@ -482,7 +554,7 @@ struct PlaybackSeekHost: ViewModifier {
     @State private var presented = false
     func body(content: Content) -> some SwiftUI.View {
         content
-            .focusedSceneValue(\.podListSeek, app.playback?.seekDuration.map { $0 > 0 } == true ? { presented = true } : nil)
+            .focusedSceneValue(\.podListSeek, app.playback?.acceptsButtons == true && app.playback?.seekDuration.map { $0 > 0 } == true ? { presented = true } : nil)
             .sheet(isPresented: $presented) {
                 if let controller = app.playback { PlaybackSeekSheet(controller: controller) }
             }

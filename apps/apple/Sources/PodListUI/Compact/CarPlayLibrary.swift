@@ -23,10 +23,11 @@ import PodListData
         interface.setRootTemplate(root, animated: false, completion: nil)
         observeLibrary()
         // The car can launch the app without its phone window; this opens the saved Library.
+        app.setOnScreen(true, "car")
         Task { await app.start() }
     }
 
-    public func disconnect() { connected = false }
+    public func disconnect() { connected = false; app.setOnScreen(false, "car") }
 
     /// Rebuilds the root lists once per Library change.
     private func observeLibrary() {
@@ -80,7 +81,7 @@ import PodListData
     }
 
     private func play(_ episode: BrowseEpisode) {
-        app.play(episode)
+        PlayPress.$canAsk.withValue(false) { app.play(episode) }
         let nowPlaying = CPNowPlayingTemplate.shared
         if interface.topTemplate !== nowPlaying { interface.pushTemplate(nowPlaying, animated: true, completion: nil) }
     }

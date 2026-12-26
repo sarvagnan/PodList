@@ -1,5 +1,6 @@
 import Foundation
 import MediaPlayer
+import PodListCore
 #if os(iOS)
 import AVFAudio
 #endif
@@ -43,6 +44,7 @@ public enum NowPlayingMapping {
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
     private var latest: PlaybackDisplay?
+    private var device: String?
     #if os(iOS)
     private var audioObservers: [NSObjectProtocol] = []
 
@@ -57,16 +59,54 @@ public enum NowPlayingMapping {
         })
         audioObservers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,
             object: session, queue: .main) { [weak self] note in
-            guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  type == AVAudioSession.InterruptionType.began.rawValue else { return }
-            MainActor.assumeIsolated { self?.controller?.pauseForOutputChange() }
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated { self?.interruption(type, resumes: options.contains(.shouldResume)) }
         })
+    }
+
+    private func interruption(_ type: AVAudioSession.InterruptionType?, resumes: Bool) {
+        switch type {
+        case .began: pauses(.interruption)
+        case .ended: if resumes { goesOn() } else { interrupted = nil }
+        default: break
+        }
+    }
+    #endif
+    /// What was playing when a call came or the computer went to sleep.
+    private var interrupted: CoreResumeReason?
+    func pauses(_ reason: CoreResumeReason) {
+        if controller?.playsHere == true { interrupted = reason }
+        controller?.pauseForOutputChange()
+    }
+    func goesOn() {
+        guard let reason = interrupted else { return }
+        interrupted = nil
+        controller?.goOn(after: reason)
+    }
+
+    #if os(macOS)
+    private var sleepObservers: [NSObjectProtocol] = []
+    /// AVPlayer would go on by itself after a wake, even when playback has moved away meanwhile.
+    private func observeSleep() {
+        let notifications = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            notifications.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.controller?.playing != nil { self?.pauses(.wake) } }
+            },
+            notifications.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.goesOn() }
+            }
+        ]
     }
     #endif
     init(controller: PlaybackController) {
         self.controller = controller
         #if os(iOS)
         observeOutput()
+        #endif
+        #if os(macOS)
+        observeSleep()
         #endif
         remote.skipForwardCommand.preferredIntervals = [30]
         remote.skipBackwardCommand.preferredIntervals = [15]
@@ -79,7 +119,7 @@ public enum NowPlayingMapping {
         let position = remote.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let seconds = event.positionTime
-            Task { @MainActor in self?.controller?.seek(seconds) }
+            Task { @MainActor in PlayPress.$canAsk.withValue(false) { self?.controller?.seek(seconds) } }
             return .success
         }
         targets.append((remote.changePlaybackPositionCommand, position))
@@ -91,13 +131,20 @@ public enum NowPlayingMapping {
     }
     private func bind(_ command: MPRemoteCommand, action: @escaping @MainActor (PlaybackController) -> Void) {
         let target = command.addTarget { [weak self] _ in
-            Task { @MainActor in if let controller = self?.controller { action(controller) } }
+            Task { @MainActor in
+                guard let controller = self?.controller else { return }
+                // No question fits on a headphone button.
+                PlayPress.$canAsk.withValue(false) { action(controller) }
+            }
             return .success
         }
         targets.append((command, target))
     }
-    func update(_ value: PlaybackDisplay?) {
-        latest = value
+    /// While this Device controls another, this shows that one's Episode and names it, though no sound
+    /// comes from here: the system sends the media keys to the app that says it plays, and Pause is only
+    /// sent to one that does.
+    func update(_ value: PlaybackDisplay?, on device: String? = nil) {
+        latest = value; self.device = device
         for (command, _) in targets { command.isEnabled = value != nil }
         guard let value else {
             center.nowPlayingInfo = nil; center.playbackState = .stopped
@@ -124,11 +171,16 @@ public enum NowPlayingMapping {
     private func publish() {
         guard let latest else { return }
         var info = NowPlayingMapping.info(latest)
+        if let device { info[MPMediaItemPropertyArtist] = "\(latest.podcast) · on \(device)" }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         center.nowPlayingInfo = info
         center.playbackState = latest.playing ? .playing : .paused
     }
     func close() {
+        #if os(macOS)
+        for observer in sleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        sleepObservers.removeAll()
+        #endif
         #if os(iOS)
         for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
         audioObservers.removeAll()

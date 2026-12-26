@@ -292,18 +292,20 @@ Send one at a time, in order.
 
 | Request | Meaning | Answer |
 | --- | --- | --- |
-| `Announce` | What is loaded here, whether it plays and how long ago Play was pressed. At every change, and every 10 seconds while playing. The latest press of Play wins. `pressedSince` says that Play was pressed after `takeover`. Without it the server goes by the order of takeovers, because an age grows on its way over a slow network | `Announced` |
-| `Take` | Become the Playing Device. Waits up to 3 seconds for the other one's exact place if that is connected | `Taken` with the place to go on from, or `Superseded` if yet another took over meanwhile |
+| `Announce` | What is loaded here, whether it plays and when Play was pressed. At every change, and every 10 seconds while playing. The latest press of Play wins. `pressedSince` says that Play was pressed after `takeover`. Without it the server goes by the order of takeovers | `Announced` |
+| `Take` | Become the Playing Device. Waits up to 3 seconds for the other one's exact place if that is connected | `Taken` with the place to go on from, `Superseded` if Play was pressed elsewhere after `pressedAt`, or `Refused`: `late` |
 | `Yield` | This Device stopped, at this exact place | `Yielded` |
-| `Command` | A button for the Playing Device. Names the takeover and Episode that the person saw | `Accepted`, or `Refused`: `nobody`, `moved`, `episode`, `unreachable`, `busy` |
-| `Claim` | Fetch the commands for this Device. Each is given out once and lives 5 seconds | `Commands` |
+| `Command` | A button for the Playing Device. Names the takeover and Episode that the person saw | `Accepted`, or `Refused`: `nobody`, `moved`, `episode`, `unreachable`, `busy`, `late` |
+| `Claim` | Fetch the commands for this Device. Each is given out once, up to 5 seconds after its press | `Commands` |
 
 Every answer has the `status`: who plays, and whether commands wait. A client that
 opens the live connection with `protocol=13`, `deviceId` and `instance` also gets it
 there, as `{ "_tag": "Playing", … }`: once after the first cursors, then at each change.
 The connection only delivers. A client that sends on it is disconnected.
 
-- All times are ages in milliseconds. No clock of one Device is compared with another's.
+- Times from the server are ages in milliseconds. No clock of one Device is compared with another's.
+- Times from a client are on the server's clock, and never later than they were. Every status has that `clock`. Keep the largest difference with your own clock of the last minute, since the least delayed status says most, and start again after connecting. The connection repeats the status every 15 seconds for this.
+- A `Command` is refused as `late` 5 seconds after `pressedAt`, and a `Take` 5 seconds after `askedAt`. Those differ when the audio took time to get ready. `from` names the takeover that a person moved from: they saw it play, so they pressed later.
 - `takeover` and `revision` only rise, also across restarts. Ignore a status with a lower `revision` than the last one on the same connection.
 - A Device that said it plays and isn't heard from for 30 seconds is `lost`. The connection's pings count as being heard.
 - Removing a pairing closes its connections and forgets what it played.

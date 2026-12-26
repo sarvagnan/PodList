@@ -64,6 +64,7 @@ Status, 21 December 2026: **proposed, implemented, not yet graded** (`pod-apx.29
 | Search | Its own sidebar place, ⌘F | Query kept per window |
 | Episode details, chapters, show notes, share | Same view in the third column | |
 | Player, Now Playing, Up Next, sleep, speed | Same drawer | One mini player under all columns |
+| Playing on another Device | [Same states and buttons](iphone.md#listening) | The mini player has room for the time too. The menu bar's Controls has the buttons if the drawer is closed |
 | Downloads, storage, Download Rules | Settings and Subscription controls | |
 | Settings, notifications, listening stats, OPML | Same sheet, with the same list of groups and a page for each | |
 | Focus filters | Same Focus history: a Focus selects its View or Playlist, and the previous place returns afterwards | |

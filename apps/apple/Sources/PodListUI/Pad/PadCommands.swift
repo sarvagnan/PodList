@@ -74,10 +74,18 @@ public struct PadCommands: Commands {
                 .disabled(playback?.hasDisplay != true)
             Button("Back 15 Seconds") { playback?.skip(-15) }
                 .keyboardShortcut(.leftArrow)
-                .disabled(playback?.hasDisplay != true)
+                .disabled(playback?.acceptsButtons != true)
             Button("Forward 30 Seconds") { playback?.skip(30) }
                 .keyboardShortcut(.rightArrow)
-                .disabled(playback?.hasDisplay != true)
+                .disabled(playback?.acceptsButtons != true)
+            if let playing = playback?.playing, let status = playing.status {
+                Divider()
+                Section(status.title) {
+                    ForEach(status.actions) { action in
+                        Button(action.spoken ?? action.title) { playing.choose(action.choice) }.disabled(!action.enabled)
+                    }
+                }
+            }
             Divider()
             Button("Now Playing") { actions?.nowPlaying?() }
                 .keyboardShortcut("l")

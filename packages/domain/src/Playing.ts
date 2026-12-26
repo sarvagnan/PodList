@@ -7,10 +7,13 @@ import { Seconds } from "./Units.ts"
  * These are the messages of `POST /api/playing` and the live connection. The rules are in the
  * Rust library: `packages/core/src/domain/playing`.
  *
- * Every time is an age in milliseconds, so no clock of a Device is compared with another.
+ * No clock of a Device is compared with another. What the server says has an age in milliseconds.
+ * What a Device says has a time of the server's clock, which every status shows: the Device adds
+ * what passed on its own clock since. The way of that status isn't counted, so such a time is
+ * never later than it really was, however long a request waits on its way.
  */
 
-/** A command is dropped when it is older than this. */
+/** A press that is older than this does nothing any more, here or on another Device. */
 export const commandLifeMillis = 5_000
 /** A playing Device that hasn't been heard from for this long is lost. */
 export const lostAfterMillis = 30_000
@@ -22,6 +25,8 @@ const Speed = Schema.Finite.pipe(
   Schema.check(Schema.isGreaterThanOrEqualTo(0.1), Schema.isLessThanOrEqualTo(10))
 )
 const Millis = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))
+/** Milliseconds on the server's clock. */
+const Clock = Schema.Int
 /** Rises each time playback moves to another Device, also across restarts of the server. */
 const Takeover = Millis
 /** Made up by a client: one running app or tab, or one command. */
@@ -80,11 +85,11 @@ export const Request = Schema.Union([
     /** Null when there is nothing to say about playback here. */
     item: Schema.NullOr(Item),
     playing: Schema.Boolean,
-    /** How long ago Play was last pressed here. */
-    pressedAgoMillis: Millis,
+    /** When Play was last pressed here. Null for never. */
+    pressedAt: Schema.NullOr(Clock),
     /**
      * That was after `takeover`, and the server may not have heard of it. Otherwise it knows the
-     * order itself, better than by an age that grew on its way.
+     * order itself, better than by a time that a Device estimates.
      */
     pressedSince: Schema.Boolean,
     problem: Schema.NullOr(Problem),
@@ -98,7 +103,16 @@ export const Request = Schema.Union([
     /** False to only stop the other Device, before a Rewind. */
     playing: Schema.Boolean,
     /** Go on from the other Device's place, instead of from `item`. */
-    continues: Schema.Boolean
+    continues: Schema.Boolean,
+    /** The takeover that the person saw playing and moved from, so they pressed after it. */
+    from: Schema.NullOr(Takeover),
+    /** When Play was pressed. A later press elsewhere wins. */
+    pressedAt: Clock,
+    /**
+     * When this Device was ready and asked. It may be long after the press, when the audio took
+     * its time. Refused when that is over 5 seconds ago.
+     */
+    askedAt: Clock
   }),
   /** This Device has stopped, here. */
   Schema.TaggedStruct("Yield", { ...sender, takeover: Takeover, item: Item }),
@@ -110,6 +124,8 @@ export const Request = Schema.Union([
     episodeId: Id(Schema.NonEmptyString),
     /** A repeat with the same id counts once. */
     id: Made,
+    /** Refused when that is over 5 seconds ago. */
+    pressedAt: Clock,
     button: Button
   }),
   /** Fetch the commands for this Device. Each is given out once. */
@@ -123,6 +139,8 @@ const kind = Schema.Literals(["pwa", "desktop", "android", "web"])
 export const Status = Schema.Struct({
   /** Rises with every change, also across restarts of the server. */
   revision: Schema.Int,
+  /** The server's clock when it said this. Never goes back. */
+  clock: Clock,
   device: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
@@ -185,9 +203,9 @@ export const Answer = Schema.Union([
   Schema.TaggedStruct("Refused", {
     /**
      * Nobody plays; playback has moved since; another Episode is loaded there now; it isn't
-     * connected; or too many commands are waiting.
+     * connected; too many commands are waiting; or it was asked over 5 seconds ago.
      */
-    reason: Schema.Literals(["nobody", "moved", "episode", "unreachable", "busy"]),
+    reason: Schema.Literals(["nobody", "moved", "episode", "unreachable", "busy", "late"]),
     status: Status
   }),
   Schema.TaggedStruct("Commands", {
@@ -196,6 +214,7 @@ export const Answer = Schema.Union([
         id: Schema.String,
         episodeId: Schema.String,
         button: Button,
+        /** Since the press. */
         agoMillis: Millis
       })
     ),

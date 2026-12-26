@@ -122,7 +122,7 @@ provides Select Subscriptions for changing this Device's Download Rules together
 ## Playback and downloads
 
 `PlaybackService` is a Media3 foreground `MediaLibraryService`. ExoPlayer handles
-background audio, audio focus, becoming noisy and wake locks. MediaSession supplies
+background audio, becoming noisy and wake locks. `PlaybackFocus` handles audio focus. MediaSession supplies
 lock-screen/media notifications with Episode and podcast names, back 15 / forward
 30 commands, and an Android Auto tree of Playlists → Entries. Library subscriptions
 are invalidated after local State/Library changes. Media buttons can resume the
@@ -147,6 +147,35 @@ count, the 15-second and explicit reports, Played, the end of an Entry, Sleep, a
 taken, so late events from before a seek or load are ignored. It keeps the publisher/proxy fallback,
 the buffering timeout and Skip outro's end. `PlaybackPolicy` selects the Entry to load, its intro
 Position, Subscription overrides and Artwork.
+
+### One Device plays at a time
+
+The rules and the live connection are the shared library's `CorePlaying`
+([what an app has to do](../../docs/design/playing-across-devices.md#what-an-app-has-to-do)).
+
+- **`PlayingDevices`** holds the connection to them. Every way to play sends a press there: rows, the
+  player's buttons, shortcuts, and through the session's `ForwardingPlayer` the notification,
+  headphones, a car and an assistant, which can't be asked a question. Only the answer `Start` reaches
+  `PlaybackService.startSound`, the one place where sound starts. In a build with
+  `-PpodlistRustLibrary=false`, and until Rust has the Library, `Alone` answers every press with Start at
+  once, and nothing about other Devices shows.
+- **Speed.** An answer comes from memory, without asking the server first. `Start` for what is
+  already loaded doesn't wait for a database write either: that cost 0.3 s on the first Play after a
+  launch. Android's audio log says how long a tap takes: the numbers are in pod-apx.31.3.
+- **When it is connected** is up to the library: on screen, while something plays, and for a minute after
+  a pause. It needs no permission and no other foreground service type. In the background it depends on
+  the playback service, so the app says nothing about other Devices there while it is paused.
+- **Moves.** `PlaybackPreparation` gets the Episode ready in a second, silent ExoPlayer that shares the
+  stream cache. The real player then loads it at the exact place the other Device stopped.
+- **Audio focus.** Media3 would go on by itself when a call ends, and by then playback may have moved. So
+  the service asks for focus itself, keeps it during a short interruption, and then sends
+  `WantsToResume`. It stays in the foreground meanwhile, or Android wouldn't let it start again.
+- **Controlling.** `OtherDevicePlayer` takes the real player's place in the media session.
+- **Play choices** are in the shared State. `AppModel.carryPlayChoices` brings what this Device had chosen
+  there once, after a complete sync.
+
+`PlayingDevicesTest` runs the real service with the rules' answers written out. The rules have
+their own fixture (`playing-device.json`, in `RustCoreBridgeTest`).
 
 Another Device's Position is adopted while paused without echoing an Operation. A newly observed
 Played fact also switches the loaded Episode to listening-only reporting.
@@ -511,7 +540,9 @@ the engine the desktop client uses. A build with `-PpodlistRustLibrary=false`
   check always refuses the server. `CertificateVerifier` says why the `rustls-platform-verifier` AAR
   isn't used. On Android 15 and 17 emulators Rust synced with a server whose authority only the
   system knows, and refused one the user added, a wrong host name, an expired certificate and a
-  self-signed one, each without sending a request (pod-ya2s.28). One known difference: where
+  self-signed one, each without sending a request (pod-ya2s.28). The live connection (`/api/live`)
+  asks the same trust manager: on Android 16 it stayed up with such an authority, and never got as far
+  as a request with a self-signed certificate (pod-apx.31.3). One known difference: where
   Android requires Certificate Transparency, Rust accepts only timestamps inside the certificate,
   not ones the server sends in the handshake.
 - **Timeouts** of a sync are Kotlin's: 30 seconds for each wait, however long the whole answer

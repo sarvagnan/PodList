@@ -1445,13 +1445,16 @@ export class Playback extends Context.Service<
         // Leaving the page (reload, closing, switching apps, the OS reclaiming it):
         // report where listening got to now rather than at the next 15 s tick.
         // Applied within the event, since the page may not get to do much after it.
-        const onPageHide = () => {
+        const onPageHide = (event: PageTransitionEvent) => {
           run(report)
           const item = itemNow(Date.now())
           // Closing pauses it. If the page stays after all, the next event of the player says so.
-          if (item === null || !status?.playing) return
-          lastTold = null
-          client.send({ _tag: "Player", item, playing: false })
+          if (item !== null && status?.playing) {
+            lastTold = null
+            client.send({ _tag: "Player", item, playing: false })
+          }
+          // It isn't kept for the Back button, so this is the last chance to say it.
+          if (event.persisted === false) client.stop()
         }
         const onHide = () => {
           const visible = document.visibilityState !== "hidden"

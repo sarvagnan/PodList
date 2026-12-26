@@ -42,6 +42,8 @@ export type PlayingNews =
   | { readonly _tag: "Received"; readonly status: Playing.Status }
   | { readonly _tag: "Answered"; readonly id: number; readonly answer: Playing.Answer }
   | { readonly _tag: "Failed"; readonly id: number; readonly unavailable: boolean }
+  /** What must still be said comes at once, also while another request is on its way. */
+  | { readonly _tag: "Leaving" }
 
 export type PlayingEffect =
   /** Load and buffer without sound, then answer `Prepared` or `PrepareFailed` with this id. */
@@ -175,7 +177,7 @@ const askServer: Ask = (body) =>
     method: "POST",
     headers: { "content-type": "application/json" },
     body,
-    // Closing the tab says that it paused, and that has to arrive.
+    // The last word may be said while the page closes.
     keepalive: true,
     // A takeover waits up to 3 seconds for the other Device.
     signal: AbortSignal.timeout(8_000)
@@ -236,12 +238,21 @@ export class PlayingClient implements PlayingLink {
     return this.last
   }
 
+  /**
+   * The host hears nothing more. If playback was here, the server is told that it paused, also when
+   * the page is closing.
+   */
   stop() {
     if (this.stopped) return
     this.stopped = true
     clearTimeout(this.timer)
-    this.rules?.dispose()
-    this.rules = null
+    if (this.rules !== null) {
+      // From within a call to the host the rules are at rest too, so this is never halfway a step.
+      const { requests } = this.rules.step(this.now(), { news: { _tag: "Leaving" } })
+      for (const request of requests) void this.request(request)
+      this.rules.dispose()
+      this.rules = null
+    }
     this.inputs.length = 0
   }
 
@@ -294,10 +305,14 @@ export class PlayingClient implements PlayingLink {
   private carryOut(rules: PlayingRules, input: Parameters<PlayingRules["step"]>[1]) {
     const at = this.now()
     const { effects, requests, view, wakeAt } = rules.step(at, input)
-    for (const effect of effects) this.host.perform(effect)
-    for (const request of requests) this.asked = this.asked.then(() => this.request(request))
-    // A step may have stopped it.
+    for (const effect of effects) {
+      // The one before may have stopped it.
+      if (this.stopped) return
+      this.host.perform(effect)
+    }
     if (this.stopped) return
+    for (const request of requests)
+      this.asked = this.asked.then(() => (this.stopped ? undefined : this.request(request)))
     clearTimeout(this.timer)
     if (wakeAt !== null)
       this.timer = setTimeout(

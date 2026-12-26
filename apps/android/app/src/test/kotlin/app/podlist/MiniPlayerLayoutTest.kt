@@ -4,12 +4,17 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
@@ -32,6 +37,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import uniffi.podlist_core_ffi.CoreDeviceKind
+import uniffi.podlist_core_ffi.CorePlayingBar
+import uniffi.podlist_core_ffi.CorePlayingItem
+import uniffi.podlist_core_ffi.CorePlayingOther
+import uniffi.podlist_core_ffi.CorePlayingView
 
 private class MiniPlayerStubSource : LibrarySource {
     override val server: ServerAddress? = null
@@ -139,4 +149,46 @@ class MiniPlayerLayoutTest {
     @Test fun `buffering keeps every control in place on a phone`() { verifyControlsWithinBar(390.dp, false, buffering = true) }
     @Test fun `buffering keeps every control in place on a foldable`() { verifyControlsWithinBar(600.dp, true, buffering = true) }
     @Test fun `buffering keeps every control in place on a tablet`() { verifyControlsWithinBar(840.dp, true, buffering = true) }
+
+    private fun verifyOtherDevice(barWidth: Dp, lost: Boolean = false, fontScale: Float = 1f) {
+        val model = ViewModelProvider(compose.activity)[AppModel::class.java]
+        val db = LocalDatabase(":memory:")
+        val session = Session(MiniPlayerStubSource(), db, "test-device")
+        val metadata = PlaybackMetadata("ep-1", "sub-1", "A Very Long Episode Title That Should Ellipsize Instead Of Pushing Buttons Away",
+            "Show", "https://example.test/episode.mp3", 3600.0, null, null, emptyList(), PlaybackSettingsOverride(), null)
+        val name = "MacBook Pro in the living room"
+        val there = PlaybackUi(DefaultPlaylistId, "Default", metadata, 120.0, 3600.0, !lost, 1f, 4, null, device = name)
+        val now = System.currentTimeMillis()
+        val device = CorePlayingOther("mac", name, CoreDeviceKind.DESKTOP, CorePlayingItem("ep-1", null, 120.0, 3600.0, 1.0, null), now, now)
+        val bar = if (lost) CorePlayingBar.Lost(device) else CorePlayingBar.PlayingOn(device, true, false, true, false)
+        try {
+            compose.setContent {
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+                    MaterialTheme {
+                        Box(Modifier.width(barWidth).testTag("bar")) {
+                            OtherMiniPlayer(there, CorePlayingView(true, bar, null, false, null), session, model) {}
+                        }
+                    }
+                }
+            }
+            compose.waitForIdle()
+            val height = compose.onNodeWithTag("bar").getUnclippedBoundsInRoot().let { it.bottom - it.top }
+            assertTrue("$height high at $barWidth", height <= if (fontScale > 1f) 260.dp else 140.dp)
+            val open = compose.onNodeWithContentDescription(name, substring = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("The names get ${open.right - open.left} at $barWidth", open.right - open.left >= 200.dp)
+            for (label in if (lost) listOf(R.string.playing_continue_here) else listOf(R.string.playing_control, R.string.playing_move_here)) {
+                val button = compose.onNodeWithText(compose.activity.getString(label)).assertIsDisplayed().getUnclippedBoundsInRoot()
+                assertTrue("$button at $barWidth", button.left >= 0.dp && button.right <= barWidth && button.bottom - button.top >= 40.dp)
+                assertTrue("Beside or below the names", button.left >= open.right - 1.dp || button.top >= open.bottom - 1.dp)
+            }
+        } finally { db.close() }
+    }
+
+    @Test fun `another Device's player fits a phone`() { verifyOtherDevice(360.dp) }
+    @Test fun `another Device's player fits a foldable`() { verifyOtherDevice(600.dp) }
+    @Test fun `another Device's player fits a tablet`() { verifyOtherDevice(1000.dp) }
+    @Test fun `another Device's player fits a phone with large text`() { verifyOtherDevice(360.dp, fontScale = 2f) }
+    @Test fun `a lost Device's player fits a phone`() { verifyOtherDevice(360.dp, lost = true) }
+    @Test fun `a lost Device's player fits a tablet`() { verifyOtherDevice(1000.dp, lost = true) }
 }

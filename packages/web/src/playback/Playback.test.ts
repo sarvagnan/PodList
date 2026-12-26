@@ -1679,7 +1679,14 @@ describe("Playback of real audio", () => {
 // The rules are tested in `packages/core/src/domain/playing`, and with real servers in
 // `e2e/playing.mjs`. This is what the player here does with them.
 describe("Playing across Devices", () => {
-  const nobody = { revision: 1, device: null, offer: null, recent: null, commands: 0 }
+  const nobody = {
+    revision: 1,
+    clock: 1_000_000,
+    device: null,
+    offer: null,
+    recent: null,
+    commands: 0
+  }
   const item = {
     episodeId: "e2",
     playlistId: "default",
@@ -1804,6 +1811,29 @@ describe("Playing across Devices", () => {
           (asked) => asked.some((a) => a._tag === "Take" && a.playing === true)
         )
         expect((yield* now)?.playing).toBe(true)
+      })
+    )
+  )
+
+  it.live.each([
+    ["kept for the Back button", true, 2],
+    ["closed", false, 1]
+  ] as const)("a page that is %s says that it paused", ([, persisted, plays]) =>
+    withServer((_, server) =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* playback.play
+        const last = Effect.sync(() => server.asked.at(-1))
+        yield* eventually(last, (a) => a?._tag === "Take" || a?._tag === "Announce")
+        yield* Effect.sleep("20 millis")
+        window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted }))
+        yield* eventually(last, (a) => a?._tag === "Announce" && a.playing === false)
+        // A page that comes back takes part again. One that doesn't says nothing after that.
+        yield* Effect.sleep("20 millis")
+        yield* playback.pause
+        yield* playback.play
+        yield* Effect.sleep("50 millis")
+        expect(server.asked.filter((a) => a.playing === true)).toHaveLength(plays)
       })
     )
   )

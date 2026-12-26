@@ -67,7 +67,7 @@ The middle is a set of centred lines (owner, 11 Nov and 4 Dec 2026):
 - **Podcast name** in secondary text.
 - **Seek bar** with elapsed and remaining time.
 
-**Speed** is a click-to-cycle value (1× → 1.25× → 1.5× → 2× → 1×) with **+** above it and **−** below it. These step 0.25× at a time, within 0.5–3×. The bar has no speed pop-up menu.
+**Speed** is a click-to-cycle value (1× → 1.25× → 1.5× → 2× → 1×) with **+** above it and **−** below it. These step 0.25× at a time, within 0.5–3×. The bar has no speed pop-up menu. The speed is saved: for this podcast if it has its own, otherwise for all podcasts (owner, 26 Dec 2026). **Controls › Playback Speed** lists the speeds for all podcasts, then **This Podcast** as a submenu, where **Same as All Podcasts** removes its own.
 
 **Sleep** is a moon with its value, always on the bar.
 - Clicking it cycles Off → 15 → 30 → 45 → 60 minutes → End of Chapter → End of Episode → Off.
@@ -76,6 +76,22 @@ The middle is a set of centred lines (owner, 11 Nov and 4 Dec 2026):
 - Other durations (90 and 120 minutes) are in Controls › Sleep Timer.
 
 Clicking either title or the background of the bar toggles Now Playing and preserves the selected tab. Clicking Artwork opens Now Playing. Media keys and the system Now Playing widget control playback.
+
+**While another Device plays**, a line above the bar's controls says so, with its buttons at the end of the line ([rules](playing-across-devices.md)). The bar shows that Device's Episode, Position and Artwork.
+
+| State | Line | Buttons | The bar's own controls |
+| --- | --- | --- | --- |
+| Playing on Pixel | Playing on Pixel | Control, Move Here | Only Play works. It asks |
+| Controlling it | Controlling Pixel | Stop Controlling, Move Here | All work the Pixel |
+| It stopped answering | Pixel stopped answering, Last heard at 14:02 | Continue Here | Only Play works. It continues here |
+| Playback is on its way | Moving playback here… | Cancel | Pause cancels |
+| It was further along | Pixel was at 34:10 | Jump to 34:10, and a close button | This Mac's own player |
+
+- The line is part of the bar and moves up with it in Now Playing. The Library makes room for it.
+- **Controls** has the same buttons, in words that stand alone: “Move Playback Here”, “Control Pixel”. So all of it works from the keyboard and with VoiceOver.
+- The question on Play is a standard alert on the front window. Return takes the first answer, Escape cancels. With no window to show it on, Play moves playback here.
+- “Played on Pixel 2 minutes ago” follows the podcast's name, and only while the bar shows that Episode.
+- A Mac counts as on screen for as long as PodList is open, so it stays reachable with its windows closed.
 
 **Now Playing is the playback bar pulled up into a sheet.** The owner decided on 6 Nov 2026: "clicking the playback bar to act as a drawer that goes up that we could dismiss … all operations [remain] in the drawer until we dismiss". On 4 Dec 2026 they chose layout E3: "connected as if we're pulling on the playback bar and all of this comes out".
 - **Opening:** the bar itself, unchanged, slides up to just below the window toolbar and becomes the top edge of one continuous sheet. The rest of the sheet extends beneath it as it rises. The sheet:
@@ -121,7 +137,7 @@ The usual shortcuts are shown in the menus: ⌘N New View, ⇧⌘N New Playlist,
 | Saved Views | Open View, All Views, Create View from Search…, Edit View…, Rename View…, Copy PodList Link, Delete View. New View… remains in File. |
 | Episode | Show Episode Details; Play Now, Play Next/Last in the Active Playlist, Play Now/Next/Last in a chosen Playlist (including New Playlist…), Add to a Playlist…, Resume in Playlist, Play Chapter; Download, Cancel Download, Retry Download, Remove Download; Share Episode…, Copy Link, Copy PodList Link, Star/Unstar, Mark Played/Unplayed; Play from Here, Move Up/Down, Remove from Playlist. |
 | Playlist | Open Playlist; Entries, History, Listening Timeline; Clear on Played, Restore, Delete Permanently…, Rewind to Here…; Trash, Play This Playlist, Copy PodList Link, Playlist Settings…, Rename Playlist…, Delete Playlist. New Playlist… remains in File. |
-| Controls | Play/Pause, Resume Playback, Pause Playback, Go to Time…, Back 15 Seconds, Forward 30 Seconds, Stop; speed, sleep, Previous/Next Chapter, Go to Chapter; Now Playing, Open Active Playlist, Back to Now Playing, Retry Playback. |
+| Controls | Play/Pause, Resume Playback, Pause Playback, Go to Time…, Back 15 Seconds, Forward 30 Seconds, Stop; while another Device plays: Control, Move Playback Here, Stop Controlling, Continue Playback Here; speed, sleep, Previous/Next Chapter, Go to Chapter; Now Playing, Open Active Playlist, Back to Now Playing, Retry Playback. |
 | Window | Standard window management and window list, including **Listening Stats**. Now Playing is part of the Library window (the pull-up sheet), not a separate window. `Window › Listening Stats` remains the UI tour’s route; it comes from its Window scene, without a duplicate custom command. Getting Started and PodList Help windows also retain their standard scene entries. |
 | Help | Standard Help search, PodList Help, Getting Started. |
 

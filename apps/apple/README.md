@@ -199,7 +199,8 @@ AVPlayer plays downloaded audio first, otherwise the publisher directly, then th
 existing Episode audio endpoint on failure or a ten-second loading timeout. Each source is
 tried once per load, preserving Position and Speed. Failed playback offers Retry. Streaming
 from a reachable publisher works while the server is offline. Speed preserves pitch using
-AVFoundation's spectral algorithm; player Speed changes apply only to the loaded Episode.
+AVFoundation's spectral algorithm. A Speed picked in the player is saved for all podcasts, or for
+this one ([rules](../../docs/design/product-behaviour.md#player-and-now-playing)).
 Saved global settings and Subscription overrides supply Speed, Skip Intro, Skip Outro and Volume
 boost (+6 dB with peak limiting via a native audio processing tap).
 
@@ -220,6 +221,13 @@ Media keys, Control Centre and AirPods use MPRemoteCommandCenter and MPNowPlayin
 (metadata, resolved Artwork, Chapter index/count, duration, elapsed Position and rate). Closing
 a window or dismissing Now Playing keeps audio running. Quit (⌘Q) waits for the local listening
 flush; network upload remains best effort. The app stays in the Dock with no windows open.
+
+One Device plays at a time ([rules](../../docs/design/playing-across-devices.md)). `PlayingDevice`
+gives the shared library's rules what happened here, and tells `PlaybackController` when to start
+sound: nothing else starts it. The library keeps the live connection, on the Mac while the app is
+open, on iPhone and iPad while on screen or playing. It also says when to sync, so the timer is only
+the fallback. `PlayingDeviceTests` runs the real rules of two Devices against `FakeHub`, without a
+network. `PODLIST_PLAY_LATENCY=1` measures how long a press of Play takes.
 
 Select an Episode for **Download**, **Cancel**, **Retry download** or **Remove download** in the
 Inspector; a down-arrow marks stored Episodes in lists. Open a Subscription to change its
@@ -486,8 +494,7 @@ what stays. Rewind keeps the permanent Listening log.
 Edit > Undo/Redo (⌘Z/⇧⌘Z) has named actions. Native text fields keep their own text Undo.
 The session-wide domain edit history uses new protocol Operations; a failed reversal stays
 available to retry. Sync and playback reports do not create Undo steps. Edits flush playback
-reporting before capturing inverses, and leave unrelated playing audio and transient speed
-alone. Quitting keeps form drafts; the Undo stack lasts for the current connection session.
+reporting before capturing inverses, and leave unrelated playing audio alone. Quitting keeps form drafts; the Undo stack lasts for the current connection session.
 
 ## Agents and automation (milestone 4c)
 

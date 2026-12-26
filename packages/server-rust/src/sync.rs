@@ -255,26 +255,33 @@ fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
             state.episode_states = std::mem::take(&mut s.state.episode_states);
         }
         s.state = state;
-        // The last one of a batch is the latest listen.
-        if let Some((device, change)) = ops.iter().rev().find_map(|o| match &o.change {
-            change @ Change::ReportPosition { .. } => Some((&o.device_id, change)),
-            _ => None,
-        }) && let Change::ReportPosition {
-            playlist_id,
-            episode_id,
-            position,
-            listened_at,
-            ..
-        } = change
-        {
-            playing::reported(
+        // The last one of a batch is the latest.
+        let last = ops.iter().rev().find(|o| {
+            matches!(
+                o.change,
+                Change::ReportPosition { .. } | Change::Rewind { .. }
+            )
+        });
+        match last.map(|o| (&o.device_id, &o.change)) {
+            Some((
+                device,
+                Change::ReportPosition {
+                    playlist_id,
+                    episode_id,
+                    position,
+                    listened_at,
+                    ..
+                },
+            )) => playing::reported(
                 &s.db,
                 device,
                 episode_id,
                 playlist_id,
                 *position,
                 *listened_at,
-            )?;
+            )?,
+            Some((_, Change::Rewind { playlist_id, .. })) => playing::rewound(playlist_id)?,
+            _ => {}
         }
         if ops
             .iter()

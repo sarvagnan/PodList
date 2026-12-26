@@ -17,15 +17,29 @@ package struct PlaybackRead: Sendable {
     package let current: Metadata?
 }
 
+/// One Episode as it would play from a Playlist, whatever the Cursor says.
+package struct EntryRead: Sendable {
+    package let playlistID: String
+    /// Nil if it isn't in that Playlist.
+    package let entry: Entry?
+    package let settings: PlaybackSettings
+    package let audioSettings: AudioSettings
+    package let metadata: PlaybackRead.Metadata
+}
+
 extension LocalDatabase {
+    /// `playlistID` is the Active one if nil, or if that Playlist isn't here.
+    package nonisolated func readEntry(_ episodeID: String, in playlistID: String?) async throws -> EntryRead {
+        try await episodeStore.readMetadata { try $0.readEntry(episodeID, in: playlistID) }
+    }
+
     package nonisolated func readPlayback(currentID: String? = nil) async throws -> PlaybackRead {
         try await episodeStore.readMetadata { try $0.readPlayback(currentID: currentID) }
     }
 }
 
 extension SQLite {
-    /// One SQLite read transaction keeps the active Cursor, metadata and settings consistent.
-    fileprivate func readPlayback(currentID: String?) throws -> PlaybackRead {
+    private func playbackSettings() throws -> (active: String, settings: PlaybackSettings, audio: AudioSettings) {
         let settings = try read("""
             SELECT key, value FROM setting WHERE key IN ('activePlaylistId', 'playbackSettings', 'audioSettings')
             """) { ($0.text(0)!, $0.text(1)!) }
@@ -36,6 +50,23 @@ extension SQLite {
         let id = try ProtocolJSON.decode(String.self, from: active)
         let preferences = try ProtocolJSON.decode(PlaybackSettings.self, from: playback)
         let effects = try values["audioSettings"].map { try ProtocolJSON.decode(AudioSettings.self, from: $0) } ?? AudioSettings()
+        return (id, preferences, effects)
+    }
+
+    fileprivate func readEntry(_ episodeID: String, in playlistID: String?) throws -> EntryRead {
+        let (active, settings, audio) = try playbackSettings()
+        let known = try playlistID.map { try !read("SELECT id FROM playlist WHERE id = ?", [.text($0)]) { $0.text(0) }.isEmpty } == true
+        let id = known ? playlistID! : active
+        let entry = try read("""
+            SELECT e.position, json_extract(p.doc, '$.entries[' || e.ordinal || '].positionAt')
+            FROM entry_index e JOIN playlist p ON p.id = e.playlist_id WHERE e.playlist_id = ? AND e.episode_id = ?
+            """, [.text(id), .text(episodeID)]) { Entry(episodeId: episodeID, position: $0.double(0)!, positionAt: $0.int(1)!) }.first
+        return EntryRead(playlistID: id, entry: entry, settings: settings, audioSettings: audio, metadata: try playbackMetadata(episodeID))
+    }
+
+    /// One SQLite read transaction keeps the active Cursor, metadata and settings consistent.
+    fileprivate func readPlayback(currentID: String?) throws -> PlaybackRead {
+        let (id, preferences, effects) = try playbackSettings()
         let cursor = try read("""
             SELECT json_extract(p.doc, '$.cursor'),
                 (SELECT episode_id FROM entry_index WHERE playlist_id = p.id ORDER BY ordinal LIMIT 1),

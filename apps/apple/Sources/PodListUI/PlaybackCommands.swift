@@ -38,17 +38,25 @@ public struct PlaybackCommands: Commands {
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(!toggle.isEnabled)
             Button("Go to Time…") { seek?() }.disabled(seek == nil)
-            Button("Back 15 Seconds") { app.playback?.skip(-15) }.keyboardShortcut(.leftArrow, modifiers: .command).disabled(app.playback?.hasDisplay != true)
-            Button("Forward 30 Seconds") { app.playback?.skip(30) }.keyboardShortcut(.rightArrow, modifiers: .command).disabled(app.playback?.hasDisplay != true)
+            Button("Back 15 Seconds") { app.playback?.skip(-15) }.keyboardShortcut(.leftArrow, modifiers: .command).disabled(app.playback?.acceptsButtons != true)
+            Button("Forward 30 Seconds") { app.playback?.skip(30) }.keyboardShortcut(.rightArrow, modifiers: .command).disabled(app.playback?.acceptsButtons != true)
             Button("Stop") { if !PlaybackKeyboardGuard.sheetIsKey { app.playback?.stop() } }
                 .keyboardShortcut(".", modifiers: .command).disabled(app.playback?.hasDisplay != true || PlaybackKeyboardGuard.sheetIsKey)
+            if let playing = app.playback?.playing, let status = playing.status {
+                Divider()
+                Section(status.title) {
+                    ForEach(status.actions) { action in
+                        Button(action.spoken ?? action.title) { playing.choose(action.choice) }.disabled(!action.enabled)
+                    }
+                }
+            }
             Divider()
-            SpeedMenu(controller: app.playback).disabled(app.playback?.hasDisplay != true)
-            SleepMenu(controller: app.playback).disabled(app.playback?.hasDisplay != true)
+            SpeedMenu(controller: app.playback).disabled(app.playback?.acceptsButtons != true)
+            SleepMenu(controller: app.playback).disabled(app.playback?.acceptsButtons != true)
             Button("Previous Chapter") { app.playback?.chapter(-1) }
-                .keyboardShortcut(PodListShortcut.previousChapter.shortcut).disabled(app.playback?.chapterNavigation.canGoBack != true)
+                .keyboardShortcut(PodListShortcut.previousChapter.shortcut).disabled(app.playback?.acceptsButtons != true || app.playback?.chapterNavigation.canGoBack != true)
             Button("Next Chapter") { app.playback?.chapter(1) }
-                .keyboardShortcut(PodListShortcut.nextChapter.shortcut).disabled(app.playback?.chapterNavigation.canGoForward != true)
+                .keyboardShortcut(PodListShortcut.nextChapter.shortcut).disabled(app.playback?.acceptsButtons != true || app.playback?.chapterNavigation.canGoForward != true)
             Button("Now Playing") { nowPlaying?() }.keyboardShortcut(PodListShortcut.nowPlaying.shortcut)
                 .disabled(app.playback?.hasDisplay != true || nowPlaying == nil)
             Button("Open Active Playlist") { openPlaylist?() }.disabled(openPlaylist == nil)
@@ -57,7 +65,7 @@ public struct PlaybackCommands: Commands {
                 ForEach(app.playback?.chapterRows ?? []) { row in
                     Button(row.title) { app.playback?.seek(row.chapter.start) }
                 }
-            }.disabled(app.playback?.chapterRows.isEmpty != false)
+            }.disabled(app.playback?.acceptsButtons != true || app.playback?.chapterRows.isEmpty != false)
         }
     }
 }
