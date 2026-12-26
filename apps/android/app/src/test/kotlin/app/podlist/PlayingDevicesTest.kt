@@ -1,0 +1,245 @@
+package app.podlist
+
+import android.media.AudioManager
+import android.os.Looper
+import androidx.media3.common.DeviceInfo
+import app.podlist.domain.*
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import uniffi.podlist_core_ffi.*
+
+/** What the real service tells the shared rules, and what it does with their answers. The rules and
+ * their network have their own tests, so this stands in for them. */
+@RunWith(AudioTestRunner::class)
+@Config(application = PodListApplication::class)
+class PlayingDevicesTest : PlaybackServiceHarness() {
+    private val sent = mutableListOf<CorePlayingEvent>()
+    private val rules = object : PlayingDevices.Link {
+        override fun send(event: CorePlayingEvent) { sent += event }
+        override fun end() = Unit
+    }
+    private val host get() = checkNotNull(model.playbackHost)
+    private val audio get() = shadowOf(RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java))
+    private val session get() = checkNotNull(service).get().onGetSession(androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+        "test", 0, 0, 0, 0, true, android.os.Bundle.EMPTY, true))
+
+    @Before fun link() { model.playing.open(rules) }
+
+    private fun item(id: String, position: Double, speed: Double = 1.0, sleep: CorePlayingSleep? = null) =
+        CorePlayingItem(id, DefaultPlaylistId, position, null, speed, sleep)
+    private inline fun <reified T : CorePlayingEvent> last() = sent.filterIsInstance<T>().lastOrNull()
+    private fun settle() = repeat(60) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2)); Thread.sleep(1) }
+    private fun start(id: String, position: Double, speed: Double = 1.0, sleep: CorePlayingSleep? = null, picked: Boolean = false) =
+        host.perform(CorePlayingEffect.Start(item(id, position, speed, sleep), picked))
+    private fun mac(controlling: Boolean, playing: Boolean = true, position: Double = 20.0, waiting: Boolean = false) = CorePlayingView(true,
+        CorePlayingBar.PlayingOn(CorePlayingOther("mac", "Mac", CoreDeviceKind.DESKTOP, item("b", position), System.currentTimeMillis(), System.currentTimeMillis()),
+            playing, controlling, true, waiting), null, false, null)
+    private fun focus(change: Int) = audio.lastAudioFocusRequest.listener.onAudioFocusChange(change)
+
+    @Test fun aPressOnlyAsksAndTheAnswerStartsSound() {
+        model.playRow(DefaultPlaylistId, "b")
+        await("asked") { last<CorePlayingEvent.Press>() != null }
+        val press = checkNotNull(last<CorePlayingEvent.Press>())
+        assertEquals("b", (press.button as CorePlayingButton.PlayEntry).item.episodeId)
+        assertTrue(press.canAsk)
+        settle()
+        assertNotEquals("Nothing plays or changes before the answer", true, model.playback.value?.active)
+        assertNotEquals("b", playlist().cursor)
+        assertNull(audio.lastAudioFocusRequest)
+
+        start("b", 0.0, picked = true)
+        playing("b")
+        assertEquals("b", playlist().cursor)
+        assertEquals("b" to true, last<CorePlayingEvent.Player>()?.let { it.item?.episodeId to it.playing })
+    }
+
+    @Test fun theNotificationAndHeadphonesCannotBeAsked() {
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        session.player.play()
+        await("asked") { last<CorePlayingEvent.Press>() != null }
+        assertEquals(CorePlayingEvent.Press(CorePlayingButton.Play, canAsk = false, exact = false), last<CorePlayingEvent.Press>())
+        settle()
+        assertEquals(false, model.playback.value?.active)
+        assertEquals("The rules know what Play is about", "a", last<CorePlayingEvent.Player>()?.item?.episodeId)
+    }
+
+    @Test fun aMoveGoesOnWithItsPlaceSpeedAndSleepTimer() {
+        start("b", 30.0, 1.5, CorePlayingSleep.EpisodeEnd)
+        playing("b")
+        assertTrue("Started at ${position()}", position() in 30.0..34.0)
+        assertEquals(1.5f, model.playback.value?.speed)
+        assertEquals(SleepTimer.EpisodeEnd, model.playback.value?.sleep)
+        assertEquals("The speed that came along isn't a setting", 1.0, db.loadState().playbackSettings.speed, 0.0)
+        assertEquals("Nobody picked it from the list", "a", playlist().cursor ?: "a")
+    }
+
+    @Test fun aSeekJustBeforePlayStillCounts() {
+        model.playing.open(null)
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        model.seek(25.0, "a")
+        model.togglePlayback()
+        playing("a")
+        assertTrue("Started at ${position()}", position() in 25.0..29.0)
+        session.player.pause()
+        await("paused") { model.playback.value?.active == false }
+        // As an assistant does it.
+        session.player.seekTo(40_000)
+        session.player.play()
+        await("goes on") { model.playback.value?.playing == true && position() > 40.5 }
+        assertTrue("Went on at ${position()}", position() < 45)
+    }
+
+    @Test fun yieldingStopsAndSaysExactlyWhere() {
+        start("a", 10.0, sleep = CorePlayingSleep.EpisodeEnd, picked = true)
+        playing("a")
+        host.perform(CorePlayingEffect.PauseAndReport)
+        await("yielded") { last<CorePlayingEvent.Yielded>() != null }
+        val item = checkNotNull(last<CorePlayingEvent.Yielded>()).item
+        assertEquals("a" to CorePlayingSleep.EpisodeEnd, item.episodeId to item.sleep)
+        assertEquals(position(), item.position, 0.01)
+        await("silent") { model.playback.value?.active == false }
+        assertEquals("Stored too", item.position, stored(), 0.25)
+        assertNull("It moved along", model.playback.value?.sleep)
+        assertEquals(false, last<CorePlayingEvent.Player>()?.playing)
+    }
+
+    @Test fun afterACallTheRulesDecideWhetherItGoesOn() {
+        start("a", 10.0)
+        playing("a")
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        await("silent") { model.playback.value?.active == false && last<CorePlayingEvent.Player>()?.playing == false }
+        assertNull(last<CorePlayingEvent.WantsToResume>())
+        settle()
+        assertNull("Without the focus nobody says that the call ended", audio.lastAbandonedAudioFocusRequest)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        await("wants to go on") { last<CorePlayingEvent.WantsToResume>() != null }
+        settle()
+        assertEquals("Playback may have moved by now", false, model.playback.value?.active)
+        start("a", 11.0)
+        playing("a")
+
+        // Another app that plays from now on is not an interruption.
+        sent.clear()
+        focus(AudioManager.AUDIOFOCUS_LOSS)
+        await("silent") { model.playback.value?.active == false }
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        settle()
+        assertNull(last<CorePlayingEvent.WantsToResume>())
+    }
+
+    @Test fun aPauseOrMoveDuringACallEndsTheWishToGoOn() {
+        for (effect in listOf(CorePlayingEffect.Do(CorePlayingButton.Pause), CorePlayingEffect.PauseAndReport)) {
+            start("a", 10.0)
+            playing("a")
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            await("silent") { model.playback.value?.active == false }
+            host.perform(effect)
+            settle()
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+            settle()
+            assertNull("$effect", last<CorePlayingEvent.WantsToResume>())
+        }
+    }
+
+    @Test fun aStartDuringACallFailsAndStaysSilent() {
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        start("b", 5.0, picked = true)
+        await("told") { last<CorePlayingEvent.StartFailed>() != null }
+        settle()
+        assertEquals("b" to false, loaded() to model.playback.value?.active)
+        assertEquals(5.0, position(), 0.01)
+    }
+
+    @Test fun preparesInSilenceAndSaysWhenItCannot() {
+        host.perform(CorePlayingEffect.Prepare(1u, item("b", 20.0)))
+        await("ready") { last<CorePlayingEvent.Prepared>()?.id == 1uL }
+        assertNotEquals(true, model.playback.value?.active)
+        start("b", 21.0)
+        playing("b")
+        assertTrue("Started at ${position()}", position() in 21.0..25.0)
+
+        assertTrue(java.io.File(folder.root, "c.mp3").delete())
+        host.perform(CorePlayingEffect.Prepare(2u, item("c", 20.0)))
+        await("can't") { last<CorePlayingEvent.PrepareFailed>()?.id == 2uL }
+        assertEquals("What plays here goes on", "b" to true, loaded() to model.playback.value?.playing)
+    }
+
+    @Test fun whileControllingEverythingShowsAndWorksTheOtherDevice() {
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        val own = session.player
+        model.playing.show(mac(controlling = true))
+        await("shows the Mac") { model.playback.value?.device == "Mac" }
+        val now = checkNotNull(model.playback.value)
+        assertEquals("b" to true, now.metadata.episodeId to now.playing)
+        assertTrue(position() in 19.0..25.0)
+        await("the notification too") { session.player !== own }
+        assertEquals("No sound from here", DeviceInfo.PLAYBACK_TYPE_REMOTE, session.player.deviceInfo.playbackType)
+        assertEquals("Playing on Mac", session.player.mediaMetadata.artist.toString())
+        assertTrue(session.player.isPlaying)
+
+        model.togglePlayback()
+        await("pause") { last<CorePlayingEvent.Press>()?.button == CorePlayingButton.Pause }
+        model.seek(40.0)
+        await("seek") { last<CorePlayingEvent.Press>()?.button == CorePlayingButton.Seek(40.0) }
+        assertTrue("Shown at once", position() in 40.0..42.0)
+        model.speed(1.2f)
+        await("speed") { last<CorePlayingEvent.Press>()?.button == CorePlayingButton.SetSpeed(1.2) }
+        session.player.seekForward()
+        await("headphones") { last<CorePlayingEvent.Press>() == CorePlayingEvent.Press(CorePlayingButton.Skip(30.0), canAsk = false, exact = false) }
+        assertEquals(1.0, db.loadState().playbackSettings.speed, 0.0)
+
+        model.playing.show(mac(controlling = false))
+        await("own player back") { model.playback.value?.device == null && loaded() == "a" }
+        assertSame(own, session.player)
+        assertEquals("b", model.elsewhere.value?.metadata?.episodeId)
+        assertEquals(false, model.playback.value?.active)
+    }
+
+    @Test fun whileItMovesHereThePlayerKeepsShowingWhatMoves() {
+        await("loaded") { model.restorePlayback(); loaded() == "a" }
+        fun bar() = model.playing.view.value.bar
+        val here = CorePlayingView(true, CorePlayingBar.Nothing, null, false, null)
+        for (controlling in listOf(true, false)) {
+            model.playing.show(mac(controlling))
+            model.playing.show(here.copy(moving = true))
+            assertEquals("Mac", (bar() as CorePlayingBar.PlayingOn).device.name)
+            assertNull("Its buttons are about this Device again", model.playing.controlled)
+            // Cancelled: nothing starts.
+            model.playing.show(here)
+            await("own player") { model.playing.view.value == here }
+        }
+        model.playing.show(mac(controlling = false))
+        model.playing.show(here.copy(moving = true))
+        model.playing.show(here)
+        assertTrue(bar() is CorePlayingBar.PlayingOn)
+        start("b", 20.0)
+        await("arrived") { model.playing.view.value == here }
+        assertEquals("b", loaded())
+        playing("b")
+    }
+
+    @Test fun rewindWaitsForTheOtherDevice() {
+        start("a", 10.0, picked = true)
+        playing("a")
+        var ran = false
+        model.rewindPlayback(DefaultPlaylistId) { ran = true }
+        await("asked") { last<CorePlayingEvent.WantsToRewind>()?.playlistId == DefaultPlaylistId }
+        settle()
+        assertFalse(ran)
+        host.perform(CorePlayingEffect.Rewind)
+        await("rewound") { ran }
+    }
+
+    @Test fun aLibraryThatClosesSaysThatItStopped() {
+        start("a", 10.0, picked = true)
+        playing("a")
+        val closed = host.close()
+        await("closed") { closed.isCompleted }
+        assertTrue(CorePlayingEvent.Player(null, false) in sent)
+    }
+}

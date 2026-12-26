@@ -33,7 +33,7 @@ internal fun AppModel.changeWithUndo(changes: List<Change>, message: Int, playba
 
 internal fun AppModel.rewind(playlistId: String, to: Long) {
     val current = session.value ?: return
-    playbackEdit(playlistId) {
+    rewindPlayback(playlistId) {
         editLock.withLock {
             if (session.value !== current) return@withLock
             val (inverse, name) = withContext(Dispatchers.IO) { current.db.transaction {

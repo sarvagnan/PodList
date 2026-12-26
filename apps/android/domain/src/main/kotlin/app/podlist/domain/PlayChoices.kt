@@ -18,6 +18,12 @@ import uniffi.podlist_core_ffi.coreSettlePlayChoicesJson
     private infix fun or(other: PlayChoices) = PlayChoices(
         playPlacement ?: other.playPlacement, playlistPlay ?: other.playlistPlay, resumeContext ?: other.resumeContext)
 
+    /** [newer] where it says something, and this elsewhere. */
+    fun with(newer: PlayChoices) = newer or this
+    /** Only what [other] says nothing about. */
+    fun without(other: PlayChoices) = PlayChoices(playPlacement.takeIf { other.playPlacement == null },
+        playlistPlay.takeIf { other.playlistPlay == null }, resumeContext.takeIf { other.resumeContext == null })
+
     /** [now] is what to go by, with every choice present. */
     @Serializable data class Settled(val carry: PlayChoices?, val replaced: List<Replaced>, val now: PlayChoices)
 

@@ -24,8 +24,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
+import uniffi.podlist_core_ffi.CorePlayingMessage
 
 @Immutable
 data class AppMessage(
@@ -67,6 +69,41 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal val playback = MutableStateFlow<PlaybackUi?>(null)
     internal val playbackProgress = MutableStateFlow(PlaybackProgress())
     internal var playbackHost: PlaybackHost? = null
+    /** What another Device plays or played last, while the player says so. [playback] is the same while
+     * the buttons here work it, and this Device's own otherwise. */
+    internal val elsewhere = MutableStateFlow<PlaybackUi?>(null)
+    internal val elsewhereProgress = MutableStateFlow(PlaybackProgress())
+    internal val playing = PlayingDevices(perform = { effect -> withPlayback { it.perform(effect) } }, syncWanted = ::syncNow)
+    private var onScreen = false
+    internal fun onScreen(visible: Boolean) {
+        onScreen = visible
+        playing.onScreen(visible)
+    }
+    /** Once and briefly. Playback can move away while only the notification shows it, so not just in the app. */
+    internal fun tellPlaying(message: CorePlayingMessage) {
+        val (resource, name) = when (message) {
+            is CorePlayingMessage.Moved -> R.string.playing_moved to message.name
+            CorePlayingMessage.CannotPlayHere -> R.string.playing_cannot_here to null
+            is CorePlayingMessage.CannotPlayThere -> R.string.playing_cannot_there to message.name
+            is CorePlayingMessage.NeedsClick -> R.string.playing_needs_click to message.name
+            is CorePlayingMessage.Changed -> R.string.playing_changed to message.name
+            is CorePlayingMessage.NoAnswer -> R.string.playing_no_answer to message.name
+        }
+        val args = listOfNotNull(name)
+        if (onScreen) messages.trySend(AppMessage(resource, formatArgs = args, feedbackSheet = feedbackSheet))
+        else android.widget.Toast.makeText(getApplication(), getApplication<Application>().getString(resource, *args.toTypedArray()),
+            android.widget.Toast.LENGTH_LONG).show()
+    }
+    /** Null while Kotlin has the Library to itself, and in a build without the shared library's sync. */
+    private suspend fun playingLink(session: Session): PlayingDevices.Linked? {
+        val library = session.db.portable?.takeIf { BuildConfig.RUST_LIBRARY } ?: return null
+        return withContext(Dispatchers.IO) {
+            try { PlayingDevices.Linked(library, session.deviceId) } catch (error: PortableLibraryFailure) {
+                android.util.Log.w("PodList", "Other Devices stay unknown", error)
+                null
+            }
+        }
+    }
 
     internal fun currentPlaybackPosition(fallback: Double): Double {
         val current = playback.value
@@ -158,7 +195,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }, ContextCompat.getMainExecutor(application))
     }
     internal fun playbackEdit(playlist: String? = null, action: suspend () -> Unit) = withPlayback { it.playlistAction(playlist, action) }
-    fun playNow(episode: String) = withPlayback { it.playNow(episode) }
+    internal fun rewindPlayback(playlist: String, action: suspend () -> Unit) = withPlayback { it.rewind(playlist, action) }
+    fun playNow(episode: String, at: Double? = null) = withPlayback { it.playNow(episode, at) }
     fun pauseEntry(playlist: String, episode: String) = withPlayback { it.pauseEntry(playlist, episode) }
     /** Plays an Entry where it is in its Playlist. */
     fun playEntry(playlist: String, episode: String) = withPlayback { it.playEntry(playlist, episode) }
@@ -169,7 +207,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun togglePlayback() = withPlayback { it.toggle() }
     /** Seconds only mean something in the Episode they were read from, which by default is the one shown. */
     fun seek(seconds: Double, episode: String? = playback.value?.metadata?.episodeId) = withPlayback { it.seek(seconds, episode) }
+    /** From where it is by then, which can be further than what is shown. */
+    fun skip(seconds: Double) = withPlayback { it.skip(seconds) }
     fun speed(value: Float) = withPlayback { it.speed(value) }
+    /** A speed picked anywhere but in the speed sheet, which has both choices: for this podcast if it has
+     * its own, since the other wouldn't change what plays, and for all podcasts otherwise. */
+    internal fun saveSpeed(playing: PlaybackMetadata, value: Double) {
+        val podcast = playing.subscriptionId?.takeIf { playing.override.speed != null }
+        if (podcast != null) setPodcastSpeed(podcast, value, value) else setGlobalSpeed(value, currentPodcastHasOverride = false)
+    }
     fun setGlobalSpeed(value: Double, currentPodcastHasOverride: Boolean) {
         if (session.value == null) return
         val clamped = value.coerceIn(0.5, 3.0)
@@ -345,10 +391,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal val resumeContext = MutableStateFlow(false)
     internal fun setResumeContext(enabled: Boolean) {
         editDevicePreference(SettingKey.ResumeContext, enabled, { resumeContext.value },
-            { if (it) R.string.m4_on else R.string.m4_off }) { value ->
-            preferences.edit().putBoolean("resumeContext", value).apply()
-            resumeContext.value = value
-        }
+            { if (it) R.string.m4_on else R.string.m4_off }) { savePlayChoice(PlayChoices(resumeContext = it)) }
     }
     private val deviceSettings by lazy { DeviceSettingsStore(File(application.filesDir, "device-settings.properties")) }
     private var serverDraftWriter: DraftWriteBuffer? = null
@@ -466,20 +509,76 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal val playPlacement = _playPlacement.asStateFlow()
 
     internal fun setPlayPlacement(value: PlayPlacement) {
-        editDevicePreference(SettingKey.PlayPlacement, value, { playPlacement.value }, ::playPlacementLabel) { place ->
-            withContext(Dispatchers.IO) { deviceSettings.playPlacement = place }
-            _playPlacement.value = place
-        }
+        editDevicePreference(SettingKey.PlayPlacement, value, { playPlacement.value }, ::playPlacementLabel) { savePlayChoice(PlayChoices(playPlacement = it)) }
     }
 
     private val _playlistPlay = MutableStateFlow(PlaylistPlay.Default)
     internal val playlistPlay = _playlistPlay.asStateFlow()
 
     internal fun setPlaylistPlay(value: PlaylistPlay) {
-        editDevicePreference(SettingKey.PlaylistPlay, value, { playlistPlay.value }, ::playlistPlayLabel) { play ->
-            withContext(Dispatchers.IO) { deviceSettings.playlistPlay = play }
-            _playlistPlay.value = play
+        editDevicePreference(SettingKey.PlaylistPlay, value, { playlistPlay.value }, ::playlistPlayLabel) { savePlayChoice(PlayChoices(playlistPlay = it)) }
+    }
+
+    /** What someone chose on this Device before Devices shared these choices, or with a server that is
+     * too old for that. See "Play choices" in docs/protocol/client-duties.md. */
+    private var ownChoices = PlayChoices()
+    private var sharedChoices: PlayChoices? = null
+
+    private fun showPlayChoices() {
+        val now = PlayChoices.settle(sharedChoices, ownChoices).now
+        _playPlacement.value = now.playPlacement ?: PlayPlacement.Default
+        _playlistPlay.value = now.playlistPlay ?: PlaylistPlay.Default
+        resumeContext.value = now.resumeContext ?: false
+    }
+    private suspend fun readPlayChoices(current: Session?) {
+        val shared = current?.let { withContext(Dispatchers.IO) { it.db.loadState().playChoices } }
+        if (session.value !== current) return
+        sharedChoices = shared
+        showPlayChoices()
+    }
+    private suspend fun keepOwnChoices(own: PlayChoices) {
+        withContext(Dispatchers.IO) { deviceSettings.playChoices = own }
+        ownChoices = own
+    }
+    private suspend fun savePlayChoice(choice: PlayChoices) {
+        val current = session.value ?: return
+        val shared = withContext(Dispatchers.IO) {
+            try { current.db.record(Change.SetPlayChoices(choice, ifUnset = false), System.currentTimeMillis()); true }
+            catch (_: UnsupportedServerChange) { false }
         }
+        // A newer choice for everyone leaves nothing of this Device's own to carry over.
+        keepOwnChoices(if (shared) ownChoices.without(choice) else ownChoices.with(choice))
+        readPlayChoices(current)
+    }
+    /** After a complete sync: brings this Device's own choices to the others, once, and says what had to give way. */
+    private suspend fun carryPlayChoices(current: Session) = editLock.withLock {
+        if (session.value !== current || ownChoices == PlayChoices()) return@withLock
+        val own = ownChoices
+        val settled = withContext(Dispatchers.IO) {
+            val db = current.db
+            if (!db.accepts(Change.SetPlayChoices(own, ifUnset = true)) || db.outbox().any { it.change is Change.SetPlayChoices }) return@withContext null
+            fun settle() = PlayChoices.settle(db.loadState().playChoices, own)
+            val carry = settle().carry
+            if (carry != null) db.record(Change.SetPlayChoices(carry, ifUnset = true), System.currentTimeMillis())
+            // Another Device can still be first, so the server decides about this one before it is forgotten.
+            if (carry != null && current.source.server != null) null else settle()
+        }
+        if (session.value !== current) return@withLock
+        if (settled != null) {
+            keepOwnChoices(PlayChoices())
+            replacedMessage(settled.replaced)?.let(messages::trySend)
+        }
+        readPlayChoices(current)
+    }
+    private fun replacedMessage(replaced: List<PlayChoices.Replaced>): AppMessage? {
+        val app = getApplication<Application>()
+        val one = replaced.singleOrNull() ?: return if (replaced.isEmpty()) null else AppMessage(R.string.play_choices_replaced)
+        val now = when (one) {
+            is PlayChoices.Replaced.Placement -> playPlacementMessage(one.to)
+            is PlayChoices.Replaced.FromPlaylist -> playlistPlayMessage(one.to)
+            is PlayChoices.Replaced.ResumeContext -> if (one.to) R.string.context_resume_on_set else R.string.context_resume_off_set
+        }
+        return AppMessage(R.string.play_choice_replaced, formatArgs = listOf(app.getString(now)))
     }
 
     private val _directoryLayouts = MutableStateFlow(DirectoryPage.entries.associateWith { DirectoryLayout.Default })
@@ -587,16 +686,26 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 showServerDraft(draft)
                 recoverServerDraft()
                 _trueBlack.value = withContext(Dispatchers.IO) { deviceSettings.trueBlack }
-                _playPlacement.value = withContext(Dispatchers.IO) { deviceSettings.playPlacement }
-                _playlistPlay.value = withContext(Dispatchers.IO) { deviceSettings.playlistPlay }
                 _directoryLayouts.value = withContext(Dispatchers.IO) { DirectoryPage.entries.associateWith(deviceSettings::directoryLayout) }
                 showAppearance(appearance)
                 _episodeSwipes.value = withContext(Dispatchers.IO) { deviceSettings.episodeSwipes }
-                val (saved, standalone, resume) = withContext(Dispatchers.IO) {
-                    Triple(preferences.getString("server", null), preferences.getBoolean("standalone", false),
-                        preferences.getBoolean("resumeContext", false))
+                val (saved, standalone) = withContext(Dispatchers.IO) {
+                    // This choice once had its own place.
+                    if (preferences.contains("resumeContext")) {
+                        val resume = preferences.getBoolean("resumeContext", false)
+                        deviceSettings.playChoices = deviceSettings.playChoices.copy(resumeContext = resume)
+                        preferences.edit().remove("resumeContext").commit()
+                    }
+                    ownChoices = deviceSettings.playChoices
+                    preferences.getString("server", null) to preferences.getBoolean("standalone", false)
                 }
-                resumeContext.value = resume
+                showPlayChoices()
+                viewModelScope.launch {
+                    session.collectLatest { current ->
+                        if (current == null) readPlayChoices(null)
+                        else this@AppModel.revision.collectLatest { readPlayChoices(current) }
+                    }
+                }
                 if (saved != null) activate(ServerAddress.parse(saved, BuildConfig.DEBUG))
                 else if (standalone) activate(null)
             } catch (error: Exception) {
@@ -669,6 +778,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             (status.value == SyncStatus.Error || status.value == SyncStatus.Offline)) {
             triggers.retry()
         } else requestSync()
+    }
+    /** Something changed on the server. A sync that runs already is followed by another. */
+    internal fun syncNow() {
+        if (session.value?.source?.server == null) return
+        deferredPlaybackSync = false
+        triggers.retry()
     }
     fun requestSync() {
         deferredPlaybackSync = false
@@ -879,7 +994,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val previous = _session.value
         val next = sessionFor(address)
         val db = next.db
-        playbackHost?.close()
+        // The other Devices hear that this one stopped before its connection ends.
+        playbackHost?.close()?.let { closing -> withTimeoutOrNull(3_000) { closing.join() } }
+        playing.close()
         worker?.let { stop(it, previous) }
         initialEpisodes.value = 0
         previous?.db?.onChanged = null
@@ -892,7 +1009,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             history.clear(); updateHistoryActions()
             subscriptionTransitions.value = emptyMap(); subscriptionFailures.value = emptyMap()
             while (messages.tryReceive().isSuccess) { /* discard the previous session’s actions */ }
+            val link = playingLink(next)
             _session.value = next
+            playing.open(link)
         }
         loadBringOver(next)
         opml(next).resumeSaved()
@@ -922,7 +1041,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         }
                         // A Library that Kotlin was still indexing or bringing over may be ready for
                         // Rust now. This waits for a sync in progress, so not without a reason.
-                        if (BuildConfig.RUST_LIBRARY && db.portable == null && canContinue()) attachRust(db, address)
+                        if (BuildConfig.RUST_LIBRARY && db.portable == null && canContinue()) {
+                            attachRust(db, address)
+                            if (db.portable != null) withContext(Dispatchers.Main) {
+                                val link = playingLink(next)
+                                if (_session.value === next) playing.open(link) else link?.end()
+                            }
+                        }
                         db.portable?.index(::canContinue)
                     } catch (error: app.podlist.data.PodListSqliteException) {
                         android.util.Log.w("PodList", "Search indexing paused until the next Library open", error)
@@ -956,6 +1081,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     else withContext(Dispatchers.IO) { next.source.refresh() }
                     lastSyncCompletedAt = android.os.SystemClock.elapsedRealtime()
                     withContext(Dispatchers.IO) { next.db.initializeGettingStarted() }
+                    carryPlayChoices(next)
                     launchSearchUpgradeIfNeeded()
                     status.value = SyncStatus.Ready
                     backoff.reset()
@@ -987,6 +1113,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val controller = mediaController
         mediaController = null
         if (controller != null) MediaController.releaseFuture(controller)
+        playing.close()
         serverDraftWriter?.close()
         connectivity.unregisterNetworkCallback(callback)
         // Wait for model/download children and queued drafts before closing their databases.

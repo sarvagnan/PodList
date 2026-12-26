@@ -224,8 +224,11 @@ class UiStabilityTest {
         model.playbackHost = object : PlaybackHost {
             override fun restore() {}
             override fun flush() {}
-            override fun close() {}
-            override fun playNow(episode: String) = error("Unexpected playback")
+            override fun close() = kotlinx.coroutines.Job().apply { complete() }
+            override fun perform(effect: uniffi.podlist_core_ffi.CorePlayingEffect) = error("Unexpected playback")
+            override fun skip(seconds: Double) = error("Unexpected playback")
+            override fun rewind(playlist: String, action: suspend () -> Unit) = error("Unexpected playback")
+            override fun playNow(episode: String, at: Double?) = error("Unexpected playback")
             override fun pauseEntry(playlist: String, episode: String) = error("Unexpected pause")
             override fun playEntry(playlist: String, episode: String) = error("Unexpected playback")
             override fun playRow(playlist: String, episode: String) = error("Unexpected playback")

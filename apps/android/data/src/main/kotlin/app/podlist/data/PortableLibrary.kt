@@ -18,6 +18,8 @@ import uniffi.podlist_core_ffi.CoreLibrary
 import uniffi.podlist_core_ffi.CoreLibraryBrowser
 import uniffi.podlist_core_ffi.CoreListSource
 import uniffi.podlist_core_ffi.CoreListStage
+import uniffi.podlist_core_ffi.CorePlaying
+import uniffi.podlist_core_ffi.CorePlayingHost
 import uniffi.podlist_core_ffi.CoreReadFailure
 import uniffi.podlist_core_ffi.CoreRowRange
 import uniffi.podlist_core_ffi.CoreSearchIndexListener
@@ -116,6 +118,13 @@ class PortableLibrary private constructor(
             is CoreSyncEnd.Failed -> throw syncFailure(end.failure)
         }
     }
+
+    /**
+     * This Device among the others that play from this Library. It keeps the token it starts with, so
+     * make another after pairing again. The caller stops and destroys it.
+     */
+    fun playing(deviceId: String, host: CorePlayingHost): CorePlaying =
+        calling { rust().library.playing(origin?.let(::serverAt), deviceId, host) }
 
     /** Ends a sync or index that is running, without waiting for the server. A later one goes on from there. */
     fun stop() = running.forEach { runCatching { it.cancel() } }

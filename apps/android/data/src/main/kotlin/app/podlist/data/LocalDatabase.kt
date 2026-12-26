@@ -1009,6 +1009,14 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
     fun record(change: Change, recordedAt: Long, id: String = UUID.randomUUID().toString()): Operation =
         recordAll(listOf(change), recordedAt, listOf(id)).first()
 
+    /** Whether the server, as it last answered, knows this kind of change. */
+    fun accepts(change: Change): Boolean = acceptsAll(listOf(change))
+    private fun acceptsAll(changes: List<Change>): Boolean {
+        if (standalone) return true
+        val version = getMeta("serverProtocolVersion")?.toIntOrNull() ?: SyncProtocol.LegacyVersion
+        return changes.all { SyncProtocol.minimumVersion(it) <= version }
+    }
+
     /** Related changes (such as New Playlist + Add) either all commit or all roll back.
      * Local restores may also record a RenamePlaylist; remote replay never expands changes.
      */
@@ -1021,10 +1029,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
     ): List<Operation> {
         require(ids.size == changes.size)
         if (changes.isEmpty()) return emptyList()
-        if (!standalone) {
-            val version = getMeta("serverProtocolVersion")?.toIntOrNull() ?: SyncProtocol.LegacyVersion
-            if (changes.any { SyncProtocol.minimumVersion(it) > version }) throw UnsupportedServerChange()
-        }
+        if (!acceptsAll(changes)) throw UnsupportedServerChange()
         val result = transaction {
             val writer = requireWriter()
             val deviceId = getMeta("deviceId") ?: UUID.randomUUID().toString().also { setMeta("deviceId", it) }
