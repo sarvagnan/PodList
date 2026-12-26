@@ -1647,7 +1647,9 @@ export class Playback extends Context.Service<
               !replaced &&
               !changed &&
               loaded.audioUrl !== null &&
-              current.title !== ""
+              current.title !== "" &&
+              // A cover inside the audio is found when it first plays.
+              (!known || read.artworkUrl === current.artworkUrl)
             )
               return
             const found = yield* look(loaded, details)

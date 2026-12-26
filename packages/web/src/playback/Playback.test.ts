@@ -766,6 +766,26 @@ describe("Playback", () => {
     )
   )
 
+  it.live("shows a cover that a sync brings while its Episode plays", () =>
+    withDevice((fake) =>
+      Effect.gen(function* () {
+        const library = yield* TestData
+        const playback = yield* Playback
+        yield* eventually(now, (n) => n?.episodeId === "e2")
+        yield* playback.play
+        const url = "https://example.com/e2.mp3#podlist-picture=100-199"
+        library.setEpisode("e2", { artwork: { url } })
+        yield* Reactivity.invalidate([catalogueKey])
+        yield* eventually(now, (n) => n?.artworkUrl === url)
+        yield* eventually(
+          Effect.sync(() => fake.described.at(-1)?.artworkUrl),
+          (shown) => shown?.includes(encodeURIComponent(url)) === true || shown === url
+        )
+        expect(fake.loads).toHaveLength(1)
+      })
+    )
+  )
+
   it.live("moves a paused player to a later listen from another Device", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
