@@ -79,7 +79,9 @@ restart, rollback, retry and release retention. It never connects to the deploy 
 4. Activation switches the symlink and restarts the service. It checks the
    release, its protocol version, rejection of unpaired cursor requests and the Devices
    page. Failed restarts or checks trigger a switch back to the previous release
-   and another health check. First installation has no previous release.
+   and another health check. On a first installation, activation checks permission
+   to stop the service before switching. A failed check after switching stops
+   the rejected service before removing `current`.
 5. Retention keeps the five newest releases plus the active release, immediate
    predecessor and pinned Node fallback `285e263207bc`. The data volume
    stays in place. Verify a recent backup and migration compatibility before
@@ -97,8 +99,10 @@ the same Library and access databases so edits and revocations survive.
 For the initial engine switch, follow the [Rust release guide](../packages/server-rust/README.md#release-and-rollback).
 
 Deploys log in over Tailscale SSH as the deploy user. Through
-`/etc/sudoers.d/podlist-deploy`, that user may run exactly two commands as root:
-restart the service, and read its last 20 log lines.
+`/etc/sudoers.d/podlist-deploy`, that user may restart the service and read
+its last 20 log lines. For a first installation, also allow the exact command
+`/usr/bin/systemctl stop podlist` with `NOPASSWD` for rollback. This permission
+can be removed after a successful first installation.
 
 ## How the container was set up
 
