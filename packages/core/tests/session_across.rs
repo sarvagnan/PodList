@@ -63,7 +63,17 @@ fn answer(world: &Mutex<World>, path: &str, body: &[u8]) -> Option<String> {
         }
         let mut world = world.lock().unwrap();
         world.status.revision += 1;
-        if let PlayingAction::Take { item, .. } = &request.action {
+        if let PlayingAction::Take { item, from, .. } = &request.action {
+            // A press that didn't see the other Device's came before it, however late it arrives.
+            if let Some(other) = world.status.device.as_ref().filter(|d| !d.here)
+                && *from != Some(other.press)
+            {
+                return serde_json::to_string(&PlayingAnswer::Superseded {
+                    takeover: other.takeover,
+                    status: world.status.clone(),
+                })
+                .ok();
+            }
             world.status.device = Some(device("me", item.clone()));
         }
         if let PlayingAction::Command { id, button, .. } = &request.action
