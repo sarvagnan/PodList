@@ -1,5 +1,7 @@
 package app.podlist.domain
 
+import uniffi.podlist_core_ffi.coreUndoRewind
+
 /** Readable stretches, finishes and deliberate edits. Equal-time events keep reverse arrival order. */
 data class TimelineEvent(val kind: String, val episodeId: String, val at: Long, val end: Long = at, val from: Double = 0.0, val to: Double = from) {
     val moment: Long get() = if (kind == "finished") at - 1 else at
@@ -38,18 +40,33 @@ object TimelinePresentation {
             before.episodeStates.keys.filter { before.episodeStates[it]?.played != null && after.episodeStates[it]?.played == null },
             now.entries.map { it.episodeId }.filter { id -> was.entries.none { it.episodeId == id } })
     }
+}
 
-    /** Same protocol operations as the web client; never replaces a snapshot or subtracts Listening. */
-    fun undo(before: State, after: State, playlistId: String, at: Long): List<Change> {
-        val was = before.playlists.find { it.id == playlistId } ?: return emptyList()
-        val now = after.playlists.find { it.id == playlistId } ?: return emptyList()
-        return buildList {
-            for (entry in was.entries) if (now.entries.any { it.episodeId == entry.episodeId && it.position != entry.position })
-                add(Change.ReportPosition(playlistId, entry.episodeId, entry.position, at))
-            add(Change.SetCursor(playlistId, was.cursor))
-            for ((id, fact) in before.episodeStates) if (fact.played != null && after.episodeStates[id]?.played == null)
-                add(Change.MarkPlayed(id, fact.played.source))
-            for (entry in now.entries) if (was.entries.none { it.episodeId == entry.episodeId }) add(Change.RemoveEntry(playlistId, entry.episodeId))
-        }
+/** Retain only what the Rewind replaced. Plan the undo against the current queues so a
+ * playback mark that clears an Entry elsewhere puts it back where it is now. */
+class RewindUndo(before: State, after: State, val change: Change.Rewind) {
+    private val was = before.playlists.single { it.id == change.playlistId }
+    private val rewound = after.playlists.single { it.id == change.playlistId }
+    private val finished = was.history.filter { it.finishedAt > change.to }.map { it.episodeId }.toSet()
+    private val marks = finished.associateWith { before.episodeStates[it]?.played }
+    private val expected = finished.associateWith { after.episodeStates[it]?.played }
+
+    val name: String get() = was.name
+
+    fun edits(current: State, at: Long): List<Pair<Change, Long>> {
+        val now = current.playlists.single { it.id == change.playlistId }
+        check(now.history == rewound.history && now.entries.map { it.episodeId } == rewound.entries.map { it.episodeId })
+        check(expected.all { (id, mark) -> current.episodeStates[id]?.played == mark })
+
+        // The planner needs the queues and the affected facts, never the entire Library.
+        val facts = finished.mapNotNull { current.episodeStates[it] }.associateBy { it.episodeId }
+        val original = marks.mapNotNull { (id, mark) ->
+            val starred = facts[id]?.starred == true
+            if (mark != null || starred) id to EpisodeState(id, mark, starred) else null
+        }.toMap()
+        val source = State.initial().copy(playlists = current.playlists, episodeStates = facts)
+        val target = source.copy(playlists = current.playlists.map { if (it.id == was.id) was else it }, episodeStates = original)
+        val plan = coreUndoRewind(target.encode(), source.encode(), was.id, at)
+        return checkNotNull(plan).map { ProtocolJson.decodeFromString<Change>(it.changeJson) to (it.at ?: at) }
     }
 }

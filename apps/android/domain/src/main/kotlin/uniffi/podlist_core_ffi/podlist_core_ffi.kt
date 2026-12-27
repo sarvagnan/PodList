@@ -1072,6 +1072,8 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1160,6 +1162,8 @@ fun uniffi_podlist_core_ffi_checksum_func_core_required_protocol_version(
 fun uniffi_podlist_core_ffi_checksum_func_core_resolve_audio_settings_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_settle_play_choices_json(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_undo_rewind(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json(
 ): Short
@@ -1654,6 +1658,8 @@ fun uniffi_podlist_core_ffi_fn_func_core_resolve_audio_settings_json(`currentJso
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_settle_play_choices_json(`sharedJson`: RustBuffer.ByValue,`ownJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_undo_rewind(`beforeJson`: RustBuffer.ByValue,`afterJson`: RustBuffer.ByValue,`playlistId`: RustBuffer.ByValue,`at`: Long,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(`operationsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_write_opml_xml(`podcastsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1895,6 +1901,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_settle_play_choices_json() != 12354.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_undo_rewind() != 59316.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json() != 56484.toShort()) {
@@ -11888,6 +11897,38 @@ public object FfiConverterOptionalSequenceString: FfiConverterRustBuffer<List<ko
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceTypeCoreEdit: FfiConverterRustBuffer<List<CoreEdit>?> {
+    override fun read(buf: ByteBuffer): List<CoreEdit>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceTypeCoreEdit.read(buf)
+    }
+
+    override fun allocationSize(value: List<CoreEdit>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceTypeCoreEdit.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<CoreEdit>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceTypeCoreEdit.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceDouble: FfiConverterRustBuffer<List<kotlin.Double>> {
     override fun read(buf: ByteBuffer): List<kotlin.Double> {
         val len = buf.getInt()
@@ -12565,6 +12606,20 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     uniffiRustCallWithError(CoreFfiException) { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_settle_play_choices_json(
         FfiConverterOptionalString.lower(`sharedJson`),FfiConverterString.lower(`ownJson`),_status)
+}
+    )
+    }
+
+
+        /**
+         * Plan an exact Rewind undo for hosts that own their write transaction.
+         * Absent if the original finishes or queue cannot be reconstructed.
+         */
+    @Throws(CoreFfiException::class) fun `coreUndoRewind`(`beforeJson`: kotlin.String, `afterJson`: kotlin.String, `playlistId`: kotlin.String, `at`: kotlin.Long): List<CoreEdit>? {
+            return FfiConverterOptionalSequenceTypeCoreEdit.lift(
+    uniffiRustCallWithError(CoreFfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_undo_rewind(
+        FfiConverterString.lower(`beforeJson`),FfiConverterString.lower(`afterJson`),FfiConverterString.lower(`playlistId`),FfiConverterLong.lower(`at`),_status)
 }
     )
     }

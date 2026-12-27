@@ -1,7 +1,7 @@
 //! Edits that a host can undo.
 
 use crate::{CoreFfiError, CoreLibrary, err_msg};
-use podlist_core::domain::edit_history::Restoring;
+use podlist_core::domain::edit_history::{Restoring, undo_rewind};
 use podlist_core::sync::{Edit, EditError, HttpTransport, SyncClient};
 
 type Client = SyncClient<HttpTransport>;
@@ -51,6 +51,22 @@ fn to_core(undo: Vec<Restoring>) -> Result<Vec<CoreEdit>, CoreFfiError> {
             })
         })
         .collect()
+}
+
+/// Plan an exact Rewind undo for hosts that own their write transaction.
+/// Absent if the original finishes or queue cannot be reconstructed.
+#[uniffi::export]
+pub fn core_undo_rewind(
+    before_json: String,
+    after_json: String,
+    playlist_id: String,
+    at: i64,
+) -> Result<Option<Vec<CoreEdit>>, CoreFfiError> {
+    let before = serde_json::from_str(&before_json).map_err(err_msg)?;
+    let after = serde_json::from_str(&after_json).map_err(err_msg)?;
+    undo_rewind(&before, &after, &playlist_id, at)
+        .map(|undo| to_core(undo.changes))
+        .transpose()
 }
 
 #[uniffi::export]

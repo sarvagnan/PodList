@@ -153,6 +153,32 @@ class DeviceLibraryTest {
         library.refreshSubscription(sub.id)
         assertEquals(1, db.query("SELECT * FROM episode").size)
     }
+    @Test fun `reusing an old guid keeps the renamed Episode and its marks in either feed order`() {
+        val renamed = "<item><guid>renamed</guid><enclosure url='https://podcast.test/a'/></item>"
+        val returned = "<item><guid>g1</guid><enclosure url='https://podcast.test/b'/></item>"
+        for (items in listOf(renamed + returned, returned + renamed)) device { db, library, network ->
+            val sub = library.subscribe(feedUrl)
+            val original = db.query("SELECT id FROM episode").single()["id"] as String
+            db.record(Change.SetStar(original, true), 100)
+            fun poll(body: String) {
+                network.body = body
+                db.feedsDue()
+                library.refreshSubscription(sub.id)
+            }
+            poll(xml(guid = "renamed"))
+            val both = "<rss><channel><title>Podcast</title>$items</channel></rss>"
+            poll(both)
+            fun episodes() = db.query("SELECT guid, id, audio_url FROM episode").associateBy { it["guid"] }
+            val rows = episodes()
+            assertEquals(original, rows.getValue("renamed")["id"])
+            assertEquals("https://podcast.test/a", rows.getValue("renamed")["audio_url"])
+            assertNotEquals(original, rows.getValue("g1")["id"])
+            assertEquals("https://podcast.test/b", rows.getValue("g1")["audio_url"])
+            assertTrue(db.loadState().episodeStates.getValue(original).starred)
+            poll(both)
+            assertEquals(rows, episodes())
+        }
+    }
     @Test fun `ambiguous guid changes remain separate`() = device { db, library, network ->
         network.body = xml(extra = "<item><guid>g2</guid><title>Episode</title><pubDate>2026-11-09T00:00:00Z</pubDate><enclosure url='https://podcast.test/a'/></item>")
         val sub = library.subscribe(feedUrl)
