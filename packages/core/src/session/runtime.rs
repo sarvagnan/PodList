@@ -316,6 +316,8 @@ struct SessionActor {
     active_track_loaded: bool,
     session: Option<PlaybackSession>,
     last_playback: Option<LastPlayback>,
+    /// Sync finished the loaded Entry. Report only listening until local audio pauses.
+    played_elsewhere: bool,
     last_reported_position: f64,
     streams: stream_cache::Streams,
     context: resume_context::ResumeContext,
@@ -419,6 +421,7 @@ impl SessionActor {
             active_track_loaded: false,
             session: None,
             last_playback: None,
+            played_elsewhere: false,
             last_reported_position: 0.0,
             streams: stream_cache::Streams::default(),
             context: resume_context::ResumeContext::default(),
@@ -790,6 +793,7 @@ impl SessionActor {
         self.context.clear();
         self.session = None;
         self.last_playback = None;
+        self.played_elsewhere = false;
         self.gains = None;
         self.download_status.clear();
         self.player = Player {
@@ -919,6 +923,10 @@ impl SessionActor {
             self.player.speed = self.state.playback_settings.speed;
             return;
         };
+        self.show_paused(last);
+    }
+
+    fn show_paused(&mut self, last: LastPlayback) {
         // Shown at once. The server fills in an Episode the replica doesn't have yet.
         let detail = self.playback_detail(&last.episode_id);
         if detail.is_none() && self.server.is_none() {
@@ -2500,6 +2508,7 @@ impl SessionActor {
             ..Default::default()
         };
         self.active_track_loaded = true;
+        self.played_elsewhere = false;
         self.last_reported_position = start_position;
         self.chapters_asked.clear();
 
@@ -2608,6 +2617,7 @@ impl SessionActor {
         self.active_track_loaded = false;
         self.session = None;
         self.last_playback = None;
+        self.played_elsewhere = false;
         self.player = Player {
             speed: self.player.speed,
             ..Default::default()
@@ -2796,6 +2806,9 @@ impl SessionActor {
                 self.emit_player();
                 self.refresh_queues_after_tick();
                 self.answer_yielded(snap.command);
+                if self.played_elsewhere && !wanted {
+                    self.follow_synced_finish();
+                }
                 if failed && !self.wants_playback() {
                     self.start_failed();
                 }
@@ -2911,7 +2924,8 @@ impl SessionActor {
         let Some(session) = self.session.as_ref() else {
             return;
         };
-        if self.player.key.is_empty()
+        if self.played_elsewhere
+            || self.player.key.is_empty()
             || !should_report(
                 position,
                 self.last_reported_position,
@@ -2945,6 +2959,13 @@ impl SessionActor {
 
         let mut changes = Vec::new();
         for report in reports {
+            // A pause can flush both a Position and a Played mark. Neither should
+            // overwrite a remote finish, even for a Playlist that keeps Played Entries.
+            let report = if self.played_elsewhere {
+                SessionReport::RecordListening
+            } else {
+                report
+            };
             match report {
                 SessionReport::ReportPosition => {
                     self.last_reported_position = position;

@@ -5,14 +5,14 @@
 //! Either way only [`SessionActor::begin_here`] starts sound.
 
 use super::stream::PlaybackDetail;
-use super::{InternalMsg, PlayOrder, SessionActor, ui_chapters};
+use super::{InternalMsg, LastPlayback, PlayOrder, SessionActor, ui_chapters};
 use crate::domain::play_choices::{self, PlayChoices, Replaced};
 use crate::domain::playing::device::{
     PlayingBar, PlayingChoice, PlayingEffect, PlayingEvent, PlayingMessage, PlayingOther,
     PlayingView, ResumeReason, gone_on,
 };
 use crate::domain::playing::wire::{PlayingButton, PlayingItem, PlayingSleep};
-use crate::domain::types::{Change, DeviceKind};
+use crate::domain::types::{Change, DeviceKind, State};
 use crate::platform::{MediaControls, NowPlayingMetadata};
 use crate::playback::{PlaybackCommand, SleepMode};
 use crate::session::{Elsewhere, Event, PlaceOffer, PlayQuestion, Player};
@@ -1406,6 +1406,78 @@ impl SessionActor {
     }
 
     // The State from other Devices
+
+    pub(super) fn check_synced_finish(&mut self, before: &State) {
+        let id = &self.player.id;
+        if id.is_empty() {
+            return;
+        }
+        let played = self
+            .state
+            .episode_states
+            .get(id)
+            .and_then(|s| s.played.as_ref());
+        if played.is_none() {
+            self.played_elsewhere = false;
+            return;
+        }
+        // A deliberate replay survives unrelated syncs. A stale restore point can
+        // predate this process, so the Played mark may already be in both snapshots.
+        let previous = before
+            .episode_states
+            .get(id)
+            .and_then(|s| s.played.as_ref());
+        let removed = self.session.is_none() && self.entry(&self.player.key, id).is_none();
+        if removed
+            || (played != previous && !self.session.as_ref().is_some_and(|s| s.is_finished()))
+        {
+            self.played_elsewhere = true;
+        }
+        if self.played_elsewhere {
+            self.follow_synced_finish();
+        }
+    }
+
+    pub(super) fn follow_synced_finish(&mut self) {
+        if self.wants_playback() || self.is_getting_ready() || self.across.yielding.is_some() {
+            return;
+        }
+        let key = &self.state.active_playlist_id;
+        let next = self
+            .state
+            .playlists
+            .iter()
+            .find(|p| &p.id == key)
+            .and_then(|p| p.cursor.as_deref())
+            .and_then(|id| self.entry(key, id));
+        let Some(entry) = next else {
+            self.context.clear();
+            self.handle_stop();
+            return;
+        };
+        if self.player.key == *key && self.player.id == entry.episode_id {
+            self.played_elsewhere = false;
+            return;
+        }
+        let last = LastPlayback {
+            episode_id: entry.episode_id.clone(),
+            playlist_id: key.clone(),
+            position: entry.position,
+            speed: self.item_for(&entry.episode_id, key).speed,
+        };
+        // Replace the hidden local player too. The remote mirror may still be visible.
+        if self.active_track_loaded {
+            self.playback.send(PlaybackCommand::Stop);
+        }
+        self.session = None;
+        self.context.clear();
+        self.played_elsewhere = false;
+        self.show_paused(last);
+        self.look_at_position();
+        self.look_at_speed();
+        self.save_last_playback();
+        self.emit_player();
+    }
 
     /// The Library has a newer State.
     pub(super) fn state_came(&mut self) {

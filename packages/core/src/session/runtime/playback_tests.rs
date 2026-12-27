@@ -558,6 +558,84 @@ impl Held {
     }
 }
 
+fn save_remote_finish(h: &mut Held, state: State) {
+    let remote = reducer::apply(
+        &state,
+        &Change::MarkPlayed {
+            episode_id: "a".into(),
+            source: PlayedSource::Playback {
+                playlist_id: "q".into(),
+            },
+        },
+        now_millis(),
+    );
+    h.actor.db.as_mut().unwrap().save_state(&remote).unwrap();
+}
+
+#[test]
+fn a_synced_finish_waits_for_pause_and_keeps_the_reset_position() {
+    let mut h = Held::in_context(12.0);
+    let remote = h.actor.state.clone();
+    save_remote_finish(&mut h, remote);
+    h.actor.state_pulled(true);
+    assert!(h.actor.wants_playback());
+    assert_eq!(h.actor.player.id, "a");
+    h.actor.handle_toggle();
+    h.say_stopped();
+    assert_eq!(h.actor.player.id, "b");
+    assert!(!h.actor.wants_playback());
+    assert_eq!(h.saved(), 0.0);
+    h.actor.handle_toggle();
+    h.say_playing(0.0);
+    h.deliver();
+    assert_eq!(h.actor.player.id, "b");
+}
+
+#[test]
+fn sync_repairs_a_restore_point_already_removed_by_a_remote_finish() {
+    let mut h = Held::in_context(12.0);
+    h.pause_for(0);
+    let mut remote = h.actor.state.clone();
+    remote
+        .playlists
+        .iter_mut()
+        .find(|p| p.id == "q")
+        .unwrap()
+        .clear_on_played = true;
+    save_remote_finish(&mut h, remote);
+    // Reopen with the updated Library and the old last_playback saved by an earlier build.
+    h.actor.open_standalone();
+    assert_eq!(h.actor.player.id, "a");
+    h.actor.state_pulled(true);
+    assert_eq!(h.actor.player.id, "b");
+    h.actor.open_standalone();
+    assert_eq!(h.actor.player.id, "b");
+    assert!(!h.actor.wants_playback());
+}
+
+#[test]
+fn finishing_the_last_entry_elsewhere_clears_the_paused_player_and_its_restore_point() {
+    let mut h = Held::in_context(12.0);
+    h.pause_for(0);
+    let mut remote = h.actor.state.clone();
+    let q = remote.playlists.iter_mut().find(|p| p.id == "q").unwrap();
+    q.entries.truncate(1);
+    q.clear_on_played = true;
+    save_remote_finish(&mut h, remote);
+    h.actor.state_pulled(true);
+    assert!(h.actor.player.id.is_empty());
+    assert!(!h.actor.active_track_loaded);
+    assert!(
+        h.actor
+            .db
+            .as_ref()
+            .unwrap()
+            .get_meta("last_playback")
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[test]
 fn a_replay_leaves_the_saved_position_until_a_report() {
     let mut h = Held::in_context(70.0);

@@ -10,9 +10,10 @@ use podlist_core::domain::playing::wire::{
     PlayingAction, PlayingAnswer, PlayingButton, PlayingDevice, PlayingItem, PlayingRequest,
     PlayingState, PlayingStatus,
 };
-use podlist_core::domain::reducer::apply_operations;
+use podlist_core::domain::reducer::{apply, apply_operations};
 use podlist_core::domain::types::{
-    Chapter, DeviceKind, Entry, Episode, Operation, PlaybackSettings, Playlist, State, Subscription,
+    Change, Chapter, DeviceKind, Entry, Episode, Operation, PlaybackSettings, PlayedSource,
+    Playlist, State, Subscription,
 };
 use podlist_core::session::{Command, Event, Player, RustSession, SessionBackend, SessionConfig};
 use podlist_core::storage::{DownloadFiles, LocalDatabase};
@@ -557,6 +558,36 @@ fn the_tools_play_and_pause_what_is_controlled_as_they_say() {
         desk.server.pressed(),
         [PlayingButton::Pause {}, PlayingButton::Play {}]
     );
+}
+
+#[test]
+fn remote_finish_replaces_the_paused_episode_behind_the_mirror() {
+    let mut desk = Desk::new();
+    desk.pixel_plays("two");
+    desk.server.change(|world| {
+        let playlist = &mut world.state.playlists[0];
+        playlist.clear_on_played = true;
+        playlist.cursor = Some("one".into());
+        playlist.entries[1].position = 34.0;
+        playlist.entries[1].position_at = 100;
+        world.state = apply(
+            &world.state,
+            &Change::MarkPlayed {
+                episode_id: "one".into(),
+                source: PlayedSource::Playback {
+                    playlist_id: "default".into(),
+                },
+            },
+            101,
+        );
+        assert_eq!(world.state.playlists[0].cursor.as_deref(), Some("two"));
+    });
+    desk.send("sync", "", "", 0.0);
+    desk.wait("synced position", |d| d.position("two") == 34.0);
+    desk.server.change(|w| w.status.device = None);
+    desk.until("synced episode after Pixel pauses", |p| {
+        !p.elsewhere.is_shown() && p.id == "two" && !p.playing && p.position == 34.0
+    });
 }
 
 #[test]
