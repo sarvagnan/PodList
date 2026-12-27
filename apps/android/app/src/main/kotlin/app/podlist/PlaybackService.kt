@@ -360,7 +360,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         follow(force = true, play = play)
     }
     private suspend fun follow(force: Boolean = false, play: Boolean = false) {
-        if (!force && PlaybackPolicy.holdLoaded(audio.playWhenReady, coordinator.finished, coordinator.status?.ended == true)) return
+        if (!force && coordinator.holdLoaded(audio.playWhenReady)) return
         // The stored Position decides where a reload of the same Entry starts.
         if (force) coordinator.flush()
         val session = model.session.value ?: return

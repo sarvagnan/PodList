@@ -73,6 +73,10 @@ internal class PlaybackCoordinator(
     val finished get() = status?.finished == true || entry?.playedElsewhere == true
     val stuck get() = unfinished != null
 
+    // A remote Played mark suppresses reports. Only a local threshold leaves audio to finish.
+    fun holdLoaded(playWhenReady: Boolean) =
+        PlaybackPolicy.holdLoaded(playWhenReady, status?.finished == true, status?.ended == true)
+
     /** The caller has flushed, so the replaced Entry has nothing left to report. */
     fun load(entry: LoadedEntry, position: Double, speed: Double, duration: Double?, play: Boolean) {
         val request = CoreLoadRequest(entry.episodeId, entry.playlistId, position, speed, duration, entry.playedThreshold, play)

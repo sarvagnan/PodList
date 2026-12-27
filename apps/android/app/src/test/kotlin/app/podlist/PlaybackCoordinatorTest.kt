@@ -374,6 +374,7 @@ class PlaybackCoordinatorTest {
             rig.play(75.0)
             rig.written()
             assertTrue(rig.status.finished)
+            assertTrue("Finish the local audio tail even after a pause", rig.coordinator.holdLoaded(false))
             assertEquals("Played moves the Cursor before the audio ends", "b", rig.playlist().cursor)
             assertEquals(listOf("a"), rig.loads)
             rig.db.record(Change.MoveEntry(DefaultPlaylistId, "b", "c"), rig.now)
@@ -537,6 +538,37 @@ class PlaybackCoordinatorTest {
         rig.send(CorePlaybackInput.Pause)
         rig.written()
         assertEquals(14.0, rig.listened(), 0.01)
+    }
+
+    @Test fun remoteFinishFollowsTheCursorOnceLocalPlaybackIsPaused() {
+        for (playing in listOf(false, true)) {
+            val rig = rig(name = "remote-$playing")
+            if (playing) rig.start() else rig.load(play = false)
+            rig.db.record(Change.MarkPlayed("a", PlayedSource.Playback(DefaultPlaylistId)), rig.now)
+            rig.run { playedElsewhere() }
+            assertTrue(rig.coordinator.finished)
+            assertEquals("b", rig.playlist().cursor)
+            if (playing) {
+                assertTrue(rig.coordinator.holdLoaded(rig.player.playWhenReady))
+                rig.send(CorePlaybackInput.Pause)
+            }
+            assertFalse(rig.coordinator.holdLoaded(rig.player.playWhenReady))
+            rig.load(play = false)
+            assertEquals("b", rig.coordinator.entry?.episodeId)
+            assertFalse(rig.player.playWhenReady)
+        }
+    }
+
+    @Test fun remoteFinishOfTheLastEntryClearsAPausedPlayer() {
+        val rig = rig()
+        rig.load(play = false)
+        rig.db.recordAll(listOf(Change.RemoveEntry(DefaultPlaylistId, "b"), Change.RemoveEntry(DefaultPlaylistId, "c"),
+            Change.MarkPlayed("a", PlayedSource.Playback(DefaultPlaylistId))), rig.now)
+        rig.run { playedElsewhere() }
+        assertFalse(rig.coordinator.holdLoaded(rig.player.playWhenReady))
+        rig.load(play = false)
+        assertNull(rig.coordinator.entry)
+        assertFalse(rig.player.playWhenReady)
     }
 
     @Test fun playedElsewhereLeavesOnlyListeningAndUnplayedListensForTheEndAgain() {
