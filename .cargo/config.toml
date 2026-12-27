@@ -1,0 +1,20 @@
+# For every crate here, whichever folder cargo runs in. Release builds don't use it.
+# Tests spend most of their time in these dependencies, so optimize them. Our own crates stay
+# unoptimized, and debug assertions stay on.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.podlist-audio]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
