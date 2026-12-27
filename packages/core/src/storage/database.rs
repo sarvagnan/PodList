@@ -990,6 +990,22 @@ impl LocalDatabase {
             None => ("id", "", String::new()),
         };
         {
+            // A row that would stay the same isn't written again.
+            let unchanged = |website: &str| {
+                format!(
+                    "(episode.subscription_id, episode.guid, episode.title, episode.title_folded,
+                      episode.description, episode.{notes}, episode.published, episode.duration,
+                      episode.audio_url, {website}, episode.artwork_url,
+                      episode.audio_updated_at)
+                     IS (excluded.subscription_id, excluded.guid, excluded.title,
+                      excluded.title_folded, excluded.description, excluded.{notes},
+                      excluded.published, excluded.duration, excluded.audio_url,
+                      excluded.website_url, {artwork}, excluded.audio_updated_at)
+                     AND (excluded.chapters = '[]' OR episode.chapters IS excluded.chapters)"
+                )
+            };
+            let same_with_url = unchanged("episode.website_url");
+            let same = unchanged("excluded.website_url");
             let mut stmt_with_url = tx.prepare(&format!(
                 "INSERT INTO episode (
                     {rowid}id, subscription_id, guid, title, title_folded, description, {notes},
@@ -1020,7 +1036,8 @@ impl LocalDatabase {
                         THEN NULL
                         ELSE episode.chapters_fetched_at
                     END,
-                    audio_updated_at = excluded.audio_updated_at"
+                    audio_updated_at = excluded.audio_updated_at
+                 WHERE NOT ({same_with_url})"
             ))?;
             let mut stmt_preserve_url = tx.prepare(&format!(
                 "INSERT INTO episode (
@@ -1051,7 +1068,8 @@ impl LocalDatabase {
                         THEN NULL
                         ELSE episode.chapters_fetched_at
                     END,
-                    audio_updated_at = excluded.audio_updated_at"
+                    audio_updated_at = excluded.audio_updated_at
+                 WHERE NOT ({same})"
             ))?;
             for row in rows {
                 let (e, derived) = row?;
