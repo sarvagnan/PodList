@@ -7,7 +7,7 @@ publish = false
 [features]
 title-preview = ["storage"]
 default = ["desktop"]
-storage = ["dep:dirs", "dep:memchr", "dep:rusqlite", "dep:sha2"]
+storage = ["dep:dirs", "dep:rusqlite", "dep:sha2"]
 sync = [
   "storage",
   "dep:base64",
@@ -58,7 +58,7 @@ keyring = { version = "3", features = [
   "sync-secret-service"
 ], optional = true }
 podlist-audio = { path = "../audio", optional = true }
-memchr = { version = "2.8", optional = true }
+memchr = "2.8"
 # The same three that ureq uses, for the live connection.
 rustls = { version = "0.23", default-features = false, features = [
   "aws-lc-rs",

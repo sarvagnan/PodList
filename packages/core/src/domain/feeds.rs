@@ -1,9 +1,11 @@
 //! RSS feed parser, polling/backoff policy, and Apple directory normalizer
 //! matching `FeedParser.ts`, `FeedPolling.ts`, `DirectoryResults.ts`, and `FeedXML.swift`.
 
+use memchr::memchr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use url::Url;
 
@@ -399,15 +401,15 @@ fn decode_html_entity(name: &str) -> Option<&'static str> {
     }
 }
 
-fn decode_entities(raw: &str) -> String {
-    if !raw.contains('&') {
-        return raw.to_string();
-    }
+fn decode_entities(raw: &str) -> Cow<'_, str> {
     let bytes = raw.as_bytes();
+    if memchr(b'&', bytes).is_none() {
+        return Cow::Borrowed(raw);
+    }
     let mut out = String::with_capacity(raw.len());
     let mut i = 0usize;
     while i < bytes.len() {
-        let Some(rel) = bytes[i..].iter().position(|&b| b == b'&') else {
+        let Some(rel) = memchr(b'&', &bytes[i..]) else {
             out.push_str(&raw[i..]);
             break;
         };
@@ -415,7 +417,8 @@ fn decode_entities(raw: &str) -> String {
         out.push_str(&raw[i..amp]);
         let mut j = amp + 1;
         let mut matched_end: Option<usize> = None;
-        let mut replacement: Option<String> = None;
+        let mut buf = [0u8; 4];
+        let mut replacement: Option<&str> = None;
         if j < bytes.len() {
             if bytes[j] == b'#' {
                 j += 1;
@@ -444,9 +447,9 @@ fn decode_entities(raw: &str) -> String {
                                 || (0xd800..=0xdfff).contains(&cp)
                                 || (cp < 32 && !matches!(cp, 9 | 10 | 13))
                             {
-                                replacement = Some(String::new());
+                                replacement = Some("");
                             } else if let Some(ch) = char::from_u32(cp) {
-                                replacement = Some(ch.to_string());
+                                replacement = Some(ch.encode_utf8(&mut buf));
                             }
                         }
                     }
@@ -469,9 +472,9 @@ fn decode_entities(raw: &str) -> String {
                                 || (0xd800..=0xdfff).contains(&cp)
                                 || (cp < 32 && !matches!(cp, 9 | 10 | 13))
                             {
-                                replacement = Some(String::new());
+                                replacement = Some("");
                             } else if let Some(ch) = char::from_u32(cp) {
-                                replacement = Some(ch.to_string());
+                                replacement = Some(ch.encode_utf8(&mut buf));
                             }
                         }
                     }
@@ -485,14 +488,14 @@ fn decode_entities(raw: &str) -> String {
                 if bytes.get(j) == Some(&b';') {
                     matched_end = Some(j + 1);
                     if let Some(decoded) = decode_html_entity(&raw[start..j]) {
-                        replacement = Some(decoded.to_string());
+                        replacement = Some(decoded);
                     }
                 }
             }
         }
         if let Some(end) = matched_end {
             if let Some(rep) = replacement {
-                out.push_str(&rep);
+                out.push_str(rep);
             } else {
                 out.push_str(&raw[amp..end]);
             }
@@ -502,34 +505,47 @@ fn decode_entities(raw: &str) -> String {
             i = amp + 1;
         }
     }
-    out
+    Cow::Owned(out)
 }
 
-fn normalize_newlines(source: &str) -> String {
-    if !source.contains('\r') {
-        return source.to_string();
+/// Copies only when there is text already.
+fn append<'a>(text: &mut Cow<'a, str>, more: Cow<'a, str>) {
+    if text.is_empty() {
+        *text = more;
+    } else {
+        text.to_mut().push_str(&more);
     }
+}
+
+fn normalize_newlines(source: &str) -> Cow<'_, str> {
+    let Some(mut at) = memchr(b'\r', source.as_bytes()) else {
+        return Cow::Borrowed(source);
+    };
     let mut out = String::with_capacity(source.len());
-    let mut chars = source.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(c);
-        }
+    let mut rest = source;
+    loop {
+        out.push_str(&rest[..at]);
+        out.push('\n');
+        rest = &rest[at + 1..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+        let Some(next) = memchr(b'\r', rest.as_bytes()) else {
+            out.push_str(rest);
+            return Cow::Owned(out);
+        };
+        at = next;
     }
-    out
 }
 
 fn find_marker(bytes: &[u8], from: usize, marker: &[u8]) -> Option<usize> {
-    bytes
-        .get(from..)?
-        .windows(marker.len())
-        .position(|w| w == marker)
-        .map(|rel| from + rel + marker.len())
+    let mut at = from;
+    loop {
+        let rest = bytes.get(at..)?;
+        let start = memchr(*marker.first()?, rest)?;
+        if rest[start..].starts_with(marker) {
+            return Some(at + start + marker.len());
+        }
+        at += start + 1;
+    }
 }
 
 fn skip_declaration(bytes: &[u8], pos: &mut usize) -> Result<(), FeedParseError> {
@@ -561,27 +577,27 @@ fn skip_declaration(bytes: &[u8], pos: &mut usize) -> Result<(), FeedParseError>
     Err(FeedParseError("Unclosed XML declaration".into()))
 }
 
-struct Fields {
+/// Tag names with the attributes they are read from.
+type Attributes = &'static [(&'static str, &'static str)];
+
+struct Fields<'a> {
     wanted: &'static [&'static str],
-    attr_map: &'static [(&'static str, &'static str)],
-    seen: HashSet<String>,
-    values: HashMap<String, String>,
+    attr_map: Attributes,
+    /// Every field that was opened, with its value once it has one.
+    values: Vec<(&'a str, Option<Cow<'a, str>>)>,
 }
 
-impl Fields {
-    fn new(
-        wanted: &'static [&'static str],
-        attr_map: &'static [(&'static str, &'static str)],
-    ) -> Self {
+impl<'a> Fields<'a> {
+    fn new(wanted: &'static [&'static str], attr_map: Attributes) -> Self {
         Self {
             wanted,
             attr_map,
-            seen: HashSet::new(),
-            values: HashMap::new(),
+            values: Vec::with_capacity(wanted.len() + attr_map.len()),
         }
     }
 
-    fn open(&mut self, name: &str, attrs: &HashMap<String, String>) -> bool {
+    /// `attrs` hold their undecoded values, and the last of a name counts.
+    fn open(&mut self, name: &'a str, attrs: &[(&'a str, &'a str)]) -> bool {
         let is_wanted = self.wanted.contains(&name);
         let attr_name = self
             .attr_map
@@ -591,25 +607,39 @@ impl Fields {
         if !is_wanted && attr_name.is_none() {
             return false;
         }
-        if !self.seen.insert(name.to_string()) {
+        if self.values.iter().any(|(seen, _)| *seen == name) {
             return false;
         }
+        self.values.push((name, None));
         if let Some(attr) = attr_name
-            && let Some(val) = attrs.get(attr)
+            && let Some((_, raw)) = attrs.iter().rfind(|(key, _)| *key == attr)
         {
-            self.set(name, val.clone());
+            self.set(name, decode_entities(raw));
         }
         is_wanted
     }
 
-    fn set(&mut self, name: &str, value: String) {
-        if !value.is_empty() {
-            self.values.insert(name.to_string(), value);
+    fn set(&mut self, name: &str, value: Cow<'a, str>) {
+        if !value.is_empty()
+            && let Some((_, slot)) = self.values.iter_mut().find(|(seen, _)| *seen == name)
+        {
+            *slot = Some(value);
         }
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.values.get(name).map(String::as_str)
+        self.values
+            .iter()
+            .find(|(seen, _)| *seen == name)
+            .and_then(|(_, value)| value.as_deref())
+    }
+
+    fn take(&mut self, name: &str) -> Option<String> {
+        self.values
+            .iter_mut()
+            .find(|(seen, _)| *seen == name)
+            .and_then(|(_, value)| value.take())
+            .map(Cow::into_owned)
     }
 }
 
@@ -647,21 +677,21 @@ const ITEM_ATTRS: &[(&str, &str)] = &[
     ("podcast:chapters", "url"),
 ];
 
-struct FeedHandler {
-    root: Option<String>,
+struct FeedHandler<'a> {
+    root: Option<&'a str>,
     depth: usize,
     channel_seen: bool,
     in_channel: bool,
-    channel: Fields,
+    channel: Fields<'a>,
     image_seen: bool,
     in_image: bool,
-    image: Fields,
-    item: Option<Fields>,
+    image: Fields<'a>,
+    item: Option<Fields<'a>>,
     episodes: Vec<ParsedEpisode>,
-    active_field: Option<(FieldTarget, String, usize, String)>,
+    active_field: Option<(FieldTarget, &'a str, usize, Cow<'a, str>)>,
 }
 
-impl FeedHandler {
+impl<'a> FeedHandler<'a> {
     fn new() -> Self {
         Self {
             root: None,
@@ -678,7 +708,7 @@ impl FeedHandler {
         }
     }
 
-    fn open(&mut self, name: String, attrs: HashMap<String, String>) {
+    fn open(&mut self, name: &'a str, attrs: &[(&'a str, &'a str)]) {
         self.depth += 1;
         if self.active_field.is_some() {
             return;
@@ -720,35 +750,35 @@ impl FeedHandler {
         };
         if let Some(target) = target {
             let capture = match target {
-                FieldTarget::Channel => self.channel.open(&name, &attrs),
-                FieldTarget::Image => self.image.open(&name, &attrs),
-                FieldTarget::Item => self.item.as_mut().is_some_and(|f| f.open(&name, &attrs)),
+                FieldTarget::Channel => self.channel.open(name, attrs),
+                FieldTarget::Image => self.image.open(name, attrs),
+                FieldTarget::Item => self.item.as_mut().is_some_and(|f| f.open(name, attrs)),
             };
             if capture {
-                self.active_field = Some((target, name, self.depth, String::new()));
+                self.active_field = Some((target, name, self.depth, Cow::Borrowed("")));
             }
         }
     }
 
-    fn text(&mut self, chunk: String) {
+    fn text(&mut self, chunk: Cow<'a, str>) {
         if let Some((_, _, field_depth, buf)) = self.active_field.as_mut()
             && self.depth == *field_depth
         {
-            buf.push_str(&chunk);
+            append(buf, chunk);
         }
     }
 
-    fn close(&mut self, name: String) {
+    fn close(&mut self, name: &str) {
         if let Some((_, _, field_depth, _)) = self.active_field.as_ref()
             && self.depth == *field_depth
             && let Some((target, field_name, _, buf)) = self.active_field.take()
         {
             match target {
-                FieldTarget::Channel => self.channel.set(&field_name, buf),
-                FieldTarget::Image => self.image.set(&field_name, buf),
+                FieldTarget::Channel => self.channel.set(field_name, buf),
+                FieldTarget::Image => self.image.set(field_name, buf),
                 FieldTarget::Item => {
                     if let Some(f) = self.item.as_mut() {
-                        f.set(&field_name, buf);
+                        f.set(field_name, buf);
                     }
                 }
             }
@@ -756,28 +786,26 @@ impl FeedHandler {
         if self.in_channel
             && self.depth == 3
             && name == "item"
-            && let Some(it) = self.item.take()
-            && let Some(audio) = it.get("enclosure")
+            && let Some(mut it) = self.item.take()
+            && let Some(audio_url) = it.take("enclosure")
         {
             self.episodes.push(ParsedEpisode {
-                guid: it.get("guid").unwrap_or(audio).to_string(),
+                guid: it.take("guid").unwrap_or_else(|| audio_url.clone()),
                 title: it
-                    .get("title")
-                    .or_else(|| it.get("itunes:title"))
-                    .unwrap_or("Untitled episode")
-                    .to_string(),
+                    .take("title")
+                    .or_else(|| it.take("itunes:title"))
+                    .unwrap_or_else(|| "Untitled episode".to_string()),
                 description: it
-                    .get("content:encoded")
-                    .or_else(|| it.get("description"))
-                    .or_else(|| it.get("itunes:summary"))
-                    .unwrap_or("")
-                    .to_string(),
+                    .take("content:encoded")
+                    .or_else(|| it.take("description"))
+                    .or_else(|| it.take("itunes:summary"))
+                    .unwrap_or_default(),
                 published: parse_date(it.get("pubDate")),
                 duration: parse_duration(it.get("itunes:duration")),
-                audio_url: audio.to_string(),
-                link: it.get("link").map(str::to_string),
-                artwork_url: it.get("itunes:image").map(str::to_string),
-                chapters_url: it.get("podcast:chapters").map(str::to_string),
+                audio_url,
+                link: it.take("link"),
+                artwork_url: it.take("itunes:image"),
+                chapters_url: it.take("podcast:chapters"),
             });
         }
         if self.in_channel && self.depth == 3 && name == "image" {
@@ -789,33 +817,48 @@ impl FeedHandler {
         self.depth = self.depth.saturating_sub(1);
     }
 
-    fn finish(self) -> Result<ParsedFeed, FeedParseError> {
-        if self.root.as_deref() != Some("rss") || !self.channel_seen {
+    fn finish(mut self) -> Result<ParsedFeed, FeedParseError> {
+        if self.root != Some("rss") || !self.channel_seen {
             return Err(FeedParseError("Not an RSS feed: no <rss><channel>".into()));
         }
-        let Some(title) = self.channel.get("title") else {
+        let Some(title) = self.channel.take("title") else {
             return Err(FeedParseError("The feed has no title".into()));
         };
         Ok(ParsedFeed {
-            title: title.to_string(),
+            title,
             author: self
                 .channel
-                .get("itunes:author")
-                .or_else(|| self.channel.get("itunes:owner"))
-                .map(str::to_string),
+                .take("itunes:author")
+                .or_else(|| self.channel.take("itunes:owner")),
             description: self
                 .channel
-                .get("description")
-                .or_else(|| self.channel.get("itunes:summary"))
-                .map(str::to_string),
+                .take("description")
+                .or_else(|| self.channel.take("itunes:summary")),
             artwork_url: self
                 .channel
-                .get("itunes:image")
-                .or_else(|| self.image.get("url"))
-                .map(str::to_string),
+                .take("itunes:image")
+                .or_else(|| self.image.take("url")),
             episodes: self.episodes,
-            link: self.channel.get("link").map(str::to_string),
+            link: self.channel.take("link"),
         })
+    }
+}
+
+/// Hands over the text before a tag.
+fn flush<'a>(pending: &mut Cow<'a, str>, handler: &mut FeedHandler<'a>) {
+    match std::mem::take(pending) {
+        Cow::Borrowed(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                handler.text(decode_entities(trimmed));
+            }
+        }
+        Cow::Owned(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                handler.text(Cow::Owned(decode_entities(trimmed).into_owned()));
+            }
+        }
     }
 }
 
@@ -824,32 +867,21 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
         return Err(FeedParseError("XML is too large".into()));
     }
     let normalized = normalize_newlines(xml);
+    let normalized: &str = &normalized;
     let bytes = normalized.as_bytes();
     let mut handler = FeedHandler::new();
 
-    let mut stack: Vec<String> = Vec::with_capacity(16);
-    let mut pending = String::new();
+    let mut stack: Vec<&str> = Vec::with_capacity(16);
+    let mut attrs: Vec<(&str, &str)> = Vec::new();
+    let mut pending = Cow::Borrowed("");
     let mut p = 0usize;
-
-    let flush = |pending: &mut String, handler: &mut FeedHandler| {
-        if pending.is_empty() {
-            return;
-        }
-        let trimmed = pending.trim();
-        if !trimmed.is_empty() {
-            handler.text(decode_entities(trimmed));
-        }
-        pending.clear();
-    };
 
     while p < bytes.len() {
         if bytes[p] != b'<' {
-            let next_lt = bytes[p..]
-                .iter()
-                .position(|&b| b == b'<')
+            let next_lt = memchr(b'<', &bytes[p..])
                 .map(|r| p + r)
                 .unwrap_or(bytes.len());
-            pending.push_str(&normalized[p..next_lt]);
+            append(&mut pending, Cow::Borrowed(&normalized[p..next_lt]));
             p = next_lt;
             continue;
         }
@@ -857,9 +889,7 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
         let next = bytes.get(p + 1).copied().unwrap_or(0);
         if next == b'/' {
             flush(&mut pending, &mut handler);
-            let gt = bytes[p + 2..]
-                .iter()
-                .position(|&b| b == b'>')
+            let gt = memchr(b'>', &bytes[p + 2..])
                 .map(|r| p + 2 + r)
                 .ok_or_else(|| FeedParseError("Unclosed XML token".into()))?;
             p = gt + 1;
@@ -874,7 +904,7 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
                 flush(&mut pending, &mut handler);
                 let end = find_marker(bytes, p + 9, b"]]>")
                     .ok_or_else(|| FeedParseError("Unclosed XML token".into()))?;
-                handler.text(normalized[p + 9..end - 3].to_string());
+                handler.text(Cow::Borrowed(&normalized[p + 9..end - 3]));
                 p = end;
             } else {
                 skip_declaration(bytes, &mut p)?;
@@ -897,8 +927,8 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
             if p == name_start {
                 return Err(FeedParseError("Missing tag name".into()));
             }
-            let name = normalized[name_start..p].to_string();
-            let mut attrs = HashMap::new();
+            let name = &normalized[name_start..p];
+            attrs.clear();
             let mut self_closing = false;
             loop {
                 while p < bytes.len() && bytes[p].is_ascii_whitespace() {
@@ -927,7 +957,7 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
                 if p == key_start {
                     return Err(FeedParseError("Invalid attribute".into()));
                 }
-                let key = normalized[key_start..p].to_string();
+                let key = &normalized[key_start..p];
                 while p < bytes.len() && bytes[p].is_ascii_whitespace() {
                     p += 1;
                 }
@@ -941,13 +971,11 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
                     {
                         p += 1;
                         let val_start = p;
-                        let close = bytes[p..]
-                            .iter()
-                            .position(|&b| b == quote)
+                        let close = memchr(quote, &bytes[p..])
                             .map(|r| p + r)
                             .ok_or_else(|| FeedParseError("Unclosed attribute".into()))?;
                         let trimmed = normalized[val_start..close].trim();
-                        attrs.insert(key, decode_entities(trimmed));
+                        attrs.push((key, trimmed));
                         p = close + 1;
                     }
                 }
@@ -955,7 +983,7 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
             if !self_closing && stack.len() > 100 {
                 return Err(FeedParseError("XML nesting is too deep".into()));
             }
-            handler.open(name.clone(), attrs);
+            handler.open(name, &attrs);
             if self_closing {
                 handler.close(name);
             } else {
