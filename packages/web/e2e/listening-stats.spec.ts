@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 // @ts-expect-error: shared fixture helper
 import { startDemo } from "../ui-flows/demo.mjs"
+import { heard, watchAudio } from "./support/recovery.ts"
 
 let demo: { base: string; stop: () => void }
 test.afterEach(() => demo?.stop())
@@ -11,12 +12,15 @@ test("real playback records a permanent listening total without counting a skip"
   test.setTimeout(45_000)
   demo = await startDemo()
   await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(watchAudio)
   await page.goto(`${demo.base}/playlists/default`)
   await page.getByRole("button", { name: "Play Joinery without screws from here" }).click()
   const player = page.getByRole("region", { name: "Now playing" })
   await expect(player.getByRole("button", { name: "Pause", exact: true })).toBeVisible()
-  // Pausing flushes the pending report, so no 15-second timer is needed.
-  await page.waitForTimeout(1800)
+  // Pause appears while buffering. Wait for timeupdate samples before the seek flushes them.
+  await expect
+    .poll(async () => (await heard(page)).moved, { timeout: 15_000, intervals: [200] })
+    .toBeGreaterThanOrEqual(2)
   await player.getByRole("button", { name: "Forward 30 seconds", exact: true }).click()
   await player.getByRole("button", { name: "Pause", exact: true }).click()
   await expect(player.getByRole("button", { name: "Play", exact: true })).toBeVisible()
