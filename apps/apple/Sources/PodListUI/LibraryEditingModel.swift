@@ -320,14 +320,14 @@ public final class LibraryEditingModel {
         guard !busy, importTask == nil, resuming || importReady else { return }
         // This unstructured task belongs to the editor, not the sheet's lifetime.
         importReady = false; busy = true; importPaused = false; importCancellationRequested = false; saveImport()
-        importTask = Task { await performImport(); importTask = nil }
+        importTask = Task { await performImport(importFeeds); importTask = nil }
     }
     public func importSelected() async {
         guard !busy, importReady else { return }
         busy = true; importReady = false; importPaused = false; importCancellationRequested = false
-        await performImport()
+        await performImport(importFeeds)
     }
-    private func performImport() async {
+    private func performImport(_ feeds: [String]) async {
         error = nil; saveImport()
         defer { busy = false }
         do {
@@ -336,19 +336,19 @@ public final class LibraryEditingModel {
                 // Serialize the whole batch with other edits. The successful subset
                 // becomes one history step, including when some feeds fail.
                 try await edits.performExternal {
-                    try await self.performImportFeeds(group: group)
+                    try await self.performImportFeeds(feeds, group: group)
                     let subscriptions = group.subscriptions
                     guard !subscriptions.isEmpty else { return nil }
                     return NamedEdit(name: "Import Podcasts", changes: [], reload: true,
                         action: { for sub in subscriptions.reversed() { try await source.unsubscribe(sub.id) } },
                         inverseAction: { for sub in subscriptions { _ = try await source.subscribe(sub.feedUrl) } }, message: self.notice)
                 }
-            } else { try await performImportFeeds(group: nil) }
+            } else { try await performImportFeeds(feeds, group: nil) }
         } catch { self.error = LibraryMessages.failure(error) }
     }
-    private func performImportFeeds(group: DroppedSubscriptionEdit?) async throws {
+    private func performImportFeeds(_ feeds: [String], group: DroppedSubscriptionEdit?) async throws {
         var known = Set(try await db.readSubscriptions(activeOnly: true).map(\.feedUrl))
-        for feed in importFeeds where importResults[feed] == nil {
+        for feed in feeds where importResults[feed] == nil {
             if importCancellationRequested { break }
             if known.contains(feed) { importResults[feed] = "Already in the Library" }
             else {
@@ -360,7 +360,7 @@ public final class LibraryEditingModel {
             }
             importCompleted = importResults.count; saveImport()
         }
-        if importCancellationRequested {
+        if importPaused {
             importReady = importCompleted < importTotal
             saveImport()
             notice = cancelledImportSummary
@@ -385,11 +385,15 @@ public final class LibraryEditingModel {
             + (importCompleted < importTotal ? " Choose Import to continue the remaining podcasts." : "")
     }
     public func retryImport() async {
-        guard !busy else { return }
-        for feed in importFailed { importResults.removeValue(forKey: feed) }
-        importFailed = []; importFailureReasons = [:]; importReady = true
+        guard !busy, !importFailed.isEmpty else { return }
+        // Keep the unattempted remainder paused in the journal, even during a retry.
+        importPaused = importPaused && importCompleted < importTotal
+        busy = true; importReady = false; importCancellationRequested = false
+        let failed = importFailed
+        for feed in failed { importResults.removeValue(forKey: feed) }
+        importFailed = []; importFailureReasons = [:]
         importCompleted = importResults.count
-        await importSelected()
+        await performImport(failed)
     }
 
 }

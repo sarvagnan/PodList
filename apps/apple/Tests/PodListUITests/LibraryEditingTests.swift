@@ -423,9 +423,13 @@ private actor PausedImportPublisher: PublisherReader {
     var started = false
     var reads = 0
     let pauseAtRead: Int
-    init(pauseAtRead: Int = 1) { self.pauseAtRead = pauseAtRead }
+    let failFirst: Bool
+    init(pauseAtRead: Int = 1, failFirst: Bool = false) {
+        self.pauseAtRead = pauseAtRead; self.failFirst = failFirst
+    }
     func read(_ url: URL) async throws -> Data {
         reads += 1
+        if failFirst && reads == 1 { throw URLError(.notConnectedToInternet) }
         if reads == pauseAtRead {
             started = true
             await withCheckedContinuation { waiting = $0 }
@@ -494,6 +498,35 @@ private actor PausedImportPublisher: PublisherReader {
     #expect(await publisher.reads == 3)
     #expect(try await db.readLibraryMetadata().subscriptions.count == 3)
     #expect(defaults.data(forKey: "PodList.\(scope).opmlImport") == nil)
+}
+
+@MainActor @Test func retryingFailedImportsKeepsUnattemptedFeedsPausedAcrossRelaunch() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true); try await db.ensureState()
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!, scope = UUID().uuidString
+    let publisher = PausedImportPublisher(pauseAtRead: 2, failFirst: true)
+    let source = PodcastLibrary(database: db, publisher: publisher)
+    let editor = LibraryEditingModel(database: db, source: source, scope: scope, defaults: defaults)
+    let failed = "https://example.com/failed", current = "https://example.com/current", pending = "https://example.com/pending"
+    await editor.selectImportFeeds([failed, current, pending], name: "Three.opml")
+    editor.startImport()
+    while editor.busy, !(await publisher.started) { await Task.yield() }
+    try #require(editor.busy)
+    editor.cancelImport()
+    await publisher.release()
+    while editor.busy { await Task.yield() }
+    #expect(editor.importFailed == [failed] && editor.importPaused)
+
+    await editor.retryImport()
+    #expect(editor.importResults == [failed: "Added", current: "Added"])
+    #expect(editor.importPaused && editor.importReady && editor.importCompleted == 2)
+    #expect(await publisher.reads == 3)
+    let reopened = LibraryEditingModel(database: db, source: source, scope: scope, defaults: defaults)
+    reopened.resumeImport()
+    #expect(reopened.importPaused && reopened.importReady && reopened.importFailed.isEmpty)
+    #expect(reopened.importResults[pending] == nil)
+    await reopened.importSelected()
+    #expect(reopened.importResults[pending] == "Added")
+    #expect(try await db.readLibraryMetadata().subscriptions.count == 3)
 }
 
 @MainActor @Test func confirmedImportJournalResumesOnLaunchAndSkipsAlreadyAddedPodcasts() async throws {

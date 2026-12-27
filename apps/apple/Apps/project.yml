@@ -18,11 +18,12 @@ settings:
     CODE_SIGN_STYLE: Automatic
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     ENABLE_USER_SCRIPT_SANDBOXING: YES
-    # The Rust core's iOS static library, one per SDK, from scripts/core/build-ios.sh. Package.swift
+    # The Rust core's static library, one per SDK, from scripts/core/build-ios.sh. Package.swift
     # links it only on macOS, since SwiftPM flags can't name the SDK.
     PODLIST_IOS_CORE_LDFLAGS: "-L$(PROJECT_DIR)/../.build/core/$(PLATFORM_NAME) -lpodlist_core_ffi"
     # That library is arm64 only; Xcode 27 simulators run on Apple silicon.
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
 packages:
   PodList:
     path: ..
@@ -187,6 +188,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.podlist.tv
         INFOPLIST_FILE: tvOS/Info.plist
         TARGETED_DEVICE_FAMILY: "3"
+        OTHER_LDFLAGS: "$(inherited) $(PODLIST_IOS_CORE_LDFLAGS)"
         # No app icon or Top Shelf image yet; tvOS needs a layered brand asset set.
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
 schemes:

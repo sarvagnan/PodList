@@ -24,8 +24,8 @@ let package = Package(
         ]),
         .target(name: "PodListCoreFFI", linkerSettings: [
             .unsafeFlags(["-L", coreDir, "-lpodlist_core_ffi"], .when(platforms: [.macOS])),
-            .linkedFramework("Security", .when(platforms: [.macOS, .iOS])),
-            .linkedFramework("CoreFoundation", .when(platforms: [.macOS, .iOS])),
+            .linkedFramework("Security", .when(platforms: [.macOS, .iOS, .tvOS])),
+            .linkedFramework("CoreFoundation", .when(platforms: [.macOS, .iOS, .tvOS])),
             .linkedFramework("SystemConfiguration", .when(platforms: [.macOS])),
             .linkedLibrary("iconv")
         ]),
