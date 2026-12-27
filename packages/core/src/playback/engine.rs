@@ -1768,8 +1768,10 @@ mod tests {
         player.pass();
         assert_eq!(player.last_worker, 2);
         assert_eq!(player.snapshot.position, 20.0);
-        // The first one is gone, though its host never said anything. Only connecting may
-        // take a while. Waiting for the host would take 30 seconds.
+        // Once the second asks too, only the first can let go of a thread.
+        let _asked = [(); 2].map(|()| host.accept().unwrap_or_else(|e| panic!("{e}")));
+        // The first one is gone, though its host never said anything. Waiting for that
+        // would take 30 seconds.
         let deadline = Instant::now() + Duration::from_secs(20);
         while Arc::strong_count(&player.alive) > 3 {
             assert!(Instant::now() < deadline);

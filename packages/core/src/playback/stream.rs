@@ -2,6 +2,7 @@
 //! HTTP byte-range streams.
 
 mod cache;
+mod connector;
 mod host;
 mod loader;
 mod prefetch;

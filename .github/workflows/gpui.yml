@@ -17,6 +17,7 @@ on:
       - packages/domain/**
       - packages/server-rust/**
       - packages/server/devices/**
+      - packages/socket/**
       - scripts/core/**
 
 concurrency:
@@ -59,16 +60,18 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target/core-ci
-          key: core-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('.cargo/config.toml', 'packages/core*/Cargo.*', 'packages/audio/Cargo.*') }}
-      - name: Format check (packages/core, core-wasm, core-ffi)
+          key: core-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('.cargo/config.toml', 'packages/core*/Cargo.*', 'packages/audio/Cargo.*', 'packages/socket/Cargo.*') }}
+      - name: Format check (packages/socket, core, core-wasm, core-ffi)
         run: |
+          cargo fmt --manifest-path packages/socket/Cargo.toml --check
           cargo fmt --manifest-path packages/core/Cargo.toml --check
           cargo fmt --manifest-path packages/core-wasm/Cargo.toml --check
           cargo fmt --manifest-path packages/core-ffi/Cargo.toml --check
-      - name: Strict Clippy & feature matrix (packages/core, core-wasm, core-ffi)
+      - name: Strict Clippy & feature matrix (packages/socket, core, core-wasm, core-ffi)
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/core-ci
         run: |
+          cargo clippy --locked --all-targets --manifest-path packages/socket/Cargo.toml -- -D warnings
           cargo clippy --locked --all-targets --manifest-path packages/core/Cargo.toml -- -D warnings
           cargo clippy --locked --no-default-features --features "storage,sync" --lib --manifest-path packages/core/Cargo.toml -- -D warnings
           cargo check --locked --target wasm32-unknown-unknown --no-default-features --manifest-path packages/core/Cargo.toml
@@ -78,6 +81,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/core-ci
         run: |
+          cargo test --locked --manifest-path packages/socket/Cargo.toml
           cargo test --locked --manifest-path packages/core/Cargo.toml
           cargo test --locked --manifest-path packages/core-wasm/Cargo.toml
           cargo test --locked --manifest-path packages/core-ffi/Cargo.toml

@@ -1563,6 +1563,7 @@ dependencies = [
  "keyring",
  "memchr",
  "podlist-audio",
+ "podlist-socket",
  "proptest",
  "rcgen",
  "roxmltree",
@@ -1580,6 +1581,13 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zstd",
+]
+
+[[package]]
+name = "podlist-socket"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
