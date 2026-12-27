@@ -96,7 +96,13 @@ public struct RestoredEntries: Equatable, Sendable {
 @MainActor @Observable
 public final class PlaylistEditingModel {
     public private(set) var history = EditHistory<NamedEdit>()
-    public private(set) var busy = false
+    struct PendingEdit: Equatable {
+        let message: String
+        // Keep the original deadline if navigation remounts the feedback row.
+        let showAt = ContinuousClock.now.advanced(by: .milliseconds(500))
+    }
+    private(set) var pendingEdit: PendingEdit?
+    public var busy: Bool { pendingEdit != nil }
     @ObservationIgnored let announcements = FeedbackAnnouncements()
     @ObservationIgnored var playPlacement: () -> PlayPlacement = { .preferred }
     @ObservationIgnored var playlistPlay: () -> PlaylistPlay = { .preferred }
@@ -147,8 +153,9 @@ public final class PlaylistEditingModel {
                                 _ apply: @MainActor () async throws -> NamedEdit?) async throws {
         let origin = EditOrigin.current
         guard !busy else { throw DatabaseFailure(description: "An edit is already in progress. Try again.") }
-        busy = true; error = nil; retryAction = nil; retryKind = nil
-        defer { busy = false }
+        pendingEdit = PendingEdit(message: "Saving…")
+        error = nil; retryAction = nil; retryKind = nil
+        defer { pendingEdit = nil }
         do {
             if var step = try await apply() {
                 step.origin = origin
@@ -220,8 +227,9 @@ public final class PlaylistEditingModel {
             if !recorded { player()?.giveUp(grant) }
         }
         guard !busy, !ended else { return false }
-        busy = true; error = nil; retryAction = nil; retryKind = nil
-        defer { busy = false }
+        pendingEdit = PendingEdit(message: "Saving…")
+        error = nil; retryAction = nil; retryKind = nil
+        defer { pendingEdit = nil }
         let intent = UUID()
         let facts = episodeFactObservers.isEmpty ? [:] : await Self.episodeFacts(factChanges ?? [])
         if !facts.isEmpty { for observer in episodeFactObservers.values { observer(intent, facts, nil) } }
@@ -328,9 +336,10 @@ public final class PlaylistEditingModel {
         let trace = "beginReverse redo=\(redo) step=\(step.name) id=\(step.id)"
         TourEditHistoryTrace.record("\(trace) result=started")
         #endif
-        busy = true; error = nil; retryAction = nil; retryKind = nil
+        pendingEdit = PendingEdit(message: redo ? "Redoing…" : "Undoing…")
+        error = nil; retryAction = nil; retryKind = nil
         return Task { @MainActor [self] in
-            defer { self.busy = false }
+            defer { self.pendingEdit = nil }
             do {
                 #if DEBUG || PODLIST_UI_TOUR
                 if !redo, restored != nil, let input = self.tourUndoInput, input.stepID == step.id {
@@ -584,6 +593,18 @@ public final class PlaylistEditingModel {
             return order.enumerated().map { .moveEntry(playlistId: playlistID, episodeId: $0.element, after: $0.offset > 0 ? order[$0.offset - 1] : nil) }
         }
     }
+    /// Switch queues at the stored cursor, without issuing a Play request.
+    func switchPlaylist(_ id: String) async -> Bool {
+        await edit(name: "Switch Playlist", reload: true) { state in
+            guard let target = state.playlists.first(where: { $0.id == id }) else { return [] }
+            var changes: [Change] = [.setActivePlaylist(playlistId: id)]
+            if target.cursor == nil, let first = target.entries.first {
+                changes.append(.setCursor(playlistId: id, episodeId: first.episodeId))
+            }
+            return changes
+        }
+    }
+
     @discardableResult
     public func playFromHere(playlistID: String, episodeID: String?, undoManager: UndoManager? = nil) async -> Bool {
         await playFromHere(playlistID: playlistID, episodeID: episodeID, requiresActivePlaylist: false, undoManager: undoManager)

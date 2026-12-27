@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import PodListData
 import PodListDomain
@@ -53,8 +54,10 @@ struct PlaybackQueueSummary: Equatable, Sendable {
     }
 
     /// The Entry dragged from this list, unless something else was dropped or the list changed meanwhile.
-    static func dragged(_ values: [EpisodeTransfer], playlistID: String) -> String? {
-        guard values.count == 1, let value = values.first, value.isValid,
+    static func dragged(_ values: [EpisodeTransfer], playlistID: String, copying: Bool = false) -> String? {
+        // An Episode can occur only once in a Playlist. A requested copy
+        // must never move the original Entry.
+        guard !copying, values.count == 1, let value = values.first, value.isValid,
               value.sourcePlaylistID == playlistID, value.episodes.count == 1 else { return nil }
         return value.episodes.first?.episodeID
     }
@@ -80,6 +83,20 @@ struct EpisodeMenuTarget {
     let ids: [String]
     let metadata: EpisodeCommandMetadata?
     var selection: StoreEpisodeRows.Selection? = nil
+
+    @MainActor func podcastDestination(in library: LibraryModel) -> String? {
+        guard ids.count == 1, let id = ids.first else { return nil }
+        let subscriptionID: String?
+        if let summary = selection?.summary, summary.id == id {
+            subscriptionID = summary.subscriptionID
+        } else if let detail = selection?.detail, detail.episode.id == id {
+            subscriptionID = detail.episode.subscriptionId
+        } else {
+            subscriptionID = metadata?.id == id ? metadata?.subscriptionID : nil
+        }
+        guard let subscriptionID, library.activeSubscription(subscriptionID) != nil else { return nil }
+        return subscriptionID
+    }
 }
 
 private struct NowPlayingQueueSelectionKey: FocusedValueKey {
@@ -130,10 +147,10 @@ struct NowPlayingQueue: SwiftUI.View {
     let focus: NowPlayingFocusBindings
     private var editing: PlaylistEditingModel? { app.editing }
     let openPlaylist: () -> Void
+    let presentation: NowPlayingPresentation
     @Environment(\.libraryEditOrigin) private var origin
     @State private var contents: Contents?
     @State private var contentsInput: NowPlayingQueueInput?
-    @State private var switching = false
     @State private var selected: String?
     @State private var selectedMetadata: EpisodeCommandMetadata?
 
@@ -142,6 +159,7 @@ struct NowPlayingQueue: SwiftUI.View {
         let _ = app.nowPlayingListBodyEvaluated?(.upNext)
         #endif
         let input = NowPlayingQueueInput(identity: library.snapshotIdentity, loaded: controller.queueTarget)
+        let switching = presentation.choosingPlaylist
         let selectedCommand = if !switching, contentsInput == input, let selected, let contents,
                                  let index = contents.rowIndex[selected] {
             command(contents.rows[index], contents: contents, loaded: input.loaded,
@@ -158,9 +176,10 @@ struct NowPlayingQueue: SwiftUI.View {
                 }
                 Spacer()
                 Button(switching ? "Done" : "Switch Playlist", systemImage: switching ? "checkmark" : "music.note.list") {
-                    switching.toggle()
+                    presentation.choosingPlaylist.toggle()
                 }
                 .disabled(editing == nil || contents == nil)
+                .help(switching ? "Return to Up Next" : "Choose a Playlist without starting playback")
                 .accessibilityIdentifier("nowPlaying.switchPlaylist")
                 .modifier(focus.modifier(.upNext, enabled: editing != nil && contents != nil))
             }
@@ -170,8 +189,12 @@ struct NowPlayingQueue: SwiftUI.View {
             } else {
                 ProgressView("Loading Up Next…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Button("Open Active Playlist", action: openPlaylist)
-                .buttonStyle(.borderless)
+            Button(action: openPlaylist) {
+                Text("Open Active Playlist").foregroundStyle(MacRowAccentStyle())
+                    .frame(minHeight: 20).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Show the Active Playlist in the Library")
         }
         .padding(.horizontal, 20).padding(.vertical, 16)
         .focusedSceneValue(\.podListQueueSelection, selectedCommand)
@@ -214,7 +237,8 @@ struct NowPlayingQueue: SwiftUI.View {
     @ViewBuilder private func queue(_ contents: Contents, loaded: PlaybackQueueTarget?) -> some SwiftUI.View {
         Text(contents.summary.countText).macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
         if contents.rows.isEmpty {
-            ContentUnavailableView("No Upcoming Entries", systemImage: "music.note.list")
+            PodListEmptyState("No Upcoming Entries", systemImage: "music.note.list",
+                              description: "Use Play Next on an Episode to add it here.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Table(of: Row.self, selection: $selected) {
@@ -253,8 +277,8 @@ struct NowPlayingQueue: SwiftUI.View {
                 if let id = ids.first, let index = contents.rowIndex[id] {
                     let action = command(contents.rows[index], contents: contents, loaded: loaded)
                     Button("Play from Here") { action.play(editing) }
-                    Button("Move Up") { action.move(editing, down: false) }.disabled(!action.canMoveUp)
-                    Button("Move Down") { action.move(editing, down: true) }.disabled(!action.canMoveDown)
+                    if action.canMoveUp { Button("Move Up") { action.move(editing, down: false) } }
+                    if action.canMoveDown { Button("Move Down") { action.move(editing, down: true) } }
                     Button("Remove from Playlist") { action.remove(editing) }
                 }
             } primaryAction: { ids in
@@ -272,7 +296,7 @@ struct NowPlayingQueue: SwiftUI.View {
             LazyVStack(spacing: 4) {
                 ForEach(choices) { choice in
                     Button {
-                        if choice.active { switching = false }
+                        if choice.active { presentation.choosingPlaylist = false }
                         else { switchPlaylist(choice.id) }
                     } label: {
                         HStack {
@@ -280,7 +304,7 @@ struct NowPlayingQueue: SwiftUI.View {
                             Spacer()
                             if choice.active { Image(systemName: "checkmark").accessibilityHidden(true) }
                         }
-                        .frame(maxWidth: .infinity).contentShape(Rectangle()).padding(5)
+                        .padding(5).frame(maxWidth: .infinity, minHeight: 20).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityAddTraits(choice.active ? .isSelected : [])
                     .disabled(editing?.busy != false)
@@ -291,7 +315,7 @@ struct NowPlayingQueue: SwiftUI.View {
 
     private func drop(_ values: [EpisodeTransfer], at index: Int, contents: Contents, loaded: PlaybackQueueTarget?) {
         guard let editing, !editing.busy,
-              let id = NowPlayingQueueCommand.dragged(values, playlistID: contents.playlistID) else { return }
+              let id = NowPlayingQueueCommand.dragged(values, playlistID: contents.playlistID, copying: NSEvent.modifierFlags.contains(.option)) else { return }
         let before = contents.rows.indices.contains(index) ? contents.rows[index].id : nil
         EditOrigin.start(origin) {
             await editing.moveInQueue(playlistID: contents.playlistID, episodeID: id, loaded: loaded, before: before)
@@ -306,15 +330,7 @@ struct NowPlayingQueue: SwiftUI.View {
     private func switchPlaylist(_ id: String) {
         guard let editing else { return }
         EditOrigin.start(origin) {
-            let changed = await editing.edit(name: "Switch Playlist", reload: true) { state in
-                guard let target = state.playlists.first(where: { $0.id == id }) else { return [] }
-                var changes: [Change] = [.setActivePlaylist(playlistId: id)]
-                if target.cursor == nil, let first = target.entries.first {
-                    changes.append(.setCursor(playlistId: id, episodeId: first.episodeId))
-                }
-                return changes
-            }
-            if changed { switching = false }
+            if await editing.switchPlaylist(id) { presentation.choosingPlaylist = false }
         }
     }
 

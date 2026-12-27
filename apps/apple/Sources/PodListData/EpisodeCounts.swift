@@ -13,7 +13,7 @@ package enum EpisodeCountRequest: Equatable, Sendable {
 
     init?(_ list: EpisodeListQuery) {
         switch list {
-        case let .view(view, _, search) where search.map(Mentions.words)?.isEmpty != false:
+        case let .view(view, _, search, _) where search.map(Mentions.words)?.isEmpty != false:
             self.init(view)
         case let .playlist(id, search) where search.map(Mentions.words)?.isEmpty != false:
             self = .playlist(id)

@@ -1,7 +1,21 @@
 #if os(macOS)
 import Foundation
+import SwiftUI
 import Testing
 @testable import PodListUI
+
+@Test @MainActor func podcastNameLinkKeepsItsMinimumTargetAndGrowsWithText() {
+    for font in [Font.headline, .subheadline] {
+        for title in ["Market Hours", "I"] {
+            let link = PodcastNameLinkButton(title: title, font: font) {}
+            let size = NSHostingView(rootView: link).fittingSize
+            #expect(size.width >= 20)
+            #expect(size.height >= 20)
+            let enlarged = NSHostingView(rootView: link.environment(\.macTextScale, 2)).fittingSize
+            #expect(enlarged.height > size.height)
+        }
+    }
+}
 
 @MainActor private func textSizeDefaults() -> (UserDefaults, String) {
     let suite = "PodListTextSizeTests-\(UUID().uuidString)"

@@ -59,10 +59,10 @@ public struct PodListWindow: SwiftUI.View {
         .frame(minWidth: 760, minHeight: 500)
         .onGeometryChange(for: Double.self) { $0.size.width } action: { width in
             guard width.isFinite, width > 0 else { return }
-            // Only the pane and toolbar breakpoints affect this root. Leave
-            // per-pixel sizing to the table and split view during a resize.
+            // Leave per-pixel sizing to the table and split view during a resize.
             if let old = paneLayoutWidth,
                (old >= LibraryPanes.threePaneWidth) == (width >= LibraryPanes.threePaneWidth),
+               LibraryToolbarLayout.widthBand(old) == LibraryToolbarLayout.widthBand(width),
                (old <= 1_100) == (width <= 1_100) { return }
             paneLayoutWidth = width
             if contextLoaded { updatePanes(.layoutChanged) }
@@ -195,7 +195,8 @@ public struct PodListWindow: SwiftUI.View {
         let storeRequest = app.database.flatMap {
             StoreEpisodeRequest.make(database: $0, destination: window.destination, search: window.search,
                                      podcastPage: window.isPodcastPage, library: library,
-                                     playlistTab: window.playlistTab, isTrashed: deletedPlaylist != nil, podcastFeed: window.podcastFeed)
+                                     playlistTab: window.playlistTab, isTrashed: deletedPlaylist != nil, podcastFeed: window.podcastFeed,
+                                     displaySort: window.displaySort)
         }
         let sidebarInput = SidebarCounts.Input(library: library, database: app.database)
         let stored = storeRequest == nil ? nil : storeRows
@@ -301,10 +302,8 @@ public struct PodListWindow: SwiftUI.View {
             reconcileSelection(library)
         }
         .onChange(of: window.listID) { _, _ in reconcileSelection(library) }
-        .onChange(of: window.selection) { _, selected in
-            if !selected.isEmpty, window.supportsEpisodeInspector {
-                openInspectorForSelection()
-            }
+        .onChange(of: window.inspectorSelection) { previous, current in
+            if current.opensInspector(after: previous) { openInspectorForSelection() }
         }
         .onChange(of: showsEpisodeInspector) { _, _ in updatePanes(.layoutChanged) }
         .onChange(of: deletedPlaylist?.id) { _, _ in reconcileSelection(library) }
@@ -357,10 +356,12 @@ public struct PodListWindow: SwiftUI.View {
         let showsEpisodeInspector = window.supportsEpisodeInspector
         let playlist = toolbarPlaylist(library)
         let hasPlaylistSections = app.editing != nil && (playlist != nil || deletedPlaylist != nil)
-        let sectionsBelowToolbar = hasPlaylistSections && (paneLayoutWidth ?? .infinity) <= 1_100
+        let toolbar = LibraryToolbarLayout(width: paneLayoutWidth ?? .infinity,
+                                           sidebar: sidebarVisible ? window.paneWidths.sidebar : nil,
+                                           playlist: hasPlaylistSections, podcast: isPodcastPage)
         let title = podcastFeed == nil ? deletedPlaylist?.name ?? library.title(window.destination) : "Podcast"
         return VStack(spacing: 0) {
-            if sectionsBelowToolbar {
+            if toolbar.sectionsBelowToolbar {
                 playlistSections(isTrashed: deletedPlaylist != nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.top, 8)
@@ -420,7 +421,7 @@ public struct PodListWindow: SwiftUI.View {
                         .accessibilityLabel("Back to Library")
                 }
             }
-            if hasPlaylistSections && !sectionsBelowToolbar {
+            if hasPlaylistSections && !toolbar.sectionsBelowToolbar {
                 // A principal item recentres in the space left by the Inspector.
                 // Keep the section picker in the same toolbar run as Play.
                 ToolbarItem(placement: .primaryAction) {
@@ -428,18 +429,24 @@ public struct PodListWindow: SwiftUI.View {
                 }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
-            if let editing = app.editing, showsEpisodeInspector {
+            if let editing = app.editing, showsEpisodeInspector || hasPlaylistSections {
                 EpisodeToolbar(selection: episodeSelection, editing: editing, presentation: playlistPresentation,
                                app: app, origin: origin, playlist: playlist,
                                editView: toolbarView(library).map { view in { editView(view) } })
             }
-            if let scope = toolbarSearchScope {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-                ToolbarItem(placement: .primaryAction) {
-                    LibraryToolbarSearch(text: $window.search, scope: scope)
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ToolbarItem(placement: .primaryAction) {
+                // Keep the section picker and Play under the pointer in History and Timeline.
+                if let scope = toolbarSearchScope {
+                    LibraryToolbarSearch(text: $window.search, scope: scope, available: toolbar.searchWidth)
+                } else {
+                    Color.clear.frame(width: toolbar.searchWidth + 20, height: 1)
+                        .accessibilityHidden(true).allowsHitTesting(false)
                 }
             }
-            if showsEpisodeInspector {
+            .sharedBackgroundVisibility(.hidden)
+            if showsEpisodeInspector || hasPlaylistSections {
+                // Keep Play and the section picker in place on the Timeline.
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {
                     EpisodeInspectorToggle(selection: episodeSelection, inspector: inspectorState)
@@ -528,7 +535,12 @@ public struct PodListWindow: SwiftUI.View {
                     }, set: { ids.wrappedValue = $0.map { [$0] } ?? [] })
                     List(views, id: \.id, selection: selection) { view in
                         HStack(spacing: 10) {
-                            Label(view.name, systemImage: "line.3.horizontal.decrease")
+                            Label {
+                                Text(view.name)
+                            } icon: {
+                                Image(systemName: "line.3.horizontal.decrease")
+                                    .foregroundStyle(MacRowAccentStyle())
+                            }
                             Spacer()
                             SavedViewCountLabel(counts: sidebarCounts, id: view.id, selected: window.selection.contains(view.id))
                         }.frame(minHeight: 44).padding(.vertical, 4)
@@ -982,8 +994,19 @@ private struct LibrarySearchShortcut: SwiftUI.View {
     let window: WindowModel
 
     var body: some SwiftUI.View {
-        // Window shortcuts are resolved ahead of the app-wide Find menu.
-        Button(PodListShortcut.searchLibrary.title, action: window.openLibrarySearch)
+        Button(PodListShortcut.searchLibrary.title) {
+            // A single-line field editor (including the list filter) has no
+            // Find panel. Preserve native Find inside selectable document text.
+            if let text = NSApp.keyWindow?.firstResponder as? NSTextView, !text.isFieldEditor {
+                let find = NSMenuItem(title: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
+                find.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+                if text.validateMenuItem(find) {
+                    text.performFindPanelAction(find)
+                    return
+                }
+            }
+            window.openLibrarySearch()
+        }
             .keyboardShortcut(PodListShortcut.searchLibrary.shortcut).focusable(false)
             .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
             .disabled(!appearsActive)
@@ -1033,8 +1056,11 @@ struct LibraryEpisodeSelection {
     /// Whether the Inspector has an Episode to show. A stored selection is read only for whether it is empty,
     /// so its later detail and facts don't re-run the Inspector pane, its toggles or their bindings.
     var hasInspectorSelection: Bool {
-        let hasStoredSelection = stored?.hasSelection
+        let hasStoredSelection = stored?.hasInspectorSelection
         if storedSource != nil, let hasStoredSelection { return hasStoredSelection }
+        // SwiftUI can evaluate the pane before the replacement query starts.
+        if let stored, deletedPlaylist == nil, !window.isPodcastPage,
+           stored.keepsInspectorDuringFilterChange(in: window) { return true }
         return resolve().hasInspectorSelection
     }
 
@@ -1195,7 +1221,7 @@ private struct EpisodeInspectorToggle: SwiftUI.View {
         let toggle = inspector.toggle(hasSelection: hasSelection)
         let title = toggle.wrappedValue ? "Hide Inspector" : "Show Inspector"
         Button(title, systemImage: "sidebar.right") { toggle.wrappedValue.toggle() }
-            .disabled(!inspector.canToggle(hasSelection: hasSelection))
+            .disabled(!selection.window.supportsEpisodeInspector || !inspector.canToggle(hasSelection: hasSelection))
             .help("Show or hide Inspector (⌥⌘I)")
             .accessibilityLabel(title)
             .accessibilityIdentifier("library.inspector")
@@ -1353,6 +1379,7 @@ private struct SidebarCommandButton: SwiftUI.View {
     var body: some SwiftUI.View {
         Button(action: action) {
             Label(title, systemImage: "plus").foregroundStyle(MacReadableSecondaryStyle())
+                .frame(minHeight: 20).contentShape(Rectangle())
         }
             .buttonStyle(.borderless)
             .modifier(MacButtonShape(cornerRadius: 5, outset: 3))
@@ -1367,8 +1394,28 @@ private struct SidebarCommandButton: SwiftUI.View {
     }
 }
 
-/// A native-feeling macOS toolbar search field that clearly names its scope in the prompt
-/// and smoothly expands while active so typing has generous room.
+/// AppKit sends a focused Search field into overflow before it compresses the item.
+/// Budget the full focused width up front, including the two trailing spacers.
+struct LibraryToolbarLayout {
+    let sectionsBelowToolbar: Bool
+    let searchWidth: CGFloat
+
+    static func widthBand(_ width: CGFloat) -> CGFloat {
+        // At 1,344 pt even the widest sidebar and Playlist picker fit with expanded Search.
+        (min(width, 1_344) / 16).rounded(.down) * 16
+    }
+
+    init(width: CGFloat, sidebar: CGFloat?, playlist: Bool, podcast: Bool) {
+        let navigation = (sidebar ?? 88) + 48 + (podcast ? 44 : 0)
+        // 160 title, 152 Episode actions, 40 Inspector, 16 spacers, 20 Search padding, 8 margin.
+        let room = Self.widthBand(width) - navigation - 396
+        let picker: CGFloat = 270
+        sectionsBelowToolbar = playlist && (width <= 1_100 || room - picker < 140)
+        let remaining = room - (playlist && !sectionsBelowToolbar ? picker : 0)
+        searchWidth = min(260, max(90, remaining))
+    }
+}
+
 struct LibraryToolbarSearch: SwiftUI.View {
     enum Scope: String {
         case episodes = "Episodes", library = "Library", list = "this list"
@@ -1383,22 +1430,30 @@ struct LibraryToolbarSearch: SwiftUI.View {
         }
     }
 
-    static let restingWidth: CGFloat = 200
-    static let expandedWidth: CGFloat = 260
-    static let darkScopeGray = 196.0 / 255
-
     @Binding var text: String
     let scope: Scope
+    let available: CGFloat
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isExpanded: Bool { focused || !text.isEmpty }
 
     var body: some SwiftUI.View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("", text: $text, prompt: Text(scope.prompt))
+        let compact = available < 140
+        HStack(spacing: compact ? 4 : 6) {
+            if !compact || text.isEmpty {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            if !text.isEmpty {
+                Text(compact && scope == .list ? "List" : scope.caption)
+                    .font(compact ? .caption2 : .caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize().accessibilityHidden(true)
+            }
+            TextField("", text: $text, prompt: Text(compact ? scope.caption : scope.prompt)
+                .foregroundStyle(.primary))
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .accessibilityLabel(scope.title)
@@ -1413,7 +1468,12 @@ struct LibraryToolbarSearch: SwiftUI.View {
                     text = ""
                     focused = true
                 } label: {
-                    MacIconLabel(title: "Clear Search", systemImage: "xmark.circle.fill")
+                    if compact {
+                        Image(systemName: "xmark.circle.fill").frame(width: 20, height: 24)
+                            .contentShape(Rectangle()).modifier(MacButtonShape(cornerRadius: 5))
+                    } else {
+                        MacIconLabel(title: "Clear Search", systemImage: "xmark.circle.fill")
+                    }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(MacReadableSecondaryStyle())
@@ -1422,13 +1482,28 @@ struct LibraryToolbarSearch: SwiftUI.View {
                 .accessibilityIdentifier("library.clearSearch")
             }
         }
-        .frame(width: isExpanded ? Self.expandedWidth : Self.restingWidth)
+        .frame(width: isExpanded ? available : min(200, available), height: 34)
         .padding(.horizontal, 10)
-        .animation(.easeInOut(duration: 0.18), value: isExpanded)
+        .glassEffect(.regular, in: .capsule)
+        .frame(width: available + 20, alignment: .trailing)
+        .help(scope.title)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isExpanded)
     }
 }
 
 extension WindowModel {
+    struct InspectorSelection: Equatable {
+        let list: ListID
+        let ids: Set<String>
+
+        func opensInspector(after previous: Self) -> Bool {
+            // Navigation restores the destination's selection along with its scroll position.
+            list == previous.list && !ids.isEmpty && ids != previous.ids
+        }
+    }
+
+    var inspectorSelection: InspectorSelection { InspectorSelection(list: listID, ids: selection) }
+
     var openableInNewWindow: Destination? {
         guard !isPodcastPage else { return nil }
         switch destination {
@@ -1440,7 +1515,8 @@ extension WindowModel {
     var supportsEpisodeInspector: Bool {
         if isPodcastPage { return true }
         switch destination {
-        case .view, .search, .playlist: return true
+        case .view, .search: return true
+        case .playlist: return playlistTab != .timeline
         default: return false
         }
     }

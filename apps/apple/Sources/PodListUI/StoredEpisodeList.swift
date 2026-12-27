@@ -10,6 +10,7 @@ struct StoreEpisodeRequest: Equatable {
     let database: LocalDatabase
     let view: PodListDomain.View?
     let search: String
+    var displaySort: ViewSort? = nil
     var playlistID: String? = nil
     var historyID: String? = nil
     var subscriptionID: String? = nil
@@ -17,13 +18,14 @@ struct StoreEpisodeRequest: Equatable {
     var listID: WindowModel.ListID? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.database === rhs.database && lhs.listID == rhs.listID && lhs.view == rhs.view && lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
+        lhs.database === rhs.database && lhs.listID == rhs.listID && lhs.view == rhs.view && lhs.displaySort == rhs.displaySort &&
+            lhs.search == rhs.search && lhs.playlistID == rhs.playlistID &&
             lhs.historyID == rhs.historyID && lhs.isTrashed == rhs.isTrashed && lhs.subscriptionID == rhs.subscriptionID
     }
 
     static func make(database: LocalDatabase, destination: Destination?, search: String, podcastPage: Bool,
                      library: LibraryModel, playlistTab: PlaylistTab = .entries,
-                     isTrashed: Bool = false, podcastFeed: String? = nil) -> Self? {
+                     isTrashed: Bool = false, podcastFeed: String? = nil, displaySort: ViewSort? = nil) -> Self? {
         if podcastPage || Self.isSubscription(destination) {
             let subscription: Subscription?
             if let podcastFeed { subscription = library.subscriptionForFeed(podcastFeed) }
@@ -43,7 +45,7 @@ struct StoreEpisodeRequest: Equatable {
         }
         switch destination {
         case let .view(id):
-            return library.savedView(id).map { .init(database: database, view: $0, search: search) }
+            return library.savedView(id).map { .init(database: database, view: $0, search: search, displaySort: displaySort) }
         case .search:
             return .init(database: database, view: nil, search: search)
         default:
@@ -62,7 +64,7 @@ struct StoreEpisodeRequest: Equatable {
         if let playlistID {
             return isTrashed ? .archivedPlaylist(playlistID, search: search) : .playlist(playlistID, search: search)
         }
-        if let view { return .view(view, now: now, search: search) }
+        if let view { return .view(view, now: now, search: search, displaySort: displaySort) }
         return .search(search)
     }
 }
@@ -81,7 +83,9 @@ struct StoredEpisodeList: SwiftUI.View {
     @State private var viewDescription: (input: ViewDescription.Input, text: String)?
     private var descriptionInput: ViewDescription.Input? {
         guard case let .view(id) = window.destination else { return nil }
-        return library.viewDescription(id)
+        var input = library.viewDescription(id)
+        input?.displaySort = window.displaySort
+        return input
     }
 
     private var feedPullApp: ApplicationModel? {
@@ -130,7 +134,13 @@ struct StoredEpisodeList: SwiftUI.View {
                             EpisodePasteboardProvider.copy(ids: ids, rows: rows)
                         },
                         dragStoredRow: { EpisodePasteboardProvider.drag($0) },
-                        activateStoredRows: activate, feedPullApp: feedPullApp)
+                        activateStoredRows: activate, feedPullApp: feedPullApp,
+                        sort: view.map { saved in
+                            Binding(get: { window.displaySort ?? saved.sort }, set: { order in
+                                guard window.destination == .view(saved.id) else { return }
+                                window.displaySort = order == saved.sort ? nil : order
+                            })
+                        })
                                 .scrollEdgeEffectHidden(for: .top)
                         }
                     }

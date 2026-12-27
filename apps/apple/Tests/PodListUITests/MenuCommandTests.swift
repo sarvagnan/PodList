@@ -7,6 +7,20 @@ import Testing
 import UniformTypeIdentifiers
 @testable import PodListUI
 
+@MainActor @Test func aPlaybackQuestionQueuesOnTheParentOfAnExistingSheet() {
+    let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    let child = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 120),
+                         styleMask: .titled, backing: .buffered, defer: false)
+    parent.isReleasedWhenClosed = false
+    child.isReleasedWhenClosed = false
+    HiddenTestWindows.orderIn(parent)
+    defer { parent.endSheet(child); HiddenTestWindows.close(parent) }
+    parent.beginSheet(child)
+    #expect(PlayingQuestionPanel.sheetOwner(of: child) === parent)
+    #expect(PlayingQuestionPanel.sheetOwner(of: parent) === parent)
+}
+
 @MainActor @Test func restoredEntriesCommandIsScopedToTheWindowAndRevealsTheAvailableEntries() async throws {
     let library = try await fixtureModel()
     let window = WindowModel()
@@ -317,6 +331,41 @@ private func copyData(_ provider: NSItemProvider, type: UTType) async throws -> 
     #expect(EpisodeDownloadAction.remove.targets(in: ["otherWindow"]) { phases[$0] } == ["otherWindow"])
     #expect(EpisodeDownloadAction.cancel.targets(in: ["s"]) { phases[$0] }.isEmpty)
     #expect(EpisodeDownloadAction.remove.targets(in: ["q"]) { phases[$0] }.isEmpty)
+}
+
+@MainActor @Test func settingsMenuCommandsRespectTheirAvailabilityAndScope() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    #expect(MenuActionMenu.connection.items.contains(.devices))
+    #expect(MenuActionMenu.connection.items.contains(.showKeptFiles))
+    #expect(MenuActionMenu.connection.items.contains(.openWithoutLatestChanges))
+    #expect(MenuActionMenu.automation.items.contains(.openShortcuts))
+    #expect(MenuActionMenu.automation.items.contains(.linkCommand))
+    let context = PersistentMenuActions.context(app)
+    #expect(context[.openShortcuts] != nil)
+    #expect(context[.devices] == nil)
+    #expect(context[.showKeptFiles] == nil)
+    #expect(context[.openWithoutLatestChanges] == nil)
+    #expect(context[.syncNow] == nil)
+    #expect(!PersistentMenuActions.owns(.linkCommand))
+}
+
+@MainActor @Test func copyEpisodeLinkIsContextualButKeepsItsPlaceInTheMenuBar() async throws {
+    let db = try await fixtureDatabase()
+    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
+    await app.startStandalone()
+    let library = try #require(app.library)
+    func copyLink(_ ids: [String], menuBar: Bool = false) -> Bool? {
+        let commands = EpisodeMenuActions(ids: ids, library: library, editing: app.editing,
+                                           presentation: nil, app: app, keyboardShortcuts: menuBar, origin: nil)
+        for item in commands.items {
+            if case let .button("Copy PodList Link", enabled, _, _) = item { return enabled }
+        }
+        return nil
+    }
+    #expect(copyLink(["a"]) == true)
+    #expect(copyLink(["a", "b"]) == nil)
+    #expect(copyLink(["a", "b"], menuBar: true) == false)
 }
 
 @Test func downloadContextMenusOmitInapplicableCommandsForSingleAndMixedSelections() {

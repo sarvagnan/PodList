@@ -74,7 +74,11 @@ struct EpisodeSwipeLabel: Equatable, Sendable {
 
     static let playNow = Self(title: "Play Now", symbol: "play.fill")
     static let playFromHere = Self(title: "Play from Here", symbol: "play.fill")
+    #if os(macOS)
+    static let add = Self(title: "Add to a Playlist…", symbol: "text.badge.plus")
+    #else
     static let add = Self(title: "Add to a Playlist…", symbol: "text.line.last.and.arrowtriangle.forward")
+    #endif
 
     static func star(_ starred: Bool) -> Self {
         starred ? .init(title: "Unstar", symbol: "star.slash") : .init(title: "Star", symbol: "star")

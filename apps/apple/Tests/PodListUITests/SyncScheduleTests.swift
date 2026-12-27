@@ -3,6 +3,15 @@ import Testing
 @testable import PodListData
 @testable import PodListUI
 
+@Test func syncFreshnessExpiresAfterTwoMissedPollsAndRecovers() {
+    let saved = Date(timeIntervalSince1970: 10_000)
+    #expect(!SyncSchedule.isOverdue(lastSync: saved, now: saved.addingTimeInterval(123)))
+    let woke = saved.addingTimeInterval(124)
+    #expect(SyncSchedule.isOverdue(lastSync: saved, now: woke))
+    #expect(!SyncSchedule.isOverdue(lastSync: woke, now: woke))
+    #expect(SyncSchedule.isOverdue(lastSync: woke, now: saved))
+}
+
 @Test func transientSyncFailuresBackOffThenReturnToRegularPolling() {
     var schedule = SyncSchedule()
     for seconds in [2, 4, 8, 16, 32, 60, 60] {

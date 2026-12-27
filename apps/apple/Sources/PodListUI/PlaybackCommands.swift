@@ -29,6 +29,7 @@ public struct PlaybackCommands: Commands {
     @Bindable var app: ApplicationModel
     @FocusedValue(\.podListSeek) private var seek
     @FocusedValue(\.podListNowPlaying) private var nowPlaying
+    @FocusedValue(\.podListNowPlayingPresentation) private var presentation
     @FocusedValue(\.podListOpenPlaylist) private var openPlaylist
     public init(app: ApplicationModel) { self.app = app }
     private var toggle: PlaybackToggleCommand { .init(controller: app.playback, library: app.library) }
@@ -48,6 +49,11 @@ public struct PlaybackCommands: Commands {
                     ForEach(status.actions) { action in
                         Button(action.spoken ?? action.title) { playing.choose(action.choice) }.disabled(!action.enabled)
                     }
+                    if let dismiss = status.dismiss {
+                        Button("Dismiss Resume Offer") {
+                            if playing.status?.dismiss == dismiss { playing.choose(dismiss) }
+                        }
+                    }
                 }
             }
             Divider()
@@ -57,8 +63,13 @@ public struct PlaybackCommands: Commands {
                 .keyboardShortcut(PodListShortcut.previousChapter.shortcut).disabled(app.playback?.acceptsButtons != true || app.playback?.chapterNavigation.canGoBack != true)
             Button("Next Chapter") { app.playback?.chapter(1) }
                 .keyboardShortcut(PodListShortcut.nextChapter.shortcut).disabled(app.playback?.acceptsButtons != true || app.playback?.chapterNavigation.canGoForward != true)
-            Button("Now Playing") { nowPlaying?() }.keyboardShortcut(PodListShortcut.nowPlaying.shortcut)
-                .disabled(app.playback?.hasDisplay != true || nowPlaying == nil)
+            if let presentation, presentation.isOpen {
+                Button("Close Now Playing") { presentation.close() }
+                    .keyboardShortcut(PodListShortcut.nowPlaying.shortcut)
+            } else {
+                Button("Now Playing") { nowPlaying?() }.keyboardShortcut(PodListShortcut.nowPlaying.shortcut)
+                    .disabled(app.playback?.hasDisplay != true || nowPlaying == nil)
+            }
             Button("Open Active Playlist") { openPlaylist?() }.disabled(openPlaylist == nil)
             MenuActionItems(menu: .controls, app: app)
             Menu("Go to Chapter") {

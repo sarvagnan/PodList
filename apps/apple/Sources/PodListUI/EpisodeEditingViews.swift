@@ -144,9 +144,11 @@ struct EpisodeActionItems: SwiftUI.View {
                 .button("Copy Link", enabled: enabled && shareURL != nil) { if let shareURL { ShareLinks.copy(shareURL) } }
             ]
         }
-        items.append(.button("Copy PodList Link", enabled: enabled && ids.count == 1) {
-            if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
-        })
+        if keyboardShortcuts || ids.count == 1 {
+            items.append(.button("Copy PodList Link", enabled: enabled && ids.count == 1) {
+                if let id = ids.first { ShareLinks.copy(PodListLink.episode(id).url) }
+            })
+        }
         let labels = EpisodeActionLabels(allStarred: allStarred, allPlayed: allPlayed)
         items.append(.button(labels.star, enabled: enabled && hasFacts, shortcut: shortcut(.star)) { setStar(!allStarred) })
         items.append(.button(labels.played, enabled: enabled && hasFacts, shortcut: shortcut(.played)) { setPlayed(!allPlayed) })
@@ -324,7 +326,7 @@ struct EpisodeActionButtons: ToolbarContent {
             .accessibilityIdentifier("toolbar.play")
             .help(playsPlaylist ? "Play this playlist" : "Play selected episodes now (\(PodListShortcut.playNow.notation))")
             .disabled(covered || editing.busy || (playsPlaylist ? playlist?.entries.isEmpty != false : ids.isEmpty))
-            Button("Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward") {
+            Button("Add to a Playlist", systemImage: EpisodeSwipeLabel.add.symbol) {
                 presentation.present(.add(ids, false), from: origin)
             }
             .labelStyle(.iconOnly)
@@ -387,9 +389,19 @@ struct LibrarySyncStatus: SwiftUI.View {
                 Image(systemName: "exclamationmark.icloud").accessibilityHidden(true)
                 FailureFeedback(message: error, retryTitle: "Retry Sync") { Task { await app.sync(forceRefresh: true) } }
                     .help(Presentation.tooltip(error))
+            } else if !app.isStandalone, let last = app.lastSync {
+                TimelineView(.periodic(from: last, by: 15)) { context in
+                    if SyncSchedule.isOverdue(lastSync: last, now: context.date) {
+                        Label("Sync overdue", systemImage: "exclamationmark.icloud")
+                        Button("Sync Now") { Task { await app.sync(forceRefresh: true) } }
+                    } else {
+                        Label("Synced", systemImage: "checkmark.icloud")
+                    }
+                }
+                .help("Last successful sync: \(last.formatted())")
             } else {
                 Image(systemName: "checkmark.icloud").accessibilityHidden(true)
-                Text(app.lastSync == nil ? "Local Library" : "Up to date")
+                Text("Local Library")
             }
         }.foregroundStyle(MacReadableSecondaryStyle())
     }
@@ -399,6 +411,7 @@ struct EditingFeedback: SwiftUI.View {
     @Environment(\.macTextScale) private var textScale
     @State private var lifetime: EditingFeedbackLifetime
     @State private var expiredNotice: UUID?
+    @State private var visibleProgress: PlaylistEditingModel.PendingEdit?
     let editing: PlaylistEditingModel
     let surface: EditingFeedbackSurface
     let origin: EditOrigin?
@@ -425,10 +438,19 @@ struct EditingFeedback: SwiftUI.View {
         let notice = editing.feedbackNotice
         let message = expiredNotice == notice?.id ? nil : lifetime.message(for: notice, at: .now)
         let text = error ?? additionalStatus ?? message
+        let pending = surface == .library ? editing.pendingEdit : nil
         Group {
             if reservesSpace || text != nil || sync != nil || retryCommand != nil || undoTitle != nil || redoTitle != nil {
-                feedbackRow(text: text)
+                feedbackRow(text: text, progress: pending == visibleProgress ? pending?.message : nil)
             }
+        }
+        // Ordinary edits complete before the delay. A replacement operation
+        // must earn its own indicator even when the row never saw an idle frame.
+        .task(id: pending) {
+            guard let pending else { return }
+            do { try await Task.sleep(until: pending.showAt, clock: .continuous) }
+            catch { return }
+            if !Task.isCancelled { visibleProgress = pending }
         }
         // The row and its accessibility identifier stay mounted while a notice expires.
         .task(id: notice?.id) {
@@ -442,10 +464,13 @@ struct EditingFeedback: SwiftUI.View {
     }
     private var undoTitle: String? { surface == .library ? editing.historyTitle(at: origin) : nil }
     private var redoTitle: String? { surface == .library ? editing.historyTitle(at: origin, redo: true) : nil }
-    private func feedbackRow(text: String?) -> some SwiftUI.View {
+    private func feedbackRow(text: String?, progress: String?) -> some SwiftUI.View {
         HStack {
             if let sync, sync.feedRefreshProgress != nil || (sync.syncError != nil && error == nil) {
                 LibrarySyncStatus(app: sync)
+            } else if let progress, error == nil {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                Text(progress).accessibilityIdentifier("library.editProgress")
             } else if let text {
                 Text(text).foregroundStyle(error == nil ? Color.primary : Color.podListError)
                     .fixedSize(horizontal: false, vertical: true).help(Presentation.tooltip(text)).textSelection(.enabled)
@@ -602,6 +627,7 @@ public struct PlaylistEditingCommands: Commands {
     public init(app: ApplicationModel) { self.app = app }
     public var body: some Commands {
         let episodeTarget = selection.episodeTarget(library: context, playing: nowPlayingEpisode)
+        let podcastID = libraryContext.flatMap { episodeTarget.podcastDestination(in: $0.library) }
         let text = textUndo.state
         let undo = EditHistoryMenuAction(redo: false, text: text, editing: app.editing)
         let redo = EditHistoryMenuAction(redo: true, text: text, editing: app.editing)
@@ -623,6 +649,13 @@ public struct PlaylistEditingCommands: Commands {
                 else if let episodeDetails { episodeDetails() }
                 else { context?.showDetails() }
             }.disabled(!sheetOpen && episodeDetails == nil && context?.ids.isEmpty != false)
+            Button("Open Podcast in Subscriptions") {
+                guard !PlaybackKeyboardGuard.sheetIsKey, let podcastID, let libraryContext,
+                      libraryContext.library.activeSubscription(podcastID) != nil else { return }
+                libraryContext.window.nowPlaying.close()
+                libraryContext.window.navigate(to: .subscription(podcastID))
+            }
+            .disabled(podcastID == nil || remoteEpisode != nil || PlaybackKeyboardGuard.sheetIsKey)
             Divider()
             EpisodeActionItems(ids: episodeTarget.ids, library: nowPlayingEpisode?.library ?? context?.library ?? app.library, editing: app.editing,
                                presentation: nowPlayingEpisode?.presentation ?? context?.presentation, app: app, keyboardShortcuts: true,
@@ -656,6 +689,12 @@ public struct PlaylistEditingCommands: Commands {
                     Button(playlist.name) { context?.window.navigate(to: .playlist(playlist.id)) }
                 }
             }.disabled(context?.library.state.playlists.isEmpty != false)
+            Button("Switch Playlist…") {
+                guard !PlaybackKeyboardGuard.sheetIsKey else { return }
+                nowPlayingPresentation?.showPlaylistChooser()
+            }
+            .disabled(nowPlayingPresentation == nil || app.playback?.hasDisplay != true ||
+                      app.editing == nil || PlaybackKeyboardGuard.sheetIsKey)
             Picker("Show", selection: Binding(get: { playlistContext?.window.playlistTab ?? .entries }, set: { playlistContext?.window.showPlaylistTab($0) })) {
                 ForEach(PlaylistTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.inline).disabled(playlistContext == nil)

@@ -85,9 +85,9 @@ private func restorationLibrary(ready: Bool = true) -> LibraryModel {
     #expect(openedNarrow.presentsInspector(width: narrow, hasSelection: true, enabled: true))
 
     let openedWide = sidebarOnly.applying(.episodeSelected, width: wide)
-    #expect(openedWide.inspector)
     #expect(openedWide.sidebar)
     #expect(openedWide.presentsInspector(width: wide, hasSelection: true, enabled: true))
+    #expect(openedWide.applying(.layoutChanged, width: narrow) == sidebarOnly)
 }
 
 @Test func windowContextRejectsInvalidOrFutureArchives() {

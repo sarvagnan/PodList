@@ -1349,7 +1349,10 @@ public final class PlaybackController {
     }
 
     private func follow(force: Bool = false, play: Bool = false, using supplied: PlaybackRead? = nil) async throws {
-        if !force && PlaybackPolicy.holdLoaded(playing: playsHere, finished: finished, ended: ended) { return }
+        // Only a threshold reached by this player leaves local audio to finish.
+        // A synced Played mark suppresses duplicate reports, but a paused Mac
+        // must follow the new cursor even while the remote player is mirrored.
+        if !force && PlaybackPolicy.holdLoaded(playing: playsHere, finished: status?.finished == true, ended: ended) { return }
         let fresh: PlaybackRead
         if let supplied { fresh = supplied } else { fresh = try await db.readPlayback() }
         expireSleepWithoutEntry()

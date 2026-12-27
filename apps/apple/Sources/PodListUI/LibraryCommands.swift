@@ -188,13 +188,13 @@ public struct LibraryCommands: Commands {
                 actions?.deleteView?()
             }.disabled(viewEditor != nil ? viewEditor?.delete == nil : actions?.deleteView == nil)
         }
-        // The standard Find submenu also uses Command-F. SwiftUI resolves
-        // duplicate equivalents in menu order.
-        CommandGroup(before: .textEditing) {
+        // Keep the standard Find submenu's key equivalent. The Library
+        // window handles ⌘F when the responder has no text search.
+        CommandGroup(after: .textEditing) {
             Button(PodListShortcut.searchLibrary.title) { actions?.search() }
-                .keyboardShortcut(PodListShortcut.searchLibrary.shortcut).disabled(actions == nil)
+                .disabled(actions == nil)
+            MenuActionItems(menu: .edit)
         }
-        CommandGroup(after: .textEditing) { MenuActionItems(menu: .edit) }
     }
     private var selectedViewID: String? {
         actions?.selectedViewID

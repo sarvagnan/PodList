@@ -19,15 +19,20 @@ struct PlaybackSpeedItems: View {
                 }
             }
             if speeds.podcast != nil {
-                Menu(speeds.own.map { "This Podcast (\($0.formatted())×)" } ?? "This Podcast") {
-                    Picker("This Podcast", selection: Binding(get: { speeds.own }, set: { speed in
-                        if let speed { controller.setSpeed(speed, for: .thisPodcast) } else { controller.clearPodcastSpeed() }
-                    })) {
-                        Text("Same as All Podcasts").tag(Double?.none)
-                        ForEach(Self.speeds, id: \.self) { Text("\($0.formatted())×").tag(Double?.some($0)) }
-                    }
-                    .pickerStyle(.inline).labelsHidden()
+                let title = speeds.own.map { "This Podcast (\($0.formatted())×)" } ?? "This Podcast"
+                let podcastPicker = Picker("This Podcast", selection: Binding(get: { speeds.own }, set: { speed in
+                    if let speed { controller.setSpeed(speed, for: .thisPodcast) } else { controller.clearPodcastSpeed() }
+                })) {
+                    Text("Same as All Podcasts").tag(Double?.none)
+                    ForEach(Self.speeds, id: \.self) { Text("\($0.formatted())×").tag(Double?.some($0)) }
                 }
+                .pickerStyle(.inline).labelsHidden()
+                #if os(macOS)
+                // Playback Speed is already a submenu of Controls.
+                Section(title) { podcastPicker }
+                #else
+                Menu(title) { podcastPicker }
+                #endif
             }
         }
     }

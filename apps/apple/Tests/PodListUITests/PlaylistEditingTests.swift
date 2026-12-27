@@ -314,6 +314,7 @@ func playingARowFollowsItsOwnSettingAsOneUndoStep(play: PlaylistPlay) async thro
     }
     let own = transfer(["b"], from: "default")
     #expect(NowPlayingQueueCommand.dragged([own], playlistID: "default") == "b")
+    #expect(NowPlayingQueueCommand.dragged([own], playlistID: "default", copying: true) == nil)
     #expect(NowPlayingQueueCommand.dragged([own], playlistID: "other") == nil)
     #expect(NowPlayingQueueCommand.dragged([transfer(["b"], from: nil)], playlistID: "default") == nil)
     #expect(NowPlayingQueueCommand.dragged([transfer(["b", "c"], from: "default")], playlistID: "default") == nil)

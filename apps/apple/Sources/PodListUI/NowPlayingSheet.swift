@@ -70,6 +70,7 @@ final class NowPlayingPresentation {
     private(set) var focusRequest: FocusRequest?
     @ObservationIgnored private var opener: NowPlayingFocusTarget = .artwork
     var tab: Tab = .chapters
+    var choosingPlaylist = false
 
     func open(_ tab: Tab? = nil, from source: NowPlayingFocusTarget = .artwork) {
         if let tab { self.tab = tab }
@@ -78,8 +79,15 @@ final class NowPlayingPresentation {
         requestFocus(source == .queue ? .upNext : .section)
     }
 
+    /// The Playlist menu and Up Next use the same chooser in this Library window.
+    func showPlaylistChooser() {
+        choosingPlaylist = true
+        open(from: .queue)
+    }
+
     func close() {
         guard isOpen else { return }
+        choosingPlaylist = false
         isOpen = false
         requestFocus(opener)
     }
@@ -315,9 +323,10 @@ struct NowPlayingScrollGestureHost: NSViewRepresentable {
 private extension NSColor {
     /// 100% opaque playback bar surface (light #f6f6f8, dark #2a2a2f).
     static let podListPlaybackBarSurface = NSColor(name: "PodListPlaybackBarSurface") { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .accessibilityHighContrastDarkAqua, .aqua, .accessibilityHighContrastAqua])
-            .map { $0 == .darkAqua || $0 == .accessibilityHighContrastDarkAqua } ?? false
-        return isDark
+        let match = appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua])
+        if match == .accessibilityHighContrastDarkAqua { return .black }
+        if match == .accessibilityHighContrastAqua { return .white }
+        return match == .darkAqua
             ? NSColor(srgbRed: 42 / 255, green: 42 / 255, blue: 47 / 255, alpha: 1)
             : NSColor(srgbRed: 246 / 255, green: 246 / 255, blue: 248 / 255, alpha: 1)
     }
@@ -360,6 +369,10 @@ struct NowPlayingSurface: SwiftUI.View {
                 .padding(.horizontal, horizontalMargin)
                 .padding(.bottom, bottomMargin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+        .background {
+            // Avoid fragments of list text showing through the narrow margins.
+            if isOpen { Rectangle().fill(.regularMaterial).allowsHitTesting(false).accessibilityHidden(true) }
         }
         .background(NowPlayingEscapeHost(presentation: presentation))
         .environment(\.libraryPlaybackBarInset, nil)
@@ -437,6 +450,8 @@ struct NowPlayingLayoutBounds: ViewModifier {
     enum Region: String {
         case bar = "nowPlaying.layout.bar"
         case titles = "nowPlaying.layout.titles"
+        case close = "nowPlaying.layout.close"
+        case queue = "nowPlaying.layout.queue"
         case sections = "nowPlaying.layout.sections"
         case lastNote = "nowPlaying.layout.lastNote"
     }
@@ -544,7 +559,7 @@ private struct NowPlayingSheet: SwiftUI.View {
             Divider()
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("Now Playing Section", selection: $presentation.tab) {
+                    Picker("", selection: $presentation.tab) {
                         ForEach(NowPlayingPresentation.Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented).labelsHidden()
@@ -563,7 +578,8 @@ private struct NowPlayingSheet: SwiftUI.View {
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
                 Divider()
-                NowPlayingQueue(library: library, app: app, controller: controller, focus: focus, openPlaylist: openPlaylist)
+                NowPlayingQueue(library: library, app: app, controller: controller, focus: focus,
+                                openPlaylist: openPlaylist, presentation: presentation)
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
                     .clipped()
             }
@@ -579,7 +595,8 @@ private struct NowPlayingSheet: SwiftUI.View {
         }
         .focusedSceneValue(\.podListNowPlayingEpisode, episodeID.map { id in
             NowPlayingEpisodeContext(id: id, library: library, presentation: playlistPresentation,
-                metadata: .init(id: id, shareURL: currentEpisode?.shareURL, chapters: controller.chapterRows))
+                metadata: .init(id: id, shareURL: currentEpisode?.shareURL, chapters: controller.chapterRows,
+                                subscriptionID: currentEpisode?.detail?.episode.subscriptionId))
         })
         .focusedSceneValue(\.podListPlayerActions, MenuActionContext(actions: [
             .backToNowPlaying: presentation.isOpen && presentation.tab == .details ? { presentation.open(.chapters) } : nil,
@@ -618,7 +635,8 @@ struct NowPlayingChapters: SwiftUI.View {
         let input = Input(metadata: controller.metadata, chapters: chapters)
         Group {
             if chapters.isEmpty {
-                ContentUnavailableView("No Chapters", systemImage: "list.bullet")
+                PodListEmptyState("No Chapters", systemImage: "list.bullet",
+                                  description: "Choose Details for show notes.")
             } else if let prepared, prepared.input == input {
                 ScrollView {
                     LazyVStack(spacing: 0) {

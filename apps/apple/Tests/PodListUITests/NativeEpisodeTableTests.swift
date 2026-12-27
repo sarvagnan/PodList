@@ -41,6 +41,32 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
 }
 
 @MainActor
+@Test func podcastRowLinkKeepsItsHitTargetClearOfTheTitleAndTrailingSpace() async throws {
+    let library = try await fixtureModel()
+    let cell = NativeEpisodeTitleCell()
+    cell.frame = NSRect(x: 0, y: 0, width: 320, height: 43)
+    cell.openPodcast = {}
+    cell.present(library.row("a"), podcast: "X", podcastPage: false, inPlaylist: false,
+                 showsPlaybackMark: false, selected: false, isDownloaded: nil)
+    cell.layoutSubtreeIfNeeded()
+    let text = try #require(cell.label.superview)
+    let link = try #require(text.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden })
+    #expect(link.frame.height >= 20 && link.frame.width >= 20)
+    #expect(text.bounds.contains(link.frame))
+    #expect(!link.frame.intersects(cell.label.frame))
+    #expect(link.frame.width < text.bounds.width)
+    #expect(link.lineBreakMode == .byTruncatingMiddle)
+    #expect(cell.label.lineBreakMode == .byTruncatingMiddle)
+    let rowMiddle = NSPoint(x: link.frame.midX, y: text.bounds.midY)
+    #expect(text.hitTest(text.convert(rowMiddle, to: cell)) !== link)
+    #expect(link.frame.minY > text.bounds.midY)
+    let edge = NSPoint(x: link.frame.midX, y: link.frame.minY + 1)
+    let outside = NSPoint(x: text.bounds.midX, y: link.frame.midY)
+    #expect(text.hitTest(text.convert(edge, to: cell)) === link)
+    #expect(text.hitTest(text.convert(outside, to: cell)) !== link)
+}
+
+@MainActor
 @Test func titleCellShowsArtworkOnViewRowsAndHidesItOnPodcastAndTimelineRows() async throws {
     let library = try await fixtureModel()
     let row = library.row("a")
@@ -112,11 +138,58 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
     table.timeline = true
     #expect(!coordinator.apply(table, to: scroll))
     #expect(columns.map(\.isHidden) == [false, false, true, true])
+    let date = try #require(coordinator.tableView(scroll.table, viewFor: columns[1], row: 0) as? NativeEpisodeCell)
+    let sample = NSTextField(labelWithString: "Dec 27, 2026 at 11:59 AM")
+    #expect(columns[1].width >= sample.fittingSize.width)
+    date.present(sample.stringValue)
+    date.frame = NSRect(x: 0, y: 0, width: columns[1].minWidth, height: 43)
+    date.layoutSubtreeIfNeeded()
+    #expect(date.label.maximumNumberOfLines == 2)
+    #expect(date.label.frame.height > sample.fittingSize.height)
+    #expect(date.bounds.contains(date.label.frame))
     table.timeline = false
     table.playlist = true
     #expect(!coordinator.apply(table, to: scroll))
     #expect(columns.allSatisfy { !$0.isHidden })
     #expect(columns[1].minWidth == EpisodeTableLayout.position.minimum)
+    let position = try #require(coordinator.tableView(scroll.table, viewFor: columns[1], row: 0) as? NativeEpisodeCell)
+    #expect(position.identifier != date.identifier)
+    #expect(position.label.maximumNumberOfLines == 1)
+}
+
+@MainActor
+@Test func onlyViewHeadersReverseThePresentationOrder() async throws {
+    let library = try await fixtureModel()
+    let window = WindowModel()
+    window.navigate(to: .view("demo"))
+    let scroll = NativeEpisodeScrollView(podcast: false)
+    let coordinator = NativeEpisodeTable.Coordinator()
+    coordinator.attach(to: scroll)
+    defer { coordinator.detach() }
+    var config = nativeTableFixture(EpisodeListProjection([library.row("a")]), width: 860)
+    config.sort = Binding(get: { window.displaySort ?? .publishedDesc }, set: { window.displaySort = $0 })
+    coordinator.apply(config, to: scroll)
+    let columns = scroll.table.tableColumns
+    #expect(columns[0].sortDescriptorPrototype == nil)
+    #expect(columns[3].sortDescriptorPrototype == nil)
+    #expect(scroll.table.sortDescriptors.first?.key == "Published")
+    scroll.table.sortDescriptors = [NSSortDescriptor(key: "Published", ascending: true)]
+    #expect(window.displaySort == .publishedAsc)
+    scroll.table.sortDescriptors = [try #require(columns[2].sortDescriptorPrototype)]
+    #expect(window.displaySort == .durationAsc)
+    coordinator.apply(config, to: scroll)
+    #expect(scroll.table.sortDescriptors.first?.key == "Length")
+    scroll.table.sortDescriptors = [NSSortDescriptor(key: "Length", ascending: false)]
+    #expect(window.displaySort == .durationDesc)
+    window.navigate(to: .playlist("default"))
+    #expect(window.displaySort == nil)
+    config.sort = nil
+    config.playlist = true
+    coordinator.apply(config, to: scroll)
+    #expect(scroll.table.sortDescriptors.isEmpty)
+    #expect(columns[1].sortDescriptorPrototype == nil)
+    #expect(columns[2].sortDescriptorPrototype == nil)
+    #expect(window.displaySort == nil)
 }
 
 @MainActor
@@ -155,6 +228,20 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
     #expect(abs(columns[1].width - targetPublishedWidth) <= 1)
     let totalWidth = columns.reduce(CGFloat(0)) { $0 + $1.width }
     #expect(totalWidth <= width - tableConfig.layout.tableChrome + 1)
+}
+
+@Test func narrowTablesProtectEpisodeTitlesWithoutDroppingColumns() {
+    let minimum = EpisodeTableLayout(width: 490)
+    #expect(minimum.showsDateOrPosition && minimum.showsLength)
+    #expect(minimum.libraryTitle.ideal >= 245)
+    let inspector = EpisodeTableLayout(width: 685)
+    #expect(inspector.showsState)
+    #expect(inspector.libraryTitle.ideal >= 315)
+    #expect(inspector.playlistTitle.ideal >= 320)
+    let wide = EpisodeTableLayout(width: 950)
+    #expect(wide.libraryPublished.ideal == EpisodeTableLayout.published.ideal)
+    #expect(wide.libraryLength.ideal == EpisodeTableLayout.length.ideal)
+    #expect(wide.libraryState.ideal == EpisodeTableLayout.state.ideal)
 }
 
 @MainActor
@@ -435,6 +522,24 @@ private func flushNativeTableUpdate() async {
     let button = try #require(cell.subviews.first { $0 is NSButton && !$0.isHidden })
     let buttonPoint = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
     #expect(try button.menu(for: rightClick(at: buttonPoint))?.items.map(\.title) == rowMenu.items.map(\.title))
+    #if DEBUG
+    let target = try #require(table.rowView(atRow: 0, makeIfNecessary: false))
+    table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    #expect(table.outlineContextTarget(at: table.convert(point, from: nil)) == nil)
+    table.deselectAll(nil)
+    var presented = false
+    table.presentMouseDownMenu = { _, _ in
+        presented = true
+        let outline = target.subviews.compactMap { $0 as? NativeEpisodeNSTableView.ContextOutline }.first
+        #expect(outline?.frame == target.bounds)
+        #expect(outline?.hitTest(.zero) == nil)
+        #expect(table.selectedRowIndexes.isEmpty)
+    }
+    defer { table.presentMouseDownMenu = nil }
+    table.rightMouseDown(with: try rightClick(at: point))
+    #expect(presented && table.selectedRowIndexes.isEmpty)
+    #expect(!target.subviews.contains { $0 is NativeEpisodeNSTableView.ContextOutline })
+    #endif
 }
 
 private final class ThreeRows: NSObject, NSTableViewDataSource {

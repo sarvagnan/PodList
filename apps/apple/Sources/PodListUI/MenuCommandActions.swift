@@ -14,6 +14,10 @@ enum MenuAction: String, CaseIterable {
     case showImport = "Show Import Results", retryImport = "Retry Failed Imports"
     case importSelection = "Import", chooseFile = "Choose a File…", cancelImport = "Cancel Import"
     case connect = "Check and Connect", standalone = "Start on This Mac", disconnect = "Disconnect"
+    case syncNow = "Sync Now"
+    case openWithoutLatestChanges = "Open Without Latest Changes…"
+    case devices = "Devices…", showKeptFiles = "Show Kept Files in Finder"
+    case openShortcuts = "Open Shortcuts", linkCommand = "Link podlist Command"
     case offerBringOver = "Bring Library from This Mac…", retryBringOver = "Retry Bring Over"
     case showRestoredEntries = "Show Restored Entries", showAddedEntries = "Show Added Entries"
     case clearSearch = "Clear Search", backToLibrary = "Back to Library", dismissTutorial = "Hide Getting Started"
@@ -32,9 +36,9 @@ enum MenuAction: String, CaseIterable {
         case .retrySelectedEpisodeDrop, .retryAllEpisodeDrops, .removeEpisodeDrop: .episode
         case .refresh, .retryFeedRefresh, .backToLibrary, .searchPodcasts: .podcast
         case .createViewFromSearch, .openCreatedView: .views
-        case .connect, .standalone, .disconnect, .offerBringOver, .retryBringOver: .connection
+        case .connect, .standalone, .disconnect, .syncNow, .openWithoutLatestChanges, .devices, .showKeptFiles, .offerBringOver, .retryBringOver: .connection
         case .backToNowPlaying, .retryPlayback: .controls
-        case .copyConfiguration, .retryAutomation: .automation
+        case .copyConfiguration, .retryAutomation, .openShortcuts, .linkCommand: .automation
         // Dialog submission stays on its own surface; recovery is indexed separately.
         case .done, .close, .cancel, .save, .cancelRename, .createPlaylist, .createView,
              .playNow, .playNext, .playLast, .go, .deletePermanently,
@@ -174,12 +178,27 @@ struct MenuActionItems: SwiftUI.View {
     }
 }
 
+@MainActor enum SettingsLinks {
+    static func reveal(_ files: [URL]) {
+        guard !files.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(files)
+    }
+
+    static func openDevices(_ app: ApplicationModel) {
+        Task { if let url = await app.deviceManagementURL() { NSWorkspace.shared.open(url) } }
+    }
+
+    static func openShortcuts() {
+        if let url = URL(string: "shortcuts://") { NSWorkspace.shared.open(url) }
+    }
+}
+
 /// These operations outlive their presenting sheet and use application state,
 /// so moving focus to Settings or closing the progress sheet does not hide them.
 @MainActor enum PersistentMenuActions {
     static func owns(_ action: MenuAction) -> Bool {
         [.refresh, .retryFeedRefresh, .showImport, .cancelImport, .retryImport, .retryBringOver,
-         .retryPlayback, .retryAllEpisodeDrops, .removeEpisodeDrop, .copyConfiguration, .retryAutomation].contains(action)
+         .devices, .syncNow, .showKeptFiles, .openShortcuts, .retryPlayback, .retryAllEpisodeDrops, .removeEpisodeDrop, .copyConfiguration, .retryAutomation].contains(action)
     }
     static func episodeDrops(_ editor: LibraryEditingModel) -> MenuActionContext {
         guard editor.episodeDrop == nil, !editor.busy, !editor.edits.busy else { return MenuActionContext() }
@@ -210,6 +229,14 @@ struct MenuActionItems: SwiftUI.View {
     static func context(_ app: ApplicationModel) -> MenuActionContext {
         var actions = app.libraryEditing.map(imports)?.actions ?? [:]
         if let editor = app.libraryEditing { actions.merge(episodeDrops(editor).actions) { _, new in new } }
+        if !app.keptLibraryFiles.isEmpty {
+            actions[.showKeptFiles] = { SettingsLinks.reveal(app.keptLibraryFiles) }
+        }
+        actions[.openShortcuts] = SettingsLinks.openShortcuts
+        if app.origin != nil, app.library != nil, !app.connecting, !app.syncing, app.refreshingFeeds == nil {
+            actions[.syncNow] = { Task { await app.sync(forceRefresh: true) } }
+        }
+        if app.origin != nil { actions[.devices] = { SettingsLinks.openDevices(app) } }
         actions[.refresh] = app.feedRefreshAction(.all)
         actions[.retryFeedRefresh] = app.feedRefreshIssue.flatMap { app.feedRefreshAction($0.target) }
         if app.origin != nil && app.bringOverJob?.complete == false && !app.syncing && app.refreshingFeeds == nil {

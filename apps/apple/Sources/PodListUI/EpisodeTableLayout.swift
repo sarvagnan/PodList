@@ -39,16 +39,24 @@ struct EpisodeTableLayout {
 
     /// Every visible metadata column has a consistent, useful resize range, while the
     /// primary Episode column flexes smoothly to absorb viewport and neighbor changes.
-    var libraryPublished: ColumnWidth { Self.published }
-    var libraryLength: ColumnWidth { Self.length }
-    var libraryState: ColumnWidth { Self.state }
-    var libraryTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.published) }
+    // The first column also contains artwork, badges and two action buttons.
+    // Give it the spare metadata space in a split window. Keep resize limits
+    // unchanged so a dragged divider still takes priority over these defaults.
+    private func preferred(_ limits: ColumnWidth, compact: CGFloat) -> ColumnWidth {
+        let ideal = min(limits.ideal, compact + max(0, width - 700) / 3)
+        return ColumnWidth(minimum: limits.minimum, ideal: ideal, maximum: limits.maximum)
+    }
 
-    var playlistTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.position) }
-    var podcastTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.published) }
+    var libraryPublished: ColumnWidth { preferred(Self.published, compact: 96) }
+    var libraryLength: ColumnWidth { preferred(Self.length, compact: 60) }
+    var libraryState: ColumnWidth { preferred(Self.state, compact: 110) }
+    var libraryTitle: ColumnWidth { flexibleTitle(dateOrPosition: libraryPublished, length: libraryLength, state: libraryState) }
 
-    private func flexibleTitle(dateOrPosition: ColumnWidth) -> ColumnWidth {
-        let ideal = titleWidth(dateOrPosition: dateOrPosition.ideal, length: Self.length.ideal, state: Self.state.ideal)
+    var playlistTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.position, length: libraryLength, state: libraryState) }
+    var podcastTitle: ColumnWidth { flexibleTitle(dateOrPosition: Self.published, length: Self.length, state: Self.podcastState) }
+
+    private func flexibleTitle(dateOrPosition: ColumnWidth, length: ColumnWidth, state: ColumnWidth) -> ColumnWidth {
+        let ideal = titleWidth(dateOrPosition: dateOrPosition.ideal, length: length.ideal, state: state.ideal)
         return ColumnWidth(minimum: Self.minimumTitleWidth, ideal: ideal, maximum: max(ideal, width))
     }
 

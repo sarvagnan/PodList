@@ -9,7 +9,6 @@ import PodListData
 struct AutomationSettingsScreen: SwiftUI.View {
     @Bindable var settings: AutomationSettings
     @Environment(\.hostedOpenWindow) private var hostedOpenWindow
-    @Environment(\.openURL) private var openURL
     var body: some SwiftUI.View {
         Group {
             Form {
@@ -17,10 +16,10 @@ struct AutomationSettingsScreen: SwiftUI.View {
                     Section("Shortcuts and Siri") {
                         Text("Play, pause, add Episodes to a Playlist, mark them and more from Shortcuts, Spotlight and Siri. There’s nothing to turn on.")
                             .macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
-                        Button("Open Shortcuts") { if let url = URL(string: "shortcuts://") { openURL(url) } }
+                        Button(MenuAction.openShortcuts.rawValue, action: SettingsLinks.openShortcuts)
                     }
                 }
-                Section("MCP server") {
+                Section("MCP Server") {
                     Toggle("Enable MCP Server", isOn: Binding(get: { settings.isEnabled }, set: { settings.setEnabled($0) }))
                         // A grouped Form draws the title beside an unnamed switch for accessibility.
                         .accessibilityLabel("Enable MCP Server")
@@ -40,7 +39,7 @@ struct AutomationSettingsScreen: SwiftUI.View {
                         Button("Copy Configuration", action: copyConfiguration)
                     }
                 }
-                Section("Command-line tool") {
+                Section("Command-Line Tool") {
                     Toggle("Enable Command-Line Tool", isOn: Binding(get: { settings.isCLIEnabled }, set: { settings.setCLIEnabled($0) }))
                         .accessibilityLabel("Enable Command-Line Tool")
                     Text("The podlist command can then play, seek, change speed, edit and undo in this Library. It works without MCP. Any app running as this user on this Mac can run it.")
@@ -50,7 +49,7 @@ struct AutomationSettingsScreen: SwiftUI.View {
                     }
                     if settings.isCLIEnabled {
                         LabeledContent("Command") { Text(settings.cliPath).textSelection(.enabled) }
-                        Button("Link podlist Command") { settings.linkCommand() }
+                        Button(MenuAction.linkCommand.rawValue) { settings.linkCommand() }
                         if let status = settings.linkStatus {
                             Text(status).macContentFont(.caption).textSelection(.enabled)
                         }
@@ -151,7 +150,7 @@ struct PlaylistSettingsScreen: SwiftUI.View {
                     }
                     if let error = app.syncError { Text(error).foregroundStyle(Color.podListError) }
                 }
-                Section("Import and export (OPML)") {
+                Section("Import and Export (OPML)") {
                     Button("Import OPML…") { LibraryFileActions.importOPML(app) }
                     OPMLImportContent(editor: editor, choose: { LibraryFileActions.importOPML(app) }, showsFileChooser: false)
                     Button("Export OPML…") { LibraryFileActions.exportOPML(app) }
@@ -174,7 +173,7 @@ struct AppearanceSettingsScreen: SwiftUI.View {
                     .accessibilityLabel("Theme")
                 MacTextSizeControl()
             }
-            Section("Episode swipes") {
+            Section("Episode Swipes") {
                 EpisodeSwipePickers(preferences: app.episodeSwipePreferences)
             }
         }.formStyle(.grouped)
@@ -197,10 +196,8 @@ struct ServerSettingsScreen: SwiftUI.View {
                     LabeledContent("Server Address") {
                         Text(origin).foregroundStyle(.primary).textSelection(.enabled)
                     }
-                    Button("Devices…") {
-                        Task { if let url = await app.deviceManagementURL() { NSWorkspace.shared.open(url) } }
-                    }
-                    SecureField("Pairing code or link", text: $app.pairingInput)
+                    Button(MenuAction.devices.rawValue) { SettingsLinks.openDevices(app) }
+                    PairingCodeField(text: $app.pairingInput)
                     Button("Pair This Mac") { Task { await app.pairCurrentServer() } }.disabled(app.pairingInput.isEmpty || app.connecting)
                     if let error = app.connectionError { Text(error).foregroundStyle(Color.podListError) }
                     if app.bringOverAvailable { Button("Bring Library from This Mac…") { Task { await app.offerBringOver() } }.disabled(app.syncing) }
@@ -222,7 +219,7 @@ struct ServerSettingsScreen: SwiftUI.View {
                             .accessibilityLabel("Server Address")
                             .accessibilityIdentifier("settings.serverAddress")
                     }
-                    SecureField("Pairing code or link", text: $app.pairingInput)
+                    PairingCodeField(text: $app.pairingInput)
                     VStack(alignment: .leading, spacing: 5) {
                         Button("Check and Connect") { Task { await app.connect() } }.disabled(app.connecting || app.serverInput.isEmpty)
                         if app.isStandalone {
@@ -249,9 +246,9 @@ struct HelpSettingsScreen: SwiftUI.View {
     var body: some SwiftUI.View {
         Form {
             Section {
-                Button("Getting started") { open("getting-started") }.disabled(app.libraryEditing == nil)
-                Button("Listening stats") { open("listening-stats") }.disabled(app.library == nil)
-                if hostedOpenWindow == nil { Button("PodList Help and keyboard shortcuts") { open("help") } }
+                Button("Getting Started") { open("getting-started") }.disabled(app.libraryEditing == nil)
+                Button("Listening Stats") { open("listening-stats") }.disabled(app.library == nil)
+                if hostedOpenWindow == nil { Button("PodList Help and Keyboard Shortcuts") { open("help") } }
             }
         }.formStyle(.grouped)
             .contentSizedSettingsForm(pane: .help)
@@ -331,8 +328,8 @@ private struct PlaybackSettingsFields: SwiftUI.View {
                 ResumeContextField(app: app)
             }
             Section("Sound") {
-                Toggle("Volume boost", isOn: field(\.volumeBoost, setting: "Volume Boost"))
-                    .accessibilityLabel("Volume boost")
+                Toggle("Volume Boost", isOn: field(\.volumeBoost, setting: "Volume Boost"))
+                    .accessibilityLabel("Volume Boost")
                 playbackFailure("Volume Boost")
                 Toggle("Normalize volume", isOn: effect(\.normalizeVolume, fallback: false))
                     .accessibilityLabel("Normalize volume")
@@ -403,7 +400,7 @@ private struct DeletedPlaylistsField: SwiftUI.View {
     }
 }
 
-/// The synced "Check feeds" setting, edited like the other general settings.
+/// The synced "Check Feeds" setting, edited like the other general settings.
 private struct FeedCheckIntervalField: SwiftUI.View {
     let library: LibraryModel
     let editing: PlaylistEditingModel
@@ -415,9 +412,9 @@ private struct FeedCheckIntervalField: SwiftUI.View {
     }
     var body: some SwiftUI.View {
         Group {
-            Picker(FeedCheckChoices.title, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
+            Picker(FeedCheckChoices.setting, selection: Binding(get: { draft.feedRefreshMinutes }, set: { save($0) })) {
                 ForEach(FeedCheckChoices.all, id: \.minutes) { Text($0.label).tag($0.minutes) }
-            }.accessibilityLabel(FeedCheckChoices.title)
+            }.accessibilityLabel(FeedCheckChoices.setting)
             if let error = draft.failures[FeedCheckChoices.setting] {
                 SettingFailure(message: error) { save(draft.feedRefreshMinutes) }
             }

@@ -13,6 +13,34 @@ import Testing
     try #require(reached, "Store Episode rows did not reach the expected state", sourceLocation: sourceLocation)
 }
 
+@MainActor @Test func displayOrderSortsOnlyTheEpisodesAdmittedByTheSavedView() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [
+        episode("old", title: "Report", published: 1, duration: 5),
+        episode("short", title: "Report", published: 2, duration: 10),
+        episode("long", title: "Report", published: 3, duration: 90),
+        episode("unknown", title: "Brief", published: 4, duration: nil)
+    ])
+    let store = db.episodeStore
+    let view = PodListDomain.View(id: "demo", name: "Demo", filter: .init(), sort: .publishedDesc, limit: 3)
+    func ids(_ order: ViewSort?, search: String = "", limit: Int64? = 3) async throws -> [String] {
+        var saved = view
+        saved.limit = limit
+        let request = StoreEpisodeRequest(database: db, view: saved, search: search, displaySort: order)
+        let rows = try await store.order(request.query(now: 5), generation: 1).value
+        let identities = try await store.identities(rowIDs: rows, generation: 1).value
+        let byRow = Dictionary(uniqueKeysWithValues: identities.map { ($0.rowID, $0.id) })
+        return rows.compactMap { byRow[$0] }
+    }
+    #expect(try await ids(nil) == ["unknown", "long", "short"])
+    #expect(try await ids(.durationAsc) == ["short", "long", "unknown"])
+    #expect(try await ids(.durationDesc) == ["long", "short", "unknown"])
+    #expect(try await ids(.publishedAsc, search: "Report") == ["short", "long"])
+    #expect(try await ids(.durationAsc, limit: nil) == ["old", "short", "long", "unknown"])
+    #expect(try await ids(.durationAsc, limit: 0).isEmpty)
+    #expect(try await ids(nil) == ["unknown", "long", "short"])
+}
+
 @MainActor @Test func switchingPlaylistTabsInvalidatesTheLoadingView() async throws {
     let db = try LocalDatabase(path: ":memory:", standalone: true)
     var state = State.initial()
@@ -40,6 +68,48 @@ import Testing
         try await until { rows.matches(window) && rows.loaded && rows.displayedCount == 1 }
         #expect(changed.withLock { $0 }, "Loading must be invalidated for \(tab)")
     }
+}
+
+@MainActor @Test func replacingAnEntryFilterKeepsOnlyTheInspectorUntilSelectionResolves() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    let id = state.playlists[0].id
+    state.playlists[0].entries = ["a", "b"].map { Entry(episodeId: $0, position: 0, positionAt: 0) }
+    try await db.saveState(state)
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [
+        episode("a", title: "Inflation"), episode("b", title: "Currency")
+    ])
+    let window = WindowModel()
+    window.navigate(to: .playlist(id))
+    window.search = "Inflation"
+    window.selection = ["a"]
+    let rows = StoreEpisodeRows()
+    let first = Task { await rows.run(.playlist(id, search: "Inflation"), database: db, window: window) }
+    defer { first.cancel() }
+    try await until { rows.selection.ids == ["a"] }
+    first.cancel()
+    window.search = ""
+    window.selection = ["b"]
+    #expect(rows.keepsInspectorDuringFilterChange(in: window))
+    var sawPending = false
+    rows.beforeSelectionRead = {
+        sawPending = true
+        #expect(rows.hasInspectorSelection)
+        #expect(rows.selection.ids.isEmpty)
+        #expect(!rows.hasSelectionCommand)
+    }
+    let second = Task { await rows.run(.playlist(id), database: db, window: window) }
+    defer { second.cancel() }
+    try await until { rows.selection.ids == ["b"] }
+    #expect(sawPending)
+    #expect(rows.hasInspectorSelection && rows.hasSelectionCommand)
+    second.cancel()
+    rows.beforeSelectionRead = nil
+    window.search = "Inflation"
+    let third = Task { await rows.run(.playlist(id, search: "Inflation"), database: db, window: window) }
+    defer { third.cancel() }
+    try await until { rows.matches(window) && rows.loaded && !rows.hasInspectorSelection }
+    #expect(rows.selection.ids.isEmpty && !rows.hasSelectionCommand)
 }
 
 private struct StoreFixtureRandom {

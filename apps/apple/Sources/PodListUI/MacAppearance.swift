@@ -193,9 +193,10 @@ struct MacReadableAccentButtonStyle: PrimitiveButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some SwiftUI.View {
         Button(role: configuration.role, action: configuration.trigger) {
-            configuration.label
+            configuration.label.frame(minHeight: 20).contentShape(Rectangle())
                 .foregroundStyle(isEnabled ? AnyShapeStyle(MacAccentForegroundStyle()) : AnyShapeStyle(.tertiary))
         }.buttonStyle(.plain)
+        .modifier(MacButtonShape(cornerRadius: 4, outset: 1))
     }
 }
 

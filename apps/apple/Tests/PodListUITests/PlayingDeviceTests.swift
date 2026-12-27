@@ -133,6 +133,83 @@ struct PlayingDeviceTests {
         await bench.player.shutdown()
     }
 
+    @Test func pausingAnotherDeviceRevealsTheSyncedEpisodeAfterItClearedThePreviousOne() async throws {
+        let bench = try await PlayingBench(clear: true)
+        try await bench.db.upsertLibrary(subscriptions: [], episodes: [episode("b", title: "Beta", duration: 100)])
+        #expect(bench.player.display?.episodeID == "a")
+        bench.hub.pixelPlays("b", at: 40)
+        await bench.settle()
+        #expect(bench.playing.watching && bench.player.display?.episodeID == "b")
+        // The other Device crossed the Played threshold on a, then listened to b.
+        try await bench.db.recordAll([
+            .markPlayed(episodeId: "a", source: .playback(playlistId: "default")),
+            .reportPosition(playlistId: "default", episodeId: "b", position: 40, listenedAt: 9000, listening: nil)
+        ], at: 9000)
+        let before = try await bench.db.outbox()
+        #expect(try await bench.order == ["b"])
+        bench.player.syncCompleted()
+        bench.playing.libraryChanged()
+        bench.player.refresh()
+        await bench.settle()
+        bench.hub.pixelPlays("b", at: 40, playing: false)
+        await bench.settle()
+        #expect(bench.playing.mirror == nil)
+        #expect(bench.player.display?.episodeID == "b" && bench.player.display?.title == "Beta")
+        #expect(bench.player.display?.position == 40)
+        #expect(bench.sounding.isEmpty)
+        #expect(try await bench.db.outbox() == before)
+        await bench.player.shutdown()
+    }
+
+    @Test func aRemoteEpisodeGetsItsCorrectedTitleAfterCatalogueSync() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("b", at: 40)
+        await bench.until { bench.player.display?.episodeID == "b" && bench.player.display?.title == "Alpha" }
+        #expect(bench.player.display?.title == "Alpha")
+        try await bench.db.upsertLibrary(subscriptions: [], episodes: [episode("b", title: "Corrected", duration: 100)])
+        bench.playing.libraryChanged()
+        await bench.until { bench.player.display?.title == "Corrected" }
+        #expect(bench.player.display?.title == "Corrected")
+        #expect(bench.player.display?.episodeID == "b" && bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
+    @Test func dismissingAResumeOfferLeavesTheCurrentPositionAlone() async throws {
+        let bench = try await PlayingBench()
+        bench.player.play(); await bench.settle()
+        let before = bench.player.display?.position
+        bench.hub.offers("a", at: 90)
+        await bench.settle()
+        let choice = try #require(bench.playing.status?.dismiss)
+        bench.playing.choose(choice)
+        await bench.settle()
+        #expect(bench.playing.status?.dismiss == nil)
+        #expect(bench.player.display?.position == before && bench.audio.isPlaying)
+        await bench.player.shutdown()
+    }
+
+    @Test func aDisconnectedMirrorFollowsTheSyncedCursorAndReconnects() async throws {
+        let bench = try await PlayingBench()
+        try await bench.db.upsertLibrary(subscriptions: [], episodes: [episode("b", title: "Beta", duration: 100)])
+        bench.hub.pixelPlays("a", at: 20)
+        await bench.settle()
+        #expect(bench.playing.watching && bench.player.display?.episodeID == "a")
+        bench.hub.disconnects()
+        await bench.settle()
+        try await bench.db.record(.setCursor(playlistId: "default", episodeId: "b"), at: bench.clock.clock.now())
+        bench.player.syncCompleted()
+        bench.playing.libraryChanged()
+        bench.player.refresh()
+        await bench.settle()
+        #expect(bench.player.display?.episodeID == "b" && bench.player.display?.title == "Beta")
+        bench.hub.pixelPlays("b", at: 30)
+        bench.hub.connect()
+        await bench.settle()
+        #expect(bench.playing.watching && bench.player.display?.episodeID == "b")
+        #expect(bench.player.display?.title == "Beta" && bench.sounding.isEmpty)
+        await bench.player.shutdown()
+    }
+
     @Test func theBarShowsTheOtherDeviceAndPlayAsks() async throws {
         let bench = try await PlayingBench()
         bench.hub.pixelPlays("b", at: 40, speed: 1.5); await bench.until { bench.player.display?.title == "b" || bench.player.display?.episodeID == "b" }

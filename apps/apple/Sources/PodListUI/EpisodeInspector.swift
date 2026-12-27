@@ -94,8 +94,11 @@ struct PodcastNameLinkButton: SwiftUI.View {
                 .underline(hovered)
                 .foregroundStyle(hovered ? AnyShapeStyle(MacRowAccentStyle()) : AnyShapeStyle(MacReadableSecondaryStyle()))
                 .lineLimit(1)
+                .frame(minWidth: 20, minHeight: 20, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(MacButtonShape(cornerRadius: 4, outset: 1))
         .onHover { isHovering in
             hovered = isHovering
             if isHovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -114,23 +117,30 @@ struct PodcastNameLinkButton: SwiftUI.View {
 enum InspectorLayout {
     static let horizontalInset: CGFloat = 8
     static let notesFont = Font.body
+
+    /// Leave room for a one-line title, facts and both rows of actions at default text size.
+    /// Longer titles and larger text can still scroll.
+    static func artworkLimit(viewportHeight: CGFloat) -> CGFloat {
+        min(180, max(88, viewportHeight - 296))
+    }
 }
 
 struct InspectorScrollView<Content: SwiftUI.View>: SwiftUI.View {
     let episodeID: String
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let content: (CGFloat) -> Content
 
     private enum Anchor: Hashable { case top }
 
     var body: some SwiftUI.View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                content().id(Anchor.top)
-            }
-            .playbackBarScrollClearance()
-            .onChange(of: episodeID) { _, _ in
-                // A one-time request leaves later scrolling and layout to SwiftUI.
-                proxy.scrollTo(Anchor.top, anchor: .top)
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    content(InspectorLayout.artworkLimit(viewportHeight: viewport.size.height)).id(Anchor.top)
+                }
+                .onChange(of: episodeID) { _, _ in
+                    // A one-time request leaves later scrolling and layout to SwiftUI.
+                    proxy.scrollTo(Anchor.top, anchor: .top)
+                }
             }
         }
     }
@@ -138,6 +148,7 @@ struct InspectorScrollView<Content: SwiftUI.View>: SwiftUI.View {
 
 struct EpisodeInspector: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
+    @Environment(\.libraryPlaybackBarInset) private var playerInset
     let row: EpisodeRow?
     let library: LibraryModel
     @Bindable var app: ApplicationModel
@@ -157,13 +168,15 @@ struct EpisodeInspector: SwiftUI.View {
         } else if let row {
             Group {
                 if scrolls {
-                    InspectorScrollView(episodeID: row.id) {
+                    InspectorScrollView(episodeID: row.id) { artworkLimit in
                         InspectorEpisodeDetail(row: row, library: library, app: app,
                             playlistPresentation: playlistPresentation, startedPlayback: startedPlayback,
-                            deferDetails: true, timingKey: inspectorTimingKey)
+                            deferDetails: true, artworkLimit: artworkLimit, timingKey: inspectorTimingKey)
                             .padding(.vertical, 20).padding(.horizontal, InspectorLayout.horizontalInset)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    // Clip the viewport above the player so actions remain reachable as it resizes.
+                    .padding(.bottom, playerInset ?? 0)
                 } else {
                     InspectorEpisodeDetail(row: row, library: library, app: app,
                         playlistPresentation: playlistPresentation, startedPlayback: startedPlayback,
@@ -194,7 +207,7 @@ struct EpisodeInspector: SwiftUI.View {
                 }
                 .padding(.vertical, 20).padding(.horizontal, InspectorLayout.horizontalInset).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .playbackBarScrollClearance()
+            .padding(.bottom, playerInset ?? 0)
             .macContentFont(.body)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Episode Inspector")
@@ -228,7 +241,7 @@ struct EpisodeInspector: SwiftUI.View {
                 LabeledContent("Total length", value: summary.lengthText)
                     .labeledContentStyle(InspectorLabeledContentStyle())
                 if let editing = app.editing, summary.allAvailable {
-                    Button("Add to a Playlist…", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                    Button("Add to a Playlist…", systemImage: EpisodeSwipeLabel.add.symbol) {
                         playlistPresentation.present(.add(summary.ids, false), from: origin)
                     }
                     let allStarred = storedSelection?.allStarred ?? (prepared?.badges.allSatisfy(\.starred) == true)
@@ -244,7 +257,7 @@ struct EpisodeInspector: SwiftUI.View {
             .disabled(app.editing?.busy == true)
             .padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .playbackBarScrollClearance()
+        .padding(.bottom, playerInset ?? 0)
         .macContentFont(.body)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Episode selection inspector")
@@ -275,6 +288,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     let deferDetails: Bool
     /// Inside Now Playing, the artwork is the large version.
     var inNowPlaying = false
+    var artworkLimit: CGFloat = 180
     var timingKey: String? = nil
     @State private var readyEpisodeID: String?
     @State private var preparedChapters: (id: String, rows: [ChapterRow])?
@@ -314,7 +328,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     }
 
     @ViewBuilder private var content: some SwiftUI.View {
-        InspectorArtwork(row: row, app: app, loadsArtwork: ready, inNowPlaying: inNowPlaying)
+        InspectorArtwork(row: row, app: app, loadsArtwork: ready, inNowPlaying: inNowPlaying, artworkLimit: artworkLimit)
             // Hold the shell's artwork footprint while this Episode's metadata arrives.
             .id(row.id)
             .frame(maxWidth: .infinity)
@@ -427,12 +441,15 @@ struct InspectorArtwork: SwiftUI.View {
     let loadsArtwork: Bool
     /// The large version only inside Now Playing; the Library's Inspector uses 256 px.
     let resolution: ArtworkImages.Size
+    let artworkLimit: CGFloat
     @State private var size: CGFloat
 
-    init(row: EpisodeRow, app: ApplicationModel, loadsArtwork: Bool, inNowPlaying: Bool = false) {
+    init(row: EpisodeRow, app: ApplicationModel, loadsArtwork: Bool, inNowPlaying: Bool = false,
+         artworkLimit: CGFloat = 180) {
         self.row = row
         self.app = app
         self.loadsArtwork = loadsArtwork
+        self.artworkLimit = artworkLimit
         resolution = inNowPlaying ? .large : .standard
         let canLoad = row.artworkURL.map(ArtworkView.canLoad) == true ||
             row.episode?.chapters.contains(where: { $0.artwork != nil }) == true
@@ -440,7 +457,8 @@ struct InspectorArtwork: SwiftUI.View {
     }
 
     var body: some SwiftUI.View {
-        ArtworkView(url: loadsArtwork ? resolvedArtwork : nil, title: row.podcast, size: size, resolution: resolution)
+        ArtworkView(url: loadsArtwork ? resolvedArtwork : nil, title: row.podcast,
+                    size: min(size, artworkLimit), resolution: resolution)
     }
 
     static func artworkPosition(for row: EpisodeRow, playback: PlaybackDisplay?) -> Double {
@@ -543,9 +561,20 @@ struct InspectorActions: SwiftUI.View {
                 }.buttonStyle(MacGlassButtonStyle()).buttonBorderShape(.circle).help(playing ? "Pause" : "Play now")
                     .accessibilityLabel(playing ? "Pause \(row.title), playing" : "Play Now: \(row.title), not playing")
                 HStack(spacing: 8) {
-                    icon("Add to a Playlist", help: "Add to a playlist", symbol: "text.line.last.and.arrowtriangle.forward") { presentation.present(.add([row.id], false), from: origin) }
+                    icon("Add to a Playlist", help: "Add to a playlist", symbol: EpisodeSwipeLabel.add.symbol) { presentation.present(.add([row.id], false), from: origin) }
                     icon(starred ? "Unstar" : "Star", state: starred ? "Starred" : "Not starred", symbol: starred ? "star.fill" : "star") { EditOrigin.start(origin) { await editing.setStar([row.id], starred: !starred) } }
-                    icon(played ? "Mark Unplayed" : "Mark Played", help: played ? "Mark unplayed" : "Mark played", state: played ? "Played" : "Unplayed", symbol: played ? "checkmark.circle.fill" : "checkmark.circle") { EditOrigin.start(origin) { await editing.markPlayed([row.id], played: !played) } }
+                    let playedState = Binding(get: { played }, set: { value in
+                        EditOrigin.start(origin) { await editing.markPlayed([row.id], played: value) }
+                    })
+                    icon(played ? "Mark Unplayed" : "Mark Played", help: played ? "Mark unplayed" : "Mark played",
+                         symbol: played ? "checkmark.circle.fill" : "checkmark.circle") {
+                        playedState.wrappedValue.toggle()
+                    }
+                    // A checkmark symbol can imply selection even when the Episode is unplayed.
+                    .accessibilityRepresentation {
+                        Toggle("Played", isOn: playedState)
+                            .accessibilityIdentifier("inspector.played")
+                    }
                     DownloadIcon(id: row.id, app: app)
                     if let url = row.shareURL {
                         ShareLink(item: url) {

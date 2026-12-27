@@ -1,6 +1,23 @@
 #if os(macOS)
 import SwiftUI
 
+/// A grouped form can expose the visible caption as a separate element and
+/// leave the secure input unnamed. Give the field itself a single name.
+struct PairingCodeField: SwiftUI.View {
+    @Binding var text: String
+
+    var body: some SwiftUI.View {
+        LabeledContent("Pairing Code or Link") {
+            SecureField("", text: $text, prompt: Text("Enter code or link"))
+                .textFieldStyle(.roundedBorder)
+                .modifier(MacButtonShape(cornerRadius: 5))
+                .labelsHidden()
+                .accessibilityLabel("Pairing Code or Link")
+                .accessibilityIdentifier("settings.pairingCode")
+        }
+    }
+}
+
 struct WelcomeView: SwiftUI.View {
     @Bindable var app: ApplicationModel
     @AppStorage("PodList.serverDraft") private var serverDraft = ""
@@ -21,7 +38,7 @@ struct WelcomeView: SwiftUI.View {
                             .labelsHidden()
                             .onSubmit { connect() }
                     }
-                    SecureField("Pairing code or link", text: $app.pairingInput).onSubmit { connect() }
+                    PairingCodeField(text: $app.pairingInput).onSubmit { connect() }
                 }.formStyle(.columns)
                 Text("For the local demo, use http://127.0.0.1:PORT.").macContentFont(.caption).foregroundStyle(MacReadableSecondaryStyle())
                 if let error = app.connectionError {
@@ -61,6 +78,15 @@ public struct PodListSettings: SwiftUI.View {
     @State private var heights: [String: CGFloat] = [:]
     @State private var openedPanes = Set<SettingsGroup>()
     public init(app: ApplicationModel) { self.app = app }
+    private var commands: [MenuAction: () -> Void] {
+        var actions = app.serverMenuActions
+        // Link feedback appears in Automation, alongside the local path.
+        if pane == .automation, app.automation.isCLIEnabled {
+            actions[.linkCommand] = { app.automation.linkCommand() }
+        }
+        return actions
+    }
+
     public var body: some SwiftUI.View {
         TabView(selection: $pane) {
             ForEach(SettingsGroup.allCases) { group in
@@ -81,7 +107,7 @@ public struct PodListSettings: SwiftUI.View {
         .sheet(isPresented: Binding(get: { app.bringOverPreview != nil }, set: { if !$0 { app.declineBringOver() } })) {
             if let preview = app.bringOverPreview { BringOverPreviewScreen(app: app, preview: preview) }
         }
-        .focusedSceneValue(\.podListSettingsActions, MenuActionContext(actions: app.serverMenuActions))
+        .focusedSceneValue(\.podListSettingsActions, MenuActionContext(actions: commands))
         #if DEBUG || PODLIST_UI_TOUR
         .tourWindowResponse(.settings)
         #endif
@@ -113,7 +139,7 @@ public struct PodListHelp: SwiftUI.View {
                 Text("Read Show Notes in the Episode Inspector. Drag its divider to adjust the reading width.")
                 Divider()
                 Text("Keyboard Shortcuts").macContentFont(.title2).bold()
-                Text("Choose a sidebar item with the arrow keys. In Episode and Entry lists, use ⇧↑/⇧↓ to extend selection and ⌘A to select all. Select an Episode to show its Inspector in a wide window. In a narrow window, choose View › Show Inspector (⌥⌘I). Double-click an Episode or press Return to play it now in the Active Playlist. In Playlist Entries, this moves the Entry just before that Playlist’s Cursor, makes the Playlist active and starts the Entry. Double-click a View or Subscription row to open it.")
+                Text("Choose a sidebar item with the arrow keys. In Episode and Entry lists, use ⇧↑/⇧↓ to extend selection and ⌘A to select all. Click an Episode or use the arrow keys to open its Inspector. In a narrow window it replaces the sidebar. Press ⌥⌘I to show or hide it. Double-click an Episode or press Return to play it now in the Active Playlist. In Playlist Entries, this moves the Entry just before that Playlist’s Cursor, makes the Playlist active and starts the Entry. Double-click a View or Subscription row to open it.")
                 Text("With focus in a Library list, table, sidebar or window background, Space plays or pauses the current Episode. If nothing is loaded, it starts the Active Playlist. Space keeps its normal meaning on focused controls, in sheets and in other windows such as Settings. While editing text, Space, Return and ⌘←/⌘→ keep their text meaning. In sheets, Return uses the default action.")
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
                     shortcutRow("New View…", "⌘N")
@@ -134,7 +160,7 @@ public struct PodListHelp: SwiftUI.View {
                     shortcutRow("Bigger / Smaller / Actual Size", "⌘+ / ⌘− / ⌘0")
                     shortcutRow("Settings…", "⌘,")
                 }
-                Text("Download has no assigned shortcut. Download, Cancel Download, Retry Download and Remove Download are in Episode; Rename commands are in Playlist and Views. Queue commands use ⇧⌘J for Next and ⌥⌘J for Last.").macContentFont(.caption)
+                Text("Download has no assigned shortcut. Find download actions in Episode and rename actions in Playlist and Saved Views. Queue commands use ⇧⌘J for Next and ⌥⌘J for Last.").macContentFont(.caption)
                 Text("Remove from Playlist is undoable. Shortcuts for unavailable commands are disabled; standard text editing commands follow the focused text field.").macContentFont(.caption)
             }.padding(30).textSelection(.enabled)
         }.macContentFont(.body).frame(width: 600, height: 680)

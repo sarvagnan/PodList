@@ -320,7 +320,7 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                         if let rowAction {
                             if !playlist {
                                 Button { rowAction(item.id, .add) } label: {
-                                    MacIconLabel(title: "Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward")
+                                    MacIconLabel(title: "Add to a Playlist", systemImage: EpisodeSwipeLabel.add.symbol)
                                 }
                             }
                             Button { rowAction(item.id, .play) } label: {

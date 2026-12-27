@@ -109,6 +109,7 @@ struct NowPlayingDetails: SwiftUI.View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(details.notes.sections) { section in
                             Text(section.text).lineSpacing(3).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .modifier(NowPlayingLayoutBounds(region: section.id == details.notes.sections.last?.id ? .lastNote : nil))
                                 .background(alignment: .topLeading) {
                                     if !section.id.isEmpty {
@@ -155,7 +156,7 @@ private struct NowPlayingDetailActions: SwiftUI.View {
             Button(controller.wantsPlayback ? "Pause" : "Play", systemImage: controller.wantsPlayback ? "pause.fill" : "play.fill") {
                 controller.toggle()
             }
-            Button("Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward") {
+            Button("Add to a Playlist", systemImage: EpisodeSwipeLabel.add.symbol) {
                 presentation.present(.add([episodeID], false), from: origin)
             }.disabled(!canAdd)
         }
@@ -181,24 +182,46 @@ private struct ShowNotesScroll<Content: SwiftUI.View>: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
         scroll.setAccessibilityIdentifier("nowPlaying.details")
-        let document = NSHostingView(rootView: Document(content: content, environment: context.environment))
-        document.sizingOptions = [.intrinsicContentSize]
+        let host = NSHostingController(rootView: Document(content: content, environment: context.environment))
+        host.sizingOptions = []
+        scroll.host = host
+        let document = host.view
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
+        let height = document.heightAnchor.constraint(equalToConstant: 1)
+        scroll.documentHeight = height
         NSLayoutConstraint.activate([
             document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            height
         ])
         return scroll
     }
 
     func updateNSView(_ scroll: ScrollView, context: Context) {
-        let document = scroll.documentView as? NSHostingView<Document>
-        document?.rootView = Document(content: content, environment: context.environment)
+        scroll.host?.rootView = Document(content: content, environment: context.environment)
+        scroll.measuredWidth = nil
+        scroll.needsLayout = true
     }
 
     final class ScrollView: NSScrollView {
+        var host: NSHostingController<Document>?
+        var documentHeight: NSLayoutConstraint?
+        var measuredWidth: CGFloat?
+
+        override func layout() {
+            super.layout()
+            // Intrinsic size assumes a single unwrapped line. Measure the
+            // document at the viewport width so new lines grow the scroll
+            // range instead of pushing the title above its top edge.
+            let width = contentView.bounds.width
+            guard width > 0, width != measuredWidth, let host, let documentHeight else { return }
+            measuredWidth = width
+            let height = ceil(host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+            if height != documentHeight.constant { documentHeight.constant = height }
+        }
+
         private struct HitTestResult: @unchecked Sendable { let value: Any? }
 
         override func accessibilityHitTest(_ point: NSPoint) -> Any? {

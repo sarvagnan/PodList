@@ -63,7 +63,7 @@ import PodListDomain
         let reached = try await waitForMainActor(budget: .seconds(3), poll: .milliseconds(20), predicate)
         try #require(reached)
     }
-    for width in [640, 772, 1200] {
+    for width in [640, 760, 772, 960, 1180, 1200] {
         window.setContentSize(NSSize(width: width, height: 640))
         try await settled { frame("bar")?.width == CGFloat(width - 28) && frame("bar")?.minY == 12 }
         let closed = try #require(frame("bar"))
@@ -73,6 +73,9 @@ import PodListDomain
         try await settled { frame("sections")?.minY == closed.minY && frame("bar")?.maxY == 632 }
         let opened = try #require(frame("bar"))
         let sections = try #require(frame("sections"))
+        let close = try #require(frame("close"))
+        let queue = try #require(frame("queue"))
+        #expect(!close.intersects(queue))
         #expect(opened.size == closed.size)
         #expect(abs(sections.minY - closed.minY) < 1)
         #expect(abs(sections.maxY - opened.minY) < 1)
@@ -101,6 +104,23 @@ import PodListDomain
     #expect(first.nowPlaying.isOpen && first.nowPlaying.tab == .chapters)
     first.nowPlaying.toggle()
     #expect(!first.nowPlaying.isOpen && second.nowPlaying.isOpen)
+}
+
+@MainActor @Test func switchPlaylistCommandTargetsOnlyItsLibraryAndRestoresFocus() {
+    let first = WindowModel().nowPlaying, second = WindowModel().nowPlaying
+    first.showPlaylistChooser()
+    #expect(first.isOpen && first.choosingPlaylist)
+    #expect(first.focusRequest?.target == .upNext)
+    #expect(!second.isOpen && !second.choosingPlaylist)
+    first.close()
+    #expect(!first.choosingPlaylist && first.focusRequest?.target == .queue)
+
+    first.open(.details)
+    #expect(!first.choosingPlaylist)
+    first.showPlaylistChooser()
+    #expect(first.choosingPlaylist && first.tab == .details)
+    first.close()
+    #expect(first.focusRequest?.target == .artwork)
 }
 
 @MainActor @Test func escapeClosesOnlyTheOpenNowPlayingSheetInTheKeyLibrary() {

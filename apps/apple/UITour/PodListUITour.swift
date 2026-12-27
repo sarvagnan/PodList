@@ -170,6 +170,7 @@ final class PodListUITour: XCTestCase {
         try checkOPMLOpenShortcut()
 
         try openNewThisWeek()
+        try checkViewHeaderSort()
         let firstEpisodeTitle = "Who sets the price of rice?"
         let initialFirstRowOffset = try firstEpisodeOffset(title: firstEpisodeTitle)
         let leadingTitleX = library.staticTexts["New this week"].firstMatch.frame.minX
@@ -187,6 +188,7 @@ final class PodListUITour: XCTestCase {
         try openNewThisWeek()
         try selectFirstEpisode()
         try assertInspectorActionTargets()
+        try assertUnplayedEpisode()
         try capture("03-episode-inspector")
         XCTAssertGreaterThanOrEqual(episodeList.frame.width, 450, "The Inspector must leave room for the list")
         try hideInspector()
@@ -195,22 +197,20 @@ final class PodListUITour: XCTestCase {
         try openNewThisWeek()
         XCTAssertEqual(try firstEpisodeOffset(title: firstEpisodeTitle), initialFirstRowOffset, accuracy: 1,
                        "Returning to a short View must keep its first row below the column header")
-        XCTAssertFalse(episodeInspector.exists, "Restored selection must respect the hidden Inspector")
         let restoredSelection = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
             episodeRows.firstMatch.exists && episodeRows.firstMatch.isSelected
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [restoredSelection], timeout: 5), .completed,
                        "Returning to the View must restore selection")
+        XCTAssertFalse(episodeInspector.exists, "Restored selection must respect the hidden Inspector")
+        // A click, even on the restored row, is an explicit request to show the Episode.
         try firstEpisodePoint().click()
-        XCTAssertFalse(episodeInspector.exists, "Reselecting an Episode must respect an explicit off choice")
-        app.typeKey("i", modifierFlags: [.command, .option])
-        try ready(episodeInspector)
+        try ready(text(firstEpisodeTitle, in: episodeInspector))
         XCTAssertFalse(episodeInspector.buttons["Show in Window"].exists)
         app.typeKey("i", modifierFlags: [.command, .option])
         XCTAssertTrue(episodeInspector.waitForNonExistence(timeout: 5))
         episodeList.typeKey(.downArrow, modifierFlags: [])
-        XCTAssertFalse(episodeInspector.exists, "Moving selection must respect an explicit off choice")
-        try click(inspectorButton)
+        XCTAssertTrue(episodeRows.element(boundBy: 1).wait(for: \.isSelected, toEqual: true, timeout: 5))
         try ready(episodeInspector)
         try focusListSearch()
         app.typeText("no matching tour episode")
@@ -312,6 +312,7 @@ final class PodListUITour: XCTestCase {
         try segment("History")
         assertLibraryPanes(sidebar: true, inspector: false, after: "opening History without a selection")
         XCTAssertTrue(searchField.waitForNonExistence(timeout: 5), "History has no This list filter")
+        assertPlaylistHeader(openHeader)
         let historyHeader = playlistHeaderFrames
         try capture("08-history")
         let historyDescription = text("Manual Played marks do not create History")
@@ -324,6 +325,7 @@ final class PodListUITour: XCTestCase {
         assertLibraryPanes(sidebar: true, inspector: false, after: "opening Listening Timeline")
         XCTAssertTrue(searchField.waitForNonExistence(timeout: 5), "Listening Timeline has no This list filter")
         assertPlaylistHeader(historyHeader)
+        XCTAssertFalse(inspectorButton.isEnabled)
         try capture("09-listening-timeline")
         let rewindButtons = library.buttons.matching(identifier: "timeline.rewind")
         let rewind = rewindButtons.firstMatch
@@ -723,6 +725,7 @@ final class PodListUITour: XCTestCase {
         }
 
         let speed = playerBar.buttons["Playback Speed"]
+        try assertPlayerStepTargets()
         try click(speed)
         assertValue("1.25×", of: speed)
         try click(playerBar.buttons["Decrease speed by 0.25×"])
@@ -841,7 +844,7 @@ final class PodListUITour: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         try ready(settings)
         try click(settingsTab("Help", in: settings))
-        try click(button("Getting started", in: settings))
+        try click(button("Getting Started", in: settings))
         let introduction = app.windows["Getting Started"].firstMatch
         try ready(introduction.buttons["Hide Getting Started"])
         XCTAssertFalse(settings.sheets.firstMatch.exists)
@@ -896,9 +899,7 @@ final class PodListUITour: XCTestCase {
         try shrinkToMinimumSize(library)
         assertLibraryPanes(sidebar: true, inspector: false, after: "narrowing with an automatically shown Inspector")
         try firstEpisodePoint().click()
-        assertLibraryPanes(sidebar: true, inspector: false, after: "selecting an Episode in a narrow window")
-        try click(inspectorButton)
-        assertLibraryPanes(sidebar: false, inspector: true, after: "opening the Inspector explicitly at minimum width")
+        assertLibraryPanes(sidebar: false, inspector: true, after: "selecting an Episode in a narrow window")
         let playbackState = episodeRows.containing(.staticText, identifier: firstEpisodeTitle).firstMatch
             .descendants(matching: .any).matching(identifier: "Playback State").firstMatch
         try ready(playbackState)
@@ -1271,6 +1272,27 @@ final class PodListUITour: XCTestCase {
         XCTAssertTrue(progress.waitForNonExistence(timeout: 15), "Checking Connection must finish after reconnect")
     }
 
+    private func assertPlayerStepTargets() throws {
+        for (pill, plus, minus) in [
+            ("Sleep Timer", "Add 5 minutes", "Remove 5 minutes"),
+            ("Playback Speed", "Increase speed by 0.25×", "Decrease speed by 0.25×")
+        ] {
+            let button = playerBar.buttons[pill]
+            try ready(button)
+            button.hover()
+            for name in [plus, minus] {
+                let step = playerBar.buttons[name]
+                guard step.waitForExistence(timeout: 5) else {
+                    XCTFail("Hovering over \(pill) must reveal \(name)")
+                    continue
+                }
+                XCTAssertGreaterThanOrEqual(step.frame.width, 20)
+                XCTAssertGreaterThanOrEqual(step.frame.height, 20)
+                XCTAssertTrue(playerBar.frame.contains(step.frame))
+            }
+        }
+    }
+
     private func checkDelayedEntryUndo() throws {
         let returning = "When a currency disappears"
         let retained = "Inflation, explained with sandwiches"
@@ -1293,6 +1315,14 @@ final class PodListUITour: XCTestCase {
         try click(undo)
         searchPoint.click()
         app.typeText("Inflation")
+        assertSearchValue(search, "Inflation", "Search must remain visible during Undo")
+        assertKeyboardFocus(search)
+        let play = retainedRow.buttons["Play from Here: Inflation, explained with sandwiches"]
+        try ready(play)
+        let pendingFrame = play.frame
+        let progress = library.staticTexts["library.editProgress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 3))
+        XCTAssertTrue(text("Undoing…").exists)
         let input = try XCTUnwrap(entryUndoInput)
         // Undo can now finish and publish its transient completion notice. The
         // sandboxed runner can't share files with the app, so post a notification.
@@ -1312,6 +1342,9 @@ final class PodListUITour: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: completion, object: nil)], timeout: 20), .completed,
                        "Entry Undo must announce completion and offer Show Restored Entries while the new query is active")
         XCTAssertEqual(search.value as? String, "Inflation")
+        assertKeyboardFocus(search)
+        XCTAssertFalse(progress.exists)
+        XCTAssertEqual(play.frame.minX, pendingFrame.minX, accuracy: 2, "Undo moved the selected Entry's Play button")
         XCTAssertTrue(retainedRow.isSelected, "The later query and the selected matching Entry must survive Undo")
         XCTAssertFalse(removedRow.exists, "Undo must preserve the filter until the person asks to reveal the Entry")
         try capture("44-delayed-entry-undo")
@@ -1971,7 +2004,7 @@ final class PodListUITour: XCTestCase {
         }
         assertLibraryPanes(sidebar: true, inspector: false, after: "opening the tiled Podcast page")
         try capture("38-half-display-podcast-market-hours")
-        try assertEpisodeTableLayout()
+        try assertEpisodeTableLayout(inPodcast: true)
 
         try navigate("Commute")
         try ready(episodeRows.firstMatch)
@@ -2277,6 +2310,9 @@ final class PodListUITour: XCTestCase {
 
     private func assertSearchValue(_ field: XCUIElement, _ expected: String, _ message: String,
                                    file: StaticString = #filePath, line: UInt = #line) {
+        // A synchronous AX snapshot can itself take longer than the polling
+        // budget under load. Accept a matching first read immediately.
+        if field.exists, field.value as? String == expected { return }
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             field.exists && field.value as? String == expected
         }, object: nil)
@@ -2343,6 +2379,11 @@ final class PodListUITour: XCTestCase {
         try click(settingsTab(group, in: settings))
         XCTAssertTrue(mcpSetting(in: settings).waitForNonExistence(timeout: 5), "Only the \(group) pane should be exposed")
         assertSettingsControlsNamed(in: settings)
+        if group == "Server" {
+            let pairing = settings.secureTextFields["settings.pairingCode"]
+            try ready(pairing)
+            XCTAssertEqual(pairing.label, "Pairing Code or Link")
+        }
     }
 
     private func openAutomationSettings(in settings: XCUIElement) throws -> XCUIElement {
@@ -2362,7 +2403,8 @@ final class PodListUITour: XCTestCase {
             format: "label == %@ OR title == %@", "Enable MCP Server", "Enable MCP Server")).firstMatch
     }
 
-    private func assertEpisodeTableLayout(inPlaylist: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws {
+    private func assertEpisodeTableLayout(inPlaylist: Bool = false, inPodcast: Bool = false,
+                                          file: StaticString = #filePath, line: UInt = #line) throws {
         let titleColumn = inPlaylist ? "Entry" : "Episode"
         let metadataColumn = inPlaylist ? "Position" : "Published"
         let heading = episodeList.buttons[titleColumn].firstMatch
@@ -2373,7 +2415,9 @@ final class PodListUITour: XCTestCase {
         let titleCell = try XCTUnwrap(cells.first, file: file, line: line)
         let content = descendants(titleCell)
         let buttons = content.filter { $0.elementType == .button }
-        XCTAssertEqual(buttons.count, inPlaylist ? 1 : 2, "Check all \(titleColumn) row controls", file: file, line: line)
+        let podcastLinks = buttons.filter { $0.label.hasPrefix("Open ") && $0.label.hasSuffix(" in Subscriptions") }
+        XCTAssertEqual(podcastLinks.count, inPodcast ? 0 : 1, "Only the Podcast page omits the Podcast link", file: file, line: line)
+        XCTAssertEqual(buttons.count - podcastLinks.count, inPlaylist ? 1 : 2, "Check all \(titleColumn) row actions", file: file, line: line)
         // Playlist rows put their ordinal before the title.
         let title = try XCTUnwrap(content.filter { $0.elementType == .staticText }.dropFirst(inPlaylist ? 1 : 0).first,
                                   file: file, line: line)
@@ -2646,7 +2690,7 @@ final class PodListUITour: XCTestCase {
         XCTAssertLessThan(selectionActions.frame.maxX, actual.minX, "Inspector must follow selection commands", file: file, line: line)
         let search = librarySearchField
         if search.exists && search.isHittable {
-            XCTAssertLessThan(actual.maxX, search.frame.minX, "Inspector must precede Search", file: file, line: line)
+            XCTAssertLessThan(search.frame.maxX, actual.minX, "Inspector must follow Search", file: file, line: line)
         }
     }
 
@@ -2945,7 +2989,7 @@ final class PodListUITour: XCTestCase {
     private func assertSettingsControlsNamed(in settings: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let controls = settings.popUpButtons.allElementsBoundByIndex + settings.switches.allElementsBoundByIndex
             + settings.checkBoxes.allElementsBoundByIndex + settings.textFields.allElementsBoundByIndex
-            + settings.sliders.allElementsBoundByIndex
+            + settings.sliders.allElementsBoundByIndex + settings.secureTextFields.allElementsBoundByIndex
         for control in controls {
             XCTAssertFalse(control.label.isEmpty && control.title.isEmpty,
                            "Every Settings pop-up, switch, checkbox, text field and slider needs an accessible name: \(control.elementType) \(control.identifier)",
@@ -3015,6 +3059,28 @@ final class PodListUITour: XCTestCase {
         XCTAssertFalse(library.buttons["Pause"].exists, "The tour must keep the Episode paused")
     }
 
+    private func checkViewHeaderSort() throws {
+        func sort(_ heading: String, first title: String) throws {
+            try click(button(heading, in: episodeList))
+            try ready(text(title, in: episodeRows.firstMatch))
+            XCTAssertEqual(episodeRows.count, 6)
+        }
+        try sort("Published", first: "Inflation, explained with sandwiches")
+        try sort("Published", first: "Who sets the price of rice?")
+        try sort("Length", first: "Inflation, explained with sandwiches")
+        try sort("Length", first: "The quiet edge of the solar system")
+        try sort("Published", first: "Who sets the price of rice?")
+    }
+
+    private func assertUnplayedEpisode() throws {
+        let played = episodeInspector.descendants(matching: .any).matching(identifier: "inspector.played").firstMatch
+        try ready(played)
+        guard played.exists else { return }
+        XCTAssertEqual(played.label, "Played")
+        XCTAssertFalse(played.isSelected)
+        XCTAssertEqual(String(describing: played.value ?? ""), "0")
+    }
+
     private func assertInspectorActionTargets(file: StaticString = #filePath, line: UInt = #line) throws {
         let inspector = episodeInspector
         try ready(button("Add to a Playlist", in: inspector), file: file, line: line)
@@ -3059,15 +3125,15 @@ final class PodListUITour: XCTestCase {
         ]
         XCTAssertTrue(items.isDisjoint(with: removed), "\(name) includes a sheet button or transient helper: \(items.intersection(removed))")
         let required: [String: Set<String>] = [
-            "PodList": ["Settings…", "Connection", "Check and Connect", "Start on This Mac", "Disconnect", "Bring Library from This Mac…", "Retry Bring Over", "Automation", "Copy Configuration", "Retry MCP Server"],
+            "PodList": ["Settings…", "Connection", "Devices…", "Show Kept Files in Finder", "Check and Connect", "Start on This Mac", "Disconnect", "Bring Library from This Mac…", "Retry Bring Over", "Automation", "Open Shortcuts", "Link podlist Command", "Copy Configuration", "Retry MCP Server"],
             "File": ["New Window", "New View…", "New Playlist…", "Open in New Window", "Add Podcasts…", "Import OPML…", "Export OPML…", "Cancel Import", "Retry Failed Imports", "Show Import Results"],
             "Edit": ["Show Restored Entries", "Show Added Entries", "Search Library", "Clear Search", "Retry Failed Operation"],
             "View": ["Listening Stats", "Show Daily Table"],
             "Podcast": ["Show Subscriptions", "Open Subscription", "Refresh All Feeds", "Refresh Podcast", "Retry Feed Refresh", "Cancel Feed Refresh", "Back to Library", "Search Podcasts", "Mark All Played", "Subscription Settings…", "Edit Download Rules…"],
             "Saved Views": ["Open View", "Show All Views", "Create View from Search…", "Open Created View", "Edit View…", "Rename View…", "Delete View"],
-            "Episode": ["Show Episode Details", "Play Now", "Play Now In", "Play Next In", "Play Last In", "Add to a Playlist…", "Download", "Cancel Download", "Retry Download", "Remove Download", "Move Up", "Move Down", "Remove from Playlist", "Retry Selected Episode Drop", "Retry All Failed Episode Drops", "Remove Failed Episode Drops"],
-            "Playlist": ["Show Trash", "Open Playlist", "Entries", "History", "Listening Timeline", "Move Up", "Move Down", "Clear on Played", "Restore", "Delete Permanently…", "Rewind to Here…", "Rename Playlist…", "Delete Playlist"],
-            "Controls": ["Go to Time…", "Now Playing", "Back to Now Playing", "Playback Speed", "Sleep Timer", "Go to Chapter", "Open Active Playlist", "Retry Playback"],
+            "Episode": ["Show Episode Details", "Open Podcast in Subscriptions", "Play Now", "Play Now In", "Play Next In", "Play Last In", "Add to a Playlist…", "Download", "Cancel Download", "Retry Download", "Remove Download", "Move Up", "Move Down", "Remove from Playlist", "Retry Selected Episode Drop", "Retry All Failed Episode Drops", "Remove Failed Episode Drops"],
+            "Playlist": ["Show Trash", "Open Playlist", "Switch Playlist…", "Entries", "History", "Listening Timeline", "Move Up", "Move Down", "Clear on Played", "Restore", "Delete Permanently…", "Rewind to Here…", "Rename Playlist…", "Delete Playlist"],
+            "Controls": ["Increase Speed by 0.25×", "Decrease Speed by 0.25×", "Cycle Speed", "Add 5 Minutes", "Remove 5 Minutes", "Cycle Sleep Timer", "Go to Time…", "Now Playing", "Back to Now Playing", "Playback Speed", "Sleep Timer", "Go to Chapter", "Open Active Playlist", "Retry Playback"],
             "Window": ["Listening Stats"],
             "Help": ["PodList Help", "Getting Started"]
         ]
@@ -3203,7 +3269,7 @@ extension PodListUITour {
             // A sync that failed before the relay reopened waits for the 60 s timer; retry it.
             let retry = library.buttons["Retry"].firstMatch
             if retry.waitForExistence(timeout: 10) { retry.click() }
-            try ready(text("Up to date"), timeout: 120)
+            try ready(text("Synced"), timeout: 120)
         case "offline-check":
             try syncWorkshop("Workshop Offline Mac", [syncJoinery, syncNotebook, syncChair])
             let expected = try String(contentsOf: syncControl.appendingPathComponent("offline-position"), encoding: .utf8)

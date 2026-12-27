@@ -88,9 +88,9 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     private(set) var totalCount: Int?
     private(set) var loaded = false
     private(set) var selection = Selection()
-    /// Whether any Episode is selected, observed apart from `selection`. The Inspector pane, its toggles and
-    /// their bindings read only this, so the selected Episode's later detail read re-runs only its readers.
-    private(set) var hasSelection = false
+    /// Pane visibility stays independent of detail reads and command availability.
+    /// A same-list filter can change the rows before its selection is resolved.
+    private(set) var hasInspectorSelection = false
     private(set) var selectedDropIDs = Set<String>()
     private(set) var hasSelectionCommand = false
 
@@ -184,6 +184,10 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     var count: Int { order.count }
 
     func matches(_ window: WindowModel) -> Bool { window.restorationOrigin == origin }
+
+    func keepsInspectorDuringFilterChange(in window: WindowModel) -> Bool {
+        hasInspectorSelection && self.window === window && origin?.list == window.listID && !window.selection.isEmpty
+    }
 
     func deactivate() {
         expiryTask?.cancel()
@@ -301,6 +305,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     func run(_ query: EpisodeListQuery, database: LocalDatabase, window: WindowModel,
              ready: Bool = true, clock: EpisodeCountClock? = nil) async {
+        let keepInspector = self.database === database && keepsInspectorDuringFilterChange(in: window)
         let pendingSelection: StoreEpisodeSelectionSnapshot?
         if self.window === window, self.database === database,
            origin?.list == window.restorationOrigin.list, window.selection == boundSelection, selectionPending,
@@ -343,7 +348,10 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         selectionByIndex = [:]
         selectionPositions = [:]
         selectedIndexes = []
-        replaceSelection(Selection())
+        // Disable commands and discard stale details immediately. Retain only
+        // the pane until applySelection confirms or rejects the new target.
+        selection = Selection()
+        if !keepInspector && hasInspectorSelection { hasInspectorSelection = false }
         visibleIDs = [:]
         visibleSummaries = [:]
         visiblePositions = [:]
@@ -437,7 +445,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     }
 
     private func scheduleExpiry(for query: EpisodeListQuery, count: Int, store: EpisodeStore, generation: UInt64) {
-        guard count > 0, let clock, case let .view(view, now, _) = query, case .lastDays = view.filter.published else { return }
+        guard count > 0, let clock, case let .view(view, now, _, _) = query, case .lastDays = view.filter.published else { return }
         expiryTask = Task { [weak self] in
             guard let result = try? await store.relativeViewExpiry(view.filter, now: now, generation: generation),
                   let deadline = result.value else { return }
@@ -461,8 +469,8 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         if let intent, intent.membership == .projectingRemoval ||
             (intent.membership == .projectedRemoval && intent.receipt == nil) { return }
         let effectiveQuery: EpisodeListQuery
-        if let clock, case let .view(view, _, search) = query, case .lastDays = view.filter.published {
-            effectiveQuery = .view(view, now: clock.now(), search: search)
+        if let clock, case let .view(view, _, search, displaySort) = query, case .lastDays = view.filter.published {
+            effectiveQuery = .view(view, now: clock.now(), search: search, displaySort: displaySort)
         } else {
             effectiveQuery = query
         }
@@ -1033,7 +1041,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         selectionPending = false
         let keepsWindowSelection = preserveMissing || publisherSelectionOwner == origin?.list
         if !keepsWindowSelection { selectionTarget = .ids(selected.idSet) }
-        if selection.ids != ids {
+        if selection.ids != ids || hasInspectorSelection != !ids.isEmpty {
             let playlistID: String? = if case let .playlist(id, _) = query { id } else { nil }
             replaceSelection(Selection(ids: ids, summary: ids.count == 1 ? summaries[ids[0]] : nil, store: store, playlistID: playlistID))
         }
@@ -1050,7 +1058,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     private func replaceSelection(_ next: Selection) {
         selection = next
-        if hasSelection == next.ids.isEmpty { hasSelection = !next.ids.isEmpty }
+        if hasInspectorSelection == next.ids.isEmpty { hasInspectorSelection = !next.ids.isEmpty }
     }
 
     /// Reads the selection's summary, detail and facts, then publishes what changed in one update,
@@ -1147,7 +1155,7 @@ final class StoreEpisodeRows: NativeEpisodeRows {
 
     private func localViewRemovals(_ edits: [String: EpisodeListFactEdit]) -> IndexSet {
         guard completeOrder, canRemapLocalSelection, edits.count <= EpisodeRowChange.limit,
-              case let .view(view, _, _) = query, view.limit.map({ $0 < 0 }) ?? true else { return [] }
+              case let .view(view, _, _, _) = query, view.limit.map({ $0 < 0 }) ?? true else { return [] }
         let filter = view.filter
         let requiresUnplayed = filter.played == .unplayed || filter.played == .inProgress
         // Only project explicit exclusions. SQL handles insertions, limit

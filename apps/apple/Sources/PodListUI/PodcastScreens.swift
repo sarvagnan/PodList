@@ -170,7 +170,7 @@ struct PodcastPageScreen: SwiftUI.View {
             Spacer(minLength: 4)
             if let state { MacEpisodeStateMark(state: state, isSelected: selected) }
             Button { bring(episode, play: false) } label: {
-                MacIconLabel(title: "Add to a Playlist", systemImage: "text.line.last.and.arrowtriangle.forward")
+                MacIconLabel(title: "Add to a Playlist", systemImage: EpisodeSwipeLabel.add.symbol)
             }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(MacRowActionStyle()).accessibilityLabel("Add \(episode.title) to a Playlist")
                 .help("Add to a playlist")

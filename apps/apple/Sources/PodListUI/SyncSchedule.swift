@@ -13,6 +13,13 @@ struct SyncSchedule {
     static let timeout = Duration.seconds(60)
     static let settle = Duration.seconds(2)
 
+    /// A normal poll takes 62 seconds plus network time. Allow two missed
+    /// polls before offering manual recovery, including after Mac sleep.
+    static func isOverdue(lastSync: Date, now: Date) -> Bool {
+        let elapsed = now.timeIntervalSince(lastSync)
+        return elapsed < 0 || Duration.seconds(elapsed) >= (timeout + settle) * 2
+    }
+
     /// `urgent` doesn't wait for more changes: another Device made this one, and is done with it.
     mutating func trigger(urgent: Bool = false) -> Bool {
         switch phase {

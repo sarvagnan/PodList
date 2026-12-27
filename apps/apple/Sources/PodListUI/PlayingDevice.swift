@@ -130,19 +130,23 @@ public final class PlayingDevice {
     var watching: Bool { there?.controlling == false }
 
     /// Titles and Chapters come from the Library here, which may still have to sync them.
-    private func readDetails() {
+    private func readDetails(refresh: Bool = false) {
         guard let id = subject?.item.episodeId else { return }
-        guard details?.episodeID != id || details?.episode == nil, let database = database() else { return }
+        guard refresh || details?.episodeID != id || details?.episode == nil, let database = database() else { return }
         reading?.cancel()
         reading = Task { [weak self] in
-            guard let read = try? await database.readEntry(id, in: nil), let self, !Task.isCancelled else { return }
+            guard let read = try? await database.readEntry(id, in: nil), let self, !Task.isCancelled,
+                  self.subject?.item.episodeId == id else { return }
             self.details = (id, read.metadata.episode, read.metadata.subscription)
             self.reflect()
         }
     }
 
     func libraryChanged() {
-        if details?.episode == nil { readDetails() }
+        // A catalogue pull may correct a title or chapters without changing
+        // the remote Entry. Keep the old display until the new read completes.
+        if subject == nil { details = nil }
+        else { readDetails(refresh: true) }
     }
 
     private func reflect() {

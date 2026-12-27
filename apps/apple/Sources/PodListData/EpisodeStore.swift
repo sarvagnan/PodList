@@ -3,7 +3,7 @@ import Synchronization
 import PodListDomain
 
 package enum EpisodeListQuery: Equatable, Sendable {
-    case view(View, now: Int64, search: String? = nil)
+    case view(View, now: Int64, search: String? = nil, displaySort: ViewSort? = nil)
     case search(String)
     case playlist(String, search: String? = nil)
     case history(String, trashed: Bool = false)
@@ -32,7 +32,19 @@ package enum EpisodeListQuery: Equatable, Sendable {
     func ids(edits: String?, includeEpisodeID: Bool = false, sparseProgress: Bool = true) -> CompiledQuery {
         let identity = includeEpisodeID ? ", \(episodeID)" : ""
         switch self {
-        case let .view(view, now, search):
+        case let .view(view, now, search, displaySort):
+            // A local header click must never change which Episodes the saved
+            // limit admits. Only bounded Views need a second ordering pass.
+            if let displaySort, displaySort != view.sort, let limit = view.limit, limit >= 0 {
+                let base = Self.view(view, now: now, search: search).ids(edits: edits, sparseProgress: sparseProgress)
+                return CompiledQuery(sql: """
+                    WITH members AS MATERIALIZED (\(base.sql))
+                    SELECT e.rowid AS row_id FROM members JOIN episode e ON e.rowid = members.row_id
+                    ORDER BY \(ViewQuery.ordering(displaySort))
+                    """, params: base.params)
+            }
+            var view = view
+            if let displaySort { view.sort = displaySort }
             if let search, !Mentions.words(search).isEmpty {
                 return ViewQuery.searchWithin(view, text: search, now: now, edits: edits, sparseProgress: sparseProgress)
             }
@@ -481,7 +493,7 @@ package struct EpisodeStore: Sendable {
 
     package func count(_ list: EpisodeListQuery, generation: UInt64) async throws -> EpisodeQueryResult<Int> {
         if let request = EpisodeCountRequest(list) {
-            let now: Int64 = if case let .view(_, now, _) = list { now } else { 0 }
+            let now: Int64 = if case let .view(_, now, _, _) = list { now } else { 0 }
             let counts = try await self.counts([request], now: now, generation: generation)
             return .init(revision: counts.revision, generation: generation, value: counts.value[request.id]!,
                          episodeListRevision: counts.episodeListRevision)
@@ -643,7 +655,7 @@ extension CatalogueReader {
 
 extension SQLite {
     func orderQuery(_ list: EpisodeListQuery, edits: String?) throws -> CompiledQuery {
-        guard edits != nil, case let .view(view, _, _) = list, view.filter.played == .inProgress else {
+        guard edits != nil, case let .view(view, _, _, _) = list, view.filter.played == .inProgress else {
             return list.ids(edits: edits)
         }
         // Bound the work to collect and sort candidates. For a large progress index,

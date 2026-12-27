@@ -49,6 +49,13 @@ struct LibraryRecoveryOptions: SwiftUI.View {
             Button("Open Without Latest Changes…") { confirming = true }
                 .disabled(app.connecting)
                 .accessibilityIdentifier("connect.openWithoutLatestChanges")
+                #if os(macOS)
+                .focusedSceneValue(\.podListRecoveryActions, MenuActionContext(actions: app.connecting || confirming ? [:] : [
+                    .openWithoutLatestChanges: {
+                        if app.libraryRecovery != nil && !app.connecting { confirming = true }
+                    }
+                ]))
+                #endif
                 .alert("Open this Library without its latest changes?", isPresented: $confirming) {
                     Button("Open Without Them", role: .destructive) { Task { await app.openWithoutLatestChanges() } }
                     Button("Cancel", role: .cancel) {}
@@ -64,7 +71,7 @@ private struct KeptLibraryFiles: SwiftUI.View {
     var body: some SwiftUI.View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 5) {
-            Button("Show Kept Files in Finder") { NSWorkspace.shared.activateFileViewerSelecting(files) }
+            Button(MenuAction.showKeptFiles.rawValue) { SettingsLinks.reveal(files) }
             Text("PodList opened this Library without the changes in these files, and kept them:")
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(files, id: \.self) { file in

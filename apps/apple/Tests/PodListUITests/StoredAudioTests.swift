@@ -52,9 +52,9 @@ func storedAudioPlaysFromHashedDownloadFilename(format: String) async throws {
     let audio = AVPlayerAudio(player: player)
     defer { audio.stop() }
     audio.load(file, position: 0, speed: 1.5, boost: false, play: false)
-    let start = ContinuousClock.now
-    while player.currentItem == nil, ContinuousClock.now - start < .seconds(5) {
-        try await Task.sleep(for: .milliseconds(10))
+    // AVPlayer installs the item on the same actor as the other window tests.
+    _ = try await waitForMainActor(budget: .seconds(5), poll: .milliseconds(10)) {
+        player.currentItem != nil
     }
     let item = try #require(player.currentItem)
     #expect(item.audioTimePitchAlgorithm == .timeDomain)

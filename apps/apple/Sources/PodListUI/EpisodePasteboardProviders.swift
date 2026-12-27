@@ -55,7 +55,7 @@ extension EpisodeStore {
     @MainActor func readingDrag(snapshot: StoreEpisodeSelectionSnapshot, generation: UInt64,
                                  playlistID: String?) -> NSItemProvider {
         let provider = NSItemProvider()
-        for type in [UTType.podListEpisode, .utf8PlainText, .url] {
+        for type in [UTType.podListEpisode, .url, .utf8PlainText] {
             provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
                 let task = Task {
                     do {
@@ -137,8 +137,10 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
 
     private func item() -> NSPasteboardItem {
         let item = NSPasteboardItem()
-        var types: [NSPasteboard.PasteboardType] = [.string, .URL]
-        if drag { types.append(.init(UTType.podListEpisode.identifier)) }
+        // Match EpisodeTransfer for drags. Copy still prefers the formatted text.
+        let types: [NSPasteboard.PasteboardType] = drag
+            ? [.init(UTType.podListEpisode.identifier), .URL, .string]
+            : [.string, .URL]
         item.setDataProvider(self, forTypes: types)
         return item
     }

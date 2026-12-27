@@ -201,7 +201,9 @@ struct LibraryPanes: Equatable {
         case .layoutChanged: break
         case let .sidebar(visible): panes.sidebar = visible
         case let .inspector(visible): panes.inspector = visible
-        case .episodeSelected: panes.inspector = true
+        case .episodeSelected:
+            // Wide windows already show the selection. Only a narrow window needs a pane swap.
+            if width < Self.threePaneWidth { panes.inspector = true }
         }
         if width < Self.threePaneWidth, panes.sidebar, panes.inspector {
             if case .sidebar(true) = action { panes.inspector = false }

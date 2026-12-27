@@ -24,13 +24,21 @@ import UIKit
 
     #if os(macOS)
     private var alert: NSAlert?
+    private weak var owner: NSWindow?
 
     private var front: NSWindow? {
         guard !NSApp.isHidden else { return nil }
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
-        guard var window, window.isVisible, !window.isMiniaturized else { return nil }
-        while let sheet = window.attachedSheet { window = sheet }
-        return window
+        guard let window, window.isVisible, !window.isMiniaturized else { return nil }
+        return Self.sheetOwner(of: window)
+    }
+
+    /// AppKit queues a second sheet on the same owner. Attaching to the key
+    /// sheet itself would put the playback question on top of another dialog.
+    static func sheetOwner(of window: NSWindow) -> NSWindow {
+        var owner = window
+        while let parent = owner.sheetParent { owner = parent }
+        return owner
     }
 
     private func open(_ question: PlayingDevice.Question, in window: NSWindow) {
@@ -42,6 +50,7 @@ import UIKit
             if answer.choice == .cancel { button.keyEquivalent = "\u{1b}" }
         }
         self.alert = alert
+        owner = window
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, self.alert === alert else { return }
             self.alert = nil
@@ -53,7 +62,9 @@ import UIKit
     private func close() {
         guard let alert else { return }
         self.alert = nil
-        alert.window.sheetParent?.endSheet(alert.window)
+        // The question can expire while it is still queued.
+        owner?.endSheet(alert.window)
+        owner = nil
     }
     #elseif os(iOS)
     private weak var alert: UIAlertController?

@@ -5,6 +5,7 @@ public enum ViewDescription {
     struct Input: Equatable, Sendable {
         let view: PodListDomain.View
         let podcastNames: [String]
+        var displaySort: ViewSort?
 
         init(view: PodListDomain.View, subscriptionTitle: (String) -> String?) {
             self.view = view
@@ -44,14 +45,19 @@ public enum ViewDescription {
         if let min = filter.minDuration { parts.append("At least \(Presentation.time(min))") }
         if let max = filter.maxDuration { parts.append("At most \(Presentation.time(max))") }
         if parts.isEmpty { parts.append("All Episodes") }
-        let ordering = switch view.sort {
-        case .publishedDesc: "Newest Published first"
-        case .publishedAsc: "Oldest Published first"
-        case .durationAsc: "Shortest first"
-        case .durationDesc: "Longest first"
+        func ordering(_ sort: ViewSort) -> String {
+            switch sort {
+            case .publishedDesc: "Newest Published first"
+            case .publishedAsc: "Oldest Published first"
+            case .durationAsc: "Shortest first"
+            case .durationDesc: "Longest first"
+            }
         }
-        parts.append(ordering)
+        parts.append(ordering(view.sort))
         if let limit = view.limit { parts.append("Show \(limit)") }
+        if let displaySort = input.displaySort, displaySort != view.sort {
+            parts.append("This window: \(ordering(displaySort))")
+        }
         return parts.joined(separator: " · ")
     }
 }

@@ -49,6 +49,9 @@ struct LibraryEmptyStateScroll<Content: SwiftUI.View>: SwiftUI.View {
 
 struct PlayerBar: SwiftUI.View {
     static let barHeight: CGFloat = 86
+    // Reserve the same space collapsed and expanded. The 28 pt Close target
+    // sits 6 pt from the edge, leaving a 4 pt gap to the queue control.
+    private static let trailingInset: CGFloat = 38
     static let pillWidth: CGFloat = 80
     static let pillSpacing: CGFloat = 8
     static let railWidth = 3 * pillWidth + 2 * pillSpacing
@@ -65,34 +68,22 @@ struct PlayerBar: SwiftUI.View {
 
     var body: some SwiftUI.View {
         if let value = controller.metadata {
-            let scaledRailWidth = Self.railWidth * textScale
             VStack(spacing: 0) {
                 if let playing = controller.playing, let status = playing.status {
                     MacPlayingStatus(status: status, choose: playing.choose)
                         // The button that closes Now Playing is in this corner.
-                        .padding(.trailing, close == nil ? 0 : 24)
+                        .padding(.trailing, close == nil ? 0 : Self.trailingInset)
                     Divider()
                 }
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) {
-                        transport(value)
-                            .frame(width: scaledRailWidth, alignment: .leading)
-                        // ViewThatFits asks for the ideal width. Measure the space
-                        // needed to seek, even when the title could fill the window.
-                        middle
-                            .frame(minWidth: 200 * textScale, idealWidth: 200 * textScale, maxWidth: .infinity)
-                        extras
-                            .frame(width: scaledRailWidth, alignment: .trailing)
-                    }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 30)
-                    .frame(height: Self.barHeight * textScale)
+                    singleRow(value, compact: false)
+                    singleRow(value, compact: true)
                     VStack(spacing: 8) {
                         HStack(spacing: 12) { transport(value); middle }
                         extras.frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .padding(.leading, 14)
-                    .padding(.trailing, 30)
+                    .padding(.trailing, Self.trailingInset)
                     .padding(.vertical, 10)
                 }
                 if let error = controller.error {
@@ -115,12 +106,33 @@ struct PlayerBar: SwiftUI.View {
                     }
                     .buttonStyle(.borderless).help("Close Now Playing (Escape)")
                     .accessibilityIdentifier("nowPlaying.close")
+                    .modifier(NowPlayingLayoutBounds(region: .close))
                     .padding(6)
                 }
             }
             .accessibilityElement(children: .contain).accessibilityLabel("Player")
             .accessibilityIdentifier("library.player")
         }
+    }
+
+    private func singleRow(_ value: PlaybackDisplay.Metadata, compact: Bool) -> some SwiftUI.View {
+        let railWidth = Self.railWidth * textScale
+        // Reclaim 4 pt on each side of the title in the compact layout so
+        // the Close clearance doesn't force a second row at minimum width.
+        return HStack(spacing: compact ? 6 : 18) {
+            // Keep the title centered on wide windows. At minimum width, reclaim
+            // the unused space beside the transport before adding a second row.
+            transport(value)
+                .frame(width: compact ? nil : railWidth, alignment: .leading)
+            // ViewThatFits measures the room needed to seek regardless of title length.
+            middle
+                .frame(minWidth: 200 * textScale, idealWidth: 200 * textScale, maxWidth: .infinity)
+            extras
+                .frame(width: railWidth, alignment: .trailing)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, Self.trailingInset)
+        .frame(height: Self.barHeight * textScale)
     }
 
     private func transport(_ value: PlaybackDisplay.Metadata) -> some SwiftUI.View {
@@ -154,9 +166,10 @@ struct PlayerBar: SwiftUI.View {
                     .modifier(NowPlayingLayoutBounds(region: .titles))
                 }
                 .buttonStyle(.plain)
+                .modifier(MacButtonShape(cornerRadius: 5))
                 .accessibilityIdentifier("player.title")
                 .accessibilityHint(close == nil ? "Open Now Playing" : "Close Now Playing")
-                .help(controller.metadata?.title ?? "")
+                .help(Presentation.tooltip("\(close == nil ? "Open Now Playing" : "Close Now Playing") — \(controller.metadata?.title ?? "")"))
             }
             .frame(height: 48 * textScale, alignment: .center)
             PlayerSeek(controller: controller)
@@ -175,6 +188,7 @@ struct PlayerBar: SwiftUI.View {
             }
             .disabled(!controller.acceptsButtons)
             PlayerQueueControl(queue: queue, open: openQueue, focus: focus)
+                .modifier(NowPlayingLayoutBounds(region: .queue))
         }
     }
 }
@@ -292,6 +306,7 @@ private struct PlayerPill: SwiftUI.View {
         .frame(width: PlayerBar.pillWidth * textScale, height: 27 * textScale)
         .background(Capsule().fill(Color.primary.opacity(hovered ? 0.11 : 0.07)))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(hovered ? 0.16 : 0.08), lineWidth: 1))
+        .modifier(MacButtonShape(cornerRadius: 13.5 * textScale))
         .contentShape(Capsule())
     }
 }
@@ -309,8 +324,31 @@ private struct PlayerQueueControl: SwiftUI.View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .accessibilityLabel("Up Next").accessibilityValue(queue?.accessibilityValue ?? "")
-        .help("Show Up Next — \(queue?.name ?? "Active Playlist")")
+        .help(Presentation.tooltip("Show Up Next — \(queue?.name ?? "Active Playlist")"))
         .modifier(NowPlayingFocusModifier(bindings: focus, target: .queue))
+    }
+}
+
+/// SwiftUI can deliver hover only to the nested pill button in Now Playing.
+/// Track the entire stepper, including the gaps between buttons, without
+/// intercepting clicks or changing the pill's accessible actions.
+private struct PlayerStepHover: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Region { Region(frame: .zero) }
+    func updateNSView(_ view: Region, context: Context) { view.changed = changed }
+
+    final class Region: NSView {
+        var changed: ((Bool) -> Void)?
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                           owner: self, userInfo: nil))
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { changed?(true) }
+        override func mouseExited(with event: NSEvent) { changed?(false) }
     }
 }
 
@@ -330,7 +368,9 @@ private struct PlayerStepper: SwiftUI.View {
     let decrease: () -> Void
 
     @Environment(\.macTextScale) private var textScale
-    @State private var hovered = false
+    @State private var pointerInside = false
+    @FocusState private var hasFocus: Bool
+    private var hovered: Bool { pointerInside || hasFocus }
 
     var body: some SwiftUI.View {
         VStack(spacing: 2) {
@@ -353,12 +393,11 @@ private struct PlayerStepper: SwiftUI.View {
             .help("Cycle \(title) (\(description))")
             step(decreaseTitle, symbol: "minus", enabled: canDecrease, action: decrease)
         }
-        .frame(height: 66 * textScale)
         .macContentFont(.caption)
         .contentShape(Rectangle())
-        .onHover { isHovering in
-            withAnimation(.easeOut(duration: 0.14)) { hovered = isHovering }
-        }
+        .background(PlayerStepHover { pointerInside = $0 })
+        .focused($hasFocus)
+        .animation(.easeOut(duration: 0.14), value: hovered)
         .accessibilityElement(children: .contain)
     }
 
@@ -372,7 +411,7 @@ private struct PlayerStepper: SwiftUI.View {
         Button(action: action) {
             MacIconLabel(title: title, systemImage: symbol)
                 .font(.system(size: 10 * textScale, weight: .bold))
-                .frame(width: 32 * textScale, height: 17 * textScale)
+                .frame(width: 32 * textScale, height: 20 * textScale)
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
@@ -427,7 +466,7 @@ struct TransportControls: SwiftUI.View {
             .buttonStyle(.plain)
             .onHover { hoveredBack = $0 }
             .disabled(!controller.acceptsButtons)
-            .help("Go back 15 seconds")
+            .help("Back 15 Seconds")
 
             Button { controller.toggle() } label: {
                 MacIconLabel(title: controller.wantsPlayback ? "Pause" : "Play",
@@ -449,7 +488,7 @@ struct TransportControls: SwiftUI.View {
             .buttonStyle(.plain)
             .onHover { hoveredForward = $0 }
             .disabled(!controller.acceptsButtons)
-            .help("Go forward 30 seconds")
+            .help("Forward 30 Seconds")
         }
         .labelStyle(.iconOnly)
     }
@@ -510,7 +549,7 @@ private struct PlayerChapterMarkers: SwiftUI.View, Equatable {
             ForEach(rows) { row in
                 Rectangle().fill(.secondary).frame(width: 1, height: 4)
                     .offset(x: min(geometry.size.width, max(0, geometry.size.width * row.chapter.start / duration)))
-                    .help(row.title)
+                    .help(Presentation.tooltip(row.title))
             }
         }
         .frame(height: 4).accessibilityHidden(true)
@@ -521,7 +560,15 @@ struct SpeedMenu: SwiftUI.View {
     let controller: PlaybackController?
     var body: some SwiftUI.View {
         Menu("Playback Speed") {
-            if let controller { PlaybackSpeedItems(controller: controller) }
+            if let controller {
+                Button("Increase Speed by 0.25×") { controller.stepSpeed(up: true) }
+                    .disabled(controller.displaySpeed >= PlaybackController.speedRange.upperBound)
+                Button("Decrease Speed by 0.25×") { controller.stepSpeed(up: false) }
+                    .disabled(controller.displaySpeed <= PlaybackController.speedRange.lowerBound)
+                Button("Cycle Speed") { controller.cycleSpeed() }
+                Divider()
+                PlaybackSpeedItems(controller: controller)
+            }
         }.menuStyle(.borderlessButton).fixedSize()
     }
 }
@@ -532,6 +579,11 @@ struct SleepMenu: SwiftUI.View {
     }
     var body: some SwiftUI.View {
         Menu("Sleep Timer") {
+            Button("Add 5 Minutes") { controller?.stepSleep(up: true) }
+            Button("Remove 5 Minutes") { controller?.stepSleep(up: false) }
+                .disabled(controller?.sleepTimer == nil)
+            Button("Cycle Sleep Timer") { controller?.cycleSleep() }
+            Divider()
             ForEach([5, 10, 15, 30, 45, 60, 90, 120], id: \.self) { minutes in
                 choice("\(minutes) minutes", selected: timerSelected(minutes)) { controller?.sleepAfter(minutes: Double(minutes)) }
             }

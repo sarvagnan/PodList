@@ -72,6 +72,9 @@ final class FakePlayerClock: Sendable {
         }
         #expect(height(1320) == PlayerBar.barHeight)
         #expect(height(900) == PlayerBar.barHeight)
+        // The smallest Library window is 760 pt with 14 pt player margins.
+        #expect(height(732) == PlayerBar.barHeight)
+        #expect(height(732, scale: 1.2) > PlayerBar.barHeight * 1.2)
         #expect(height(680) > PlayerBar.barHeight)
         #expect(height(900, scale: 1.4) > PlayerBar.barHeight * 1.4)
         await player.shutdown()
@@ -211,6 +214,30 @@ final class FakePlayerClock: Sendable {
     #expect(player.display?.sleep == nil)
     await player.shutdown()
 }
+@MainActor @Test func aPausedPlayerClearsWhenAnotherDeviceFinishesTheLastEntry() async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    try await db.recordAll([
+        .markPlayed(episodeId: "a", source: .playback(playlistId: "default")),
+        .markPlayed(episodeId: "b", source: .playback(playlistId: "default"))
+    ], at: 1_000)
+    let changes = try await db.outbox()
+    player.refresh(); await player.settle()
+    #expect(player.display == nil && !player.wantsPlayback && audio.loads.isEmpty)
+    #expect(try await db.outbox() == changes)
+    await player.shutdown()
+}
+
+@MainActor @Test func aRemotePlayedMarkDoesNotCutOffLocalAudio() async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    player.play(); await player.settle()
+    try await db.record(.markPlayed(episodeId: "a", source: .playback(playlistId: "default")), at: 1_000)
+    player.refresh(); await player.settle()
+    #expect(player.display?.episodeID == "a" && audio.isPlaying)
+    player.pause(); await player.settle()
+    #expect(player.display?.episodeID == "b" && !audio.isPlaying)
+    await player.shutdown()
+}
+
 @MainActor @Test func pausedPlayerFollowsNewerStateWithoutPositionOperations() async throws {
     let (db, player, audio, _) = try await playbackFixture()
     try await db.record(.reportPosition(playlistId: "default", episodeId: "a", position: 45, listenedAt: 1000, listening: nil), at: 1000)
@@ -495,6 +522,34 @@ func undoPlayNowRestoresPlaybackIntentAndPosition(paused: Bool) async throws {
     await player.shutdown()
 }
 
+@MainActor @Test(arguments: [true, false])
+func switchPlaylistRespectsCursorAndUndoesWithoutStartingPlayback(hasCursor: Bool) async throws {
+    let (db, player, audio, _) = try await playbackFixture()
+    var state = try await db.loadState()
+    var other = state.playlists[0]
+    other.id = "other"
+    other.name = "Other"
+    other.isDefault = false
+    other.cursor = hasCursor ? "b" : nil
+    state.playlists.append(other)
+    try await db.saveState(state)
+    let editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
+    #expect(await editing.switchPlaylist("other"))
+    let switched = try await db.loadState()
+    #expect(switched.activePlaylistId == "other")
+    #expect(switched.playlists.first { $0.id == "other" }?.cursor == (hasCursor ? "b" : "a"))
+    #expect(player.display?.playlistID == "other")
+    #expect(!player.wantsPlayback && !audio.isPlaying && audio.loads.isEmpty)
+    #expect(editing.undoTitle == "Undo Switch Playlist")
+    await editing.reverse()
+    let restored = try await db.loadState()
+    #expect(restored.activePlaylistId == defaultPlaylistId)
+    #expect(restored.playlists.first { $0.id == "other" }?.cursor == other.cursor)
+    #expect(!player.wantsPlayback && !audio.isPlaying && audio.loads.isEmpty)
+    #expect(player.userPlaybackRevision == 0)
+    await player.shutdown()
+}
+
 @MainActor @Test func selectedSleepDurationSurvivesCountdownAndClearsWithOtherChoices() async throws {
     let (_, player, audio, clock) = try await playbackFixture()
     player.play(); await player.settle()
@@ -525,6 +580,9 @@ func undoPlayNowRestoresPlaybackIntentAndPosition(paused: Bool) async throws {
         player.stepSpeed(up: false); await player.settle()
         #expect(player.displaySpeed == expected)
     }
+    player.setSpeed(2)
+    player.stepSpeed(up: true); await player.settle()
+    #expect(player.displaySpeed == 2.25)
     player.setSpeed(2.5)
     player.stepSpeed(up: true); player.stepSpeed(up: true); player.stepSpeed(up: true)
     await player.settle()
@@ -587,6 +645,12 @@ func undoPlayNowRestoresPlaybackIntentAndPosition(paused: Bool) async throws {
     #expect(player.sleepValue.title == "3:45")
     player.stepSleep(up: false); await player.settle()
     #expect(player.display?.sleep == nil)
+    player.sleepAfter(minutes: 15); await player.settle()
+    clock.advance(163)
+    player.pollPlaybackClock(); await player.settle()
+    #expect(player.sleepValue.title == "12:17")
+    player.stepSleep(up: true); await player.settle()
+    #expect(player.sleepValue.title == "17:17")
     await player.shutdown()
 }
 

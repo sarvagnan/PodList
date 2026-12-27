@@ -94,6 +94,10 @@ enum NativeEpisodeColumn: String, CaseIterable {
 
     var identifier: NSUserInterfaceItemIdentifier { .init(rawValue) }
 
+    func cellIdentifier(wraps: Bool) -> NSUserInterfaceItemIdentifier {
+        wraps ? .init("Wrapped \(rawValue)") : identifier
+    }
+
     static func visible(in layout: EpisodeTableLayout) -> [Self] {
         switch (layout.showsDateOrPosition, layout.showsLength, layout.showsState) {
         case (_, _, true): allCases
@@ -145,6 +149,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
     var deleteCommand: (() -> Void)?
     var feedPullApp: ApplicationModel?
+    var sort: Binding<ViewSort>?
 
     @Environment(\.libraryPlaybackBarInset) private var playbackInset
     @Environment(\.accessibilityShowButtonShapes) private var showButtonShapes
@@ -171,6 +176,7 @@ struct NativeEpisodeTable: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         fileprivate let scrolling = MacRowScroll.Probe(frame: .zero)
         private var configuration: NativeEpisodeTable?
+        private var indicatedSort: ViewSort?
         private var swipeSettings = EpisodeSwipeSettings()
         private var appliedSelection: Set<String> = []
         private var applyingSelection = false
@@ -217,6 +223,11 @@ struct NativeEpisodeTable: NSViewRepresentable {
             if swipes != swipeSettings, table.rowActionsVisible { table.rowActionsVisible = false }
             swipeSettings = swipes
             configuration = next
+            let order = next.sort?.wrappedValue
+            if indicatedSort != order {
+                updateSortIndicator(order, in: table)
+                indicatedSort = order
+            }
             scrolling.feedPullApp = next.feedPullApp
             if previous?.playlist != next.playlist || previous?.history != next.history || previous?.timeline != next.timeline {
                 table.tableColumns[0].title = next.playlist ? "Entry" : "Episode"
@@ -419,14 +430,15 @@ struct NativeEpisodeTable: NSViewRepresentable {
                         minimum: EpisodeTableLayout.minimumTitleWidth,
                         ideal: max(EpisodeTableLayout.minimumTitleWidth, layout.width - 210),
                         maximum: max(EpisodeTableLayout.minimumTitleWidth, layout.width - 120))
-                    default: EpisodeTableLayout.ColumnWidth(minimum: 100, ideal: 150, maximum: 240)
+                    // Leave room for both the date and the day period (AM/PM).
+                    default: EpisodeTableLayout.ColumnWidth(minimum: 100, ideal: 180, maximum: 240)
                     }
                 } else if playlist {
                     switch kind {
                     case .episode: layout.playlistTitle
                     case .published: EpisodeTableLayout.position
-                    case .length: EpisodeTableLayout.length
-                    case .state: EpisodeTableLayout.state
+                    case .length: layout.libraryLength
+                    case .state: layout.libraryState
                     }
                 } else { kind.limits(in: layout, podcast: podcast) }
                 // Relax old bounds before resizing. Tightening either bound
@@ -500,6 +512,33 @@ struct NativeEpisodeTable: NSViewRepresentable {
             applyingColumns = false
         }
 
+        private func updateSortIndicator(_ order: ViewSort?, in table: NSTableView) {
+            let published = NativeEpisodeColumn.published.rawValue
+            let length = NativeEpisodeColumn.length.rawValue
+            let date = table.tableColumn(withIdentifier: NativeEpisodeColumn.published.identifier)
+            let duration = table.tableColumn(withIdentifier: NativeEpisodeColumn.length.identifier)
+            date?.sortDescriptorPrototype = order == nil ? nil : NSSortDescriptor(key: published, ascending: false)
+            duration?.sortDescriptorPrototype = order == nil ? nil : NSSortDescriptor(key: length, ascending: true)
+            let descriptors: [NSSortDescriptor] = switch order {
+            case .publishedAsc, .publishedDesc: [NSSortDescriptor(key: published, ascending: order == .publishedAsc)]
+            case .durationAsc, .durationDesc: [NSSortDescriptor(key: length, ascending: order == .durationAsc)]
+            case nil: []
+            }
+            if table.sortDescriptors != descriptors { table.sortDescriptors = descriptors }
+        }
+
+        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+            guard let sort = configuration?.sort, let descriptor = tableView.sortDescriptors.first,
+                  let key = descriptor.key, let column = NativeEpisodeColumn(rawValue: key) else { return }
+            let order: ViewSort
+            switch column {
+            case .published: order = descriptor.ascending ? .publishedAsc : .publishedDesc
+            case .length: order = descriptor.ascending ? .durationAsc : .durationDesc
+            default: return
+            }
+            if sort.wrappedValue != order { sort.wrappedValue = order }
+        }
+
         func numberOfRows(in tableView: NSTableView) -> Int { configuration?.rows.count ?? 0 }
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -536,9 +575,13 @@ struct NativeEpisodeTable: NSViewRepresentable {
                 cachedRowEpisode = fetched
                 episode = fetched
             }
-            let cell = tableView.makeView(withIdentifier: kind.identifier, owner: self) as? NativeEpisodeCell
+            // A timestamp may need a second line after a divider drag. Keep its
+            // reusable cells separate from single-line Published and Position.
+            let wraps = kind == .published && (configuration.timeline || configuration.history)
+                || kind == .state && configuration.podcast
+            let cell = tableView.makeView(withIdentifier: kind.cellIdentifier(wraps: wraps), owner: self) as? NativeEpisodeCell
                 ?? (kind == .episode ? NativeEpisodeTitleCell()
-                    : NativeEpisodeCell(column: kind, wraps: configuration.podcast && kind == .state))
+                    : NativeEpisodeCell(column: kind, wraps: wraps))
             if let title = cell as? NativeEpisodeTitleCell {
                 let podcast = configuration.rows.podcastName(at: row)
                 let subtitle = configuration.history && !configuration.layout.showsDateOrPosition
@@ -833,6 +876,28 @@ final class NativeEpisodeScrollView: NSScrollView {
 }
 
 final class NativeEpisodeNSTableView: NSTableView {
+    /// The context target can differ from the keyboard selection. Keep the
+    /// outline out of the hit-test and accessibility trees while the menu tracks.
+    final class ContextOutline: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.keyboardFocusIndicatorColor.setStroke()
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+            path.lineWidth = 2
+            path.stroke()
+        }
+    }
+
+    func outlineContextTarget(at point: NSPoint) -> ContextOutline? {
+        let index = row(at: point)
+        guard index >= 0, !selectedRowIndexes.contains(index),
+              let target = rowView(atRow: index, makeIfNecessary: false) else { return nil }
+        let outline = ContextOutline(frame: target.bounds)
+        outline.autoresizingMask = [.width, .height]
+        outline.setAccessibilityElement(false)
+        target.addSubview(outline)
+        return outline
+    }
     weak var coordinator: NativeEpisodeTable.Coordinator?
     #if DEBUG
     var presentMouseDownMenu: ((NSMenu, NSPoint) -> Void)?
@@ -872,6 +937,8 @@ final class NativeEpisodeNSTableView: NSTableView {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
+        let outline = outlineContextTarget(at: point)
+        defer { outline?.removeFromSuperview() }
         #if DEBUG
         if let presentMouseDownMenu {
             presentMouseDownMenu(menu, point)

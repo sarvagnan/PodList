@@ -71,7 +71,10 @@ struct EpisodeCommandMetadata: Equatable, Sendable {
     let shareURL: URL?
     var chapters: [ChapterRow] = []
 
-    init(id: String, shareURL: URL?, chapters: [ChapterRow] = []) {
+    let subscriptionID: String?
+
+    init(id: String, shareURL: URL?, chapters: [ChapterRow] = [], subscriptionID: String? = nil) {
+        self.subscriptionID = subscriptionID
         self.id = id
         self.shareURL = shareURL
         self.chapters = chapters
@@ -79,7 +82,7 @@ struct EpisodeCommandMetadata: Equatable, Sendable {
 
     init(id: String, detail: EpisodeDetail?) {
         self.init(id: id, shareURL: ShareLinks.episode(page: detail?.websiteURL, enclosure: detail?.episode.audioUrl),
-                  chapters: ChapterRow.rows(detail?.episode.chapters ?? []))
+                  chapters: ChapterRow.rows(detail?.episode.chapters ?? []), subscriptionID: detail?.episode.subscriptionId)
     }
 }
 
@@ -1559,7 +1562,11 @@ public final class WindowModel {
     }
     private var listPositions: [ListID: ListPosition] = [:]
     private var playlistTabs: [String: PlaylistTab] = [:]
-    public var destination: Destination? = .subscriptions
+    // Table sorting belongs to this visit, never to the saved or synced View.
+    var displaySort: ViewSort?
+    public var destination: Destination? = .subscriptions {
+        didSet { if oldValue != destination { displaySort = nil } }
+    }
     public var search = "" {
         didSet { if search != oldValue { searchRevision &+= 1 } }
     }
