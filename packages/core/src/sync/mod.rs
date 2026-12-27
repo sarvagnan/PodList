@@ -29,6 +29,8 @@ pub use pager::{
 pub use playing::{PlayingClient, PlayingHost};
 pub use reads::{ListPage, ListReader, ReadCursors, ServerPodcast, read_podcasts, read_titles};
 pub use reversible::{Edit, EditError, Edited};
+#[cfg(feature = "desktop")]
+pub(crate) use standalone::{FEEDS_AT_ONCE, check_feeds, refresh_subscription_with_db_mutex};
 pub use standalone::{
     FeedRefresh, StandaloneError, bring_episode_with_db_mutex, export_opml, import_opml_bytes,
     refresh_due_feeds, refresh_due_feeds_with_db_mutex, refresh_feed_with_db_mutex,

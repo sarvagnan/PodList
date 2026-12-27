@@ -18,9 +18,12 @@ use crate::domain::types::{Artwork, Chapter, Episode, Subscription};
 use crate::storage::{FeedPollRecord, LocalDatabase, StorageError};
 use rusqlite::{OptionalExtension, Row};
 use serde_json::Value;
+use std::borrow::BorrowMut;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Mutex;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ureq::Agent;
 use url::Url;
@@ -176,7 +179,7 @@ impl Library for &mut LocalDatabase {
 }
 
 /// The connection that edits use too.
-impl Library for &Mutex<LocalDatabase> {
+impl<D: BorrowMut<LocalDatabase>> Library for &Mutex<D> {
     fn step<T>(
         &mut self,
         work: impl FnOnce(&mut LocalDatabase) -> Result<T, StandaloneError>,
@@ -184,7 +187,7 @@ impl Library for &Mutex<LocalDatabase> {
         let mut db = self
             .lock()
             .map_err(|e| StorageError::Io(std::io::Error::other(e.to_string())))?;
-        work(&mut db)
+        work((*db).borrow_mut())
     }
 }
 
@@ -587,6 +590,17 @@ pub fn refresh_subscription(
     refresh(&mut { db }, &subscription.id, force, interval_millis)
 }
 
+/// [`refresh_subscription`] without holding `db` while the publisher answers.
+#[cfg(feature = "desktop")]
+pub(crate) fn refresh_subscription_with_db_mutex(
+    mut db: &Mutex<LocalDatabase>,
+    subscription: &Subscription,
+    force: bool,
+    interval_millis: i64,
+) -> Result<FeedRefresh, StandaloneError> {
+    refresh(&mut db, &subscription.id, force, interval_millis)
+}
+
 /// [`refresh_subscription`] at the Library's own interval, without holding `db` while the
 /// publisher answers.
 pub fn refresh_feed_with_db_mutex(
@@ -669,9 +683,33 @@ fn refresh(
     })?
 }
 
+/// How many publishers are asked at once, as on the server.
+pub(crate) const FEEDS_AT_ONCE: usize = 5;
+
+/// Checks every feed in order, `at_once` of them at a time. After a break no other one starts, but
+/// those that have started finish.
+pub(crate) fn check_feeds<T: Sync>(
+    feeds: &[T],
+    at_once: usize,
+    check: impl Fn(&T) -> ControlFlow<()> + Sync,
+) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..at_once.min(feeds.len()) {
+            scope.spawn(|| {
+                while let Some(feed) = feeds.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if check(feed).is_break() {
+                        next.store(feeds.len(), Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Refresh every active standalone subscription that is due according to the synced interval.
 pub fn refresh_due_feeds(db: &mut LocalDatabase) -> Result<usize, StandaloneError> {
-    refresh_due(db)
+    refresh_due(&Mutex::new(db))
 }
 
 /// [`refresh_due_feeds`] without holding `db` while publishers answer.
@@ -681,22 +719,37 @@ pub fn refresh_due_feeds_with_db_mutex(
     refresh_due(db)
 }
 
-fn refresh_due(mut library: impl Library) -> Result<usize, StandaloneError> {
+/// Only the waiting for publishers overlaps. The Library still takes one step at a time.
+fn refresh_due<D: BorrowMut<LocalDatabase> + Send>(
+    db: &Mutex<D>,
+) -> Result<usize, StandaloneError> {
+    let mut library = db;
     let (interval_ms, subs) = library.step(|db| {
         db.require_owner()?;
         Ok((feed_interval(db)?, db.list_subscriptions(false)?))
     })?;
-    let mut refreshed = 0usize;
-    for sub in &subs {
+    let refreshed = AtomicUsize::new(0);
+    let lost = OnceLock::new();
+    check_feeds(&subs, FEEDS_AT_ONCE, |sub| {
+        let mut library = db;
         if let Ok(FeedRefresh::Updated { .. } | FeedRefresh::NotModified) =
             refresh(&mut library, &sub.id, false, interval_ms)
         {
-            refreshed += 1;
+            refreshed.fetch_add(1, Ordering::Relaxed);
         }
         // One feed's failure doesn't stop the others, but losing the Library does.
-        library.step(|db| Ok(db.require_owner()?))?;
+        match library.step(|db| Ok(db.require_owner()?)) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(error) => {
+                let _ = lost.set(error);
+                ControlFlow::Break(())
+            }
+        }
+    });
+    match lost.into_inner() {
+        Some(error) => Err(error),
+        None => Ok(refreshed.into_inner()),
     }
-    Ok(refreshed)
 }
 
 /// Search Apple's podcast directory in standalone mode.

@@ -889,8 +889,16 @@ fn a_late_feed_result_is_dropped() {
                 let mut db = profile.open();
                 let error = run(&mut db, &origin).unwrap();
                 let visits = visits.lock().unwrap();
-                assert_eq!(visits.len(), 1, "visits for {how} {status}: {error}");
-                assert!(profile.contents() == visits[0], "{how} {status}");
+                // Due feeds are asked five at a time. Those already asked still answer, but
+                // none starts after that, and no answer is saved.
+                let most = if how.starts_with("due") { 5 } else { 1 };
+                assert!(
+                    (1..=most).contains(&visits.len()),
+                    "{} visits for {how} {status}: {error}",
+                    visits.len()
+                );
+                let contents = profile.contents();
+                assert!(visits.iter().all(|v| *v == contents), "{how} {status}");
                 error
             };
             for (how, run) in [

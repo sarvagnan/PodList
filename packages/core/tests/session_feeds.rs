@@ -427,12 +427,13 @@ fn opml_import_refresh_cancel_and_preview_round_trip() {
         played_threshold: None,
         playback_settings: Default::default(),
     };
-    db.upsert_subscriptions(&[slow(1), slow(2), slow(3)])
-        .unwrap();
+    // More than are read at once.
+    let slow: Vec<_> = (1..=8).map(slow).collect();
+    db.upsert_subscriptions(&slow).unwrap();
     send("refreshFeeds", "", "");
     wait_for(
         rx,
-        |e| matches!(e, Event::FeedRefresh(s) if s.running() && s.total == 4),
+        |e| matches!(e, Event::FeedRefresh(s) if s.running() && s.total == 9),
     );
     send("cancelFeedRefresh", "", "");
     assert_eq!(refreshed(rx).message, "Feed refresh cancelled.");
@@ -451,7 +452,7 @@ fn opml_import_refresh_cancel_and_preview_round_trip() {
         .filter(|(p, _)| p.starts_with("/slow.xml"))
         .map(|(_, n)| n)
         .sum();
-    assert!(slow_hits < 3, "Cancel stopped before every slow feed");
+    assert!(slow_hits <= 5, "Cancel stopped before every slow feed");
 
     // A Podcast read before subscribing, and a feed address in Search.
     send("subscribe", "", "");
@@ -486,6 +487,81 @@ fn opml_import_refresh_cancel_and_preview_round_trip() {
     }
 
     send("quit", "", "");
+    let _ = opened.closed.recv_blocking();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refresh_now_reads_five_feeds_at_once() {
+    let (base, hits) = feed_server();
+    let dir = std::env::temp_dir().join(format!("podlist-feeds-test-{}", uuid::Uuid::new_v4()));
+    let library = dir.join("standalone");
+    std::fs::create_dir_all(&library).unwrap();
+    let mut db = LocalDatabase::open(library.join("library.sqlite")).unwrap();
+    let held: Vec<_> = (1..=7)
+        .map(|n| Subscription {
+            id: format!("held-{n}"),
+            feed_url: format!("{base}/held.xml?{n}"),
+            website_url: None,
+            title: format!("Held {n}"),
+            author: None,
+            description: None,
+            artwork: None,
+            subscribed_at: 0,
+            unsubscribed_at: None,
+            played_threshold: None,
+            playback_settings: Default::default(),
+        })
+        .collect();
+    db.upsert_subscriptions(&held).unwrap();
+    let opened = RustSession::open_with_config(SessionConfig {
+        data_dir: Some(dir.clone()),
+        muted: true,
+        mcp_enabled: Some(false),
+        cli_enabled: None,
+        use_memory_secrets: true,
+    });
+    let (s, rx) = (&opened.backend, &opened.events);
+    let send = |a: &str| s.send(Command::new(a, "", "", 0.0));
+    send("start");
+    send("standalone");
+    wait_for(rx, |e| matches!(e, Event::Library(l) if !l.busy));
+    send("refreshFeeds");
+
+    // None of them answers yet, so all five wait together and the others haven't been asked.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while hits.lock().unwrap().len() < 5 {
+        assert!(Instant::now() < deadline, "feeds are read one by one");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(hits.lock().unwrap().len(), 5);
+    hits.lock().unwrap().insert("release".into(), 1);
+
+    let mut counts = Vec::new();
+    let status = match wait_for(rx, |e| {
+        if let Event::FeedRefresh(s) = e
+            && s.running()
+            && s.total == 7
+        {
+            counts.push(s.checked);
+        }
+        matches!(e, Event::FeedRefresh(s) if s.kind == "finished")
+    }) {
+        Event::FeedRefresh(s) => s,
+        _ => unreachable!(),
+    };
+    assert_eq!(counts, (0..=7).collect::<Vec<_>>());
+    assert_eq!(
+        (status.message.as_str(), status.error),
+        ("Feeds refreshed.", false)
+    );
+    for sub in &held {
+        assert_eq!(db.get_feed_poll(&sub.id).unwrap().unwrap().failures, 0);
+    }
+    assert_eq!(db.catalogue_size().unwrap(), 14);
+
+    send("quit");
     let _ = opened.closed.recv_blocking();
     let _ = std::fs::remove_dir_all(&dir);
 }
