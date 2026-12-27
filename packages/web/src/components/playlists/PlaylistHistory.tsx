@@ -160,20 +160,20 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
   const preview = asking ? previewRewind(state, playlist.id, momentOf(asking), Date.now()) : null
   const rewind = async (event: TimelineEvent) => {
     const to = momentOf(event)
-    const before = await stopElsewhere(playlist.id)
-    // It took too long and was dropped. The player says so.
-    if (before === null) return
-    const done = previewRewind(before, playlist.id, to, Date.now())
-    if (done === null) return
-    await record(rewindChange(playlist.id, to))
-    const step = {
-      message: `Rewound ${playlist.name} to ${clock(to)}`,
-      undo: undoRewind(before, done.after, playlist.id, Date.now())
-    }
-    confirm(step, async () => {
+    // Another Device may have started playing since Undo. Wait for its last report on Redo too.
+    const apply = async () => {
+      const before = await stopElsewhere(playlist.id)
+      if (before === null) return null
+      const done = previewRewind(before, playlist.id, to, Date.now())
+      if (done === null) return null
       await record(rewindChange(playlist.id, to))
-      return step
-    })
+      return {
+        message: `Rewound ${playlist.name} to ${clock(to)}`,
+        undo: undoRewind(before, done.after, playlist.id, Date.now())
+      }
+    }
+    const step = await apply()
+    if (step !== null) confirm(step, apply)
   }
   return (
     <>

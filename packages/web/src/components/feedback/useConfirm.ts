@@ -97,6 +97,7 @@ export function useUndoRedo() {
         try {
           if (redo) {
             const outcome = await step.again()
+            if (outcome === null) return
             setRedo((stack) => stack.filter((s) => s.id !== step.id))
             setStack((stack) => [...stack, { id: step.id, again: step.again, ...outcome }])
           } else {
@@ -161,7 +162,7 @@ export function useConfirm() {
   return useCallback(
     (
       given: Outcome,
-      again: () => Promise<Outcome>,
+      again: Undoable["again"],
       /** Finds what Undo brings back, to put focus on it (WKEY-03). */
       focus?: () => HTMLElement | null,
       /** Merge key (string) or confirmation options (e.g. `{ toast: false }` for reorders). */

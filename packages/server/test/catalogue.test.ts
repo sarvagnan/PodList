@@ -126,6 +126,46 @@ describe("catalogue changes", () => {
     }).pipe(Effect.provide(services))
   )
 
+  for (const order of ["original first", "original last", "original absent"]) {
+    it.effect(`keeps both Episodes when a publisher reuses a GUID (${order})`, () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const library = yield* Library
+        yield* sql`INSERT INTO subscription (id, feed_url, title, subscribed_at)
+          VALUES ('s', 'https://example.test/feed.xml', 'Small', 0)`
+        const feed = parseFeed(xml)
+        const [original, other] = feed.episodes
+        assert.isDefined(original)
+        assert.isDefined(other)
+        const read = sql<{ id: string; guid: string; audio_url: string }>`
+          SELECT id, guid, audio_url FROM episode ORDER BY published DESC`
+        yield* library.store("s", { ...feed, episodes: [original] })
+        const [before] = yield* read
+        assert.isDefined(before)
+        const renamed = { ...original, guid: "renamed" }
+        yield* library.store("s", { ...feed, episodes: [renamed] })
+
+        const heir = { ...other, guid: original.guid }
+        const episodes = order === "original first" ? [renamed, heir] : [heir]
+        if (order === "original last") episodes.push(renamed)
+        assert.deepStrictEqual(yield* library.store("s", { ...feed, episodes }), {
+          added: 1,
+          changed: 0
+        })
+        const rows = yield* read
+        assert.strictEqual(rows.length, 2)
+        assert.deepStrictEqual(rows[0], { ...before, guid: renamed.guid })
+        assert.strictEqual(rows[1]?.guid, original.guid)
+        assert.strictEqual(rows[1]?.audio_url, other.audioUrl)
+        assert.deepStrictEqual(yield* library.store("s", { ...feed, episodes: [heir, renamed] }), {
+          added: 0,
+          changed: 0
+        })
+        assert.deepStrictEqual(yield* read, rows)
+      }).pipe(Effect.provide(services))
+    )
+  }
+
   it.effect("keeps episode identity on a unique fallback match and inserts when ambiguous", () =>
     Effect.gen(function* () {
       const library = yield* Library
