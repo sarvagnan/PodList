@@ -67,6 +67,8 @@ struct Client {
     resizing_panel: bool,
     message: String,
     focus: FocusHandle,
+    dialog_start: FocusHandle,
+    dialog_end: FocusHandle,
     keys: keyboard::ListKeys,
     created_view: Option<String>,
     scroll: UniformListScrollHandle,
@@ -321,6 +323,8 @@ impl Client {
             speed_for_podcast: false,
             elsewhere_focus: Default::default(),
             focus,
+            dialog_start: cx.focus_handle().tab_index(isize::MIN),
+            dialog_end: cx.focus_handle().tab_index(isize::MAX),
             keys: keyboard::ListKeys::new(cx),
             created_view: None,
             scroll: UniformListScrollHandle::new(),
@@ -713,12 +717,7 @@ impl Client {
 
     /// Whether keys should reach the Library bindings rather than a field or dialog.
     fn key_context(&self) -> &'static str {
-        if self.editing.is_some()
-            || self.confirm.is_some()
-            || self.prompt.is_some()
-            || self.connection_modal()
-            || self.is_asked()
-        {
+        if self.editing.is_some() || self.dialog_open() || self.is_asked() {
             "Editing"
         } else {
             "Library"
@@ -730,11 +729,18 @@ impl Client {
             cx.stop_propagation();
             return;
         }
+        let k = &event.keystroke;
+        if self.dialog_open() {
+            if k.key == "tab" {
+                self.dialog_tab(k.modifiers.shift, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.list_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
-        let k = &event.keystroke;
         let cmd = k.modifiers.platform || k.modifiers.control;
         let index = self.selected.unwrap_or_default();
         let last = self.library.total.saturating_sub(1);

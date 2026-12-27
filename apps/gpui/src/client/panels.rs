@@ -125,7 +125,39 @@ impl Client {
         false
     }
 
+    /// GPUI's Tab order spans the window. Enter or wrap the dialog at its
+    /// non-tabbable boundaries so a Library button cannot take the next key.
+    pub(super) fn dialog_tab(&self, back: bool, window: &mut Window, cx: &mut App) {
+        let step = if back {
+            Window::focus_prev
+        } else {
+            Window::focus_next
+        };
+        if self.dialog_start.contains_focused(window, cx) {
+            step(window, cx);
+            if self.dialog_start.contains_focused(window, cx) {
+                return;
+            }
+        }
+        let edge = if back {
+            &self.dialog_end
+        } else {
+            &self.dialog_start
+        };
+        edge.focus(window, cx);
+        step(window, cx);
+    }
+
     pub(super) fn overlay(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.dialog_content(cx).map(|dialog| {
+            dialog
+                .tab_group()
+                .track_focus(&self.dialog_start)
+                .child(div().absolute().track_focus(&self.dialog_end))
+        })
+    }
+
+    fn dialog_content(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if let Some(confirm) = self.confirm.as_ref() {
             return Some(self.render_confirm(confirm, cx));
         }

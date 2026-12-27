@@ -498,7 +498,7 @@ impl Client {
             .get(name)
             .cloned()
             .unwrap_or_else(|| TextField::new(shown));
-        let value = field.value.clone();
+        let value = SharedString::from(field.value.clone());
         let error = self.input.errors.get(name).cloned();
         let colors = FieldColors {
             ink: rgb(p.ink).into(),
@@ -528,7 +528,7 @@ impl Client {
             .id(SharedString::from(format!("field-{name}")))
             .role(Role::TextInput)
             .aria_label(label.to_owned())
-            .aria_value(value)
+            .aria_value(value.clone())
             .aria_placeholder(placeholder.to_owned())
             .when_some(error, |s, e| s.aria_description(e))
             // The window root keeps the keyboard while a field is edited, so
@@ -558,13 +558,7 @@ impl Client {
             // everything selected.
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if this.editing != Some(name) && e.is_keyboard() {
-                    let value = this
-                        .fields
-                        .get(name)
-                        .map(|f| f.value.clone())
-                        .unwrap_or_default();
-                    this.fields.insert(name, TextField::new(value));
-                    this.editing = Some(name);
+                    this.begin_edit(name, &value);
                     this.focus.focus(window, cx);
                     cx.notify();
                 }

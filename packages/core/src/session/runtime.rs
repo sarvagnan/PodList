@@ -642,7 +642,7 @@ impl SessionActor {
         self.data_dir.join("profile.json")
     }
 
-    fn load_profile(&mut self) {
+    fn load_profile(&mut self) -> ProfileMode {
         let mut cfg = fs::read_to_string(self.profile_path())
             .ok()
             .and_then(|s| serde_json::from_str::<ProfileConfig>(&s).ok())
@@ -653,7 +653,9 @@ impl SessionActor {
         if let Some(forced) = self.config.cli_enabled {
             cfg.cli_enabled = forced;
         }
-        self.profile = cfg;
+        self.profile.mcp_enabled = cfg.mcp_enabled;
+        self.profile.cli_enabled = cfg.cli_enabled;
+        cfg.mode
     }
 
     fn save_profile(&self) {
@@ -705,10 +707,10 @@ impl SessionActor {
     }
 
     fn handle_start(&mut self) {
-        self.load_profile();
+        let mode = self.load_profile();
         self.sync_mcp_listener();
 
-        match self.profile.mode.clone() {
+        match mode {
             ProfileMode::Unconfigured => {
                 self.busy = false;
                 self.emit_library();
@@ -721,7 +723,6 @@ impl SessionActor {
                 if let Ok(address) = ServerAddress::parse(&origin, true) {
                     self.open_connected(address, true);
                 } else {
-                    self.profile.mode = ProfileMode::Unconfigured;
                     self.busy = false;
                     self.emit_library();
                     self.emit_player();
@@ -822,8 +823,17 @@ impl SessionActor {
         self.reset_bring_over();
     }
 
-    fn open_profile_storage(&mut self, subdir: &str) -> Result<(), String> {
-        let base = self.data_dir.join(subdir);
+    fn open_profile_storage(&mut self, server: Option<ServerAddress>) -> Result<(), String> {
+        let (base, mode) = if let Some(address) = &server {
+            let origin = address.origin().to_owned();
+            let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
+            (
+                self.data_dir.join(format!("server-{}", &hash[..16])),
+                ProfileMode::Connected { origin },
+            )
+        } else {
+            (self.data_dir.join("standalone"), ProfileMode::Standalone)
+        };
         fs::create_dir_all(&base).map_err(|e| e.to_string())?;
         let db_path = base.join("library.sqlite");
         let db = LocalDatabase::open(&db_path).map_err(|e| e.to_string())?;
@@ -834,7 +844,12 @@ impl SessionActor {
         let artwork = ArtworkCache::new(base.join("artwork")).map_err(|e| e.to_string())?;
         let downloads = DownloadFiles::new(base.join("downloads")).map_err(|e| e.to_string())?;
 
-        self.download_status.clear();
+        // Quit sync uses the active server and database path together. Keep the
+        // current profile intact until all fallible storage setup has succeeded.
+        self.reset_runtime_for_profile();
+        self.server = server;
+        self.profile.mode = mode;
+        self.save_profile();
         if let Ok(records) = db.list_downloads() {
             for rec in records {
                 if downloads.exists(&rec.episode_id) {
@@ -865,12 +880,7 @@ impl SessionActor {
     }
 
     fn open_standalone(&mut self) {
-        self.reset_runtime_for_profile();
-        self.server = None;
-        self.profile.mode = ProfileMode::Standalone;
-        self.save_profile();
-
-        if let Err(err) = self.open_profile_storage("standalone") {
+        if let Err(err) = self.open_profile_storage(None) {
             self.emit_error(format!("Could not open local Library: {err}"));
             return;
         }
@@ -882,18 +892,7 @@ impl SessionActor {
 
     fn open_connected(&mut self, address: ServerAddress, sync_now: bool) {
         let from_standalone = self.profile.mode == ProfileMode::Standalone;
-        self.reset_runtime_for_profile();
-        let origin = address.origin().to_owned();
-        let mut hasher = Sha256::new();
-        hasher.update(origin.as_bytes());
-        let hash = format!("{:x}", hasher.finalize());
-        let subdir = format!("server-{}", &hash[..16]);
-
-        self.server = Some(address.clone());
-        self.profile.mode = ProfileMode::Connected { origin };
-        self.save_profile();
-
-        if let Err(err) = self.open_profile_storage(&subdir) {
+        if let Err(err) = self.open_profile_storage(Some(address.clone())) {
             self.emit_error(format!("Could not open synced Library: {err}"));
             return;
         }
@@ -1099,22 +1098,29 @@ impl SessionActor {
             "standalone" => self.open_standalone(),
             "connect" => self.handle_connect(&cmd.value),
             "disconnect" => {
-                if let Some(addr) = self.server.take() {
+                if let Some(addr) = &self.server {
                     let _ = self.access.clear(addr.origin());
                 }
                 if cmd.id == "standalone" {
                     self.open_standalone();
-                } else {
-                    self.reset_runtime_for_profile();
-                    self.db = None;
-                    self.db_path = None;
-                    self.profile.mode = ProfileMode::Unconfigured;
-                    self.save_profile();
-                    self.active_panel = PanelState::None;
-                    let _ = self.events.try_send(Event::Panel(PanelState::None));
-                    self.emit_library();
-                    self.emit_player();
+                    if self.server.is_none() {
+                        return;
+                    }
+                    // Even if the local Library failed to open, honor Disconnect.
                 }
+                self.reset_runtime_for_profile();
+                self.server = None;
+                self.db = None;
+                self.db_path = None;
+                self.artwork = None;
+                self.downloads = None;
+                self.state = State::default();
+                self.profile.mode = ProfileMode::Unconfigured;
+                self.save_profile();
+                self.active_panel = PanelState::None;
+                let _ = self.events.try_send(Event::Panel(PanelState::None));
+                self.emit_library();
+                self.emit_player();
             }
             "sync" => self.trigger_sync(),
             "browse" => self.navigate(&cmd.id, &cmd.value, "", true),

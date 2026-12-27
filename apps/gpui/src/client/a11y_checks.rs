@@ -318,13 +318,82 @@ fn dialogs_take_the_keyboard_from_controls_behind_them(cx: &mut TestAppContext) 
     ui.cx.simulate_keystrokes("down");
     ui.frame();
     assert!(sent().is_empty(), "Shortcuts keeps Up next still");
-    // Tab still reaches the dialog's own controls once it is open.
-    ui.cx.simulate_keystrokes("tab");
-    ui.frame();
-    assert!(!matches!(
-        role(Tree::of(&mut ui).focus()),
-        "Application" | "Window"
-    ));
+    // Close is the only control. Both directions wrap inside the dialog.
+    for key in ["tab", "tab", "shift-tab"] {
+        tap(&mut ui, key);
+        assert_eq!(label(Tree::of(&mut ui).focus()), "Close");
+    }
+    tap(&mut ui, "enter");
+    assert!(!ui.read(|c| c.shortcuts));
+}
+
+#[gpui::test]
+fn modal_keys_cannot_select_or_remove_playlist_entries(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.event(Event::Library(library("playlist", "p", 0, true)));
+    for shortcuts in [true, false] {
+        ui.update(|c| {
+            if shortcuts {
+                c.shortcuts = true;
+            } else {
+                c.panel = session::PanelState::Settings(Default::default());
+            }
+        });
+        assert_ne!(ui.read(|c| c.key_context()), "Library");
+        tap(&mut ui, "down delete");
+        ui.read(|c| {
+            assert_eq!(c.selected, Some(0));
+            assert!(c.toast.is_none(), "Delete removed an Entry");
+        });
+        tap(&mut ui, "escape");
+    }
+    tap(&mut ui, "down delete");
+    ui.read(|c| {
+        assert_eq!(c.selected, Some(1));
+        assert_eq!(c.toast.as_ref().unwrap().text, "Removed 1 Entry");
+    });
+}
+
+#[gpui::test]
+fn keyboard_activation_preserves_a_saved_mentions_condition(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.event(Event::Library(library("view", "v", 0, true)));
+    ui.update(|c| {
+        c.open_dock("views", "v");
+        c.panel = session::PanelState::Tools(session::ToolsSnapshot {
+            tab: "views".into(),
+            focus_key: "v".into(),
+            views: vec![session::ToolViewRow {
+                id: "v".into(),
+                name: "Saved".into(),
+                filter: podlist_core::domain::types::ViewFilter {
+                    text: Some("garden".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    });
+    let stops = Tree::of(&mut ui).0["frame"]["tab_stop_count"]
+        .as_u64()
+        .unwrap();
+    for _ in 0..stops {
+        tap(&mut ui, "tab");
+        if label(Tree::of(&mut ui).focus()) == "Mentions" {
+            break;
+        }
+    }
+    assert_eq!(label(Tree::of(&mut ui).focus()), "Mentions");
+    tap(&mut ui, "enter");
+    assert_eq!(ui.read(|c| c.editing), Some("view-text"));
+    assert_eq!(Tree::of(&mut ui).focus()["aria"]["value"], "garden");
+    tap(&mut ui, "tab");
+    ui.read(|c| {
+        assert_eq!(c.editing, None);
+        assert_eq!(c.dock_text("view-text"), "garden");
+        assert!(c.input.pending.is_empty(), "no edit to save");
+    });
 }
 
 #[gpui::test]
