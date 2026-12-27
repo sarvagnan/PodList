@@ -333,10 +333,10 @@ export const ArtworkRoute = (cacheDir: string) =>
               await save(fileFor(url, failedMarkerSuffix), new Uint8Array()).catch(() => undefined)
             }
             throw error
-          } finally {
-            inFlightOriginal.delete(url)
           }
-        })()
+        })().finally(() => {
+          inFlightOriginal.delete(url)
+        })
         inFlightOriginal.set(url, work)
         return work
       }

@@ -1,4 +1,5 @@
-import { mkdtempSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, describe, expect, it } from "@effect/vitest"
@@ -15,6 +16,7 @@ const chapterArt = "https://art.example.test/chapter-2.png"
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="2000"><rect width="3000" height="2000" fill="#2b50c8"/></svg>`
 
 const sharedArt = "https://art.example.test/shared.png"
+const cachedArt = "https://art.example.test/cached.png"
 const offlineArt = "https://art.example.test/offline.png"
 const garbledArt = "https://art.example.test/garbled.png"
 const hugeChunkedArt = "https://art.example.test/huge-chunked.png"
@@ -145,21 +147,25 @@ const seeded = Layer.effectDiscard(
       description: "",
       published: 0,
       audio_url: "https://cdn.example.test/ep4.mp3",
-      artwork_url: null,
+      artwork_url: cachedArt,
       chapters: JSON.stringify([{ start: 10, title: "Huge", artwork: { url: hugeChunkedArt } }])
     })}`
   })
 )
 
+const cacheDir = mkdtempSync(join(tmpdir(), "podlist-artwork-"))
 const { handler, dispose } = HttpRouter.toWebHandler(
-  Layer.mergeAll(ArtworkRoute(mkdtempSync(join(tmpdir(), "podlist-artwork-"))), seeded).pipe(
+  Layer.mergeAll(ArtworkRoute(cacheDir), seeded).pipe(
     Layer.provide(Database.layer(":memory:")),
     Layer.provide(HttpServer.layerServices),
     Layer.provide(Layer.succeed(Upstream, upstream))
   ),
   { disableLogger: true }
 )
-afterAll(() => dispose())
+afterAll(async () => {
+  await dispose()
+  rmSync(cacheDir, { recursive: true, force: true })
+})
 
 const get = (url: string, size: number, headers?: Readonly<Record<string, string>>) =>
   handler(
@@ -274,6 +280,27 @@ describe("artwork", () => {
     const response = await get("http://169.254.169.254/latest/meta-data", 64)
     expect(response.status).toBe(404)
     expect(fetched).not.toContain("http://169.254.169.254/latest/meta-data")
+  })
+
+  it("reads the current original from disk for each new variant after a disk hit", async () => {
+    const key = createHash("sha256").update(cachedArt).digest("hex").slice(0, 32)
+    const original = join(cacheDir, `${key}-orig`)
+    // Originals below the requested size keep their dimensions, identifying which one was used.
+    for (const [side, size] of [
+      [16, 64],
+      [32, 96]
+    ] as const) {
+      await sharp({
+        create: { width: side, height: side, channels: 3, background: "#223344" }
+      })
+        .png()
+        .toFile(original)
+      const response = await get(cachedArt, size)
+      expect(response.status).toBe(200)
+      const image = await sharp(Buffer.from(await response.arrayBuffer())).metadata()
+      expect(image.width).toBe(side)
+    }
+    expect(fetched).not.toContain(cachedArt)
   })
 
   it("shares one publisher fetch between concurrent first requests", async () => {
