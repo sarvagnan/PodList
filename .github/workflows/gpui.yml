@@ -25,6 +25,10 @@ concurrency:
 
 jobs:
   core:
+    # PowerShell goes on after a failed command, and only the last one decides the step.
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -148,6 +152,10 @@ jobs:
           cargo +stable kani --output-format terse
 
   gpui:
+    # PowerShell goes on after a failed command, and only the last one decides the step.
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
