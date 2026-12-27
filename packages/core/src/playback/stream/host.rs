@@ -3,7 +3,7 @@
 //! `domain::stream_policy` decides. Error text never holds an address or a
 //! credential, because it reaches the player and automation.
 
-use super::CHUNK_SIZE;
+use super::{CHUNK_SIZE, connector};
 use crate::domain::stream_policy::{
     ByteRange, MAX_WHOLE_BYTES, READ_BUDGET, Recovery, ResponseAction, ResponseFacts,
     SourceIdentity, StreamFailure, response_action,
@@ -217,14 +217,18 @@ fn read_whole(
 
 impl AudioHost {
     pub fn new(url: String, bearer: Option<String>) -> Self {
-        let agent = Agent::config_builder()
+        let config = Agent::config_builder()
             .tls_config(crate::http::tls_config())
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .http_status_as_error(false)
             // The credential is for the host in `url` alone, never where it redirects.
             .redirect_auth_headers(RedirectAuthHeaders::Never)
-            .build()
-            .into();
+            .build();
+        let agent = if cfg!(windows) {
+            connector::agent(config)
+        } else {
+            config.into()
+        };
         Self { url, bearer, agent }
     }
 

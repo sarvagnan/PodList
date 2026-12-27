@@ -19,7 +19,7 @@ use crate::domain::playing::device::{
 use crate::domain::playing::wire::{PlayingAnswer, PlayingRequest, PlayingStatus};
 use crate::domain::protocol::PROTOCOL_VERSION;
 use serde::Deserialize;
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -243,7 +243,7 @@ impl Drop for Link {
     fn drop(&mut self) {
         self.ended.store(true, Ordering::Release);
         if let Some(tcp) = lock(&self.tcp).take() {
-            let _ = tcp.shutdown(Shutdown::Both);
+            podlist_socket::end(&tcp);
         }
     }
 }
@@ -525,7 +525,7 @@ fn listen(
                 let mut tcp = lock(&tcp);
                 // Dropped before there was anything to shut down.
                 if ended.load(Ordering::Acquire) {
-                    let _ = stream.shutdown(Shutdown::Both);
+                    podlist_socket::end(&stream);
                 } else {
                     *tcp = Some(stream);
                 }

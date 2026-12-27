@@ -7,7 +7,7 @@ dest="$1"
 cd "$(dirname "$0")/../../.."
 [ ! -e "$dest" ] || { echo "$dest exists" >&2; exit 2; }
 mkdir -p "$dest"
-paths="apps/gpui apps/apple apps/cli packages/core packages/core-ffi packages/audio packages/domain scripts/audio scripts/core"
+paths="apps/gpui apps/apple apps/cli packages/core packages/core-ffi packages/audio packages/socket packages/domain scripts/audio scripts/core"
 git ls-files -co --exclude-standard -z -- $paths | rsync -a --from0 --files-from=- ./ "$dest/"
 {
     echo "{"

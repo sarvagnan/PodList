@@ -1782,6 +1782,7 @@ dependencies = [
  "image",
  "jiff",
  "memchr",
+ "podlist-socket",
  "roxmltree",
  "rusqlite",
  "rustls",
@@ -1827,6 +1828,13 @@ dependencies = [
  "twox-hash",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "podlist-socket"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@ sync = [
   "storage",
   "dep:base64",
   "dep:image",
+  "dep:podlist-socket",
   "dep:rustls",
   "dep:rustls-platform-verifier",
   "dep:tungstenite",
@@ -26,6 +27,7 @@ playback = [
   "dep:cpal",
   "dep:fs4",
   "dep:podlist-audio",
+  "dep:podlist-socket",
   "dep:souvlaki",
   "dep:symphonia",
   "dep:ureq"
@@ -58,6 +60,7 @@ keyring = { version = "3", features = [
   "sync-secret-service"
 ], optional = true }
 podlist-audio = { path = "../audio", optional = true }
+podlist-socket = { path = "../socket", optional = true }
 memchr = "2.8"
 # The same three that ureq uses, for the live connection.
 rustls = { version = "0.23", default-features = false, features = [
