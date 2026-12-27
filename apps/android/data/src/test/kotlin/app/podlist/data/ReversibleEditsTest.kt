@@ -32,6 +32,20 @@ class ReversibleEditsTest {
         }
     }
 
+    @Test fun `Undo Rewind keeps newer progress on an untouched Entry`() {
+        LocalDatabase(":memory:").use { db ->
+            val id = db.ensureState().activePlaylistId
+            db.recordAll(listOf(Change.AddEntry(id, "a", Placement.Last), Change.AddEntry(id, "b", Placement.Last)), 1)
+            db.record(Change.ReportPosition(id, "a", 5.0, 2), 2)
+            db.record(Change.ReportPosition(id, "a", 20.0, 3), 3)
+            val undo = assertNotNull(db.reversibleRewind(Change.Rewind(id, 2), 4))
+            assertEquals(5.0, db.loadState().playlists.single().entries.first().position)
+            db.record(Change.ReportPosition(id, "b", 40.0, 5), 5)
+            db.undoRewind(undo, 6)
+            assertEquals(listOf(20.0, 40.0), db.loadState().playlists.single().entries.map { it.position })
+        }
+    }
+
     @Test fun `Undo Rewind refuses a later finish before writing anything`() {
         LocalDatabase(":memory:").use { db ->
             val id = db.ensureState().activePlaylistId
@@ -44,6 +58,22 @@ class ReversibleEditsTest {
             val current = db.loadState()
             val pending = db.outbox()
             assertFailsWith<IllegalStateException> { db.undoRewind(undo, 6) }
+            assertEquals(current, db.loadState())
+            assertEquals(pending, db.outbox())
+        }
+    }
+
+    @Test fun `Undo Unplayed cannot clear a later addition to another Playlist`() {
+        LocalDatabase(":memory:").use { db ->
+            val id = db.ensureState().activePlaylistId
+            db.recordAll(listOf(Change.SetClearOnPlayed(id, false), Change.AddEntry(id, "a", Placement.Last),
+                Change.CreatePlaylist("other", "Other", true)), 1)
+            db.record(Change.MarkPlayed("a", PlayedSource.Playback(id)), 2)
+            val undo = db.reversibleEdit(listOf(Change.MarkUnplayed("a")), 3)
+            db.record(Change.AddEntry("other", "a", Placement.Last), 4)
+            val current = db.loadState()
+            val pending = db.outbox()
+            assertFailsWith<IllegalStateException> { db.reversibleEdit(undo, 5) }
             assertEquals(current, db.loadState())
             assertEquals(pending, db.outbox())
         }

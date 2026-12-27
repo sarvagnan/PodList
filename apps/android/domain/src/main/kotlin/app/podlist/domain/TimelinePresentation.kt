@@ -65,7 +65,13 @@ class RewindUndo(before: State, after: State, val change: Change.Rewind) {
             if (mark != null || starred) id to EpisodeState(id, mark, starred) else null
         }.toMap()
         val source = State.initial().copy(playlists = current.playlists, episodeStates = facts)
-        val target = source.copy(playlists = current.playlists.map { if (it.id == was.id) was else it }, episodeStates = original)
+        // A later report on an Entry the Rewind left alone still belongs to that Entry.
+        val positions = rewound.entries.associate { it.episodeId to it.position }
+        val latest = now.entries.associateBy { it.episodeId }
+        val restored = was.copy(entries = was.entries.map { entry ->
+            if (positions[entry.episodeId] == entry.position) latest.getValue(entry.episodeId) else entry
+        })
+        val target = source.copy(playlists = current.playlists.map { if (it.id == was.id) restored else it }, episodeStates = original)
         val plan = coreUndoRewind(target.encode(), source.encode(), was.id, at)
         return checkNotNull(plan).map { ProtocolJson.decodeFromString<Change>(it.changeJson) to (it.at ?: at) }
     }

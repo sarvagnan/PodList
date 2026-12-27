@@ -74,9 +74,14 @@ fun LocalDatabase.reversibleEdit(changes: List<Change>, at: Long): List<Change> 
             is Change.MarkPlayed -> {
                 // Another Device may have queued this Episode since the inverse was captured.
                 val source = change.source as? PlayedSource.Playback
-                if (change.restoreAt != null && source != null) check(before.playlists.none {
-                    it.id == source.playlistId && it.entries.any { entry -> entry.episodeId == change.episodeId }
-                })
+                if (change.restoreAt != null) for (playlist in before.playlists) {
+                    if (!playlist.clearOnPlayed && playlist.id != source?.playlistId) continue
+                    if (playlist.entries.none { it.episodeId == change.episodeId }) continue
+                    check(playlist.id != source?.playlistId)
+                    check(changes.subList(index + 1, changes.size).any {
+                        it is Change.AddEntry && it.playlistId == playlist.id && it.episodeId == change.episodeId
+                    })
+                }
                 record(change.copy(restoreAt = null), change.restoreAt ?: at)
             }
             else -> record(change, at)
