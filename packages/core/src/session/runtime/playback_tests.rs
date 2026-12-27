@@ -226,11 +226,13 @@ fn a_failed_profile_switch_keeps_the_pending_edits_with_their_server() {
 fn disconnect_still_closes_the_server_when_standalone_cannot_open() {
     let mut h = Held::new(None);
     let actor = &mut h.actor;
+    // Windows can keep the original downloads directory open after switching.
+    actor.data_dir = h.dir.join("fresh");
     let server = ServerAddress::parse("https://first.example", false).unwrap();
     actor.open_profile_storage(Some(server.clone())).unwrap();
-    let dir = h.dir.join("standalone/downloads");
-    fs::rename(&dir, h.dir.join("previous-downloads")).unwrap();
-    fs::write(dir, b"occupied").unwrap();
+    let standalone = actor.data_dir.join("standalone");
+    fs::create_dir(&standalone).unwrap();
+    fs::write(standalone.join("downloads"), b"occupied").unwrap();
 
     actor.open_standalone();
     assert_eq!(actor.server, Some(server));
