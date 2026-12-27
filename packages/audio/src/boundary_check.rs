@@ -171,7 +171,6 @@ fn stream_abi() {
             assert!((end - 7.1125).abs() < 1e-9);
 
             // Float, planar for stereo. A right plane is refused for mono.
-            pl_stream_reset(Some(s), 0.0);
             pl_stream_speed(Some(s), 1.0);
             pl_stream_trim(Some(s), 0);
             pl_stream_effects(Some(s), 0, 0, 0, 0);

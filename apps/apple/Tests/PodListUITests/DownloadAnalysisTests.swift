@@ -25,7 +25,6 @@ import Testing
         _ = try files.commit(src, id: "episode", expected: 0)
     }
     try save(0.04)
-    _ = try DownloadAnalysis.decode(file)
     let first = try #require(DownloadAnalysis.prepare(file))
     #expect(first.values.count == 10)
     #expect(first.at(1) == nil)

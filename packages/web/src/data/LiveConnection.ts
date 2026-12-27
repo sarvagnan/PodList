@@ -49,7 +49,6 @@ export class LiveConnection {
     return this.connected
   }
   checkNow() {
-    if (this.stopped || this.connected) return
     this.pollOnce()
   }
   start() {

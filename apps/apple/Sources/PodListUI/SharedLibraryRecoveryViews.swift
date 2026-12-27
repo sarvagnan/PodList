@@ -31,11 +31,7 @@ struct LibraryRecovery {
             """
     }
 
-    #if os(macOS)
     static let place = "Settings → Server"
-    #else
-    static let place = "Settings → Server"
-    #endif
 }
 
 #if os(macOS) || os(iOS)

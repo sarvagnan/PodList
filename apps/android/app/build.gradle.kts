@@ -40,7 +40,6 @@ android {
             "app.podlist.PodListTestRunner"
         }
     }
-    sourceSets.getByName("androidTest").kotlin.directories.add("src/flowRun/kotlin")
     sourceSets.getByName("androidTest").kotlin.directories.add("../data/src/benchmark/kotlin")
     // The playback runner clears storage. Keep opt-in recording runs in a
     // separate install and never package the recording in the application.

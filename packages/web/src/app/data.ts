@@ -30,7 +30,6 @@ const emptyEntryIds: ReadonlyArray<string> = []
 const entryEpisodeIdsAtom = (() => {
   type Playlist = State.State["playlists"][number]
   type PlaylistSnapshot = {
-    readonly id: string
     readonly entries: Playlist["entries"]
     readonly history: Playlist["history"]
     readonly timeline: Playlist["timeline"]
@@ -79,7 +78,6 @@ const entryEpisodeIdsAtom = (() => {
       const existing = prevById.get(p.id)
       const ids = samePlaylistArrays(p, existing) ? existing!.ids : collectPlaylistIds(p)
       nextById.set(p.id, {
-        id: p.id,
         entries: p.entries,
         history: p.history,
         timeline: p.timeline,

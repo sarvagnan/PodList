@@ -9,6 +9,5 @@ publish = false
 podlist-core = { path = "../../../../packages/core", default-features = false, features = [
   "storage"
 ] }
-rusqlite = "*"
 
 [workspace]

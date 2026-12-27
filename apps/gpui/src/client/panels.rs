@@ -170,9 +170,6 @@ impl Client {
         if let Some(dialog) = self.connection_overlay(cx) {
             return Some(dialog);
         }
-        if self.docked().is_some() {
-            return None;
-        }
         match &self.panel {
             PanelState::None => None,
             PanelState::Settings(s) => Some(self.render_settings(s, cx)),
@@ -648,13 +645,6 @@ impl Client {
     /// The rows of one Tools tab, for a page in the main area.
     fn tools_body(&self, t: &ToolsSnapshot, cx: &mut Context<Self>) -> Div {
         let p = self.colors;
-        let tab_btn = |label: &'static str, key: &'static str| {
-            p.action(label, "tools", key, "", 0.)
-                .id(format!("tools-tab-{key}"))
-                .when(t.tab == key, |b| b.border_2().border_color(rgb(p.accent)))
-        };
-
-        let _ = tab_btn;
         let mut body = div().flex().flex_col().gap_3();
 
         match t.tab.as_str() {

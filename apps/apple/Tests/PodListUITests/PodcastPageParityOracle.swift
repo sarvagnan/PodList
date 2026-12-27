@@ -23,10 +23,8 @@ final class PodcastPageSnapshot {
     let libraryIdentity: LibraryProjectionIdentity
     let feedURL: String
     let publisher: PodcastPublisherFeed?
-    let subscription: Subscription?
     let title: String
     let artworkURL: URL?
-    let author: String
     let description: String
     private let episodes: [PodcastPageEpisode]
     private lazy var searchFields = episodes.map { (Mentions.fold($0.title), Mentions.fold($0.description)) }
@@ -37,12 +35,10 @@ final class PodcastPageSnapshot {
         self.feedURL = feedURL
         self.publisher = publisher
         let subscription = library.subscriptionForFeed(feedURL)
-        self.subscription = subscription
         let catalogue = subscription?.unsubscribedAt == nil ? subscription : nil
         let feed = publisher?.value
         title = catalogue?.title ?? feed?.title ?? subscription?.title ?? "Podcast"
         artworkURL = (catalogue?.artwork?.url ?? feed?.artworkUrl ?? subscription?.artwork?.url).flatMap(URL.init(string:))
-        author = catalogue?.author ?? feed?.author ?? subscription?.author ?? ""
         description = Presentation.plainShowNotes(catalogue?.description ?? feed?.description ?? subscription?.description ?? "")
 
         let local = library.fixtureEpisodes.lazy.filter { $0.subscriptionId == subscription?.id }.map {

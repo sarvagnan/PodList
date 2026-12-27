@@ -207,7 +207,6 @@ async function launch(profile, link, front, limit) {
   const env = {
     ...process.env,
     PODLIST_UI_DATA_DIRECTORY: profile,
-    PODLIST_HIDDEN_WINDOW: "1",
     PODLIST_URL: link,
     PODLIST_SCALE: String(count),
     GPUI_CHECK: "cold",

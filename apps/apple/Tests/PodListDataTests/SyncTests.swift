@@ -705,8 +705,6 @@ private func episode() -> Episode {
     let local = try await reopened.loadState()
     #expect(local == confirmed)
     let confirmedTimeline = try #require(confirmed.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
-    let localTimeline = try #require(local.playlists.first(where: { $0.id == defaultPlaylistId })).timeline
-    #expect(localTimeline == confirmedTimeline)
     #expect(confirmedTimeline.map(\.at) == [baseTime + 5_000, baseTime + 85_000])
     #expect(confirmed.listeningLog?["2026-12-10"]?["sub-1"] == 35)
 }

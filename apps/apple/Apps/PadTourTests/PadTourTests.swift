@@ -69,7 +69,6 @@ import XCTest
     /// Sidebar, list and details show together and keep the selection across rotation.
     func testSidebarListAndDetailsSideBySide() {
         launch("standalone")
-        XCUIDevice.shared.orientation = .landscapeLeft
         sidebar("All Episodes").tap()
         row("The ice telescope").tap()
         XCTAssertTrue(button("Close Details").exists)

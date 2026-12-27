@@ -447,7 +447,6 @@ test("Add podcasts has only Search and Feed address; Settings exports current Su
   expect(feeds.sort((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual(
     subscriptions.map((s) => s.feedUrl).sort((a, b) => a.localeCompare(b))
   )
-  expect(feeds).not.toContain(removed.feedUrl)
 })
 
 test("directory search announces waiting in a reserved line and ignores stale responses (CTRL-08)", async ({

@@ -539,7 +539,6 @@ const run = async () => {
     const results: Array<BenchResult> = []
     let opSeq = 20_000
 
-    // 1. SyncStore.push([ReportPosition])
     const reportTargetEp = entries[0]!.episodeId
     results.push(
       yield* Effect.promise(() =>
@@ -564,7 +563,6 @@ const run = async () => {
       )
     )
 
-    // 2. SyncStore.push([MarkSubscriptionPlayed]) (500 eps)
     results.push(
       yield* Effect.promise(() =>
         benchAsync(
@@ -589,7 +587,6 @@ const run = async () => {
       )
     )
 
-    // 3. SyncStore.pull(0)
     results.push(
       yield* Effect.promise(() =>
         benchAsync("SyncStore.pull(0)", 5, async () => {
@@ -598,7 +595,6 @@ const run = async () => {
       )
     )
 
-    // 4. Reads.search (text search)
     results.push(
       yield* Effect.promise(() =>
         benchAsync("Reads.search ('quantumcompaction')", 10, async () => {
@@ -636,7 +632,6 @@ const run = async () => {
       )
     )
 
-    // 7. Reads.view(starred)
     results.push(
       yield* Effect.promise(() =>
         benchAsync("Reads.view(starred)", 15, async () => {
@@ -645,7 +640,6 @@ const run = async () => {
       )
     )
 
-    // 8. Reads.subscriptions
     results.push(
       yield* Effect.promise(() =>
         benchAsync("Reads.subscriptions", 15, async () => {
@@ -654,7 +648,6 @@ const run = async () => {
       )
     )
 
-    // 9. Artwork.inCatalogue miss
     results.push(
       yield* Effect.promise(() =>
         benchAsync("Artwork.inCatalogue (miss)", 20, async (i) => {
@@ -722,7 +715,6 @@ const run = async () => {
       )
     )
 
-    // 11. Mentions.fold (5k notes)
     const notes5k = Array.from({ length: 5000 }, (_, i) => makeNote(i % 100, i))
     results.push(
       benchSync("Mentions.fold (5k notes)", 5, () => {
@@ -743,7 +735,6 @@ const run = async () => {
       })
     )
 
-    // 13. FeedParser.parseFeed (1k-ep XML)
     const xml1k = buildXmlFeed(1000)
     results.push(
       benchSync("FeedParser.parseFeed (1k-ep XML)", 5, () => {

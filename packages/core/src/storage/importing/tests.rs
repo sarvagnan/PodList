@@ -947,7 +947,6 @@ fn a_guid_can_go_to_another_episode_before_its_owner_gives_it_up() {
     // A new Episode gets one, and then two that are here change theirs with each other.
     for (heir, owner) in [(600, 7), (17, 7)] {
         let [mut heir, mut owner] = [heir, owner].map(episode);
-        owner.subscription_id = episode(7).subscription_id;
         heir.subscription_id = owner.subscription_id.clone();
         heir.guid = guids(&db, [7, 7])[0].clone();
         owner.guid = format!("instead of {}", heir.guid);

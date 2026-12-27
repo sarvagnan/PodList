@@ -104,7 +104,6 @@ pub fn parse_minutes(text: &str) -> Result<Option<f64>, &'static str> {
     } else {
         let mut total = 0.;
         let mut rest = text.as_str();
-        let mut any = false;
         while !rest.trim().is_empty() {
             rest = rest.trim_start();
             let digits = rest
@@ -124,11 +123,7 @@ pub fn parse_minutes(text: &str) -> Result<Option<f64>, &'static str> {
                 _ => return Err(LENGTH_HINT),
             };
             total += n * scale;
-            any = true;
             rest = &rest[unit_len..];
-        }
-        if !any {
-            return Err(LENGTH_HINT);
         }
         total
     };

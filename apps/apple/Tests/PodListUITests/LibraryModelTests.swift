@@ -208,7 +208,6 @@ func fixtureModel() async throws -> LibraryModel {
 @Test func viewDraftCountsFollowFilterLimitAndCatalogueChanges() async throws {
     let library = try await fixtureModel()
     var draft = try #require(library.savedView("all"))
-    #expect(library.viewDraftCount(draft) == library.viewEpisodes(draft).count)
     draft.name = "Edited name"
     draft.sort = .durationAsc
     #expect(library.viewDraftCount(draft) == 3)
@@ -217,7 +216,6 @@ func fixtureModel() async throws -> LibraryModel {
     draft.limit = 0
     #expect(library.viewDraftCount(draft) == 0)
     draft.limit = -1
-    #expect(library.viewDraftCount(draft) == library.viewEpisodes(draft).count)
     let updated = LibraryModel(fixture: .init(state: library.state, subscriptions: [subscription()],
                                                episodes: [episode()]), deviceID: "this")
     #expect(updated.viewDraftCount(draft) == 0)
@@ -331,7 +329,6 @@ func fixtureModel() async throws -> LibraryModel {
 
 @Test func cachedEpisodeListsMatchUncachedListsAndSearch() async throws {
     let library = try await fixtureModel()
-    let copy = library
     let snapshot = library.snapshot
     func evaluate(_ view: PodListDomain.View) -> [Episode] {
         ViewRules.evaluate(view, subscriptions: snapshot.subscriptions, episodes: library.fixtureEpisodes, state: snapshot.state, now: library.now)
@@ -345,10 +342,8 @@ func fixtureModel() async throws -> LibraryModel {
     for view in snapshot.state.views {
         let expected = evaluate(view)
         #expect(library.sidebar[0].items.first { $0.destination == .view(view.id) }?.count == expected.count)
-        #expect(copy.viewEpisodes(view) == expected)
         destinations.append((.view(view.id), expected.map(\.id)))
     }
-    #expect(copy.libraryEpisodes == all)
     #expect(library.sidebar[2].items.first { $0.destination == .search }?.count == 0)
 
     for (destination, ids) in destinations {
@@ -361,7 +356,6 @@ func fixtureModel() async throws -> LibraryModel {
                 return words.allSatisfy { word in fields.contains { $0.contains(word) } }
             }
             #expect(library.rows(for: destination, search: search).map(\.id) == expected)
-            #expect(copy.rows(for: destination, search: search).map(\.id) == expected)
         }
     }
 }

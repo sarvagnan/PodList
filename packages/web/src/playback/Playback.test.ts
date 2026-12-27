@@ -63,7 +63,6 @@ const makeFakePlayer = Effect.gen(function* () {
   const seeks: Array<number> = []
   const rates: Array<number> = []
   const described: Array<TrackInfo> = []
-  const boosts: Array<boolean> = []
   const emit = (event: PlayerEvent) => Queue.offerUnsafe(events, event)
   // What the element knows, which every State tells.
   const audio = { command: 0, seconds: 0, duration: null as number | null, playing: false }
@@ -96,7 +95,6 @@ const makeFakePlayer = Effect.gen(function* () {
         ask("seek", { seconds })
       }),
     setRate: (rate) => Effect.sync(() => void rates.push(rate)),
-    setVolumeBoost: (on) => Effect.sync(() => void boosts.push(on)),
     events: Stream.fromQueue(events),
     remote: Stream.fromQueue(remote)
   })
@@ -106,7 +104,6 @@ const makeFakePlayer = Effect.gen(function* () {
     seeks,
     rates,
     described,
-    boosts,
     asked,
     audio,
     emit,

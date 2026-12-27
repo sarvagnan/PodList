@@ -32,10 +32,7 @@ interface Profile {
 }
 
 interface WireMeasurement {
-  readonly txBytes: number
-  readonly rxBytes: number
   readonly totalBytes: number
-  readonly bodyBytes: number
   readonly status: number
   readonly contentEncoding: string | undefined
   readonly contentType: string | undefined
@@ -310,10 +307,7 @@ const measureHttp = (
           const rxBytes = sock?.bytesRead ?? 0
           const body = Buffer.concat(chunks)
           resolveReq({
-            txBytes,
-            rxBytes,
             totalBytes: txBytes + rxBytes,
-            bodyBytes: body.byteLength,
             status: res.statusCode ?? 0,
             contentEncoding:
               typeof res.headers["content-encoding"] === "string"

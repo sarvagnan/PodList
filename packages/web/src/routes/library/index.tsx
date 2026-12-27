@@ -108,7 +108,6 @@ function LibraryScreen() {
       run: () => void navigate({ to: "/library/$subscriptionId", params: { subscriptionId: s.id } })
     },
     { separator: true },
-    { separator: true },
     { label: "Copy feed address", run: () => void copy(() => s.feedUrl, "Feed address") }
   ]
   const add = (

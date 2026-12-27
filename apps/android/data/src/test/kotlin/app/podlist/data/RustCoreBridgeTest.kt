@@ -30,7 +30,6 @@ import uniffi.podlist_core_ffi.CorePlayingRules
 import uniffi.podlist_core_ffi.CorePlayingSleep
 import uniffi.podlist_core_ffi.CorePlayingView
 import uniffi.podlist_core_ffi.CoreSecretsStore
-import uniffi.podlist_core_ffi.coreFoldMentions
 import uniffi.podlist_core_ffi.coreIsFinished
 import uniffi.podlist_core_ffi.coreParseOpmlBytesJson
 import uniffi.podlist_core_ffi.corePlainShowNotes
@@ -64,7 +63,6 @@ class RustCoreBridgeTest {
         assertEquals(SyncProtocol.LegacyVersion.toLong(), coreRequiredProtocolVersion(emptyList()))
         assertEquals(SyncProtocol.Version.toLong() + 1L, coreRequiredProtocolVersion(listOf("UnknownFutureOp")))
 
-        assertEquals("cafe resume", coreFoldMentions("Café Résumé"))
         assertEquals("cafe resume", Mentions.fold("Café Résumé"))
         assertEquals("ab", Mentions.fold("a\u0000b"))
 

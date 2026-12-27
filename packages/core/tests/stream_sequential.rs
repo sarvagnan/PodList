@@ -279,7 +279,6 @@ fn cancelling_releases_a_seek_and_ends_the_download() {
     });
     assert_eq!(control.loaded(), None);
     // The next bytes to arrive are the last that are read.
-    host.set(|s| s.pace = Duration::from_millis(1));
     host.allow(usize::MAX);
     thread::sleep(Duration::from_millis(500));
     let sent = host.sent();

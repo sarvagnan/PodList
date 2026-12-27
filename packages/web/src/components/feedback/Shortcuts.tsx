@@ -7,8 +7,6 @@ import { wrapTab } from "../../lib/focusTrap.ts"
 // The keyboard shortcuts reference (KEY-08): opens on Cmd/Ctrl-/ and from the sidebar,
 // through one event. A modifier, so it can't fire while typing or by accident (WKEY-02).
 
-export const openShortcuts = () => document.dispatchEvent(new CustomEvent("podlist:shortcuts"))
-
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
 const cmd = mac ? "⌘" : "Ctrl+"
 

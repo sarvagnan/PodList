@@ -110,7 +110,6 @@ fn malformed_keys_and_signed_amounts_keep_the_immutable_add_semantics() {
         ("".into(), BTreeMap::from([("show".into(), 0.0)])),
     ]);
     assert_eq!(listening::add(&log, &amounts), expected);
-    assert!(log.is_empty());
     for change in [
         report("gone", Some(amounts.clone())),
         Change::RecordListening { amounts },

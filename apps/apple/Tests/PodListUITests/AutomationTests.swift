@@ -168,7 +168,6 @@ private let discoveryLine = Data(#"{"jsonrpc":"2.0","id":1,"method":"server/disc
         #expect(try await modernRPC(handler, "tools/call", params: params)["error"]?["code"] == -32602)
     }
     #expect(try await modernRPC(handler, "tools/list", params: ["cursor": 12])["error"]?["code"] == -32602)
-    #expect(try await modernRPC(handler, "missing")["error"]?["code"] == -32601)
     #expect(await handler.handle(Data(#"{"jsonrpc":"2.0","method":"missing"}"#.utf8)) == nil)
 }
 

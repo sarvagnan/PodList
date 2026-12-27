@@ -1,7 +1,6 @@
 import Foundation
 import Testing
 import PodListDomain
-import PodListData
 import ProtocolTestSupport
 @testable import PodListData
 

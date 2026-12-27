@@ -468,16 +468,11 @@ struct NativeEpisodeTable: NSViewRepresentable {
             let absorbers: [NSTableColumn]
             if let resized,
                let resizedIndex = visibleColumns.firstIndex(where: { $0.identifier == resized.identifier }) {
-                if resized == .episode {
-                    // Resizing Episode trades space primarily with columns to its right.
-                    absorbers = Array(visibleColumns.dropFirst(resizedIndex + 1))
-                } else {
                     // Resizing a metadata column trades space with the column immediately to its right
                     // first, then falls back to Episode so dragging feels direct and predictable.
                     let trailing = Array(visibleColumns.dropFirst(resizedIndex + 1))
                     let leading = Array(visibleColumns.prefix(resizedIndex).reversed())
                     absorbers = trailing + leading
-                }
             } else {
                 // Viewport resize: let Episode absorb space first, then trim metadata columns if cramped.
                 absorbers = [title] + Array(visibleColumns.dropFirst().reversed())

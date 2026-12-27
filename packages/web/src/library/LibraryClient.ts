@@ -25,7 +25,6 @@ export class LibraryClient extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<Directory.DirectoryResult>, LibraryError>
     readonly subscribe: (feedUrl: string) => Effect.Effect<Library.Subscription, LibraryError>
     readonly unsubscribe: (subscriptionId: string) => Effect.Effect<void, LibraryError>
-    readonly importOpml: (opml: string) => Effect.Effect<Subscriptions.ImportSummary, LibraryError>
     readonly refreshSubscription: (
       id: string,
       options?: { readonly force: boolean }
@@ -72,14 +71,6 @@ export class LibraryClient extends Context.Service<
                     : { _tag: "Checked", added: result._tag === "Updated" ? result.added : 0 }
                 ),
                 Effect.mapError(fail("Could not refresh the feed. Try again."))
-              ),
-          importOpml: (opml) =>
-            client.subscriptions
-              .importOpml({ payload: new Subscriptions.ImportRequest({ opml }) })
-              .pipe(
-                Effect.mapError((e) =>
-                  e._tag === "InvalidOpml" ? new LibraryError(e.message) : fail(offline)(e)
-                )
               )
         })
       })

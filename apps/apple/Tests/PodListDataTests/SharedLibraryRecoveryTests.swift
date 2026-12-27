@@ -5,7 +5,6 @@ import Testing
 /// Which failures the user is offered a way past. Each test has a temporary directory.
 @Suite("Telling a lost or damaged copy from one that only has to wait")
 struct SharedLibraryRecoveryTests {
-    private typealias Loss = SharedCopyLost.Loss
 
     private static func lent(standalone: Bool = false) async throws -> RustUpgradeProfile {
         let profile = try RustUpgradeProfile(standalone: standalone)

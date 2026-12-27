@@ -22,7 +22,6 @@ private let benchmarkCount = ProcessInfo.processInfo.environment["PODLIST_RUST_U
 ///   to repeat the timings of lending and returning. Nothing else checks the copy, so don't rely on it alone.
 @Suite("Rust upgrade benchmark", .enabled(if: benchmarkCount != nil))
 struct RustUpgradeBenchmark {
-    typealias Handoff = RustUpgradeHandoff
     private static let settings = ProcessInfo.processInfo.environment
     private static func setting(_ name: String) -> String? { settings["PODLIST_RUST_UPGRADE_BENCH_" + name] }
     private static let minimumFree = Int64(setting("MIN_FREE_GB").flatMap(Int.init) ?? 25) << 30

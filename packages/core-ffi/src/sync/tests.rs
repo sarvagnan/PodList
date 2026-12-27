@@ -270,7 +270,6 @@ impl SyncTransport for Large {
             drop(asked);
         }
         let end = (Self::PAGES * Self::EACH).min(start + Self::EACH);
-        // One entry of the last page is the Podcast.
         let podcast = json!([{ "id": "pod", "feedUrl": "https://example.test/feed",
             "websiteUrl": null, "title": "Podcast", "author": null, "description": null,
             "artwork": null, "subscribedAt": 1, "unsubscribedAt": null, "playedThreshold": null,

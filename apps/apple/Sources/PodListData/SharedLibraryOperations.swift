@@ -171,7 +171,6 @@ extension LocalDatabase {
                 await onPage()
             }
         }
-        defer { reached.finish() }
         let server = Self.server(address)
         let end: CoreSyncEnd
         do {

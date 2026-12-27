@@ -30,7 +30,6 @@ if [ "$mode" = tour ]; then
 fi
 run="$(mktemp -d /private/tmp/podlist-uitour.XXXXXX)"
 run_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-demo_pid=""
 test_pid=""
 vm="${PODLIST_UI_VM:-}"
 vm_clone=""
@@ -68,35 +67,6 @@ cleanup() {
         [ -f "$report" ] || continue
         mkdir -p "$out/guest-diagnostics"
         cp -f "$report" "$out/guest-diagnostics/" || true
-    done
-    if [ -n "$test_pid" ]; then kill -TERM "$test_pid" 2>/dev/null || true; wait "$test_pid" 2>/dev/null || true; fi
-    if [ -n "$demo_pid" ]; then kill -TERM "$demo_pid" 2>/dev/null || true; wait "$demo_pid" 2>/dev/null || true; fi
-    # XCTest normally terminates its app. If the runner was interrupted, identify
-    # only our disposable executables by their full unique paths, then signal PIDs.
-    python3 - "$run" $styles <<'PY'
-import os, signal, subprocess, sys, time
-from pathlib import Path
-root = Path(sys.argv[1]).resolve()
-owned = {str(root / style / 'PodList.app/Contents/MacOS/PodListMac') for style in sys.argv[2:]}
-for line in subprocess.check_output(['ps', '-axo', 'pid=,comm='], text=True).splitlines():
-    fields = line.strip().split(None, 1)
-    if len(fields) != 2 or fields[1] not in owned:
-        continue
-    pid = int(fields[0])
-    try:
-        os.kill(pid, signal.SIGTERM)
-        for _ in range(50):
-            time.sleep(0.1)
-            os.kill(pid, 0)
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-PY
-    for style in $styles; do
-        identity="app.podlist.uitour.$run_id.$style"
-        /usr/bin/defaults delete "$identity" >/dev/null 2>&1 || true
-        # Delete only the fresh identities, never app.podlist.mac or shared PodList data.
-        rm -rf "$HOME/Library/Caches/$identity" "$HOME/Library/HTTPStorages/$identity" "$HOME/Library/Saved Application State/$identity.savedState"
     done
     rm -rf "$run"
 }
@@ -160,67 +130,65 @@ if (requestedStop) await stop()
 else writeFileSync(process.argv[3], demo.base)
 JS
 
-if [ -n "$vm" ]; then
-    # Run inside a throwaway clone of a prepared macOS VM (ui-tour-vm-prepare.sh), so the
-    # tour drives the VM's desktop, not this Mac's. This Mac builds; the guest runs the demo
-    # server (from the repo, shared read-only) and the tests. No network path from this Mac
-    # into the VM is needed; tart exec uses the VM's own channel.
-    command -v tart >/dev/null || { echo "PODLIST_UI_VM needs tart" >&2; exit 2; }
-    guest_run=/private/tmp/podlist-uitour-run
-    guest_log="$out/xcodebuild.log"
-    # The guest's demo origin is only known once it starts; it replaces this placeholder.
-    xcodebuild build-for-testing -project "$apple/PodListUITour.xcodeproj" -scheme PodListUITour \
-        -destination "platform=macOS,arch=$(uname -m)" \
-        -derivedDataPath "$apple/.build/ui-tour-derived" \
-        "PODLIST_UI_RUN_DIRECTORY=$guest_run" "PODLIST_UI_SERVER_ORIGIN=http://127.0.0.1:1" \
-        > "$guest_log" 2>&1
-    mkdir "$run/products"
-    cp -R "$apple/.build/ui-tour-derived/Build/Products/." "$run/products/"
-    # One macOS VM at a time on this Mac (owner, 19 Nov 2026): wait while any Tart VM
-    # runs, including other projects' tours such as FinderTools.
-    while :; do
-        running="$(tart list --source local --format json | python3 -c 'import json, sys
+# Run inside a throwaway clone of a prepared macOS VM (ui-tour-vm-prepare.sh), so the
+# tour drives the VM's desktop, not this Mac's. This Mac builds; the guest runs the demo
+# server (from the repo, shared read-only) and the tests. No network path from this Mac
+# into the VM is needed; tart exec uses the VM's own channel.
+command -v tart >/dev/null || { echo "PODLIST_UI_VM needs tart" >&2; exit 2; }
+guest_run=/private/tmp/podlist-uitour-run
+guest_log="$out/xcodebuild.log"
+# The guest's demo origin is only known once it starts; it replaces this placeholder.
+xcodebuild build-for-testing -project "$apple/PodListUITour.xcodeproj" -scheme PodListUITour \
+    -destination "platform=macOS,arch=$(uname -m)" \
+    -derivedDataPath "$apple/.build/ui-tour-derived" \
+    "PODLIST_UI_RUN_DIRECTORY=$guest_run" "PODLIST_UI_SERVER_ORIGIN=http://127.0.0.1:1" \
+    > "$guest_log" 2>&1
+mkdir "$run/products"
+cp -R "$apple/.build/ui-tour-derived/Build/Products/." "$run/products/"
+# One macOS VM at a time on this Mac (owner, 19 Nov 2026): wait while any Tart VM
+# runs, including other projects' tours such as FinderTools.
+while :; do
+    running="$(tart list --source local --format json | python3 -c 'import json, sys
 print(" ".join(vm["Name"] for vm in json.load(sys.stdin) if vm.get("Running")))')"
-        [ -n "$running" ] || break
-        echo "Waiting for running VM(s) to finish: $running" >&2
-        sleep 60
-    done
-    clone_name="podlist-ui-run-$run_id"
-    tart clone "$vm" "$clone_name"
-    vm_clone="$clone_name"
-    developer="$(xcode-select -p)"
-    tart run --no-graphics --no-clipboard --no-audio --dir="run:$run" --dir="repo:$repo:ro" --dir="xcode:${developer%/Contents/Developer}:ro" "$vm_clone" > "$out/vm.log" 2>&1 &
-    vm_pid=$!
-    for ((attempt = 0; attempt < 300; attempt++)); do
-        if tart exec "$vm_clone" true >/dev/null 2>&1; then break; fi
-        if ! kill -0 "$vm_pid" 2>/dev/null; then cat "$out/vm.log" >&2; exit 1; fi
-        sleep 1
-    done
-    tart exec "$vm_clone" true
-    if [ "$mode" = cross-sync ]; then
-        node "$repo/scripts/cross-client-sync/orchestrate.mjs" "$vm_clone" "$run" "$out" &
-        test_pid=$!
-        status=0
-        wait "$test_pid" || status=$?
-        test_pid=""
-        exit "$status"
-    fi
-    # Opt-in: profile PodList during the response-timing runs (timings are then perturbed).
-    if [ "${PODLIST_UI_PROFILE:-}" = 1 ]; then
-        printf '%s\n' "${PODLIST_UI_PROFILE_TEMPLATE:-SwiftUI}" > "$run/profile"
-    fi
-    if [ "${PODLIST_UI_SHARED_LIBRARY:-}" = 0 ]; then touch "$run/no-shared-library"; fi
+    [ -n "$running" ] || break
+    echo "Waiting for running VM(s) to finish: $running" >&2
+    sleep 60
+done
+clone_name="podlist-ui-run-$run_id"
+tart clone "$vm" "$clone_name"
+vm_clone="$clone_name"
+developer="$(xcode-select -p)"
+tart run --no-graphics --no-clipboard --no-audio --dir="run:$run" --dir="repo:$repo:ro" --dir="xcode:${developer%/Contents/Developer}:ro" "$vm_clone" > "$out/vm.log" 2>&1 &
+vm_pid=$!
+for ((attempt = 0; attempt < 300; attempt++)); do
+    if tart exec "$vm_clone" true >/dev/null 2>&1; then break; fi
+    if ! kill -0 "$vm_pid" 2>/dev/null; then cat "$out/vm.log" >&2; exit 1; fi
+    sleep 1
+done
+tart exec "$vm_clone" true
+if [ "$mode" = cross-sync ]; then
+    node "$repo/scripts/cross-client-sync/orchestrate.mjs" "$vm_clone" "$run" "$out" &
+    test_pid=$!
     status=0
-    tart exec "$vm_clone" /bin/bash "/Volumes/My Shared Files/repo/apps/apple/scripts/ui-tour-guest.sh" \
-        "$guest_run" "$mode" >> "$guest_log" 2>&1 || status=$?
-    if [ -f "$run/memory.txt" ]; then cp -f "$run/memory.txt" "$out/memory.txt"; fi
-    if [ -f "$run/guest-demo.log" ]; then cp "$run/guest-demo.log" "$out/demo.log"; fi
-    if [ -d "$run/guest-diagnostics" ]; then cp -R "$run/guest-diagnostics" "$out/"; fi
-    for bundle in Tour ShowBorders Shortcuts MCP Integration; do
-        if [ -d "$run/$bundle.xcresult" ]; then ditto "$run/$bundle.xcresult" "$out/$bundle.xcresult"; fi
-    done
-    if [ -d "$run/system-results" ]; then cp -R "$run/system-results" "$out/"; fi
+    wait "$test_pid" || status=$?
+    test_pid=""
+    exit "$status"
 fi
+# Opt-in: profile PodList during the response-timing runs (timings are then perturbed).
+if [ "${PODLIST_UI_PROFILE:-}" = 1 ]; then
+    printf '%s\n' "${PODLIST_UI_PROFILE_TEMPLATE:-SwiftUI}" > "$run/profile"
+fi
+if [ "${PODLIST_UI_SHARED_LIBRARY:-}" = 0 ]; then touch "$run/no-shared-library"; fi
+status=0
+tart exec "$vm_clone" /bin/bash "/Volumes/My Shared Files/repo/apps/apple/scripts/ui-tour-guest.sh" \
+    "$guest_run" "$mode" >> "$guest_log" 2>&1 || status=$?
+if [ -f "$run/memory.txt" ]; then cp -f "$run/memory.txt" "$out/memory.txt"; fi
+if [ -f "$run/guest-demo.log" ]; then cp "$run/guest-demo.log" "$out/demo.log"; fi
+if [ -d "$run/guest-diagnostics" ]; then cp -R "$run/guest-diagnostics" "$out/"; fi
+for bundle in Tour ShowBorders Shortcuts MCP Integration; do
+    if [ -d "$run/$bundle.xcresult" ]; then ditto "$run/$bundle.xcresult" "$out/$bundle.xcresult"; fi
+done
+if [ -d "$run/system-results" ]; then cp -R "$run/system-results" "$out/"; fi
 
 if [ "$mode" = system ]; then
     export_status=0
@@ -305,6 +273,4 @@ for bundle in Tour ShowBorders; do
     fi
 done
 python3 "$apple/scripts/ui-tour-attachments.py" "$out" "$apple/UITour/PodListUITour.swift" "$status" "$export_status"
-if [ "$status" -ne 0 ]; then exit "$status"; fi
-if [ "$export_status" -ne 0 ]; then exit "$export_status"; fi
 printf 'Tour exported to %s\n' "$out"

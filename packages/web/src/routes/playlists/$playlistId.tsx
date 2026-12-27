@@ -237,13 +237,6 @@ function PlaylistDetail() {
     if (start !== undefined) {
       return control({ _tag: "playEntry", playlistId: playlist.id, episodeId: start })
     }
-    // An empty Playlist just becomes the Active one.
-    return record(
-      Schema.decodeUnknownSync(Operation.Change)({
-        _tag: "SetActivePlaylist",
-        playlistId: playlist.id
-      })
-    )
   }
 
   // One step that Undo takes back: the Entry returns after its old neighbour.

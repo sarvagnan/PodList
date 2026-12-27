@@ -311,7 +311,6 @@ struct PodcastPageScreen: SwiftUI.View {
             { userSelection.wrappedValue = selection.wrappedValue }
         })
         .modifier(PlaylistSheetHost(presentation: addPresentation, app: app, created: { _ in }))
-        .coordinateSpace(name: "podcastPage")
         .task(id: feedURL) { control.reset(); await read() }
         .onChange(of: loading || !coverageReady || publisherRows != nil, initial: true) { _, publisherOwnsSelection in
             if let window, window.isPodcastPage {

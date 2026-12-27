@@ -290,20 +290,18 @@ export const EpisodeDetail = memo(function EpisodeDetail({
             </span>
           </Action>
           {seven && (
-            <span className="contents">
-              <Action
-                label="Next"
-                onClick={() =>
-                  target &&
-                  void act({ _tag: "Add", episodeId, playlistId: target.id, placement: "next" })
-                }
-                className=""
-              >
-                <span className={iconCircle}>
-                  <ListStart aria-hidden="true" className="size-5" />
-                </span>
-              </Action>
-            </span>
+            <Action
+              label="Next"
+              onClick={() =>
+                target &&
+                void act({ _tag: "Add", episodeId, playlistId: target.id, placement: "next" })
+              }
+              className=""
+            >
+              <span className={iconCircle}>
+                <ListStart aria-hidden="true" className="size-5" />
+              </span>
+            </Action>
           )}
           <Action
             // Play and Pause, as the player and the Playlist row say (not "Playing").
@@ -324,20 +322,18 @@ export const EpisodeDetail = memo(function EpisodeDetail({
             </span>
           </Action>
           {seven && (
-            <span className="contents">
-              <Action
-                label="Last"
-                onClick={() =>
-                  target &&
-                  void act({ _tag: "Add", episodeId, playlistId: target.id, placement: "last" })
-                }
-                className=""
-              >
-                <span className={iconCircle}>
-                  <ListEnd aria-hidden="true" className="size-5" />
-                </span>
-              </Action>
-            </span>
+            <Action
+              label="Last"
+              onClick={() =>
+                target &&
+                void act({ _tag: "Add", episodeId, playlistId: target.id, placement: "last" })
+              }
+              className=""
+            >
+              <span className={iconCircle}>
+                <ListEnd aria-hidden="true" className="size-5" />
+              </span>
+            </Action>
           )}
 
           <Action label="Add" onClick={() => setAdding(true)} className="">

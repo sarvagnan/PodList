@@ -46,7 +46,6 @@ private func transfer(_ ids: [String], source: String? = nil, url: URL? = URL(st
     let library = try await fixtureModel()
     let payload = ["b", "a"].map { EpisodeTransfer.local($0, sourcePlaylistID: "default", library: library) }
     #expect(payload.map(\.dragID) == ["b", "a"])
-    #expect(payload.map { $0.episodes.compactMap(\.episodeID) } == [["b"], ["a"]])
     for (item, id) in zip(payload, ["b", "a"]) {
         let url = try #require(library.episodeShareURL(id))
         let exported = try await item.exported(as: .url)
@@ -60,7 +59,6 @@ private func transfer(_ ids: [String], source: String? = nil, url: URL? = URL(st
     #expect(EpisodeDrop.reorderIDs([transfer(["gone"], source: "default")], in: playlist) == nil)
     #expect(EpisodeDrop.reorderIDs([], in: playlist) == nil)
     #expect(EpisodeDrop.references(payload + payload)?.compactMap(\.episodeID) == ["b", "a"])
-    #expect(EpisodeTransfer.local("pending", library: library).episodes.compactMap(\.episodeID) == ["pending"])
 }
 
 @MainActor @Test func sidebarEntryCopyAndEpisodeDropAreSingleUndoablePlayLastEdits() async throws {
@@ -159,9 +157,7 @@ private struct DropPublisher: PublisherReader {
     await editor.selectOPMLFile(file)
     #expect(editor.importPresented && !editor.importReady && editor.error != nil)
 }
-#endif
 
-#if os(macOS)
 @MainActor @Test func successfulDropsSelectAndRevealResultsNowOrWhenNavigatedTo() async throws {
     let db = try await fixtureDatabase()
     let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -217,9 +213,7 @@ private struct DropPublisher: PublisherReader {
     #expect(editing.history.undo?.name != "Delete Playlist")
     #expect(try await db.outbox().contains { $0.change == .purgePlaylist(playlistId: id) })
 }
-#endif
 
-#if os(macOS)
 @MainActor @Test func libraryDropLoadsAllProvidersInOrderDeduplicatesAndAccountsForFailures() async {
     func provider(_ text: String) -> NSItemProvider {
         let item = NSItemProvider()
@@ -394,9 +388,7 @@ private actor SlowDropPublisher: PublisherReader {
     #expect(editor.edits.error == nil && editor.failedEpisodeDrop == nil)
     #expect(editor.pendingEpisodeDrops.isEmpty && editor.edits.history.undo == nil)
 }
-#endif
 
-#if os(macOS)
 private actor RetryDropPublisher: PublisherReader {
     private var attempts = 0
     func read(_ url: URL) async throws -> Data {

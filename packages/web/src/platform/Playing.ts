@@ -300,7 +300,6 @@ export class PlayingClient implements PlayingLink {
     this.busy = true
     try {
       for (let next = this.inputs.shift(); next; next = this.inputs.shift()) {
-        if (this.stopped) return
         this.carryOut(this.rules, next)
       }
     } finally {

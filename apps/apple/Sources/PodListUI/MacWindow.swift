@@ -28,7 +28,6 @@ public struct PodListWindow: SwiftUI.View {
     @State private var contextLoaded = false
     @State private var contextLibraryID: String?
     @AppStorage("PodList.inspectorVisible") private var defaultInspectorVisible = true
-    @Environment(\.macTextScale) private var textScale
     @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
     @Environment(\.hostedOpenWindow) private var hostedOpenWindow
@@ -178,9 +177,6 @@ public struct PodListWindow: SwiftUI.View {
         }))
     }
 
-    private var isPlaylist: Bool {
-        if case .playlist = window.destination { return !isPodcastPage }; return false
-    }
 
     private struct StoreTaskIdentity: Equatable {
         let request: StoreEpisodeRequest?
@@ -886,10 +882,6 @@ public struct PodListWindow: SwiftUI.View {
     }
     private func openDestinationInNewWindow(_ destination: Destination) {
         openWindow(id: "library", value: LibraryWindowTarget(destination: destination))
-    }
-    // Keep failures visible near the title even when the bottom player is off-screen.
-    static func subtitle(summary: String, playbackError: String?) -> String {
-        playbackError == nil ? summary : "Playback stopped"
     }
 
 

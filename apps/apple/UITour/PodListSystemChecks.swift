@@ -77,9 +77,6 @@ final class PodListSystemChecks: XCTestCase {
         let field = search.waitForExistence(timeout: 10) ? search : editor.searchFields.firstMatch
         defer {
             if editor.exists { capture(editor, name: "shortcuts-editor-at-close") }
-            // No action was added and the VM is discarded after the run, so just quit Shortcuts.
-            // (Closing the editor window made XCUITest re-resolve Shortcuts by path, which fails.)
-            shortcuts.terminate()
         }
         XCTAssertTrue(field.waitForExistence(timeout: 15), "New shortcut must expose the action library")
         field.click()

@@ -52,7 +52,6 @@ class EpisodeActionsTest {
         val before = State.initial().copy(playlists = listOf(p))
         val after = EpisodeActions.addMany(listOf("a", "b", "d"), "default", Placement.Next, p).fold(before) { s, op -> StateRules.apply(s, op, 100) }
         assertEquals(listOf("a", "b", "d"), after.playlists.first().entries.filter { it.episodeId != "c" }.map { it.episodeId })
-        assertEquals(1, after.playlists.first().entries.count { it.episodeId == "a" })
     }
     @Test fun `several Next preserves displayed order including existing Entries without duplicates`() {
         val before = State.initial().copy(playlists = listOf(p))

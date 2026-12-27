@@ -2,7 +2,6 @@
 
 use super::database::native::Claim;
 use crate::domain::mentions;
-use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::fmt;
 
@@ -419,8 +418,6 @@ pub(super) fn refuse_unconverted_apple_library(conn: &Connection) -> rusqlite::R
     if ours {
         return Ok(());
     }
-    // Closing the last connection would otherwise move the log into the file we refused.
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Err(rusqlite::Error::UserFunctionError(Box::new(
         UnconvertedAppleLibrary,
     )))

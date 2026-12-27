@@ -296,7 +296,6 @@ it("supports keyboard ArrowUp/ArrowDown reorder silently and gates edits on canE
 
   // When canEdit is false, reorder and remove controls are disabled, while Play stays usable.
   harness.canEdit = false
-  harness.moveUpcomingCalls = []
   await render()
   expect(harness.sortableRowDisabled.get("e2")).toBe(true)
   expect(

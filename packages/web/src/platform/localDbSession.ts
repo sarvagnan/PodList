@@ -9,7 +9,6 @@ export interface SqliteSession {
     sql: string,
     params: ReadonlyArray<unknown>
   ) => readonly [Array<ReadonlyArray<string>>, Array<ReadonlyArray<unknown>>]
-  readonly clearStatementCache: () => void
   readonly exportDatabase: () => Uint8Array
   readonly importDatabase: (data: Uint8Array) => void
   readonly close: () => void
@@ -200,7 +199,6 @@ export const createSqliteSession = (
 
   return {
     runStatement,
-    clearStatementCache,
     exportDatabase,
     importDatabase,
     close

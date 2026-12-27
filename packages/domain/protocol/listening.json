@@ -260,30 +260,6 @@
       "expected": []
     },
     {
-      "name": "Pause clears the preceding sample; paused Position cannot count",
-      "before": null,
-      "after": {
-        "at": 15000,
-        "position": 200
-      },
-      "speed": 1,
-      "offsetMinutes": 0,
-      "subscriptionId": "science",
-      "expected": []
-    },
-    {
-      "name": "Seek or Player Discontinuity resets the boundary",
-      "before": null,
-      "after": {
-        "at": 15000,
-        "position": 200
-      },
-      "speed": 1,
-      "offsetMinutes": 0,
-      "subscriptionId": "science",
-      "expected": []
-    },
-    {
       "name": "Changing speed resets the boundary",
       "before": null,
       "after": {

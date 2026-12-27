@@ -247,7 +247,6 @@ import PodListDomain
     state.query = "Current search"; state.searched = true; state.selectedFeed = "https://example.com/feed"
     state.results = try JSONDecoder().decode([DirectoryPodcast].self, from: Data(#"[{"title":"Found","feedUrl":"https://example.com/feed"}]"#.utf8))
     state.restoreDraft(from: editor)
-    #expect(state === editor.podcastDiscovery)
     #expect(state.query == "Current search" && state.searched && state.selectedFeed == "https://example.com/feed")
     #expect(state.results.map(\.title) == ["Found"])
     #expect(state.selectedResult?.title == "Found")

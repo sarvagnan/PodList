@@ -78,7 +78,6 @@ export const record = (
       }
       timeline.push(t)
     }
-    if (!inserted) timeline.push(point)
   } else {
     for (let i = 0; i < len; i++) {
       const t = existing[i]!

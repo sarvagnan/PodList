@@ -554,7 +554,6 @@ mod loopback {
         let host = Host::new(serve(&audio(CHUNK * 4, 0), "a"));
         let mut source = host.open();
         let new = audio(CHUNK, 9);
-        host.answer(serve(&new, "b"));
         let mut buf = [0; 8];
         source.seek(SeekFrom::Start(CHUNK as u64 * 3)).unwrap();
         // The host has nothing here to give, so it can only answer in full.

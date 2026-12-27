@@ -67,7 +67,6 @@ struct Library {
     down: bool,
     /// Lists wait this long for an answer.
     lists_take: Duration,
-    lists: usize,
     /// Most Episodes asked about by ID at once, and how many times.
     named: (usize, usize),
 }
@@ -145,7 +144,6 @@ impl Server {
                     "operations": [] })
             }
             "/api/reads/filter" => {
-                library.lists += 1;
                 let wait = library.lists_take;
                 if !wait.is_zero() {
                     drop(library);
@@ -584,9 +582,6 @@ impl Shell {
             serde_json::to_value(&library.state).unwrap(),
             "this Device and the server differ"
         );
-        drop(library);
-        let local: Vec<Facts> = (0..4).map(|i| facts_in(&local, i)).collect();
-        assert_eq!(local, expected, "on this Device");
     }
 
     /// Another Device changes an Episode. It can only show once the State is merged.

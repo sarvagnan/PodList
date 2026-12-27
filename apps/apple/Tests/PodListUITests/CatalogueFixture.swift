@@ -168,7 +168,6 @@ extension PodListUI.EpisodeSelectionSummary {
 
 /// The displayed order and its lookup index are shared by selection, drag and keyboard navigation.
 final class EpisodeListProjection: Sendable {
-    static let empty = EpisodeListProjection([])
     let rows: [EpisodeRow]
     let ids: [String]
     let idSet: Set<String>
@@ -185,15 +184,6 @@ final class EpisodeListProjection: Sendable {
         index = Dictionary(ids.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
     }
 
-    func selectedRows(_ selection: Set<String>) -> [EpisodeRow] {
-        guard !selection.isEmpty else { return [] }
-        // A typical selection only needs a few lookups. Keep the linear pass for
-        // Select All and for any catalogue containing duplicate row IDs.
-        if selection.count > 32 || index.count != rows.count {
-            return rows.filter { selection.contains($0.id) }
-        }
-        return selection.compactMap { index[$0] }.sorted().map { rows[$0] }
-    }
 }
 
 public struct PlayerPresentation: Sendable {
@@ -225,42 +215,12 @@ extension EpisodeListProjection: ProjectedEpisodeRows {
 
 #endif
 
-@MainActor private final class FixtureWindowList {
-    weak var window: WindowModel?
-    let identity: LibraryProjectionIdentity
-    let destination: Destination?
-    let search: String
-    let progress: Set<String>?
-    let projection: EpisodeListProjection
-
-    init(window: WindowModel, library: LibraryModel, progress: Set<String>?, projection: EpisodeListProjection) {
-        self.window = window
-        identity = library.snapshotIdentity
-        destination = window.destination
-        search = window.search
-        self.progress = progress
-        self.projection = projection
-    }
-}
-@MainActor private var windowLists: [ObjectIdentifier: FixtureWindowList] = [:]
 
 @MainActor extension WindowModel {
     func rows(in library: LibraryModel) -> [EpisodeRow] { episodeList(in: library).rows }
 
     func episodeList(in library: LibraryModel) -> EpisodeListProjection {
-        let progress = if case let .view(id) = destination, library.savedView(id)?.filter.played == .inProgress {
-            Set(library.state.playlists.flatMap(\.entries).filter { $0.position > 0 }.map(\.episodeId))
-        } else {
-            nil as Set<String>?
-        }
-        let key = ObjectIdentifier(self)
-        if let cached = windowLists[key], cached.window === self, cached.identity == library.snapshotIdentity,
-           cached.destination == destination, cached.search == search, cached.progress == progress {
-            return cached.projection
-        }
         let projection = EpisodeListProjection(library.rows(for: destination, search: search))
-        windowLists = windowLists.filter { $0.value.window != nil }
-        windowLists[key] = .init(window: self, library: library, progress: progress, projection: projection)
         return projection
     }
 

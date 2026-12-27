@@ -216,7 +216,6 @@ export class Subscriptions extends Context.Service<
 
       const unsubscribe = (id: string) =>
         Effect.gen(function* () {
-          yield* byId(id)
           yield* sql`UPDATE subscription SET unsubscribed_at = coalesce(unsubscribed_at, ${Date.now()})
             WHERE id = ${id}`.pipe(Effect.orDie)
           return yield* byId(id)

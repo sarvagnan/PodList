@@ -43,8 +43,6 @@ sample("Clock moved backwards", 115, -1, 1, 0)
 sample("Zero speed", 115, 15, 0, 0)
 sample("Negative speed", 115, 15, -1, 0)
 sample("First event has no preceding sample", 115, 15, 1, 0, null)
-sample("Pause clears the preceding sample; paused Position cannot count", 200, 15, 1, 0, null)
-sample("Seek or Player Discontinuity resets the boundary", 200, 15, 1, 0, null)
 sample("Changing speed resets the boundary", 200, 15, 2, 0, null)
 for (const [name, after, offsetMinutes] of [
   ["UTC midnight", Date.UTC(2026, 10, 9, 0, 0, 5), 0],

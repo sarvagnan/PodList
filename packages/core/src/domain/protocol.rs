@@ -52,9 +52,6 @@ pub fn reader_version(declared: Option<&str>) -> i64 {
         return LEGACY_VERSION;
     };
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
     match trimmed.parse::<i64>() {
         Ok(v) if v >= 1 => v,
         _ => 0,

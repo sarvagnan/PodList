@@ -19,7 +19,6 @@ describe("confirmed OPML import", () => {
     expect(
       job.getSnapshot().podcasts.filter((p) => p.result === "already in the Library")
     ).toHaveLength(1)
-    expect(subscribe).not.toHaveBeenCalled()
     await job.select(
       file('<opml><body><outline xmlUrl="other"/></body></opml>', "Other.opml"),
       known

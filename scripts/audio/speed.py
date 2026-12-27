@@ -1004,7 +1004,6 @@ def main():
         with ThreadPoolExecutor(len(SPEEDS)) as pool:
             if isinstance(rust, Rust):
                 rows = pool.map(lambda s: rust.transport(folder, s), SPEEDS)
-                data["engines"][Rust.label]["transport"] = rows
             if isinstance(browser, Browser):
                 info = data["engines"][Browser.label]
                 passes, ends = [], []

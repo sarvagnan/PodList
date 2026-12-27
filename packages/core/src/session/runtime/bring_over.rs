@@ -52,8 +52,6 @@ pub(super) struct BringOverView {
     offer: Option<SourceSnapshot>,
     running: bool,
     inspecting: bool,
-    /// The worker holds the session's sync slot.
-    holds_sync: bool,
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -836,7 +834,6 @@ impl SessionActor {
             return;
         }
         self.sync_in_flight = true;
-        self.bring_over.holds_sync = true;
         self.bring_over.running = true;
         let stop = Arc::new(AtomicBool::new(false));
         self.bring_over.stop = Some(stop.clone());
@@ -878,10 +875,7 @@ impl SessionActor {
     fn bring_over_finished(&mut self, result: Result<(), String>) {
         self.bring_over.running = false;
         self.bring_over.stop = None;
-        if self.bring_over.holds_sync {
-            self.bring_over.holds_sync = false;
-            self.sync_in_flight = false;
-        }
+        self.sync_in_flight = false;
         self.reload_state_from_db();
         match result {
             Ok(()) => {

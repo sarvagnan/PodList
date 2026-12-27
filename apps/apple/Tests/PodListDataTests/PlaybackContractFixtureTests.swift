@@ -340,7 +340,6 @@ struct PlaybackContractFixtureTests {
             for effect in contract.apply(at: at, input: input).effects {
                 switch effect {
                 case let .markPlayed(episode, _):
-                    try await Task.sleep(for: .milliseconds(50))
                     log.append("stored \(episode)")
                 case let .load(command, episode, _, _, _, _):
                     log.append("load \(episode) \(command)")

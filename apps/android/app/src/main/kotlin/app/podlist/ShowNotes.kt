@@ -659,7 +659,6 @@ private val rareEntityFallbackCache = LruCache<String, String>(256)
 
 private fun decodeEntityToken(src: String, start: Int, end: Int): String? {
     val len = end - start
-    if (len <= 0) return null
     if (src[start] == '#') {
         if (len < 2) return null
         val rawCodePoint = if (src[start + 1] == 'x' || src[start + 1] == 'X') {
