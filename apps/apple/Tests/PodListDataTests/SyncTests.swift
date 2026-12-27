@@ -462,6 +462,26 @@ private func episode() -> Episode {
 }
 
 
+@Test func spotlightResetKeepsPendingWritesUntilTheReplacementBatchSucceeds() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    try await db.ensureState()
+    try await db.commitSpotlightCheckpoint("old", through: .max)
+    try await db.requeueSpotlightItems([(.episode, "removed")])
+    let rejected = try #require(try await db.spotlightChanges().first)
+    try await db.requestSpotlightRepair()
+    #expect(try await db.spotlightRepairRequested())
+    try await db.prepareSpotlightRebuild()
+    #expect(try await db.spotlightCheckpoint() == nil)
+    try await db.commitSpotlightCheckpoint("reset", through: nil)
+    #expect(try await db.spotlightChanges().first?.sequence == rejected.sequence)
+    try await db.requeueSpotlightItems([(.episode, "removed")])
+    try await db.commitSpotlightCheckpoint("recovered", through: rejected.sequence)
+    let newer = try #require(try await db.spotlightChanges().first)
+    #expect(newer.sequence > rejected.sequence)
+    try await db.commitSpotlightCheckpoint("done", through: newer.sequence)
+    #expect(try await db.spotlightChanges().isEmpty)
+}
+
 @Test func spotlightPendingWritesPersistAndUpdateEligibility() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

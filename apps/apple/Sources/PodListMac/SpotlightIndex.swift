@@ -215,10 +215,20 @@ actor SpotlightIndex {
 
     private func finishPendingDeletion(in index: CSSearchableIndex) async throws {
         guard let token = try journal.pending(.deletion) else { return }
-        let expected = try await index.fetchLastClientState()
-        _ = try await checkpoint(index, expected: expected)
+        // Invalidate the previous Library's checkpoint before deleting its items.
+        _ = try await resetCheckpoint(index)
         try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
         try journal.acknowledge(.deletion, token: token)
+    }
+
+    /// A pending deletion or a rebuild deliberately discards the entire previous
+    /// generation. Requiring its token here can strand recovery on a mismatched
+    /// client state forever. Only an empty batch may establish a fresh generation.
+    private func resetCheckpoint(_ index: CSSearchableIndex) async throws -> String {
+        let next = UUID().uuidString
+        index.beginBatch()
+        try await index.endBatch(withClientState: Data(next.utf8))
+        return next
     }
 
     private func apply(_ database: LocalDatabase, to index: CSSearchableIndex) async throws {
@@ -230,8 +240,7 @@ actor SpotlightIndex {
         if repair || saved == nil || expected != saved.map({ Data($0.utf8) }) {
             try await database.prepareSpotlightRebuild()
             try await index.deleteSearchableItems(withDomainIdentifiers: [domain])
-            let cleared = try await index.fetchLastClientState()
-            let next = try await checkpoint(index, expected: cleared)
+            let next = try await resetCheckpoint(index)
             try await database.commitSpotlightCheckpoint(next, through: nil)
             expected = Data(next.utf8)
         }
@@ -253,15 +262,24 @@ actor SpotlightIndex {
                 }
                 return (items, removed)
             }
-            let next = try await checkpoint(index, expected: expected, items: items, removed: removed)
+            let next: String
+            do {
+                next = try await checkpoint(index, expected: expected, items: items, removed: removed)
+            } catch where (error as? CSIndexError)?.code == .mismatchedClientState {
+                // Even if a subsequent fetch returns the saved token, Spotlight
+                // rejected this generation. Preserve pending writes and rebuild
+                // on the next attempt instead of retrying the same failed batch.
+                try await database.requestSpotlightRepair()
+                throw error
+            }
             try await database.commitSpotlightCheckpoint(next, through: changes.last?.sequence)
             expected = Data(next.utf8)
             await Task.yield()
         }
     }
 
-    private func checkpoint(_ index: CSSearchableIndex, expected: Data?, items: [CSSearchableItem] = [],
-                            removed: [String] = []) async throws -> String {
+    private func checkpoint(_ index: CSSearchableIndex, expected: Data?, items: [CSSearchableItem],
+                            removed: [String]) async throws -> String {
         let write = PerformanceSignposts.begin("SpotlightIndexCall")
         defer { PerformanceSignposts.end("SpotlightIndexCall", write) }
         let next = UUID().uuidString
