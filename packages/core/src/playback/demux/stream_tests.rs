@@ -197,13 +197,14 @@ fn repeated_seeks_agree_with_each_other() {
         let mut player = Player::new(&bytes, samples);
         let (_, away) = player.seek(1_000.0);
         player.play(60.0);
-        let before = player.host.sent();
+        // The host counts each range before replying, but tallies bytes after writing.
+        let before = player.host.count();
         for target in [1_045.0, 1_030.0, 1_001.0, 1_045.0, 1_040.0] {
             let (_, again) = player.seek(target);
             assert!((again - away).abs() < EXACT, "{name}: {again}, not {away}");
             assert!(player.is_guess());
         }
-        assert_eq!(player.host.sent(), before, "{name}");
+        assert_eq!(player.host.count(), before, "{name}");
         // The first seconds were never guessed, however often they are left.
         for _ in 0..3 {
             player.seek(2.0);
