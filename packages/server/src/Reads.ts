@@ -236,23 +236,42 @@ export const make = Effect.gen(function* () {
       }
     }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die))
 
+  // Every episode references a subscription. Check in the count's transaction so an
+  // unsubscribe cannot change which episodes need a Star or Entry to remain visible.
+  const checkAllSubscribed = sql<{ hasUnsub: number }>`
+    SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`.pipe(
+    Effect.map(([row]) => row?.hasUnsub === 0),
+    Effect.orDie
+  )
+
   const compilePair = (input: ViewQuery.ViewQueryInput, at: number) =>
-    decodeViewInput(input).pipe(
-      Effect.mapError(() => new Api.InvalidReadQuery()),
-      Effect.flatMap((validated) =>
-        Effect.try({
-          try: (): PageQueries => {
-            const epoch = Units.EpochMillis.make(at)
-            return {
-              items: ViewQuery.compile(validated, epoch, serverCompileOptions),
-              count: ViewQuery.compileCount(validated, epoch, serverCompileOptions),
-              hasInnerLimit: validated.limit !== null
-            }
-          },
-          catch: () => new Api.InvalidReadQuery()
-        })
+    Effect.gen(function* () {
+      const validated = yield* decodeViewInput(input).pipe(
+        Effect.mapError(() => new Api.InvalidReadQuery())
       )
-    )
+      // A subscription scan can cost more than a selective or limited count. Reserve
+      // it for the whole-library count and the unplayed subtraction fast path.
+      const { played, ...otherFilters } = validated.filter
+      const allSubscribed =
+        validated.limit === null &&
+        (played === undefined || played === "unplayed") &&
+        Object.keys(otherFilters).length === 0 &&
+        (yield* checkAllSubscribed)
+      return yield* Effect.try({
+        try: (): PageQueries => {
+          const epoch = Units.EpochMillis.make(at)
+          return {
+            items: ViewQuery.compile(validated, epoch, serverCompileOptions),
+            count: ViewQuery.compileCount(validated, epoch, {
+              ...serverCompileOptions,
+              allSubscribed
+            }),
+            hasInnerLimit: validated.limit !== null
+          }
+        },
+        catch: () => new Api.InvalidReadQuery()
+      })
+    })
 
   const compileCountOnly = (input: ViewQuery.ViewQueryInput, at: number, allSubscribed: boolean) =>
     decodeViewInput(input).pipe(
@@ -383,11 +402,7 @@ export const make = Effect.gen(function* () {
           return result
         }
 
-        const [unsubRow] = yield* sql<{ hasUnsub: number }>`
-          SELECT EXISTS (SELECT 1 FROM subscription WHERE unsubscribed_at IS NOT NULL) AS hasUnsub`.pipe(
-          Effect.orDie
-        )
-        const allSubscribed = (unsubRow?.hasUnsub ?? 0) === 0
+        const allSubscribed = yield* checkAllSubscribed
         const rows = yield* sql<{
           id: string
           doc: string
