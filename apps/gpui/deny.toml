@@ -4,9 +4,7 @@ all-features = false
 [advisories]
 # zbus 5 has no fix, and GPUI's accessibility support still needs it. Remove this once atspi,
 # then AccessKit, then GPUI have released with zbus 6 (pod-ggj7).
-ignore = [
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5 comes with GPUI and has no fixed version" }
-]
+ignore = [{ id = "RUSTSEC-2026-0724", reason = "zbus 5 comes with GPUI and has no fixed version" }]
 
 [licenses]
 allow = [
