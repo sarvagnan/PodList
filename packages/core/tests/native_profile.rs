@@ -881,8 +881,12 @@ fn a_late_feed_result_is_dropped() {
             let check = |how: &str, run: &dyn Fn(&mut LocalDatabase, &str) -> Option<String>| {
                 let profile = Profile::android(&format!("late-feed-{how}-{i}-{}", &status[..3]));
                 let (origin, visits) = publisher(&profile, status, sql.clone());
+                // More feeds than are asked at once.
                 profile.sql(&format!(
-                    "UPDATE subscription SET feed_url = '{origin}/' || id;
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6)
+                     INSERT INTO subscription (id, feed_url, title, subscribed_at)
+                     SELECT 'more-' || i, 'more-' || i, 'More', 1 FROM n;
+                     UPDATE subscription SET feed_url = '{origin}/' || id;
                      INSERT INTO feed_poll VALUES ('science', 1, 0, 'old', NULL);"
                 ));
                 profile.lend("standalone", 1);
