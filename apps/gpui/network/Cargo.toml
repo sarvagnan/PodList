@@ -12,13 +12,16 @@ dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 windows = { version = "0.62.2", features = ["Networking_Connectivity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+futures-lite = "2.7"
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-zbus = { version = "5.19", default-features = false, features = [
-  "async-io",
-  "blocking-api",
-  "p2p"
+futures-lite = "2.7"
+zbus = { version = "6.9", default-features = false, features = [
+  "default-rt",
+  "p2p",
+  "proxy",
+  "service"
 ] }
 
 # A separate crate because Network.framework needs FFI and the app forbids unsafe code.
