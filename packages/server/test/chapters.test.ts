@@ -1,7 +1,7 @@
 import { episodeCatalogueColumns } from "../src/Catalogue.ts"
 import { assert, describe, expect, it, vi } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer, Ref } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import vectors from "../../domain/protocol/id3-chapters.json" with { type: "json" }
 import {
@@ -9,7 +9,8 @@ import {
   fromId3,
   fromJsonChapters,
   id3TagByteLength,
-  initialProbeBytes
+  initialProbeBytes,
+  readPrefix
 } from "../src/Chapters.ts"
 import * as Database from "../src/Database.ts"
 import { parseFeed } from "../src/FeedParser.ts"
@@ -207,7 +208,7 @@ const parseRange = (header: string | undefined) => {
   return match ? { start: Number(match[1]), end: Number(match[2]) } : null
 }
 
-const seedEpisode = (id: string) =>
+const seedEpisode = (id: string, chaptersUrl: string | null = null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`INSERT INTO subscription ${sql.insert({ id: "s", feed_url: "f", title: "t", subscribed_at: 0 })}`
@@ -219,9 +220,78 @@ const seedEpisode = (id: string) =>
       description: "",
       published: 0,
       audio_url: `https://cdn.test/${id}.mp3`,
-      chapters_url: null
+      chapters_url: chaptersUrl
     })}`
   })
+
+describe("streaming JSON chapters", () => {
+  const limit = 2 * 1024 * 1024
+
+  it.effect("grows the backing buffer with the bytes read on both transports", () =>
+    Effect.gen(function* () {
+      const chunks = [Uint8Array.of(1), new Uint8Array(0), Uint8Array.of(2, 3)]
+      const web = HttpClientResponse.fromWeb(
+        HttpClientRequest.get("https://c.test/ch.json"),
+        new Response(ReadableStream.from(chunks))
+      )
+      const stream: HttpClientResponse.HttpClientResponse["stream"] = Stream.fromIterable(chunks)
+      const native = { stream } as HttpClientResponse.HttpClientResponse
+      for (const response of [web, native]) {
+        const bytes = yield* readPrefix(response, limit + 1)
+        expect([...bytes]).toEqual([1, 2, 3])
+        expect(bytes.buffer.byteLength).toBe(bytes.length)
+      }
+    })
+  )
+
+  for (const extra of [0, 1]) {
+    it.effect(`reads a JSON response of ${limit + extra} bytes with no Content-Length`, () =>
+      Effect.gen(function* () {
+        const cancelled = vi.fn()
+        const client = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            if (!request.url.endsWith(".json")) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(id3([[0, "Fallback"]]), { status: 206 })
+                )
+              )
+            }
+            const json = new TextEncoder().encode('{"chapters":[{"startTime":0,"title":"Café"}]}')
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                // Split a UTF-8 character and pad with valid JSON whitespace up to the byte boundary.
+                const split = json.indexOf(0xc3) + 1
+                controller.enqueue(json.subarray(0, split))
+                controller.enqueue(json.subarray(split))
+                controller.enqueue(new Uint8Array(limit - json.length).fill(32))
+                if (extra === 0) controller.close()
+                else controller.enqueue(Uint8Array.of(32))
+              },
+              cancel: cancelled
+            })
+            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(stream)))
+          })
+        )
+        yield* Effect.gen(function* () {
+          yield* seedEpisode("bounded", "https://c.test/ch.json")
+          const chapters = yield* (yield* Chapters).forEpisode("bounded")
+          expect(chapters.map((c) => c.title)).toEqual([extra === 0 ? "Café" : "Fallback"])
+          expect(cancelled).toHaveBeenCalledTimes(extra)
+        }).pipe(
+          Effect.provide(
+            Chapters.layer.pipe(
+              Layer.provide(client),
+              Layer.provideMerge(Database.layer(":memory:"))
+            )
+          )
+        )
+      })
+    )
+  }
+})
 
 describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
   it.effect("retries a failed second probe instead of saving chapters from the first range", () =>
