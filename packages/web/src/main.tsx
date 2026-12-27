@@ -11,7 +11,8 @@ import { routeTree } from "./routeTree.gen.ts"
 import { PwaUpgradeGate } from "./upgrade/PwaUpgradeGate.tsx"
 import "./index.css"
 
-const coreReady = initCoreWasm().catch(() => undefined)
+// Warm the shared core while the app opens. Playback awaits it and can retry a failed load.
+void initCoreWasm().catch(() => undefined)
 
 // A new screen starts at the top; lists restore their own position (lib/scrollMemory.ts).
 const router = createRouter({ routeTree, scrollToTopSelectors: [listScrollSelector] })
@@ -29,16 +30,14 @@ declare module "@tanstack/react-router" {
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing #root element")
 
-void coreReady.then(() => {
-  createRoot(root).render(
-    <StrictMode>
-      <PwaUpgradeGate>
-        <RegistryProvider>
-          <Toast.Provider limit={1}>
-            <RouterProvider router={router} />
-          </Toast.Provider>
-        </RegistryProvider>
-      </PwaUpgradeGate>
-    </StrictMode>
-  )
-})
+createRoot(root).render(
+  <StrictMode>
+    <PwaUpgradeGate>
+      <RegistryProvider>
+        <Toast.Provider limit={1}>
+          <RouterProvider router={router} />
+        </Toast.Provider>
+      </RegistryProvider>
+    </PwaUpgradeGate>
+  </StrictMode>
+)
