@@ -315,7 +315,10 @@ fn serve(server: Arc<Mutex<Server>>) -> String {
 fn respond(stream: TcpStream, server: &Mutex<Server>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
-    reader.read_line(&mut line)?;
+    if reader.read_line(&mut line)? == 0 {
+        // Closed without asking for anything, as a live connection is when the app quits.
+        return Ok(());
+    }
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
