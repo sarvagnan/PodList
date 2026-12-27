@@ -1100,12 +1100,15 @@ class PortableHandoffTest {
             publisher.start()
             try {
                 alone(path) {
+                    // More feeds than are asked at once.
+                    upsertLibrary((1..6).map { subscription("more-$it", "More $it") }, emptyList())
                     execute("UPDATE subscription SET feed_url = 'http://127.0.0.1:${publisher.address.port}/' || id")
                     execute("INSERT INTO feed_state VALUES ('science', 'etag-1', 'yesterday', 77, 2, 'Timed out')")
                     assertTrue(prepareForPortableLibrary())
                 }
                 rust(path).use { late { it.refreshDueStandaloneFeeds() } }
-                assertEquals(1, asked.size, "It should stop asking once the Library is gone")
+                // Five are asked at a time. None starts once the Library is gone.
+                assertTrue(asked.size in 1..5, "It should stop asking once the Library is gone, but asked ${asked.size}")
                 alone(path) {
                     assertEquals(returned, contents(), "$status")
                     if (again) returnFromPortableLibrary()

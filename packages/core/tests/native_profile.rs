@@ -881,16 +881,28 @@ fn a_late_feed_result_is_dropped() {
             let check = |how: &str, run: &dyn Fn(&mut LocalDatabase, &str) -> Option<String>| {
                 let profile = Profile::android(&format!("late-feed-{how}-{i}-{}", &status[..3]));
                 let (origin, visits) = publisher(&profile, status, sql.clone());
+                // More feeds than are asked at once.
                 profile.sql(&format!(
-                    "UPDATE subscription SET feed_url = '{origin}/' || id;
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6)
+                     INSERT INTO subscription (id, feed_url, title, subscribed_at)
+                     SELECT 'more-' || i, 'more-' || i, 'More', 1 FROM n;
+                     UPDATE subscription SET feed_url = '{origin}/' || id;
                      INSERT INTO feed_poll VALUES ('science', 1, 0, 'old', NULL);"
                 ));
                 profile.lend("standalone", 1);
                 let mut db = profile.open();
                 let error = run(&mut db, &origin).unwrap();
                 let visits = visits.lock().unwrap();
-                assert_eq!(visits.len(), 1, "visits for {how} {status}: {error}");
-                assert!(profile.contents() == visits[0], "{how} {status}");
+                // Due feeds are asked five at a time. Those already asked still answer, but
+                // none starts after that, and no answer is saved.
+                let most = if how.starts_with("due") { 5 } else { 1 };
+                assert!(
+                    (1..=most).contains(&visits.len()),
+                    "{} visits for {how} {status}: {error}",
+                    visits.len()
+                );
+                let contents = profile.contents();
+                assert!(visits.iter().all(|v| *v == contents), "{how} {status}");
                 error
             };
             for (how, run) in [

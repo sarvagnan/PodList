@@ -19,14 +19,16 @@ use crate::session::feeds::{
 use crate::session::{Command, DirectoryEntry, Event, PanelState};
 use crate::storage::LocalDatabase;
 use crate::sync::{
-    FeedRefresh, HttpTransport, ServerAccess, ServerAddress, SyncError, SyncTransport,
-    refresh_subscription, search_directory, subscribe_feed,
+    FEEDS_AT_ONCE, FeedRefresh, HttpTransport, ServerAccess, ServerAddress, SyncError,
+    SyncTransport, check_feeds, refresh_subscription_with_db_mutex, search_directory,
+    subscribe_feed,
 };
 use serde_json::{Value, json};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -297,10 +299,10 @@ impl SessionActor {
                 let send = |msg: FeedMsg| {
                     let _ = msg_tx.try_send(InternalMsg::Feeds(msg));
                 };
-                let mut db = match transport {
+                let db = match transport {
                     Some(_) => None,
                     None => match LocalDatabase::open(&db_path) {
-                        Ok(db) => Some(db),
+                        Ok(db) => Some(Mutex::new(db)),
                         Err(_) => {
                             send(FeedMsg::RefreshDone {
                                 epoch,
@@ -316,7 +318,7 @@ impl SessionActor {
                     },
                 };
                 let force = one.is_some();
-                let mut check = |sub: &Subscription| match (&transport, db.as_mut()) {
+                let check = |sub: &Subscription| match (&transport, &db) {
                     (Some(t), _) => check_connected(t, &sub.id, force),
                     (None, Some(db)) => check_standalone(db, sub, force, interval),
                     (None, None) => Err(CheckError::Failed(String::new())),
@@ -342,30 +344,37 @@ impl SessionActor {
                         },
                     }
                 } else {
-                    let mut tally = RefreshTally::default();
-                    for (index, sub) in subs.iter().enumerate() {
-                        if cancel.load(Ordering::SeqCst) {
-                            break;
-                        }
+                    let progress = |checked| {
                         send(FeedMsg::RefreshProgress {
                             epoch,
                             job,
-                            checked: index,
+                            checked,
                             total,
                         });
-                        match check(sub) {
+                    };
+                    progress(0);
+                    // The server decides itself how many publishers it asks at once.
+                    let at_once = if connected { 1 } else { FEEDS_AT_ONCE };
+                    let done = Mutex::new((0, RefreshTally::default()));
+                    check_feeds(&subs, at_once, |sub| {
+                        if cancel.load(Ordering::SeqCst) {
+                            return ControlFlow::Break(());
+                        }
+                        let result = check(sub);
+                        // Held while reporting, so that the count never goes back.
+                        let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (checked, tally) = &mut *done;
+                        match result {
                             // A Podcast unsubscribed meanwhile isn't counted.
                             Err(CheckError::Gone) => {}
                             Err(CheckError::Failed(reason)) => tally.record(Err(reason)),
                             Ok(result) => tally.record(Ok(result)),
                         }
-                    }
-                    send(FeedMsg::RefreshProgress {
-                        epoch,
-                        job,
-                        checked: total,
-                        total,
+                        *checked += 1;
+                        progress(*checked);
+                        ControlFlow::Continue(())
                     });
+                    let (_, tally) = done.into_inner().unwrap_or_else(PoisonError::into_inner);
                     tally.finish(now_millis())
                 };
                 send(FeedMsg::RefreshDone {
@@ -387,7 +396,7 @@ impl SessionActor {
             .map(|s| s.title)
     }
 
-    /// Stops between feeds; a feed already being read finishes and is kept.
+    /// Starts no other feed. Those already being read finish and are kept.
     fn cancel_feed_refresh(&mut self) {
         if !self.feeds.refresh.running() {
             return;
@@ -564,12 +573,12 @@ fn read_opml(path: &str) -> Result<Vec<crate::domain::opml::OpmlPodcast>, String
 }
 
 fn check_standalone(
-    db: &mut LocalDatabase,
+    db: &Mutex<LocalDatabase>,
     sub: &Subscription,
     force: bool,
     interval: i64,
 ) -> Result<FeedCheck, CheckError> {
-    match refresh_subscription(db, sub, force, interval) {
+    match refresh_subscription_with_db_mutex(db, sub, force, interval) {
         Ok(FeedRefresh::Updated { added }) => Ok(FeedCheck::Checked { added }),
         Ok(FeedRefresh::NotModified) => Ok(FeedCheck::Checked { added: 0 }),
         Ok(FeedRefresh::NotDue { checked_at }) => Ok(FeedCheck::NotDue { checked_at }),
