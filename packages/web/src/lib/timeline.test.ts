@@ -1,4 +1,4 @@
-import { Operation, PlaybackSettings, State, Units } from "@podlist/domain"
+import { Operation, PlaybackSettings, Playlist, State, Units } from "@podlist/domain"
 import { Schema } from "effect"
 import { describe, expect, it } from "vitest"
 import { previewRewind, timelineEvents, undoRewind } from "./timeline.ts"
@@ -67,6 +67,42 @@ describe("the Listening Timeline", () => {
     expect(back.playlists[0]?.entries.map((e) => e.episodeId)).toEqual(["B"])
     expect(back.playlists[0]?.cursor).toBe("B")
     expect(back.episodeStates.A?.played).not.toBeNull()
+  })
+
+  it("undoes positions in original order using the first rewound entry for each episode", () => {
+    const before = listened()
+    const playlist = before.playlists[0]
+    if (playlist === undefined) throw new Error("no Default Playlist")
+    const decodeEntry = Schema.decodeUnknownSync(Playlist.Entry)
+    const entry = (episodeId: string, position: number) =>
+      decodeEntry({ episodeId, position, positionAt: min(32) })
+    const original = Playlist.clonePlaylist(playlist, {
+      entries: [entry("B", 60), entry("C", 30), entry("missing", 20), entry("same", 10)]
+    })
+    const rewound = Playlist.clonePlaylist(playlist, {
+      entries: [
+        entry("C", 0),
+        entry("A", 15),
+        entry("B", 5),
+        entry("C", 30),
+        entry("same", 10),
+        entry("D", 0)
+      ]
+    })
+    const undo = undoRewind(
+      State.cloneState(before, { playlists: [original] }),
+      State.cloneState(s0, { playlists: [rewound] }),
+      "default",
+      min(41)
+    )
+    expect(undo).toEqual([
+      report("B", 60, 41),
+      report("C", 30, 41),
+      { _tag: "SetCursor", playlistId: "default", episodeId: "B" },
+      { _tag: "MarkPlayed", episodeId: "A", source: { _tag: "Playback", playlistId: "default" } },
+      { _tag: "RemoveEntry", playlistId: "default", episodeId: "A" },
+      { _tag: "RemoveEntry", playlistId: "default", episodeId: "D" }
+    ])
   })
 })
 
