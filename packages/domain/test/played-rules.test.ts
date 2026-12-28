@@ -1,16 +1,10 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Operation, PlaybackSettings, PlayedRules, State, Units } from "../src/index.ts"
+import { initialState } from "../scripts/protocol.ts"
+import { Operation, PlayedRules, State, Units } from "../src/index.ts"
 
 const at = Units.EpochMillis.make(5000)
-const s0 = State.initial(
-  new PlaybackSettings.PlaybackSettings({
-    speed: 1,
-    skipIntro: Units.Seconds.make(0),
-    skipOutro: Units.Seconds.make(0),
-    volumeBoost: false
-  })
-)
+const s0 = initialState()
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 const run = (state: State.State, ...changes: Array<unknown>) =>
   changes.reduce<State.State>((s, c) => State.apply(s, decodeChange(c), { at }), state)

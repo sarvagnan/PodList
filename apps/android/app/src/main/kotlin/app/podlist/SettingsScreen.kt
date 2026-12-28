@@ -209,7 +209,7 @@ internal fun AppearanceSettingsPage(data: ScreenData) {
     val appearance by model.appearance.collectAsStateWithLifecycle()
     val episodeSwipes by model.episodeSwipes.collectAsStateWithLifecycle()
     SettingsPageList(SettingsRows().apply {
-        item(key = SettingKey.Appearance) { SettingsRow(stringResource(R.string.settings_theme), stringResource(appearanceLabel(appearance))) { showAppearance = true } }
+        item(key = SettingKey.Appearance) { ValueRow(stringResource(R.string.settings_theme), stringResource(appearanceLabel(appearance))) { showAppearance = true } }
         item(key = SettingKey.TrueBlack) {
             val trueBlack by model.trueBlack.collectAsStateWithLifecycle()
             SwitchRow(stringResource(R.string.true_black), trueBlack, stringResource(R.string.true_black_help), model::setTrueBlack)
@@ -217,13 +217,13 @@ internal fun AppearanceSettingsPage(data: ScreenData) {
         app.podlist.data.DirectoryPage.entries.forEach { page ->
             item(key = page.settingKey) {
                 val layouts by model.directoryLayouts.collectAsStateWithLifecycle()
-                SettingsRow(stringResource(page.layoutLabel), directoryLayoutSummary(layouts.getValue(page))) { layoutPage = page }
+                ValueRow(stringResource(page.settingKey.title()), directoryLayoutSummary(layouts.getValue(page))) { layoutPage = page }
             }
         }
         item { Section(stringResource(R.string.settings_swipes)) }
         EpisodeSwipeDirection.entries.forEach { direction ->
             item(key = direction.settingKey) {
-                SettingsRow(stringResource(swipeDirectionLabel(direction)), stringResource(swipeChoiceLabel(episodeSwipes[direction]))) {
+                ValueRow(stringResource(direction.settingKey.title()), stringResource(swipeChoiceLabel(episodeSwipes[direction]))) {
                     swipeDirection = direction
                 }
             }
@@ -237,7 +237,7 @@ internal fun AppearanceSettingsPage(data: ScreenData) {
     }
     layoutPage?.let { page -> DirectoryLayoutSheet(page, data) { layoutPage = null } }
     swipeDirection?.let { direction ->
-        EditorSheet(stringResource(swipeDirectionLabel(direction)), { swipeDirection = null }, immediateChoice = true) {
+        EditorSheet(stringResource(direction.settingKey.title()), { swipeDirection = null }, immediateChoice = true) {
             ChoiceRows(EpisodeSwipeAction.entries.map { it to stringResource(swipeChoiceLabel(it)) }, episodeSwipes[direction]) {
                 swipeDirection = null
                 model.setEpisodeSwipe(direction, it)
@@ -261,9 +261,9 @@ internal fun HelpSettingsPage(open: (SettingsPage) -> Unit) {
     val model = LocalAppModel.current
     var showShortcuts by rememberSaveable { mutableStateOf(false) }
     SettingsPageList(SettingsRows().apply {
-        item { SettingsRow(stringResource(R.string.m4_getting_started), stringResource(R.string.m4_getting_started_hint)) { model.showGettingStarted() } }
-        item { SettingsRow(stringResource(R.string.m4_listening_stats), stringResource(R.string.m4_stats_hint)) { open(SettingsPage.ListeningStats) } }
-        item { SettingsRow(stringResource(R.string.keyboard_shortcuts), stringResource(R.string.keyboard_shortcuts_hint)) { showShortcuts = true } }
+        item { ValueRow(stringResource(R.string.m4_getting_started), stringResource(R.string.m4_getting_started_hint)) { model.showGettingStarted() } }
+        item { ValueRow(stringResource(R.string.m4_listening_stats), stringResource(R.string.m4_stats_hint)) { open(SettingsPage.ListeningStats) } }
+        item { ValueRow(stringResource(R.string.keyboard_shortcuts), stringResource(R.string.keyboard_shortcuts_hint)) { showShortcuts = true } }
     })
     if (showShortcuts) EditorSheet(stringResource(R.string.keyboard_shortcuts), { showShortcuts = false }) {
         for (shortcut in appShortcuts) {
@@ -283,7 +283,7 @@ internal fun BringOverRow(session: Session) {
     val model = LocalAppModel.current
     val bringOver by model.bringOver.collectAsStateWithLifecycle()
     if (bringOver?.origin != session.source.key || bringOver?.job?.complete == true) return
-    SettingsRow(stringResource(R.string.bring_over_title), stringResource(if (bringOver?.job == null) R.string.bring_over_available else R.string.bring_over_in_settings)) { model.showBringOver() }
+    ValueRow(stringResource(R.string.bring_over_title), stringResource(if (bringOver?.job == null) R.string.bring_over_available else R.string.bring_over_in_settings)) { model.showBringOver() }
 }
 
 /** A file dropped anywhere in Settings opens its import under Playlists and Podcasts. */
@@ -346,11 +346,6 @@ internal fun playlistPlayMessage(play: PlaylistPlay): Int = when (play) {
 /** What Play is called in a Playlist's own rows. Play from here never moves anything. */
 internal fun entryPlayLabel(play: PlaylistPlay): Int = if (play == PlaylistPlay.Keep) R.string.play_from_here else R.string.play_now
 
-private fun swipeDirectionLabel(direction: EpisodeSwipeDirection): Int = when (direction) {
-    EpisodeSwipeDirection.Right -> R.string.episode_swipe_right
-    EpisodeSwipeDirection.Left -> R.string.episode_swipe_left
-}
-
 internal fun swipeChoiceLabel(action: EpisodeSwipeAction): Int = when (action) {
     EpisodeSwipeAction.Play -> R.string.play
     EpisodeSwipeAction.Star -> R.string.star
@@ -358,11 +353,6 @@ internal fun swipeChoiceLabel(action: EpisodeSwipeAction): Int = when (action) {
     EpisodeSwipeAction.AddToPlaylist -> R.string.add_to_playlist
     EpisodeSwipeAction.Download -> R.string.download
     EpisodeSwipeAction.None -> R.string.episode_swipe_none
-}
-
-@Composable
-private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
-    ValueRow(title, subtitle, onClick = onClick)
 }
 
 internal fun appearanceLabel(appearance: app.podlist.data.Appearance): Int = when (appearance) {

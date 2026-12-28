@@ -143,21 +143,16 @@ export const undoFor = (
           starred: before.episodeStates[action.episodeId]?.starred === true
         })
       ]
-    case "Played":
-      return before.episodeStates[action.episodeId]?.played == null
-        ? [
-            change({ _tag: "MarkUnplayed", episodeId: action.episodeId }),
-            // Clear on Played took it out of Playlists: put it back as it was.
-            ...restoreEntries(before, after, action.episodeId, at)
-          ]
-        : [
-            change({
-              _tag: "MarkPlayed",
-              episodeId: action.episodeId,
-              source: before.episodeStates[action.episodeId]?.played?.source ?? { _tag: "User" }
-            }),
-            ...restoreEntries(before, after, action.episodeId, at)
-          ]
+    case "Played": {
+      const played = before.episodeStates[action.episodeId]?.played
+      return [
+        played == null
+          ? change({ _tag: "MarkUnplayed", episodeId: action.episodeId })
+          : change({ _tag: "MarkPlayed", episodeId: action.episodeId, source: played.source }),
+        // Clear on Played took it out of Playlists: put it back as it was.
+        ...restoreEntries(before, after, action.episodeId, at)
+      ]
+    }
     case "Remove":
       // Back in its place, with its Position and Cursor.
       return restoreEntries(before, after, action.episodeId, at)

@@ -7,6 +7,7 @@ import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, X } from "lucide-react"
 import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { speedOptions } from "../../lib/playbackSettings.ts"
 import { filterEpisodesAtom, subscriptionAtom } from "../../app/data.ts"
 import { bulkActionAtom } from "../../app/episodeActions.ts"
 import { useAppState, useCanEdit } from "../../app/hooks.ts"
@@ -14,6 +15,7 @@ import { subscribeAtom, unsubscribeAtom } from "../../app/library.ts"
 import { recordAtom } from "../../app/runtime.ts"
 import { BulkBar } from "../../components/episodes/BulkBar.tsx"
 import { DetailColumn } from "../../components/episodes/DetailColumn.tsx"
+import { useEpisodeSelection } from "../../components/episodes/useEpisodeSelection.ts"
 import { EpisodeList } from "../../components/episodes/EpisodeList.tsx"
 import {
   EpisodePanelContent,
@@ -24,6 +26,7 @@ import { PullListContents } from "../../components/library/PullToRefresh.tsx"
 import { RefreshPodcastButton } from "../../components/library/RefreshPodcastButton.tsx"
 import { SubscriptionButton } from "../../components/library/SubscriptionButton.tsx"
 import { EmptyState, LoadingRows } from "../../components/lists/ListRow.tsx"
+import { SkipFields } from "../../components/library/SkipFields.tsx"
 import { AudioFields } from "../../components/library/AudioFields.tsx"
 import { fieldControl, SettingsRow } from "../../components/lists/SettingsRow.tsx"
 import { Artwork } from "../../components/shell/Artwork.tsx"
@@ -94,8 +97,6 @@ function PodcastSettings({
 }
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
-const speeds = [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
-const skips = [0, 15, 30, 45, 60, 90, 120]
 const thresholds = [0, 10, 30, 60, 120, 300]
 
 function SubscriptionScreen() {
@@ -173,7 +174,7 @@ function SubscriptionScreen() {
     subscriptionSettingsOpen.set(open)
     setShowSettingsState(open)
   }
-  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
+  const { checked, setChecked } = useEpisodeSelection(subscriptionId, episodes)
   useEffect(() => {
     if (!checked.size && !(wide && selected)) return
     const onKey = (event: KeyboardEvent) => {
@@ -189,7 +190,7 @@ function SubscriptionScreen() {
     }
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
-  }, [checked.size, closePanel, selected, wide])
+  }, [checked.size, closePanel, selected, setChecked, wide])
   if (AsyncResult.isInitial(result)) return <LoadingRows label="Loading Subscription" />
   if (subscription === null) {
     return (
@@ -351,61 +352,14 @@ function SubscriptionScreen() {
           className={fieldControl}
         >
           <option value="">Default</option>
-          {speeds.map((s) => (
+          {speedOptions(overrides.speed).map((s) => (
             <option key={s} value={s}>
               {s}×
             </option>
           ))}
         </select>
       </SettingsRow>
-      <SettingsRow label="Skip intro" htmlFor={`${id}-intro`}>
-        <select
-          id={`${id}-intro`}
-          value={overrides.skipIntro === undefined ? "" : String(overrides.skipIntro)}
-          onChange={(event) =>
-            withOverride(
-              "skipIntro",
-              event.target.value === ""
-                ? undefined
-                : (Number(
-                    event.target.value
-                  ) as PlaybackSettings.PlaybackSettingsOverride["skipIntro"])
-            )
-          }
-          className={fieldControl}
-        >
-          <option value="">Default</option>
-          {skips.map((s) => (
-            <option key={s} value={s}>
-              {s === 0 ? "Off" : `${s} seconds`}
-            </option>
-          ))}
-        </select>
-      </SettingsRow>
-      <SettingsRow label="Skip outro" htmlFor={`${id}-outro`}>
-        <select
-          id={`${id}-outro`}
-          value={overrides.skipOutro === undefined ? "" : String(overrides.skipOutro)}
-          onChange={(event) =>
-            withOverride(
-              "skipOutro",
-              event.target.value === ""
-                ? undefined
-                : (Number(
-                    event.target.value
-                  ) as PlaybackSettings.PlaybackSettingsOverride["skipOutro"])
-            )
-          }
-          className={fieldControl}
-        >
-          <option value="">Default</option>
-          {skips.map((s) => (
-            <option key={s} value={s}>
-              {s === 0 ? "Off" : `${s} seconds`}
-            </option>
-          ))}
-        </select>
-      </SettingsRow>
+      <SkipFields override settings={overrides} onChange={withOverride} />
       <SettingsRow label="Volume boost" htmlFor={`${id}-boost`}>
         <select
           id={`${id}-boost`}
@@ -544,7 +498,7 @@ function SubscriptionScreen() {
                     })
                   }
                   checked={checked}
-                  setChecked={(update) => setChecked((previous) => update(previous))}
+                  setChecked={setChecked}
                   listScroll={listScroll}
                   showPodcast={false}
                 />

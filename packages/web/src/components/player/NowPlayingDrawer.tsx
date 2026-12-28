@@ -1,8 +1,7 @@
 import { Drawer } from "@base-ui/react/drawer"
 import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react"
-import { Operation, type Playlist } from "@podlist/domain"
+import type { Playlist } from "@podlist/domain"
 import { useNavigate } from "@tanstack/react-router"
-import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import {
   BookOpen,
@@ -29,16 +28,9 @@ import {
 } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
-import { moveUpcomingEntryAtom } from "../../app/episodeActions.ts"
-import {
-  useAppState,
-  useAppStateValue,
-  useCanEdit,
-  useShown,
-  useShownValue
-} from "../../app/hooks.ts"
+import { useAppState, useShownQueue, useCanEdit, useShown, useShownValue } from "../../app/hooks.ts"
 import { isControlled } from "../../app/playing.ts"
-import { playbackAtom, recordAtom } from "../../app/runtime.ts"
+import { playbackAtom } from "../../app/runtime.ts"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import {
   chapterAt,
@@ -57,7 +49,8 @@ import { EpisodeDetail } from "../episodes/EpisodeDetail.tsx"
 import { podcastLocation } from "../episodes/PodcastLink.tsx"
 import { useEpisodeActions } from "../episodes/useEpisodeActions.ts"
 import { Tip } from "../feedback/Tip.tsx"
-import { useConfirm } from "../feedback/useConfirm.ts"
+import { moveCommands } from "../playlists/moveCommands.ts"
+import { useUpcomingMoves } from "../playlists/useUpcomingMoves.ts"
 import { useCopyEpisodeLink } from "../feedback/useCopyLink.ts"
 import { MoreMenu } from "../lists/MoreMenu.tsx"
 import { SortableRow } from "../lists/SortableRow.tsx"
@@ -133,26 +126,7 @@ const MainPage = memo(function MainPage() {
   const problem = usePlaybackProblem(current)
   const control = useAtomSet(playbackAtom)
   const { push } = useDrawer()
-  const currentPlaylistId = current?.playlistId
-  const currentEpisodeId = current?.episodeId
-  const playlistName = useAppStateValue((state) =>
-    currentPlaylistId === undefined
-      ? ""
-      : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? "")
-  )
-  const playlistEntries = useAppStateValue((state) =>
-    currentPlaylistId === undefined
-      ? undefined
-      : state?.playlists.find((item) => item.id === currentPlaylistId)?.entries
-  )
-  const queued = useMemo(() => {
-    if (playlistEntries === undefined || currentEpisodeId === undefined) return 0
-    return (
-      playlistEntries.length -
-      1 -
-      playlistEntries.findIndex((e) => e.episodeId === currentEpisodeId)
-    )
-  }, [playlistEntries, currentEpisodeId])
+  const { playlistName, queued } = useShownQueue(current)
   if (current === null) return null
   const worked = current.other === null || isControlled(current)
   const chapter = current.chapters[chapterAt(current.chapters, current.position)]
@@ -201,7 +175,7 @@ const MainPage = memo(function MainPage() {
           {current.title || "Episode unavailable"}
         </Drawer.Title>
         <Drawer.Description className="mt-1 truncate text-small text-player-muted">
-          {current.podcast} · {playlistName}
+          {current.podcast} · {playlistName ?? ""}
         </Drawer.Description>
       </div>
       <div className="w-full">
@@ -344,8 +318,6 @@ const ChaptersList = memo(function ChaptersList({
   )
 })
 
-const decodeChange = Schema.decodeUnknownSync(Operation.Change)
-
 const UpNext = memo(function UpNext({
   playlistId,
   episodeId
@@ -355,11 +327,8 @@ const UpNext = memo(function UpNext({
 }) {
   const canEdit = useCanEdit()
   const wide = useMinWidth("64rem")
-  const moveUpcoming = useAtomSet(moveUpcomingEntryAtom, { mode: "promise" })
   const state = useAppState()
   const control = useAtomSet(playbackAtom)
-  const record = useAtomSet(recordAtom)
-  const confirm = useConfirm()
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const { home, push } = useDrawer()
   const act = useEpisodeActions()
@@ -406,28 +375,12 @@ const UpNext = memo(function UpNext({
     }
   })
   const title = (id: string) => episodes.get(id)?.title ?? "Entry"
-  // The Queue reorders (docs/design/ui-layout.md): a move is one step, with Undo; what
-  // plays now stays first.
-  const moveEntry = (id: string, to: string | null) => {
-    if (!canEdit || !playlist) return
-    const entries = playlist.entries
-    const index = entries.findIndex((e) => e.episodeId === id)
-    const before = index > 0 ? (entries[index - 1]?.episodeId ?? null) : null
-    const move = (target: string | null) =>
-      decodeChange({ _tag: "MoveEntry", playlistId: playlist.id, episodeId: id, after: target })
-    const step = { message: `Moved “${title(id)}”`, undo: [move(before)] }
-    const target = to ?? nowEntry?.episodeId ?? null
-    record(move(target))
-    confirm(
-      step,
-      async () => {
-        record(move(target))
-        return step
-      },
-      undefined,
-      { toast: false }
-    )
-  }
+  const { moveEntry, moveOnArrow } = useUpcomingMoves(
+    playlist,
+    nowEntry?.episodeId ?? null,
+    canEdit,
+    title
+  )
   useLayoutEffect(() => {
     afterRef.current = after
     afterIndexByIdRef.current = afterIndexById
@@ -507,40 +460,10 @@ const UpNext = memo(function UpNext({
               commands={() => {
                 const latestAfter = afterRef.current
                 const index = afterIndexByIdRef.current.get(entry.episodeId) ?? -1
-                const last = latestAfter.at(-1)?.episodeId ?? null
                 return [
-                  ...(index > 0
-                    ? [
-                        {
-                          label: "Move to top",
-                          run: () => moveEntryRef.current(entry.episodeId, null)
-                        },
-                        {
-                          label: "Move up",
-                          run: () =>
-                            moveEntryRef.current(
-                              entry.episodeId,
-                              latestAfter[index - 2]?.episodeId ?? null
-                            )
-                        }
-                      ]
-                    : []),
-                  ...(index >= 0 && index < latestAfter.length - 1
-                    ? [
-                        {
-                          label: "Move down",
-                          run: () =>
-                            moveEntryRef.current(
-                              entry.episodeId,
-                              latestAfter[index + 1]?.episodeId ?? null
-                            )
-                        },
-                        {
-                          label: "Move to bottom",
-                          run: () => moveEntryRef.current(entry.episodeId, last)
-                        }
-                      ]
-                    : []),
+                  ...moveCommands(latestAfter, index, (after) =>
+                    moveEntryRef.current(entry.episodeId, after)
+                  ),
                   ...(latestAfter.length > 1 ? [{ separator: true as const }] : []),
                   {
                     label: `Remove from ${playlist.name}`,
@@ -623,41 +546,7 @@ const UpNext = memo(function UpNext({
                           aria-label={`Move ${title(entry.episodeId)}`}
                           // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a global ARIA attribute and describes the keyboard action.
                           aria-description="Up and down arrows move it one place"
-                          onKeyDown={(event) => {
-                            if (!canEdit) return
-                            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
-                            event.preventDefault()
-                            void moveUpcoming({
-                              playlistId: playlist.id,
-                              episodeId: entry.episodeId,
-                              currentEpisodeId: episodeId,
-                              direction: event.key === "ArrowUp" ? -1 : 1
-                            })
-                              .then((move) => {
-                                if (move === null) return
-                                const step = {
-                                  message: `Moved “${title(entry.episodeId)}”`,
-                                  undo: move.undo
-                                }
-                                confirm(
-                                  step,
-                                  async () => {
-                                    record(move.redo)
-                                    return step
-                                  },
-                                  undefined,
-                                  { toast: false }
-                                )
-                              })
-                              .catch(() => {
-                                const step = {
-                                  message:
-                                    "This move couldn’t be made. Try again when your server is reachable.",
-                                  undo: []
-                                }
-                                confirm(step, async () => step)
-                              })
-                          }}
+                          onKeyDown={(event) => moveOnArrow(event, entry.episodeId)}
                           className="-mr-1 grid size-11 shrink-0 cursor-grab touch-none place-items-center rounded-full text-player-muted hover:bg-player-track hover:text-player-foreground active:cursor-grabbing disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-player-muted"
                         >
                           <GripVertical aria-hidden="true" className="size-5" />

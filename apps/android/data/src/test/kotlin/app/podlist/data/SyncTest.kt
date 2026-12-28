@@ -267,6 +267,19 @@ class SyncTest {
         }
     }
 
+    private fun pagingTransport(requests: MutableList<String>, firstPage: String, secondPage: () -> String) =
+        SyncTransport { _, route, body ->
+            requests += route
+            when (route) {
+                "/api/devices" -> body!!
+                "/api/sync/pull?since=0" -> ProtocolJson.encodeToString(PullPage(5, State.initial(), emptyList()))
+                "/api/sync/pull?since=5" -> ProtocolJson.encodeToString(PullPage(5, null, emptyList()))
+                "/api/library/changes?since=0" -> firstPage
+                "/api/library/changes?since=17" -> secondPage()
+                else -> error(route)
+            }
+        }
+
     @Test
     fun `Episodes that arrive a page before their Subscription wait for it`() {
         LocalDatabase(":memory:").use { db ->
@@ -275,19 +288,9 @@ class SyncTest {
             val episode = Episode("e", "s", "guid", "Episode", "", 1, 60.0, "https://example.test/audio", null, emptyList(), null)
             var failLastPage = true
             val requests = mutableListOf<String>()
-            val transport = SyncTransport { _, route, body ->
-                requests += route
-                when (route) {
-                    "/api/devices" -> body!!
-                    "/api/sync/pull?since=0" -> ProtocolJson.encodeToString(PullPage(5, State.initial(), emptyList()))
-                    "/api/sync/pull?since=5" -> ProtocolJson.encodeToString(PullPage(5, null, emptyList()))
-                    "/api/library/changes?since=0" -> ProtocolJson.encodeToString(LibraryPage(17, emptyList(), listOf(episode), true))
-                    "/api/library/changes?since=17" -> {
-                        if (failLastPage) throw java.io.IOException("offline")
-                        ProtocolJson.encodeToString(LibraryPage(18, listOf(subscription), emptyList(), false))
-                    }
-                    else -> error(route)
-                }
+            val transport = pagingTransport(requests, ProtocolJson.encodeToString(LibraryPage(17, emptyList(), listOf(episode), true))) {
+                if (failLastPage) throw IOException("offline")
+                ProtocolJson.encodeToString(LibraryPage(18, listOf(subscription), emptyList(), false))
             }
 
             runCatching { SyncClient(db, transport).sync() }
@@ -312,19 +315,9 @@ class SyncTest {
             db.ensureState()
             var failLastPage = true
             val requests = mutableListOf<String>()
-            val transport = SyncTransport { _, route, body ->
-                requests += route
-                when (route) {
-                    "/api/devices" -> body!!
-                    "/api/sync/pull?since=0" -> ProtocolJson.encodeToString(PullPage(5, State.initial(), emptyList()))
-                    "/api/sync/pull?since=5" -> ProtocolJson.encodeToString(PullPage(5, null, emptyList()))
-                    "/api/library/changes?since=0" -> pages[0].toString()
-                    "/api/library/changes?since=17" -> {
-                        if (failLastPage) throw IOException("offline")
-                        pages[1].toString()
-                    }
-                    else -> error(route)
-                }
+            val transport = pagingTransport(requests, pages[0].toString()) {
+                if (failLastPage) throw IOException("offline")
+                pages[1].toString()
             }
 
             assertFailsWith<IOException> { SyncClient(db, transport).sync() }
@@ -350,19 +343,9 @@ class SyncTest {
         val episode = Episode("e", "s", "guid", "Episode", "", 1, 60.0, "https://example.test/audio", null, emptyList(), null)
         var failPage = true
         val requests = mutableListOf<String>()
-        val transport = SyncTransport { _, route, body ->
-            requests += route
-            when (route) {
-                "/api/devices" -> body!!
-                "/api/sync/pull?since=0" -> ProtocolJson.encodeToString(PullPage(5, State.initial(), emptyList()))
-                "/api/sync/pull?since=5" -> ProtocolJson.encodeToString(PullPage(5, null, emptyList()))
-                "/api/library/changes?since=0" -> ProtocolJson.encodeToString(LibraryPage(17, listOf(subscription), emptyList(), true))
-                "/api/library/changes?since=17" -> {
-                    if (failPage) error("offline on second page")
-                    ProtocolJson.encodeToString(LibraryPage(44, emptyList(), listOf(episode), false))
-                }
-                else -> error(route)
-            }
+        val transport = pagingTransport(requests, ProtocolJson.encodeToString(LibraryPage(17, listOf(subscription), emptyList(), true))) {
+            if (failPage) error("offline on second page")
+            ProtocolJson.encodeToString(LibraryPage(44, emptyList(), listOf(episode), false))
         }
         try {
             val id: String

@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
 // The Library and a Subscription's screen (docs/design/ui-layout.md › Library).
 
@@ -13,11 +12,7 @@ const onServer = (path: string, text: string) =>
     })
     .toBe(true)
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 test("a Subscription's settings save, and Unsubscribe then Add by feed address", async ({
   page
@@ -188,11 +183,7 @@ test("a feed address shows its podcast before Subscribe, or says it isn't one", 
   const sheet = page.getByRole("dialog", { name: "Add podcasts" })
   await sheet.getByRole("button", { name: "Feed address" }).click()
   const field = sheet.getByRole("textbox", { name: "Feed address" })
-  const base = (await (await fetch(`${demo.base}/api/subscriptions`)).json()) as Array<{
-    feedUrl: string
-  }>
-  const origin = new URL(base[0]?.feedUrl ?? "").origin
-  await field.fill(`${origin}/feeds/nothing-here.xml`)
+  await field.fill(`${demo.fixtures}/feeds/nothing-here.xml`)
   await expect(sheet.getByRole("alert")).toContainText("didn’t give a podcast feed")
 
   // Unsubscribe from one so its feed can be offered again, then fail its Subscribe.

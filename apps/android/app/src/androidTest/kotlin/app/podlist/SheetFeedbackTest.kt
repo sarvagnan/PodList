@@ -47,17 +47,15 @@ internal fun assertNoSnackbarOverlapsSheetOptions(compose: ComposeContentTestRul
 class SheetFeedbackTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun lightSheetKeepsOptionsAndUndoReachable() = exercise(Appearance.Light, 1f)
-
-    private fun exercise(appearance: Appearance, fontScale: Float) {
+    @Test fun lightSheetKeepsOptionsAndUndoReachable() {
         lateinit var scope: CoroutineScope
         lateinit var feedback: SheetFeedback
         var activeSheet: String? = null
         var actionPerformed = false
         compose.setContent {
             val density = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
-                PodListTheme(appearance) {
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
+                PodListTheme(Appearance.Light) {
                     scope = rememberCoroutineScope()
                     feedback = remember { SheetFeedback(SnackbarHostState()) { activeSheet = it } }
                     var open by remember { mutableStateOf(false) }

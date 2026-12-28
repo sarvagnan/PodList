@@ -41,13 +41,14 @@ class PartialListTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun aSearchShowsItsFirstRowsOnlyUntilItHasBetterOnes() {
-        var query by mutableStateOf("first")
+        var query by mutableStateOf("instant")
         var revision by mutableStateOf(1L)
         val passOn = mutableMapOf<String, (String) -> Unit>()
         val answers = mutableMapOf<String, CompletableDeferred<String>>()
         compose.setContent {
             val asked = query
             val shown = rememberSearchRows(asked, revision, submitted = 0) { early ->
+                if (asked == "instant") return@rememberSearchRows "instant"
                 val key = "$asked $revision"
                 passOn[key] = early
                 CompletableDeferred<String>().also { answers[key] = it }.await()
@@ -56,6 +57,8 @@ class PartialListTest {
         }
         fun assertShown(text: String) { compose.waitForIdle(); compose.onNodeWithTag("shown").assertTextEquals(text) }
         fun type(text: String) { compose.runOnIdle { query = text }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(500); compose.waitForIdle() }
+        assertShown("instant")
+        type("first")
         assertShown("nothing")
         compose.runOnIdle { passOn.getValue("first 1")("some") }
         assertShown("some")
@@ -69,12 +72,21 @@ class PartialListTest {
         compose.runOnIdle { answers.getValue("first 2").complete("all again") }
         assertShown("all again")
         type("second")
+        compose.runOnIdle { assertTrue("second 2" in answers) }
         assertShown("nothing")
         type("third")
-        compose.runOnIdle { passOn.getValue("second 2")("late"); answers.getValue("second 2").complete("late") }
+        compose.runOnIdle {
+            assertTrue("third 2" in answers)
+            passOn.getValue("second 2")("late")
+            answers.getValue("second 2").complete("late")
+        }
         assertShown("nothing")
         compose.runOnIdle { answers.getValue("third 2").complete("third") }
         assertShown("third")
+        compose.runOnIdle { revision++ }
+        assertShown("third")
+        compose.runOnIdle { answers.getValue("third 3").complete("third refreshed") }
+        assertShown("third refreshed")
     }
 
     private fun rows(count: Int) = (0 until count).map { mapOf<String, Any?>("id" to "e$it", "title" to "Episode $it", "published" to 1L, "podcast" to "Show", "duration" to 600.0) }
@@ -93,7 +105,7 @@ class PartialListTest {
             compose.setContent {
                 MaterialTheme(colorScheme = BlackColors) {
                     CompositionLocalProvider(LocalAppModel provides model, LocalAddEpisode provides {}, LocalEpisodeSelection provides selection) {
-                        EpisodeList(rows(if (partial) 5 else 10), data, session, {}, R.string.no_matches, hasMore = true, onLoadMore = { more++ }, partial = partial)
+                        EpisodeList(rows(if (partial) 5 else 10), data, session, {}, hasMore = true, onLoadMore = { more++ }, partial = partial)
                     }
                 }
             }

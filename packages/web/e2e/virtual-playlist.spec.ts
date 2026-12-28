@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
 import { startDemo } from "../ui-flows/demo.mjs"
 
 for (const width of [1440, 412]) {

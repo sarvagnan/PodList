@@ -89,7 +89,7 @@ class UiStabilityTest {
         val row = platformNodes("clipped-condition").single { it.isClickable }
         assertEquals("Played", row.text?.toString())
         assertTrue(row.isFocusable)
-        if (android.os.Build.VERSION.SDK_INT >= 30) assertEquals("Any", row.stateDescription?.toString())
+        assertEquals("Any", row.stateDescription?.toString())
         assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         compose.runOnIdle { assertTrue(clicked) }
     }
@@ -386,8 +386,7 @@ class UiStabilityTest {
             assertTrue("$stage: $label must be independently focusable", labelled.single().isFocusable)
             assertTrue("$stage: $label must remain accessible", labelled.single().isImportantForAccessibility)
             assertEquals("$stage: named controls must be semantic leaves", 0, labelled.single().childCount)
-            if (label in iconLabels && label != InstrumentationRegistry.getInstrumentation().targetContext.getString(
-                    R.string.open_now_playing, "Podcast", "Episode")) {
+            if (label in iconLabels) {
                 assertTrue("$stage: tooltip action belongs to $label", labelled.single().isLongClickable)
             }
         }

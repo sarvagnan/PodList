@@ -1,15 +1,10 @@
 import { expect, type Page, test } from "@playwright/test"
 import { Protocol } from "@podlist/domain"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
 // Settings groups, the same names and order on every client, and where Play puts an Episode.
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 const groups = ["Playback", "Playlists and Podcasts", "Server", "Help"]
 const labels = (page: Page) => page.locator("main label").allInnerTexts()

@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: shared demo server fixture
 import { startDemo } from "../ui-flows/demo.mjs"
 
 test.use({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true })
@@ -8,7 +7,7 @@ test("a touch swipe uses the saved action and changes only the Episode swiped", 
   page,
   context
 }) => {
-  const demo: { base: string; stop: () => void } = await startDemo()
+  const demo = await startDemo()
   try {
     await page.goto(`${demo.base}/settings?group=appearance`)
     const right = page.getByRole("combobox", { name: "Swipe right" })

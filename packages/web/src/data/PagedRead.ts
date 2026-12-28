@@ -33,25 +33,29 @@ export class PagedRead<A> {
           items.push(...page.items)
           loaded++
         }
-        if (generation === this.generation) this.depth = loaded
-        const continuation = page.continuation
-        let next: Promise<ReadonlyArray<A>> | undefined
-        controls.set(items, {
-          total: page.total,
-          more:
-            continuation === null
-              ? null
-              : () =>
-                  (next ??= this.append(items, continuation, loaded, generation).catch((error) => {
-                    next = undefined
-                    throw error
-                  }))
-        })
-        return items
+        return this.withControls(items, page, loaded, generation)
       } catch (error) {
         if (!changed(error) || attempt >= 2) throw error
       }
     }
+  }
+
+  private withControls(items: ReadonlyArray<A>, page: Page<A>, loaded: number, generation: number) {
+    if (generation === this.generation) this.depth = loaded
+    const continuation = page.continuation
+    let next: Promise<ReadonlyArray<A>> | undefined
+    controls.set(items, {
+      total: page.total,
+      more:
+        continuation === null
+          ? null
+          : () =>
+              (next ??= this.append(items, continuation, loaded, generation).catch((error) => {
+                next = undefined
+                throw error
+              }))
+    })
+    return items
   }
 
   private async append(
@@ -63,26 +67,7 @@ export class PagedRead<A> {
     try {
       const page = await this.fetchPage(continuation)
       if (generation !== this.generation) return this.read(this.depth)
-      this.depth = loaded + 1
-      const result = [...items, ...page.items]
-      let next: Promise<ReadonlyArray<A>> | undefined
-      controls.set(result, {
-        total: page.total,
-        more:
-          page.continuation === null
-            ? null
-            : () =>
-                (next ??= this.append(
-                  result,
-                  page.continuation as string,
-                  loaded + 1,
-                  generation
-                ).catch((error) => {
-                  next = undefined
-                  throw error
-                }))
-      })
-      return result
+      return this.withControls([...items, ...page.items], page, loaded + 1, generation)
     } catch (error) {
       if (!changed(error)) throw error
       return this.read(loaded + 1)

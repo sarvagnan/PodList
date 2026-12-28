@@ -20,7 +20,6 @@ export const lostAfterMillis = 30_000
 /** How long a takeover waits for the other Device's exact place. */
 export const yieldWaitMillis = 3_000
 
-const Id = (type: typeof Schema.NonEmptyString) => type.pipe(Schema.check(Schema.isMaxLength(256)))
 const Speed = Schema.Finite.pipe(
   Schema.check(Schema.isGreaterThanOrEqualTo(0.1), Schema.isLessThanOrEqualTo(10))
 )
@@ -126,7 +125,7 @@ export const Request = Schema.Union([
     ...sender,
     takeover: Takeover,
     /** What the person saw there. */
-    episodeId: Id(Schema.NonEmptyString),
+    episodeId: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(256))),
     /** A repeat with the same id counts once. */
     id: Made,
     /** Refused when that is over 5 seconds ago. */

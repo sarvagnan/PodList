@@ -1,15 +1,9 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Operation, PlaybackSettings, State, Units } from "../src/index.ts"
+import { initialState } from "../scripts/protocol.ts"
+import { Operation, State } from "../src/index.ts"
 
-const s0 = State.initial(
-  new PlaybackSettings.PlaybackSettings({
-    speed: 1,
-    skipIntro: Units.Seconds.make(0),
-    skipOutro: Units.Seconds.make(0),
-    volumeBoost: false
-  })
-)
+const s0 = initialState()
 
 let counter = 0
 const op = (change: unknown, deviceId = "phone", recordedAt = 1000) =>

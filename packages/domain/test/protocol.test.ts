@@ -65,11 +65,7 @@ describe("Sync protocol conformance vectors (ADR 0007)", () => {
 
   it("every Operation.Change variant has a committed replay vector", () => {
     // Read the schema members, not a second hand-maintained list of change names.
-    const kinds = Operation.Change.members.map((member) => {
-      const ast = member.fields._tag.ast
-      if (ast._tag !== "Literal") throw new Error("Expected literal discriminator")
-      return ast.literal
-    })
+    const kinds = Protocol.schemaOperations()
     const covered = new Set(
       files.flatMap((file) =>
         read(`vectors/${file}`).operations.map((o: { change: { _tag: string } }) => o.change._tag)
@@ -115,36 +111,24 @@ it("audits shared rule fixtures and their coverage table", () => {
   ).toBe(sharedRuleCoverage())
 })
 
-it("sync-engine.json matches the reference", () => {
-  expect(read("sync-engine.json")).toEqual(JSON.parse(JSON.stringify(buildSyncEngineVectors())))
-})
-
-it("downloads.json matches the reference", () => {
-  expect(read("downloads.json")).toEqual(JSON.parse(JSON.stringify(buildDownloadVectors())))
-})
-
-it("playback-sessions.json matches the reference", () => {
-  expect(read("playback-sessions.json")).toEqual(JSON.parse(JSON.stringify(buildPlaybackVectors())))
-})
-
-it("migrations.json matches the reference", () => {
-  expect(read("migrations.json")).toEqual(JSON.parse(JSON.stringify(buildMigrationVectors())))
-})
-
-it("listening-stats.json matches the reference", () => {
-  expect(read("listening-stats.json")).toEqual(JSON.parse(JSON.stringify(buildStatsVectors())))
-})
-
-it("artwork.json matches the reference", () => {
-  expect(read("artwork.json")).toEqual(JSON.parse(JSON.stringify(buildArtworkVectors())))
-})
-
-it("play-placement.json matches the reference", () => {
-  expect(read("play-placement.json")).toEqual(JSON.parse(JSON.stringify(buildPlayVectors())))
-})
-
-it("playlist-play.json matches the reference", () => {
-  expect(read("playlist-play.json")).toEqual(JSON.parse(JSON.stringify(buildPlaylistPlayVectors())))
+it.each<{ file: string; build: () => unknown; direct?: boolean }>([
+  { file: "sync-engine.json", build: buildSyncEngineVectors },
+  { file: "downloads.json", build: buildDownloadVectors },
+  { file: "playback-sessions.json", build: buildPlaybackVectors },
+  { file: "migrations.json", build: buildMigrationVectors },
+  { file: "listening-stats.json", build: buildStatsVectors },
+  { file: "artwork.json", build: buildArtworkVectors },
+  { file: "play-placement.json", build: buildPlayVectors },
+  { file: "playlist-play.json", build: buildPlaylistPlayVectors },
+  { file: "playing-device.json", build: buildPlayingDeviceVectors, direct: true },
+  { file: "opml.json", build: buildOpmlVectors, direct: true },
+  { file: "episode-identity.json", build: buildIdentityVectors },
+  { file: "feed-polling.json", build: buildPollingVectors },
+  { file: "id3-chapters.json", build: buildId3Vectors },
+  { file: "directory-search.json", build: buildDirectoryVectors }
+])("$file matches the reference", ({ file, build, direct }) => {
+  const vectors = build()
+  expect(read(file)).toEqual(direct ? vectors : JSON.parse(JSON.stringify(vectors)))
 })
 
 it("play-choices.json matches the reference and the rule", () => {
@@ -155,28 +139,4 @@ it("play-choices.json matches the reference and the rule", () => {
     expect(PlayChoices.settle(shared ?? undefined, own), name).toEqual(settled)
     expect(PlayChoices.resolve(shared ?? undefined, own), name).toEqual(now)
   }
-})
-
-it("playing-device.json matches the reference", () => {
-  expect(read("playing-device.json")).toEqual(buildPlayingDeviceVectors())
-})
-
-it("opml.json matches the reference", () => {
-  expect(read("opml.json")).toEqual(buildOpmlVectors())
-})
-
-it("episode-identity.json matches the reference", () => {
-  expect(read("episode-identity.json")).toEqual(JSON.parse(JSON.stringify(buildIdentityVectors())))
-})
-
-it("feed-polling.json matches the reference", () => {
-  expect(read("feed-polling.json")).toEqual(JSON.parse(JSON.stringify(buildPollingVectors())))
-})
-
-it("id3-chapters.json matches the reference", () => {
-  expect(read("id3-chapters.json")).toEqual(JSON.parse(JSON.stringify(buildId3Vectors())))
-})
-
-it("directory-search.json matches the reference", () => {
-  expect(read("directory-search.json")).toEqual(JSON.parse(JSON.stringify(buildDirectoryVectors())))
 })

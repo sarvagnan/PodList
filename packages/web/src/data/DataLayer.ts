@@ -1,5 +1,5 @@
 import type { Library, Operation, PlaybackSettings, State, ViewQuery } from "@podlist/domain"
-import { Context, Effect, SubscriptionRef } from "effect"
+import { Context, type Effect, type SubscriptionRef } from "effect"
 import type { PlayerChapter } from "../lib/chapters.ts"
 import type { PlayingLink } from "../platform/Playing.ts"
 import type { Offline } from "../sync/Transport.ts"
@@ -34,20 +34,9 @@ export function* recordSteps<A>(batch: Batch<A>): Generator<Operation.Change, A,
 }
 
 export const recordBatch = <A>(
-  data: Pick<DataLayer["Service"], "state" | "record" | "recordBatch">,
+  data: Pick<DataLayer["Service"], "recordBatch">,
   plan: RecordPlan<A>
-) =>
-  data.recordBatch
-    ? data.recordBatch(plan)
-    : Effect.gen(function* () {
-        const iterator = recordSteps(plan(yield* SubscriptionRef.get(data.state)))
-        let step = iterator.next()
-        while (!step.done) {
-          yield* data.record(step.value)
-          step = iterator.next(yield* SubscriptionRef.get(data.state))
-        }
-        return step.value
-      })
+) => data.recordBatch(plan)
 
 export interface EpisodeSummary {
   readonly subscriptionId?: string
@@ -152,7 +141,7 @@ export class DataLayer extends Context.Service<
     readonly deviceId: string
     /** Accepts an edit. */
     readonly record: (change: Operation.Change) => Effect.Effect<void>
-    readonly recordBatch?: RecordBatch
+    readonly recordBatch: RecordBatch
     readonly sync: Effect.Effect<void, Offline>
     /** Lets one Device play at a time, over the live connection. Without it, the feature hides. */
     readonly connectPlaying?: (link: PlayingLink) => void

@@ -32,14 +32,37 @@ vi.mock("@effect/atom-react", () => ({
     return AsyncResult.success(matches[filter.text ?? ""] ?? [])
   }
 }))
-vi.mock("../components/episodes/BulkBar.tsx", () => ({ BulkBar: () => null }))
+vi.mock("../components/episodes/BulkBar.tsx", () => ({
+  BulkBar: ({ selected }: { selected: ReadonlyArray<string> }) =>
+    createElement("div", { role: "toolbar" }, selected.join(","))
+}))
 vi.mock("../components/episodes/EpisodeDetail.tsx", () => ({ EpisodeDetail: () => null }))
 vi.mock("../components/episodes/EpisodeList.tsx", () => ({
-  EpisodeList: ({ episodes }: { episodes: ReadonlyArray<typeof rice> }) =>
+  EpisodeList: ({
+    episodes,
+    checked,
+    setChecked
+  }: {
+    episodes: ReadonlyArray<typeof rice>
+    checked: ReadonlySet<string>
+    setChecked: (update: (ids: ReadonlySet<string>) => ReadonlySet<string>) => void
+  }) =>
     createElement(
       "ul",
       null,
-      episodes.map(({ id, title }) => createElement("li", { key: id }, title))
+      episodes.map(({ id, title }) =>
+        createElement(
+          "li",
+          { key: id },
+          createElement("input", {
+            type: "checkbox",
+            "aria-label": title,
+            checked: checked.has(id),
+            onChange: () => setChecked((ids) => new Set(ids).add(id))
+          }),
+          title
+        )
+      )
     )
 }))
 vi.mock("../components/views/ViewForm.tsx", () => ({ ViewFormFields: () => null }))
@@ -105,6 +128,39 @@ it("links directly to a matching show with no matching episodes", async () => {
   const link = host.querySelector('a[href="/library/daily"]')
   expect(link?.textContent).toBe("Café Daily")
   expect(host.textContent).not.toContain("Nothing matches")
+})
+
+it("limits bulk edits to the current search, in result order", async () => {
+  await render("/search?q=market")
+  const check = (title: string) =>
+    act(async () => {
+      host.querySelector<HTMLInputElement>(`input[aria-label="${title}"]`)!.click()
+    })
+  const toolbar = () => host.querySelector('[role="toolbar"]')
+  await check(market.title)
+  await check(rice.title)
+  expect(toolbar()?.textContent).toBe("rice,market")
+  // A refreshed result can drop a row without changing the trimmed query.
+  matches.market = [rice]
+  try {
+    await type("market ")
+    expect(titles()).toEqual([rice.title])
+    expect(toolbar()?.textContent).toBe("rice")
+  } finally {
+    matches.market = [rice, market]
+  }
+  await type("missing")
+  expect(toolbar()).toBeNull()
+  await advance(250)
+  expect(host.textContent).toContain("Nothing matches")
+  expect(toolbar()).toBeNull()
+  await type("market")
+  expect(toolbar()).toBeNull()
+  await check(rice.title)
+  await type("rice")
+  await advance(250)
+  expect(titles()).toEqual([rice.title])
+  expect(toolbar()).toBeNull()
 })
 
 it("restores the address on Back and clears the results before removing q", async () => {

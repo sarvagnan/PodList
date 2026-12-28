@@ -332,6 +332,16 @@ const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> =>
   let buffer = ""
   let bufferHref: string | null = null
 
+  const append = (raw: string, href: string | null) => {
+    const normalized = collapseSpaces(raw)
+    const prev = currentParts[currentParts.length - 1]
+    if (prev !== undefined && prev.href === href) {
+      prev.text += normalized
+    } else {
+      currentParts.push({ text: normalized, href })
+    }
+  }
+
   const pushSegment = (raw: string, href: string | null) => {
     if (raw.includes("\n")) {
       const pieces = raw.split(/\n[ \t\r\f\v\n]*\n/)
@@ -342,23 +352,11 @@ const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> =>
         }
         const piece = pieces[i]!
         if (!piece) continue
-        const normalized = collapseSpaces(piece)
-        const prev = currentParts[currentParts.length - 1]
-        if (prev !== undefined && prev.href === href) {
-          prev.text += normalized
-        } else {
-          currentParts.push({ text: normalized, href })
-        }
+        append(piece, href)
       }
       return
     }
-    const normalized = collapseSpaces(raw)
-    const prev = currentParts[currentParts.length - 1]
-    if (prev !== undefined && prev.href === href) {
-      prev.text += normalized
-    } else {
-      currentParts.push({ text: normalized, href })
-    }
+    append(raw, href)
   }
 
   const flush = () => {

@@ -15,7 +15,6 @@ import androidx.media3.session.SessionToken
 import androidx.core.content.ContextCompat
 import java.io.IOException
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.*
@@ -954,7 +953,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val key = address?.origin ?: "standalone"
         sessions[key]?.let { return@withLock it }
         val db = withContext(Dispatchers.IO) {
-            val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+            val digest = sha256Hex(key)
             val installationId = preferences.getString("deviceId", null) ?: UUID.randomUUID().toString()
             val registeredAt = preferences.getLong("registeredAt", System.currentTimeMillis())
             check(preferences.edit().putString("deviceId", installationId).putLong("registeredAt", registeredAt).commit())
@@ -977,7 +976,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun showBringOver() { if (_bringOver.value != null) bringOverVisible.value = true }
     fun dismissBringOver() { bringOverVisible.value = false }
 
-    internal fun audioFiles(session: Session) = AudioFiles(File(getApplication<Application>().filesDir, "audio/${digest(session.source.key)}"))
+    internal fun audioFiles(session: Session) = AudioFiles(File(getApplication<Application>().filesDir, "audio/${sha256Hex(session.source.key)}"))
 
     private suspend fun transfer(next: Session): BringOver {
         val source = sessionFor(null)

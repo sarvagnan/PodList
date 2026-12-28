@@ -5,14 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
-import app.podlist.data.DirectoryResult
-import app.podlist.data.ImportSummary
-import app.podlist.data.LibrarySource
-import app.podlist.data.ParsedFeed
-import app.podlist.data.RefreshSummary
 import app.podlist.data.ServerAddress
-import app.podlist.domain.Chapter
-import app.podlist.domain.Subscription
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -27,42 +20,25 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-private class FakeLibrarySource(override val server: ServerAddress?) : LibrarySource {
-    override val key: String = server?.origin ?: "standalone"
-    override fun refresh() = Unit
-    override fun refreshAllFeeds(): RefreshSummary = error("unused")
-    override fun refreshSubscription(id: String): RefreshSummary = error("unused")
-    override fun search(query: String): List<DirectoryResult> = error("unused")
-    override fun readPodcast(feedUrl: String): ParsedFeed = error("unused")
-    override fun bringEpisode(feedUrl: String, guid: String): String = error("unused")
-    override fun subscribe(feedUrl: String): Subscription = error("unused")
-    override fun unsubscribe(id: String) = Unit
-    override fun chapters(episodeId: String, stored: File?): List<Chapter> = emptyList()
-    override fun artwork(url: String, size: Int): String = server?.artwork(url, size) ?: url
-    override fun importOpml(xml: String): ImportSummary = error("unused")
-    override fun exportOpml(): String = ""
-    override fun audioFallback(episodeId: String): String? = null
-}
-
 @RunWith(RobolectricTestRunner::class)
 class ArtworkImageTest {
     @Test fun `server mode caps proxy size at 512 instead of falling back to raw publisher URL`() {
         val publisherUrl = "https://cdn.publisher.test/cover-3000.jpg"
         val server = ServerAddress.parse("https://podlist.test", false)
-        val serverSource = FakeLibrarySource(server)
+        val serverSource = ReviewTestLibrarySource(server)
         assertEquals(server.artwork(publisherUrl, 256), artworkEndpoint(serverSource, publisherUrl, 105, direct = false))
         assertEquals(server.artwork(publisherUrl, 256), artworkEndpoint(serverSource, publisherUrl, 256, direct = false))
         assertEquals(server.artwork(publisherUrl, 512), artworkEndpoint(serverSource, publisherUrl, 257, direct = false))
         assertEquals(server.artwork(publisherUrl, 512), artworkEndpoint(serverSource, publisherUrl, 1080, direct = false))
         assertEquals(publisherUrl, artworkEndpoint(serverSource, publisherUrl, 128, direct = true))
 
-        val standaloneSource = FakeLibrarySource(null)
+        val standaloneSource = ReviewTestLibrarySource()
         assertEquals(publisherUrl, artworkEndpoint(standaloneSource, publisherUrl, 128, direct = false))
     }
 
     @Test fun `browse artwork reuses a warm image and decodes a cold 512 file at 256 pixels`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val source = FakeLibrarySource(null)
+        val source = ReviewTestLibrarySource()
         val url = "https://cdn.publisher.test/already-held.webp"
         val large = ArtworkEntry(Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888))
         val largeFile = artworkCacheFile(context, source, url, 512)
@@ -91,7 +67,7 @@ class ArtworkImageTest {
     @Test fun `browse artwork reuses a legacy 384 pixel proxy file without a new disk copy`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val server = ServerAddress.parse("https://podlist.test", false)
-        val source = FakeLibrarySource(server)
+        val source = ReviewTestLibrarySource(server)
         val url = "https://cdn.publisher.test/legacy-cover.webp"
         val smallFile = artworkCacheFile(context, source, url, 256)
         val legacyFile = File(smallFile.parentFile, sha256Hex("${server.artwork(url, 384)}#384"))
@@ -116,7 +92,7 @@ class ArtworkImageTest {
     @Test fun `system Now Playing prefers readable cached 512 pixel artwork`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val server = ServerAddress.parse("https://podlist.test", false)
-        val source = FakeLibrarySource(server)
+        val source = ReviewTestLibrarySource(server)
         val url = "https://cdn.publisher.test/now-playing.webp"
         val largeFile = artworkCacheFile(context, source, url, 512)
         val smallFile = artworkCacheFile(context, source, url, 256)
@@ -185,7 +161,7 @@ class ArtworkImageTest {
         }
         publisher.start()
         val url = "http://127.0.0.1:${publisher.address.port}/audio.mp3#podlist-picture=1000-${999 + picture.size}"
-        val source = FakeLibrarySource(null)
+        val source = ReviewTestLibrarySource()
         clearArtworkMemoryCache()
         try {
             // A controller would play the whole audio for this address: only the app can take it out.

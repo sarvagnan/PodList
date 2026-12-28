@@ -5,7 +5,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Protocol } from "@podlist/domain"
 import { expect, type Page } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
 import { startDemo } from "../../ui-flows/demo.mjs"
 
 // A podcast host whose audio can stall, drop or disappear, and a PodList server that is
@@ -160,11 +159,7 @@ export const startRig = async (build: string, options: RigOptions = {}): Promise
   cpSync(build, root, { recursive: true })
   const before = process.env.PODLIST_TEST_WEB_ROOT
   process.env.PODLIST_TEST_WEB_ROOT = root
-  const demo = (await startDemo({ empty: true })) as {
-    base: string
-    stop: () => void
-    stopped: Promise<void>
-  }
+  const demo = await startDemo({ empty: true })
   if (before === undefined) delete process.env.PODLIST_TEST_WEB_ROOT
   else process.env.PODLIST_TEST_WEB_ROOT = before
   const api = async (path: string, body?: unknown) => {

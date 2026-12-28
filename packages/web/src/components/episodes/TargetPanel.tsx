@@ -1,24 +1,20 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
-import { Operation, type Playlist } from "@podlist/domain"
+import type { Playlist } from "@podlist/domain"
 import { Link } from "@tanstack/react-router"
-import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { GripVertical, Pause, Play, X } from "lucide-react"
 import { type ReactNode, useMemo } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
-import { moveUpcomingEntryAtom } from "../../app/episodeActions.ts"
 import { useAppState, useCanEdit, useNextLastTarget, useNowPlayingValue } from "../../app/hooks.ts"
-import { playbackAtom, recordAtom } from "../../app/runtime.ts"
+import { playbackAtom } from "../../app/runtime.ts"
 import { focusAfterRemoval } from "../../lib/focusAfterRemoval.ts"
 import { formatLength, formatTime } from "../../lib/time.ts"
 import { Tip } from "../feedback/Tip.tsx"
-import { useConfirm } from "../feedback/useConfirm.ts"
+import { useUpcomingMoves } from "../playlists/useUpcomingMoves.ts"
 import { EmptyState } from "../lists/ListRow.tsx"
 import { SortableList, SortableRow } from "../lists/SortableRow.tsx"
 import { Artwork } from "../shell/Artwork.tsx"
 import { useEpisodeActions } from "./useEpisodeActions.ts"
-
-const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 
 /**
  * Desktop, beside a View with no Episode open (docs/design/ui-layout.md): the upcoming
@@ -30,9 +26,6 @@ export function TargetPanel({ onOpen }: { readonly onOpen: (episodeId: string) =
   const target = useNextLastTarget()
   const canEdit = useCanEdit()
   const control = useAtomSet(playbackAtom)
-  const record = useAtomSet(recordAtom)
-  const moveUpcoming = useAtomSet(moveUpcomingEntryAtom, { mode: "promise" })
-  const confirm = useConfirm()
   const act = useEpisodeActions()
   const episodes = AsyncResult.getOrElse(useAtomValue(entryEpisodesAtom), () => new Map())
   const targetId = target?.id
@@ -52,38 +45,16 @@ export function TargetPanel({ onOpen }: { readonly onOpen: (episodeId: string) =
     }
   }, [target?.entries, target?.cursor])
 
+  const titleOf = (id: string) => episodes.get(id)?.title ?? "Entry"
+  const { moveEntry, moveOnArrow } = useUpcomingMoves(
+    target,
+    nowEntry?.episodeId ?? null,
+    canEdit,
+    titleOf
+  )
   if (state === null || target === undefined) return null
 
   const active = target.id === state.activePlaylistId
-  const titleOf = (id: string) => episodes.get(id)?.title ?? "Entry"
-
-  const moveEntry = (episodeId: string, to: string | null) => {
-    if (!canEdit) return
-    const entries = target.entries
-    const index = entries.findIndex((e) => e.episodeId === episodeId)
-    if (index < 0) return
-    const before = index > 0 ? (entries[index - 1]?.episodeId ?? null) : null
-    const move = (afterId: string | null) =>
-      decodeChange({
-        _tag: "MoveEntry",
-        playlistId: target.id,
-        episodeId,
-        after: afterId
-      })
-    const step = { message: `Moved “${titleOf(episodeId)}”`, undo: [move(before)] }
-    const anchor = to ?? nowEntry?.episodeId ?? null
-    record(move(anchor))
-    confirm(
-      step,
-      async () => {
-        record(move(anchor))
-        return step
-      },
-      undefined,
-      { toast: false }
-    )
-  }
-
   const renderRow = (entry: Playlist.Entry, isCurrent: boolean, handle?: ReactNode) => {
     const episode = episodes.get(entry.episodeId)
     const title = episode?.title ?? "Episode unavailable"
@@ -233,41 +204,7 @@ export function TargetPanel({ onOpen }: { readonly onOpen: (episodeId: string) =
                             aria-label={`Move ${titleOf(entry.episodeId)}`}
                             // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- aria-description is a global ARIA attribute and describes the keyboard action.
                             aria-description="Up and down arrows move it one place"
-                            onKeyDown={(event) => {
-                              if (!canEdit) return
-                              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
-                              event.preventDefault()
-                              void moveUpcoming({
-                                playlistId: target.id,
-                                episodeId: entry.episodeId,
-                                currentEpisodeId: nowEntry?.episodeId ?? null,
-                                direction: event.key === "ArrowUp" ? -1 : 1
-                              })
-                                .then((move) => {
-                                  if (move === null) return
-                                  const step = {
-                                    message: `Moved “${titleOf(entry.episodeId)}”`,
-                                    undo: move.undo
-                                  }
-                                  confirm(
-                                    step,
-                                    async () => {
-                                      record(move.redo)
-                                      return step
-                                    },
-                                    undefined,
-                                    { toast: false }
-                                  )
-                                })
-                                .catch(() => {
-                                  const step = {
-                                    message:
-                                      "This move couldn’t be made. Try again when your server is reachable.",
-                                    undo: []
-                                  }
-                                  confirm(step, async () => step)
-                                })
-                            }}
+                            onKeyDown={(event) => moveOnArrow(event, entry.episodeId)}
                             className="grid size-8 shrink-0 cursor-grab touch-none place-items-center rounded-full text-muted-foreground hover:bg-input hover:text-foreground active:cursor-grabbing disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
                           >
                             <GripVertical aria-hidden="true" className="size-4" />

@@ -16,20 +16,15 @@ import app.podlist.data.DeviceAuthorization
  */
 internal class AuthorizedHttpDataSourceFactory(
     private val originProvider: () -> String?,
-    private val connectTimeoutMs: Int = 10_000,
-    private val readTimeoutMs: Int = 15_000,
 ) : DataSource.Factory {
-    private val publicFactory = DefaultHttpDataSource.Factory()
+    private fun factory(allowCrossProtocolRedirects: Boolean) = DefaultHttpDataSource.Factory()
         .setUserAgent("PodList Android")
-        .setConnectTimeoutMs(connectTimeoutMs)
-        .setReadTimeoutMs(readTimeoutMs)
-        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(10_000)
+        .setReadTimeoutMs(20_000)
+        .setAllowCrossProtocolRedirects(allowCrossProtocolRedirects)
 
-    private val serverFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent("PodList Android")
-        .setConnectTimeoutMs(connectTimeoutMs)
-        .setReadTimeoutMs(readTimeoutMs)
-        .setAllowCrossProtocolRedirects(false)
+    private val publicFactory = factory(allowCrossProtocolRedirects = true)
+    private val serverFactory = factory(allowCrossProtocolRedirects = false)
 
     override fun createDataSource(): DataSource = AuthorizedHttpDataSource(
         originProvider = originProvider,

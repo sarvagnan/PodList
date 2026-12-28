@@ -1,19 +1,10 @@
-import { expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { expect, test } from "@playwright/test"
+import { demoPerTest } from "./support/demo.ts"
+import { titles } from "./support/playlist.ts"
 
 // Playlists: create, settings, Trash and reordering (docs/design/ui-layout.md).
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
-
-const titles = (page: Page) =>
-  page
-    .locator("main [role=row]")
-    .evaluateAll((rows) => rows.map((r) => r.querySelector("[data-cell=title]")?.textContent ?? ""))
+const demo = demoPerTest()
 
 test("creates, renames, deletes to the Trash and restores a Playlist", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

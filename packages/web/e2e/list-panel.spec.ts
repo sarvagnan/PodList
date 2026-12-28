@@ -1,9 +1,8 @@
 import { expect, test } from "@playwright/test"
 import { Protocol } from "@podlist/domain"
-// @ts-expect-error: shared demo server fixture
-import { startDemo } from "../ui-flows/demo.mjs"
+import { type Demo, startDemo } from "../ui-flows/demo.mjs"
 
-let demo: { base: string; stop: () => void }
+let demo: Demo
 test.beforeEach(async ({ page }) => {
   demo = await startDemo()
   await page.setViewportSize({ width: 1600, height: 1000 })

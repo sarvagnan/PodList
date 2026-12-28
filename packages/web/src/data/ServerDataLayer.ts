@@ -257,7 +257,6 @@ export const serverDataLayer = (options: {
       type Pending = Pick<Operation.Operation, "id" | "change" | "recordedAt"> & {
         readonly batchId: number
         operation?: Operation.Operation
-        allocating?: boolean
         pushed?: boolean
       }
       let pending: Array<Pending> = []
@@ -290,7 +289,7 @@ export const serverDataLayer = (options: {
           recordedAt: edit.recordedAt,
           change: Schema.encodeSync(Operation.Change)(edit.change)
         })
-      const appendPending = (edit: Pending, before: State.State) => {
+      const mergePosition = (edit: Pending, before: State.State) => {
         const tail = pending.at(-1)
         if (
           tail !== undefined &&
@@ -327,9 +326,9 @@ export const serverDataLayer = (options: {
                 })
           }
           pending[pending.length - 1] = merged
-          return
+          return true
         }
-        pending.push(edit)
+        return false
       }
       // Publish only a different State: readers re-render, and every publish is a change to them.
       const updateState = () =>
@@ -364,11 +363,7 @@ export const serverDataLayer = (options: {
           )
         }
         const sent = yield* Effect.gen(function* () {
-          const sent: Array<Pending> = []
-          for (const edit of pending) {
-            if (edit.allocating) break
-            sent.push(edit)
-          }
+          const sent = pending.slice()
           const unallocated = sent.filter((edit) => edit.operation === undefined)
           if (unallocated.length > 0) {
             const sequences = yield* allocateBatch(unallocated.length)
@@ -479,34 +474,15 @@ export const serverDataLayer = (options: {
           nextBatchId += 1
           // A position report can replace the tail of the queue only if it stands alone.
           // Otherwise that tail could be sent before the rest of this batch is assigned sequences.
-          if (staged.length === 1) appendPending(staged[0]!, before)
-          else for (const edit of staged) pending.push(edit)
-          // Assign sequences atomically for the entire batch from this tab's pre-reserved
-          // IndexedDB block so pagehide keepalive never sends a partial prefix on reload.
-          const toAllocate = staged.filter(
-            (edit) => edit.operation === undefined && pending.includes(edit)
-          )
-          if (toAllocate.length > 0) {
-            const immediate = takeReservedBatch(toAllocate.length)
-            if (immediate !== null) {
-              for (const [index, edit] of toAllocate.entries()) {
-                edit.operation = encodeOperation(edit, immediate[index]!)
-              }
-            } else {
-              for (const edit of toAllocate) edit.allocating = true
-              const sequences = yield* allocateBatch(toAllocate.length).pipe(
-                Effect.option,
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    for (const edit of toAllocate) edit.allocating = false
-                  })
-                )
-              )
-              if (sequences._tag === "Some") {
-                for (const [index, edit] of toAllocate.entries()) {
-                  if (edit.operation !== undefined || !pending.includes(edit)) continue
-                  edit.operation = encodeOperation(edit, sequences.value[index]!)
-                }
+          const merged = staged.length === 1 && mergePosition(staged[0]!, before)
+          // A merged report keeps the tail's sequence. A failed reservation is retried
+          // by sync. Until then pagehide stops before any incomplete batch.
+          if (!merged) {
+            for (const edit of staged) pending.push(edit)
+            const sequences = yield* Effect.option(allocateBatch(staged.length))
+            if (sequences._tag === "Some") {
+              for (const [index, edit] of staged.entries()) {
+                edit.operation = encodeOperation(edit, sequences.value[index]!)
               }
             }
           }
@@ -517,9 +493,7 @@ export const serverDataLayer = (options: {
         }).pipe(edits.withPermits(1))
 
       const record = (change: Operation.Change) =>
-        recordBatch(function* () {
-          yield change
-        })
+        recordBatch(() => ({ changes: [change], result: undefined }))
 
       const runInBackground = Effect.gen(function* () {
         const run = Effect.runFork

@@ -157,17 +157,10 @@ private fun parseRfc2822Fast(raw: String, start: Int): Long? {
     p++
     val remaining = len - p
     val offsetSeconds = when {
-        remaining == 5 && (raw[p] == '+' || raw[p] == '-') -> {
+        (remaining == 5 || (remaining == 6 && raw[p + 3] == ':')) && (raw[p] == '+' || raw[p] == '-') -> {
             val sign = if (raw[p] == '+') 1 else -1
             val oh = parse2Digits(raw, p + 1)
-            val om = parse2Digits(raw, p + 3)
-            if (oh !in 0..18 || om !in 0..59 || (oh == 18 && om != 0)) return null
-            sign * (oh * 3600 + om * 60)
-        }
-        remaining == 6 && (raw[p] == '+' || raw[p] == '-') && raw[p + 3] == ':' -> {
-            val sign = if (raw[p] == '+') 1 else -1
-            val oh = parse2Digits(raw, p + 1)
-            val om = parse2Digits(raw, p + 4)
+            val om = parse2Digits(raw, len - 2)
             if (oh !in 0..18 || om !in 0..59 || (oh == 18 && om != 0)) return null
             sign * (oh * 3600 + om * 60)
         }

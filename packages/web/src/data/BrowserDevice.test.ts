@@ -6,10 +6,10 @@ describe("browser profile identity and sequences", () => {
     const name = `profile-${crypto.randomUUID()}`
     const tabs = await Promise.all(Array.from({ length: 8 }, () => BrowserDevice.open(name)))
     try {
-      const identities = await Promise.all(tabs.map((tab) => tab.allocate(false)))
+      const identities = await Promise.all(tabs.map((tab) => tab.allocateCount(0)))
       expect(new Set(identities.map((profile) => profile.id)).size).toBe(1)
       const allocated = await Promise.all(
-        Array.from({ length: 160 }, (_, i) => tabs[i % tabs.length]!.allocate(true))
+        Array.from({ length: 160 }, (_, i) => tabs[i % tabs.length]!.allocateCount(1))
       )
       expect(
         allocated.map((profile) => profile?.nextSequence).sort((a, b) => (a ?? 0) - (b ?? 0))
@@ -18,7 +18,7 @@ describe("browser profile identity and sequences", () => {
         tab.close()
       })
       const reopened = await BrowserDevice.open(name)
-      expect(await reopened.allocate(true)).toMatchObject({
+      expect(await reopened.allocateCount(1)).toMatchObject({
         id: identities[0]?.id,
         nextSequence: 160
       })
@@ -35,7 +35,7 @@ describe("browser profile identity and sequences", () => {
     const name = `profile-reg-${crypto.randomUUID()}`
     const first = await BrowserDevice.open(name)
     try {
-      const identity = await first.allocate(false)
+      const identity = await first.allocateCount(0)
       expect(await first.isRegistered(identity.id, "https://a.test")).toBe(false)
       await first.markRegistered(identity.id, "https://a.test")
       expect(await first.isRegistered(identity.id, "https://a.test")).toBe(true)

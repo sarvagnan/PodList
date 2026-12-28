@@ -57,6 +57,18 @@ const sample = () =>
     op({ _tag: "SetActivePlaylist", playlistId: "replay" })
   ]).state
 
+const readState = (db: ReturnType<typeof migratedDatabase>) => {
+  const read = <K extends keyof Sql.StoredStateRows>(table: K) =>
+    db.prepare(`SELECT * FROM ${table}`).all() as unknown as Sql.StoredStateRows[K]
+  return Sql.rowsToState({
+    playlist: read("playlist"),
+    view: read("view"),
+    episode_state: read("episode_state"),
+    download_rule: read("download_rule"),
+    setting: read("setting")
+  })
+}
+
 describe("SQLite schema", () => {
   it("applies the migrations to an empty database", () => {
     const db = migratedDatabase()
@@ -81,14 +93,7 @@ describe("SQLite schema", () => {
     const rows = Sql.stateToRows(state)
     const db = migratedDatabase()
     for (const [table, tableRows] of Object.entries(rows)) insertRows(db, table, tableRows)
-    const read = (table: string) => db.prepare(`SELECT * FROM ${table}`).all() as never
-    const back = Sql.rowsToState({
-      playlist: read("playlist"),
-      view: read("view"),
-      episode_state: read("episode_state"),
-      download_rule: read("download_rule"),
-      setting: read("setting")
-    })
+    const back = readState(db)
     expect(Schema.encodeSync(State.State)(back)).toEqual(Schema.encodeSync(State.State)(state))
   })
 
@@ -105,14 +110,7 @@ describe("SQLite schema", () => {
     const defaultRow = Sql.stateToRows(state).playlist[0]
     db.prepare("DELETE FROM playlist WHERE id = 'default'").run()
     insertRows(db, "playlist", [defaultRow ?? {}])
-    const read = (table: string) => db.prepare(`SELECT * FROM ${table}`).all() as never
-    const back = Sql.rowsToState({
-      playlist: read("playlist"),
-      view: read("view"),
-      episode_state: read("episode_state"),
-      download_rule: read("download_rule"),
-      setting: read("setting")
-    })
+    const back = readState(db)
     expect(back.playlists.map((p) => p.id)).toEqual(["default", "replay", "walks"])
   })
 

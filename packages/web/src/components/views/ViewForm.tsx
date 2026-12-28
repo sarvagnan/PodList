@@ -40,6 +40,21 @@ const control = fieldControl
 const sameFilter = Schema.toEquivalence(View.ViewFilter)
 const emptyIds: ReadonlyArray<string> = []
 
+function filterErrors(f: Filter) {
+  const lengthError =
+    f.minDuration !== undefined && f.maxDuration !== undefined && f.minDuration > f.maxDuration
+      ? `At most must be ${f.minDuration / 60} minutes or more.`
+      : null
+  const dateError =
+    f.published?._tag === "Between" &&
+    f.published.from !== null &&
+    f.published.to !== null &&
+    f.published.from > f.published.to
+      ? "To must be on or after From."
+      : null
+  return { lengthError, dateError }
+}
+
 function Row({
   label,
   htmlFor,
@@ -164,17 +179,7 @@ export const ViewFormFields = memo(function ViewFormFields({
   const [pendingFilter, setPendingFilter] = useState<Filter | null>(null)
   const awaitingFilters = useRef<Array<Filter>>([])
   const f = pendingFilter ?? current.filter
-  const lengthError =
-    f.minDuration !== undefined && f.maxDuration !== undefined && f.minDuration > f.maxDuration
-      ? `At most must be ${f.minDuration / 60} minutes or more.`
-      : null
-  const dateError =
-    f.published?._tag === "Between" &&
-    f.published.from !== null &&
-    f.published.to !== null &&
-    f.published.from > f.published.to
-      ? "To must be on or after From."
-      : null
+  const { lengthError, dateError } = filterErrors(f)
   useEffect(() => {
     const acknowledged = awaitingFilters.current.findIndex((sent) =>
       sameFilter(sent, current.filter)
@@ -188,18 +193,9 @@ export const ViewFormFields = memo(function ViewFormFields({
     if (JSON.stringify(data) !== JSON.stringify(next)) onChange(next)
   }
   const setFilter = (filter: Filter) => {
-    const reversedLength =
-      filter.minDuration !== undefined &&
-      filter.maxDuration !== undefined &&
-      filter.minDuration > filter.maxDuration
-    const published = filter.published
-    const reversedDates =
-      published?._tag === "Between" &&
-      published.from !== null &&
-      published.to !== null &&
-      published.from > published.to
+    const errors = filterErrors(filter)
     setPendingFilter(filter)
-    if (!reversedLength && !reversedDates) {
+    if (!errors.lengthError && !errors.dateError) {
       if (!sameFilter(filter, current.filter)) awaitingFilters.current.push(filter)
       save({ ...data, filter })
     }
@@ -437,60 +433,35 @@ export const ViewFormFields = memo(function ViewFormFields({
           </Row>
           <Row label="Length">
             <div className="grid grid-cols-2 gap-2">
-              <label className="text-small text-muted-foreground">
-                At least
-                <select
-                  aria-invalid={lengthError !== null}
-                  aria-describedby={lengthError ? `${id}-length-error` : undefined}
-                  value={f.minDuration === undefined ? "" : String(f.minDuration / 60)}
-                  onChange={(event) =>
-                    setFilter(
-                      withCondition(
-                        f,
-                        "minDuration",
-                        event.target.value === ""
-                          ? undefined
-                          : ((Number(event.target.value) * 60) as Filter["minDuration"])
+              {(["minDuration", "maxDuration"] as const).map((field) => (
+                <label key={field} className="text-small text-muted-foreground">
+                  {field === "minDuration" ? "At least" : "At most"}
+                  <select
+                    aria-invalid={lengthError !== null}
+                    aria-describedby={lengthError ? `${id}-length-error` : undefined}
+                    value={f[field] === undefined ? "" : String(f[field] / 60)}
+                    onChange={(event) =>
+                      setFilter(
+                        withCondition(
+                          f,
+                          field,
+                          event.target.value === ""
+                            ? undefined
+                            : ((Number(event.target.value) * 60) as Filter["minDuration"])
+                        )
                       )
-                    )
-                  }
-                  className={`${control} mt-1`}
-                >
-                  <option value="">Any</option>
-                  {minutes.map((m) => (
-                    <option key={m} value={m}>
-                      {m} min
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-small text-muted-foreground">
-                At most
-                <select
-                  aria-invalid={lengthError !== null}
-                  aria-describedby={lengthError ? `${id}-length-error` : undefined}
-                  value={f.maxDuration === undefined ? "" : String(f.maxDuration / 60)}
-                  onChange={(event) =>
-                    setFilter(
-                      withCondition(
-                        f,
-                        "maxDuration",
-                        event.target.value === ""
-                          ? undefined
-                          : ((Number(event.target.value) * 60) as Filter["maxDuration"])
-                      )
-                    )
-                  }
-                  className={`${control} mt-1`}
-                >
-                  <option value="">Any</option>
-                  {minutes.map((m) => (
-                    <option key={m} value={m}>
-                      {m} min
-                    </option>
-                  ))}
-                </select>
-              </label>
+                    }
+                    className={`${control} mt-1`}
+                  >
+                    <option value="">Any</option>
+                    {minutes.map((m) => (
+                      <option key={m} value={m}>
+                        {m} min
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
             </div>
             {lengthError && (
               <p

@@ -1,4 +1,4 @@
-import { Operation } from "../src/index.ts"
+import { Protocol } from "../src/index.ts"
 import { buildVectors } from "./protocol.ts"
 import { buildServerVectors } from "./server-vectors.ts"
 
@@ -20,10 +20,7 @@ that new UI to an old binary. Never downgrade a server past the types in its log
 export const operationCoverage = () => {
   const vectors = buildVectors()
   const server = buildServerVectors()
-  const rows = Operation.Change.members.map((member) => {
-    const ast = member.fields._tag.ast
-    if (ast._tag !== "Literal") throw new Error("Expected literal discriminator")
-    const tag = ast.literal
+  const rows = Protocol.schemaOperations().map((tag) => {
     const matches = vectors.filter((v) => v.operations.some((o) => o.change._tag === tag))
     const serverMatches = server.filter((v) =>
       v.batches.some((b) => b.operations.some((o) => o.change._tag === tag))

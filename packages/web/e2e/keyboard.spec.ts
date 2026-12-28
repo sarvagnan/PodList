@@ -1,14 +1,9 @@
 import { expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
 // Keyboard and focus behaviour from the UI grade (docs/ui-grade/round-2.md).
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 const desktop = async (page: Page, path: string) => {
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -122,6 +117,19 @@ test("a click on a row puts focus in it, and the arrows carry the open Episode",
   const menu = page.getByRole("menu")
   await expect(menu.getByRole("menuitem", { name: "Copy link" })).toBeVisible()
   await expect(menu.getByRole("menuitem", { name: "Open in New Tab" })).toHaveCount(0)
+})
+
+test("Shift-click starts a new range after changing Search results", async ({ page }) => {
+  await desktop(page, "/search?q=market")
+  const boxes = page.getByRole("grid", { name: "Search results" }).getByRole("checkbox")
+  await boxes.first().check()
+  await page.getByRole("searchbox", { name: "Search the Library" }).fill("the")
+  await expect(page.locator('[data-search-results-query="the"]')).toBeVisible()
+  await boxes.nth(2).click({ modifiers: ["Shift"] })
+  await expect(page.getByRole("toolbar", { name: "1 Episode selected" })).toBeVisible()
+  await expect(boxes.nth(2)).toBeChecked()
+  await boxes.first().click({ modifiers: ["Shift"] })
+  await expect(page.getByRole("toolbar", { name: "3 Episodes selected" })).toBeVisible()
 })
 
 for (const route of ["views/new-this-week", "search?q=the"]) {

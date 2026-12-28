@@ -129,9 +129,7 @@ object ViewQuery {
         // Visit the table in storage order instead of fetching one record at
         // a time through the publication index. Keep filtered Views selective.
         val scan = scanHint(filter, searchReady)
-        var sql = """SELECT e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
-            s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
-            st.played_at, COALESCE(st.starred, 0) AS starred
+        var sql = """SELECT $SummaryColumns
             FROM episode e$scan JOIN subscription s ON s.id = e.subscription_id
             LEFT JOIN episode_state st ON st.episode_id = e.id
             WHERE ${where.joinToString("\nAND ")}

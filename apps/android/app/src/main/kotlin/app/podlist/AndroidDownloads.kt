@@ -38,7 +38,7 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
     @Volatile internal var rulesSuspended = session.source.server == null && model.session.value?.source?.server != null
     private val scope = CoroutineScope(SupervisorJob(model.viewModelScope.coroutineContext[Job]) + Dispatchers.Main.immediate)
     private val manager = WorkManager.getInstance(context)
-    private val originDigest = digest(session.source.key)
+    private val originDigest = sha256Hex(session.source.key)
     private val tag = "audio:$originDigest"
     private val statuses = MutableStateFlow<Map<String, DownloadUi>>(emptyMap())
     internal val status = statuses.asStateFlow()
@@ -179,7 +179,12 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
     }
 
     internal fun requestStep(ids: List<String>, request: Boolean): ReversibleEdit = ReversibleEdit {
-        ids.forEach { if (request) download(it) else removeAwait(it) }
+        ids.forEach {
+            if (request) download(it) else {
+                cancel(it)
+                deleteDownload(it)
+            }
+        }
         requestStep(ids, !request)
     }
 
@@ -187,11 +192,12 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
         scope.launch { model.editLock.withLock { model.recordHistory(session, AppMessage(message), requestStep(ids, request)) } }
     }
 
-    private suspend fun removeAwait(episode: String) {
-        cancel(episode)
+    private suspend fun deleteDownload(episode: String) {
         withContext(Dispatchers.IO) {
-            files.remove(episode)
-            session.db.execute("DELETE FROM download WHERE episode_id = ?", listOf(episode))
+            files.withCommitLock(episode) {
+                files.remove(episode)
+                session.db.execute("DELETE FROM download WHERE episode_id = ?", listOf(episode))
+            }
         }
         refresh()
     }
@@ -199,11 +205,7 @@ class AndroidDownloads(private val context: Context, private val model: AppModel
     fun remove(episode: String) {
         cancel(episode)
         scope.launch {
-            withContext(Dispatchers.IO) {
-                files.remove(episode)
-                session.db.execute("DELETE FROM download WHERE episode_id = ?", listOf(episode))
-            }
-            refresh()
+            deleteDownload(episode)
             invalidations.tryEmit(Unit)
         }
     }
@@ -240,11 +242,7 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                     var committed = false
                     try {
                         val bytes = files.save(episode, sources) { url, output ->
-                            val source = AuthorizedHttpDataSourceFactory(
-                                originProvider = { session.source.server?.origin },
-                                connectTimeoutMs = 10_000,
-                                readTimeoutMs = 20_000,
-                            ).createDataSource()
+                            val source = AuthorizedHttpDataSourceFactory { session.source.server?.origin }.createDataSource()
                             try {
                                 val total = source.open(DataSpec(url.toUri()))
                                 setForegroundAsync(foreground(0, total)).get()
@@ -309,5 +307,3 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
         return ForegroundInfo(id.hashCode(), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 }
-
-internal fun digest(value: String): String = sha256Hex(value)

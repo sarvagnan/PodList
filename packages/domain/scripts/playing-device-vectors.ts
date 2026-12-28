@@ -771,25 +771,19 @@ export function buildPlayingDeviceVectors() {
     ),
     tick(9_013_000)
   )
-  const commanded = (at: number, ago: number, button: Json, episodeId = "e") =>
-    [
-      received(at, status(3, here({ takeover: 5 }), { commands: 1 }), {
-        requests: [request(2, "Claim")]
-      }),
-      {
-        answer: {
-          _tag: "Commands",
-          commands: [{ id: "c", episodeId, button, agoMillis: ago }],
-          status: status(4, here({ takeover: 5 }))
-        }
-      }
-    ] as const
-  const [asked, fresh] = commanded(2_000, 50, pause)
+  const asked = received(2_000, status(3, here({ takeover: 5 }), { commands: 1 }), {
+    requests: [request(2, "Claim")]
+  })
+  const fresh = {
+    _tag: "Commands",
+    commands: [{ id: "c", episodeId: "e", button: pause, agoMillis: 50 }],
+    status: status(4, here({ takeover: 5 }))
+  }
   add(
     "A command from another Device is carried out and reported",
     ...playingHere,
     asked,
-    answered(2_100, 2, fresh.answer, {
+    answered(2_100, 2, fresh, {
       effects: [{ _tag: "Do", button: pause }],
       requests: [
         // The player takes a moment to stop, but the other Device already shows it as paused.
@@ -863,7 +857,7 @@ export function buildPlayingDeviceVectors() {
     "A player that plays on after a Pause from afar is reported as playing",
     ...playingHere,
     asked,
-    answered(2_100, 2, fresh.answer, {
+    answered(2_100, 2, fresh, {
       effects: [{ _tag: "Do", button: pause }],
       requests: [announce(3, { takeover: 5, item: item("e", 102), playing: false, handled: ["c"] })]
     }),
@@ -918,10 +912,10 @@ export function buildPlayingDeviceVectors() {
       requests: [request(3, "Claim")]
     })
   ]
-  const commands = (agoMillis: number, episodeId = "e", takeover = 5) => ({
+  const commands = (agoMillis: number, episodeId = "e") => ({
     _tag: "Commands",
     commands: [{ id: "c", episodeId, button: play, agoMillis }],
-    status: status(5, here({ takeover, state: "paused" }))
+    status: status(5, here({ takeover: 5, state: "paused" }))
   })
   add(
     "Play from afar starts sound here",

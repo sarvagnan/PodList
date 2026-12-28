@@ -8,8 +8,9 @@ import { createRoot } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import * as LocalDb from "../platform/LocalDb.ts"
 import { Offline, Transport } from "../sync/Transport.ts"
-import { carryOverPwa, hasLegacyPwaFiles, legacyFiles, runPwaCarryOver } from "./PwaCarryOver.ts"
-import { PwaUpgradeGate } from "./PwaUpgradeGate.tsx"
+import { hasLegacyPwaFiles, legacyFiles } from "./legacyFiles.ts"
+import { carryOverPwa } from "./PwaCarryOver.ts"
+import { PwaUpgradeGate, runPwaUpgrade } from "./PwaUpgradeGate.tsx"
 
 const defaults = new PlaybackSettings.PlaybackSettings({
   speed: 1,
@@ -239,13 +240,13 @@ describe("one-time PWA carry-over using the actual OPFS database", () => {
     })
     await ready
     try {
-      await expect(runPwaCarryOver(vi.fn())).rejects.toThrow("Close PodList")
+      await expect(runPwaUpgrade(vi.fn())).rejects.toThrow("Close PodList")
     } finally {
       release()
       await old
     }
     // Simultaneous new loads queue, rather than mistaking each other for a PWA.
-    await Promise.all(Array.from({ length: 4 }, () => runPwaCarryOver(vi.fn())))
+    await Promise.all(Array.from({ length: 4 }, () => runPwaUpgrade(vi.fn())))
   })
 
   it("blocks the app with visible sending/retry status and opens only after acknowledgement", async () => {

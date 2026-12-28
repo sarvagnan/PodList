@@ -298,78 +298,57 @@ class DeviceLibrary(
         val headers = mutableMapOf("Accept" to "application/rss+xml, application/xml, text/xml")
         etag?.let { headers["If-None-Match"] = it }
         lastModified?.let { headers["If-Modified-Since"] = it }
-        var response: PublisherResponse? = http.get(url, headers)
-        val status = response!!.status
-        val responseEtag = response.etag
-        val responseLastModified = response.lastModified
-        val feed = when {
-            !requireBody && status == 304 -> {
-                response = null
-                null
-            }
-            status in 200..299 -> {
-                val body = response.body
-                response = null
-                readPodcastFeed(body)
-            }
-            else -> throw HttpFailure(status)
+        val response = http.get(url, headers)
+        return when {
+            !requireBody && response.status == 304 -> FetchedFeed(null, etag, lastModified)
+            response.status in 200..299 -> FetchedFeed(readPodcastFeed(response.body), response.etag, response.lastModified)
+            else -> throw HttpFailure(response.status)
         }
-        return FetchedFeed(
-            feed = feed,
-            etag = if (status == 304) etag else responseEtag,
-            lastModified = if (status == 304) lastModified else responseLastModified,
-        )
     }
 
     private fun executeClaimedTarget(target: DueFeed, future: CompletableFuture<FeedOutcome>): FeedOutcome {
         var result: FeedOutcome? = null
         var failure: Throwable? = null
+
+        fun commit(write: () -> FeedOutcome): FeedOutcome {
+            val outcome = synchronized(lock) {
+                db.transaction {
+                    val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
+                    if (!active) return@transaction FeedOutcome.Missing
+                    if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
+                    val committed = write()
+                    bumpGeneration(target.id)
+                    committed
+                }
+            }
+            if (outcome != FeedOutcome.Missing && outcome != FeedOutcome.Stale) db.notifyChanged()
+            result = outcome
+            return outcome
+        }
+
         try {
             val fetched = try {
                 fetchAndParse(target.url, target.snapshot.etag, target.snapshot.lastModified)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                var notified = false
-                val outcome = synchronized(lock) {
-                    db.transaction {
-                        val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
-                        if (!active) return@transaction FeedOutcome.Missing
-                        if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
-                        val checks = db.requireWriter().feedChecks
-                        db.execute(
-                            """INSERT INTO $checks (subscription_id, checked_at, failures) VALUES (?, ?, 1)
-                            ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = $checks.failures + 1""",
-                            listOf(target.id, now())
-                        )
-                        if (checks == Writer.Kotlin.feedChecks)
-                            db.execute("UPDATE feed_state SET last_error = ? WHERE subscription_id = ?", listOf(e.message, target.id))
-                        bumpGeneration(target.id)
-                        notified = true
-                        FeedOutcome.Failed(e)
-                    }
-                }
-                if (notified) db.notifyChanged()
-                result = outcome
-                return outcome
-            }
-
-            var notified = false
-            val outcome = synchronized(lock) {
-                db.transaction {
-                    val active = db.query("SELECT 1 FROM subscription WHERE id = ? AND unsubscribed_at IS NULL", listOf(target.id)).isNotEmpty()
-                    if (!active) return@transaction FeedOutcome.Missing
-                    if (!isStillCurrentLocked(target.id, target.generation, target.snapshot)) return@transaction FeedOutcome.Stale
-                    if (fetched.feed != null) store(target.id, fetched.feed)
-                    remember(target.id, fetched.etag, fetched.lastModified)
-                    bumpGeneration(target.id)
-                    notified = true
-                    if (fetched.feed != null) FeedOutcome.Updated else FeedOutcome.NotModified
+                return commit {
+                    val checks = db.requireWriter().feedChecks
+                    db.execute(
+                        """INSERT INTO $checks (subscription_id, checked_at, failures) VALUES (?, ?, 1)
+                        ON CONFLICT(subscription_id) DO UPDATE SET checked_at = excluded.checked_at, failures = $checks.failures + 1""",
+                        listOf(target.id, now())
+                    )
+                    if (checks == Writer.Kotlin.feedChecks)
+                        db.execute("UPDATE feed_state SET last_error = ? WHERE subscription_id = ?", listOf(e.message, target.id))
+                    FeedOutcome.Failed(e)
                 }
             }
-            if (notified) db.notifyChanged()
-            result = outcome
-            return outcome
+            return commit {
+                if (fetched.feed != null) store(target.id, fetched.feed)
+                remember(target.id, fetched.etag, fetched.lastModified)
+                if (fetched.feed != null) FeedOutcome.Updated else FeedOutcome.NotModified
+            }
         } catch (t: Throwable) {
             failure = t
             throw t
@@ -559,6 +538,16 @@ class DeviceLibrary(
         var chaptersFetchedAt: Long?,
     )
 
+    private inline fun visitCandidates(
+        episode: ParsedEpisode,
+        byAudio: Map<String, List<ExistingEpisode>>,
+        byTitlePublished: Map<Pair<String, Long>, List<ExistingEpisode>>,
+        visit: (ExistingEpisode) -> Unit,
+    ) {
+        byAudio[episode.audioUrl]?.forEach(visit)
+        byTitlePublished[episode.title to episode.published]?.forEach(visit)
+    }
+
     private fun store(id: String, feed: ParsedFeed) {
         db.execute("UPDATE subscription SET title = ?, title_folded = ?, author = ?, description = ?, artwork_url = ?, website_url = ? WHERE id = ?", listOf(feed.title, Mentions.fold(feed.title), feed.author, feed.description, feed.artworkUrl, feed.link, id))
         val guids = HashSet<String>(feed.episodes.size * 2)
@@ -600,29 +589,15 @@ class DeviceLibrary(
         // A renamed Episode keeps the ID derived from its former guid.
         val usedIds = existingEpisodes.mapTo(HashSet()) { it.id }
         for (e in feed.episodes) {
-            var existing = byGuid[e.guid]
-            if (existing == null) {
+            val existing = byGuid[e.guid] ?: run {
                 var match: ExistingEpisode? = null
-                var ambiguous = false
-                val audioHits = byAudio[e.audioUrl]
-                if (audioHits != null) {
-                    for (cand in audioHits) {
-                        if (cand.guid in guids) continue
-                        if (match == null) match = cand
-                        else if (match.id != cand.id) { ambiguous = true; break }
-                    }
+                visitCandidates(e, byAudio, byTitlePublished) { candidate ->
+                    if (candidate.guid in guids) return@visitCandidates
+                    val previous = match
+                    if (previous != null && previous.id != candidate.id) return@run null
+                    match = candidate
                 }
-                if (!ambiguous) {
-                    val tpHits = byTitlePublished[e.title to e.published]
-                    if (tpHits != null) {
-                        for (cand in tpHits) {
-                            if (cand.guid in guids) continue
-                            if (match == null) match = cand
-                            else if (match.id != cand.id) { ambiguous = true; break }
-                        }
-                    }
-                }
-                existing = if (ambiguous) null else match
+                match
             }
 
             val episodeId = existing?.id ?: run {

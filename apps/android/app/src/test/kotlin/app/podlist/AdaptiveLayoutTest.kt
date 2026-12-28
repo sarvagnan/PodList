@@ -1549,49 +1549,6 @@ class AdaptiveLayoutTest {
         assertEquals(listOf(15, 30, 45, 60), selected)
     }
 
-    @Test fun replacingASearchRemovesOldActionsUntilTheMatchingResultsArrive() {
-        var query by mutableStateOf("first")
-        var revision by mutableStateOf(1L)
-        val evaluating = mutableListOf<String>()
-        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val latest = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val refresh = kotlinx.coroutines.CompletableDeferred<Unit>()
-        compose.setContent {
-            val requested = query
-            val rows = rememberSearchRows(requested, revision, submitted = 0) {
-                evaluating += requested
-                when {
-                    revision > 1L -> refresh.await()
-                    requested == "slow" -> slow.await()
-                    requested == "latest" -> latest.await()
-                }
-                listOf(mapOf("title" to requested))
-            }
-            Box(Modifier.fillMaxSize()) {
-                rows?.forEach { row -> TextButton(onClick = {}) { Text(row["title"] as String) } }
-            }
-        }
-        compose.onNodeWithText("first").assertIsDisplayed()
-        compose.runOnIdle { query = "slow" }
-        compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(500)
-        compose.runOnIdle { assertEquals("slow", evaluating.last()) }
-        compose.onNodeWithText("first").assertDoesNotExist()
-        compose.runOnIdle { query = "latest" }
-        compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(500)
-        compose.runOnIdle { assertEquals("latest", evaluating.last()) }
-        compose.runOnIdle { slow.complete(Unit) }
-        compose.onNodeWithText("slow").assertDoesNotExist()
-        compose.onNodeWithText("latest").assertDoesNotExist()
-        compose.runOnIdle { latest.complete(Unit) }
-        compose.waitForIdle()
-        compose.onNodeWithText("latest").assertIsDisplayed()
-        compose.runOnIdle { revision++ }
-        compose.onNodeWithText("latest").assertIsDisplayed()
-        compose.runOnIdle { refresh.complete(Unit) }
-    }
-
     @Test fun settingsFeedbackLivesInOnePaneAndKeepsRowsClear() {
         val feedback = SheetFeedback(androidx.compose.material3.SnackbarHostState())
         var show by mutableStateOf(false)

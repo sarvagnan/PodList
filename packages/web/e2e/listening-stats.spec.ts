@@ -1,9 +1,8 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
-import { startDemo } from "../ui-flows/demo.mjs"
+import { type Demo, startDemo } from "../ui-flows/demo.mjs"
 import { heard, watchAudio } from "./support/recovery.ts"
 
-let demo: { base: string; stop: () => void }
+let demo: Demo
 test.afterEach(() => demo?.stop())
 
 test("real playback records a permanent listening total without counting a skip", async ({

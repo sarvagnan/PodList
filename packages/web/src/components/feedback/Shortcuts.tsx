@@ -1,6 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog"
 import { X } from "lucide-react"
-import { useEffect, useState } from "react"
 import { useBackLayers } from "../../lib/backLayers.ts"
 import { wrapTab } from "../../lib/focusTrap.ts"
 
@@ -61,50 +60,16 @@ const groups: ReadonlyArray<{
   }
 ]
 
-const typing = (el: Element | null) =>
-  el instanceof HTMLElement &&
-  (el.isContentEditable ||
-    el instanceof HTMLTextAreaElement ||
-    el instanceof HTMLSelectElement ||
-    (el instanceof HTMLInputElement && !["checkbox", "radio", "range", "button"].includes(el.type)))
-
 export function Shortcuts({
-  open: controlledOpen,
+  open,
   onOpenChange
 }: {
-  readonly open?: boolean
-  readonly onOpenChange?: (open: boolean) => void
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
 }) {
-  const [internalOpen, setInternalOpen] = useState(false)
-  const controlled = controlledOpen !== undefined
-  const open = controlled ? controlledOpen : internalOpen
-  const setOpen = (next: boolean) => {
-    if (!controlled) setInternalOpen(next)
-    onOpenChange?.(next)
-  }
-  useBackLayers(open ? 1 : 0, () => setOpen(false))
-  useEffect(() => {
-    if (controlled) return
-    const show = () => setInternalOpen(true)
-    const onKey = (event: KeyboardEvent) => {
-      if (
-        event.key === "/" &&
-        (event.metaKey || event.ctrlKey) &&
-        !typing(document.activeElement)
-      ) {
-        event.preventDefault()
-        setInternalOpen(true)
-      }
-    }
-    document.addEventListener("podlist:shortcuts", show)
-    document.addEventListener("keydown", onKey)
-    return () => {
-      document.removeEventListener("podlist:shortcuts", show)
-      document.removeEventListener("keydown", onKey)
-    }
-  }, [controlled])
+  useBackLayers(open ? 1 : 0, () => onOpenChange(false))
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/40 transition-opacity data-[ending-style]:opacity-0 data-[starting-style]:opacity-0" />
         <Dialog.Popup

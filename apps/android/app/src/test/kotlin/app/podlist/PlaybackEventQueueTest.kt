@@ -25,18 +25,17 @@ class PlaybackEventQueueTest {
         val tick: () -> Unit = { handled += "tick" }
 
         repeat(100) { events.tick() }
-        events.refresh()
-        events.transition { handled += "boundary" }
+        repeat(100) { events.refresh() }
         events.command { handled += "pause" }
         events.command { handled += "seek" }
 
         withTimeout(2_000) {
-            repeat(5) { events.next(refresh, tick)() }
+            repeat(4) { events.next(refresh, tick)() }
             assertNull(withTimeoutOrNull(50) { events.next(refresh, tick) })
             events.command { handled += "play" }
             events.next(refresh, tick)()
         }
-        assertEquals(listOf("pause", "seek", "boundary", "refresh", "tick", "play"), handled)
+        assertEquals(listOf("pause", "seek", "refresh", "tick", "play"), handled)
     }
 
     @Test fun tickPersistenceDoesNotBlockTransportAndSurvivesItsCaller() = runBlocking {

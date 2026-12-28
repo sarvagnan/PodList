@@ -193,8 +193,7 @@ const setEpisodeState = (
   return { ...episodeStates, [episodeId]: value }
 }
 
-const replace = (state: State, patch: Partial<ConstructorParameters<typeof State>[0]>) =>
-  cloneState(state, patch)
+const replace = cloneState
 
 /**
  * Applies one change. A change whose target no longer exists, or that would break

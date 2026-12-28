@@ -302,8 +302,12 @@ export const rowsToState = (rows: StoredStateRows): State => {
     return row.value
   }
   const optional = (key: string) => rows.setting.find((s) => s.key === key)?.value
+  const listeningLog = optional("listeningLog")
   const audio = optional("audioSettings")
   const choices = optional("playChoices")
+  const trash = optional("trash")
+  const trashDays = optional("trashDays")
+  const feedRefreshMinutes = optional("feedRefreshMinutes")
   return new State({
     playlists: byOrdinal(rows.playlist).map((r) => Schema.decodeSync(PlaylistJson)(r.doc)),
     views: byOrdinal(rows.view).map((r) => Schema.decodeSync(ViewJson)(r.doc)),
@@ -326,24 +330,20 @@ export const rowsToState = (rows: StoredStateRows): State => {
         ...(r.since == null ? {} : { since: r.since })
       })
     ),
-    ...(optional("listeningLog") === undefined
+    ...(listeningLog === undefined
       ? {}
-      : { listeningLog: Schema.decodeSync(ListeningJson)(optional("listeningLog") ?? "{}") }),
+      : { listeningLog: Schema.decodeSync(ListeningJson)(listeningLog) }),
     activePlaylistId: JSON.parse(setting("activePlaylistId")),
     playbackSettings: Schema.decodeSync(SettingsJson)(setting("playbackSettings")),
     ...(audio === undefined ? {} : { audioSettings: Schema.decodeSync(AudioJson)(audio) }),
     ...(choices === undefined ? {} : { playChoices: Schema.decodeSync(PlayChoicesJson)(choices) }),
-    ...(optional("trash") === undefined
-      ? {}
-      : { trash: Schema.decodeSync(TrashJson)(optional("trash") ?? "[]") }),
-    ...(optional("trashDays") === undefined
-      ? {}
-      : { trashDays: JSON.parse(optional("trashDays") ?? "30") }),
-    ...(optional("feedRefreshMinutes") === undefined
+    ...(trash === undefined ? {} : { trash: Schema.decodeSync(TrashJson)(trash) }),
+    ...(trashDays === undefined ? {} : { trashDays: JSON.parse(trashDays) }),
+    ...(feedRefreshMinutes === undefined
       ? {}
       : {
           feedRefreshMinutes: Schema.decodeUnknownSync(FeedRefreshMinutes)(
-            JSON.parse(optional("feedRefreshMinutes") ?? "30")
+            JSON.parse(feedRefreshMinutes)
           )
         })
   })

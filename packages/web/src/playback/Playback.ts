@@ -1268,16 +1268,17 @@ export class Playback extends Context.Service<
 
         const saveSpeed = (speed: number, how: typeof speedFor) =>
           Effect.gen(function* () {
-            const own = loaded?.override.speed
+            const entry = loaded
+            const own = entry?.override.speed
             // Without a word on what it is for, from another Device: whichever this Episode goes by.
             const scope = how?.scope ?? (own === undefined ? "all" : "podcast")
-            const podcast = scope === "podcast" ? (loaded?.subscriptionId ?? null) : null
+            const podcast = scope === "podcast" ? (entry?.subscriptionId ?? null) : null
             // Its own speed still applies to this podcast.
             if (podcast !== null || own === undefined) {
               savedSpeed = speed
               yield* give({ _tag: "SetSpeed", speed })
             }
-            if (podcast === null) {
+            if (scope === "all") {
               const { playbackSettings } = yield* SubscriptionRef.get(engine.state)
               if (playbackSettings.speed === speed) return
               yield* engine.record(
@@ -1290,15 +1291,21 @@ export class Playback extends Context.Service<
               )
               return
             }
-            if (loaded === null) return
-            const { override, threshold } = yield* engine.playbackEpisode(loaded.episodeId)
+            if (entry === null || podcast === null) return
+            const { subscriptionId, override, threshold } = yield* engine.playbackEpisode(
+              entry.episodeId
+            )
+            // This edit replaces every preference. A failed read has no subscription.
+            if (subscriptionId !== podcast) return
             const { speed: _speed, ...rest } = override
             // The speed of all podcasts needs no copy here.
             const { playbackSettings } = yield* SubscriptionRef.get(engine.state)
             const next = how?.clear || speed === playbackSettings.speed ? rest : { ...rest, speed }
-            replacedSettings.push(override, loaded.override)
-            loaded = { ...loaded, override: next }
-            yield* publish(undefined)
+            if (loaded?.subscriptionId === podcast && sameEntry(loaded, entry)) {
+              replacedSettings.push(override, loaded.override)
+              loaded = { ...loaded, override: next }
+              yield* publish(undefined)
+            }
             yield* engine.record(
               decodeChange({
                 _tag: "SetSubscriptionOverrides",

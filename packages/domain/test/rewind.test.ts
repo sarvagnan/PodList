@@ -1,15 +1,9 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Operation, PlaybackSettings, State, TimelineRules, Units } from "../src/index.ts"
+import { initialState } from "../scripts/protocol.ts"
+import { Operation, State, TimelineRules, Units } from "../src/index.ts"
 
-const s0 = State.initial(
-  new PlaybackSettings.PlaybackSettings({
-    speed: 1,
-    skipIntro: Units.Seconds.make(0),
-    skipOutro: Units.Seconds.make(0),
-    volumeBoost: false
-  })
-)
+const s0 = initialState()
 const min = (m: number) => Units.EpochMillis.make(1_793_750_400_000 + m * 60_000)
 
 let n = 0

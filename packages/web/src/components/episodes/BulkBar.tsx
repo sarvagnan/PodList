@@ -2,7 +2,7 @@ import { useAtomSet, useAtomValue } from "@effect/atom-react"
 import { Check, ListEnd, ListPlus, ListStart, Star, X } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { bulkActionAtom, nextLastTargetAtom } from "../../app/episodeActions.ts"
-import { useAppState } from "../../app/hooks.ts"
+import { nextLastPlaylist, useAppState } from "../../app/hooks.ts"
 import type { EpisodeAction } from "../../lib/episodeActions.ts"
 import { focusAfterRowsGo } from "../../lib/focusAfterRemoval.ts"
 import { Tip } from "../feedback/Tip.tsx"
@@ -49,9 +49,7 @@ export function BulkBar({
   const chosen = useAtomValue(nextLastTargetAtom)
   const run = useAtomSet(bulkActionAtom, { mode: "promise" })
   const confirm = useConfirm()
-  const target =
-    state?.playlists.find((p) => p.id === chosen) ??
-    state?.playlists.find((p) => p.id === state.activePlaylistId)
+  const target = nextLastPlaylist(state, chosen)
   const n = selected.length
   const allStarred = selected.every((id) => state?.episodeStates[id]?.starred)
   const allPlayed = selected.every((id) => state?.episodeStates[id]?.played != null)

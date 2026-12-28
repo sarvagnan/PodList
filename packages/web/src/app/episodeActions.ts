@@ -166,11 +166,7 @@ export const nextLastTargetAtom = Atom.make<string | null>(nextLastTarget.get())
 
 /** Creating and filling a Playlist is one user step, including Undo (pod-1jt). */
 export const createAndAddAtom = runtime.fn(
-  (input: {
-    readonly name: string
-    readonly episodeIds: ReadonlyArray<string>
-    readonly placement: "next" | "last"
-  }) =>
+  (input: { readonly name: string; readonly episodeIds: ReadonlyArray<string> }) =>
     Effect.gen(function* () {
       const engine = yield* DataLayer
       const state = yield* SubscriptionRef.get(engine.state)

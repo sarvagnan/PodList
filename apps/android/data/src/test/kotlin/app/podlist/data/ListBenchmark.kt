@@ -64,7 +64,7 @@ object ListBenchmark {
             if (!file.exists()) Files.copy(source, file)
             return LocalDatabase(file.toString()).also { PortableLibrary.attach(it, null as String?, keep = lent); check((it.portable != null) == lent) }
         }
-        fun time(name: String, before: (LocalDatabase) -> Unit = {}, read: (LocalDatabase, Int) -> String) {
+        fun time(name: String, read: (LocalDatabase, Int) -> String) {
             if (only != null && only !in name) return
             val times = Times(); val given = StringBuilder()
             val databases = listOf(open(false), open(true))
@@ -73,7 +73,6 @@ object ListBenchmark {
                 for (round in 0..rounds) {
                     val answers = arrayOfNulls<String>(2)
                     for (lent in if (round % 2 == 0) listOf(0, 1) else listOf(1, 0)) {
-                        before(databases[lent])
                         val (answer, took) = measureTimedValue { read(databases[lent], round) }
                         answers[lent] = answer
                         if (round > 0) (if (lent == 1) times.rust else times.kotlin) += took
@@ -81,7 +80,7 @@ object ListBenchmark {
                     check(answers[0] == answers[1]) { "$name differs in round $round" }
                     given.append(answers[1])
                 }
-            } finally { databases.forEach { it.portable?.close(); it.close() } }
+            } finally { databases.forEach { it.close() } }
             report("${name.padEnd(34)} kotlin ${times.kotlin.cell()}  rust ${times.rust.cell()}  ${digest(given.toString())}")
         }
         fun LocalDatabase.PagedRows.text() = "$totalCount" + rows.joinToString("") { "${it["id"]}${it["title"]}${it["played_at"]}${it["starred"]}" }
@@ -115,7 +114,7 @@ object ListBenchmark {
             val lent = db.portable != null
             LocalDatabase(work.resolve(if (lent) "lent.sqlite" else "kotlin.sqlite").toString()).use { fresh ->
                 PortableLibrary.attach(fresh, null as String?, keep = lent)
-                try { fresh.listPaged(View("v", "v", ViewFilter(played = PlayedFilter.Unplayed), ViewSort.PublishedDesc, null), Now + round, Page).text() } finally { fresh.portable?.close() }
+                fresh.listPaged(View("v", "v", ViewFilter(played = PlayedFilter.Unplayed), ViewSort.PublishedDesc, null), Now + round, Page).text()
             }
         })
     }

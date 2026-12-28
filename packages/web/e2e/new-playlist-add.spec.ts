@@ -1,12 +1,7 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 for (const placement of ["Next", "Last"]) {
   test(`adds an Episode to a new Playlist with Play ${placement}, validates its name and undoes in one step`, async ({

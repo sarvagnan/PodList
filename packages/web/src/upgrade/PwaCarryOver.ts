@@ -3,9 +3,7 @@ import { Effect, Layer, Schema } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
 import { SqlClient } from "effect/sql"
 import { Transport } from "../sync/Transport.ts"
-import { journalKey, legacyFiles, retirePwa, withPwaCarryOverLocks } from "./legacyFiles.ts"
-
-export { hasLegacyPwaFiles, legacyFiles, retirePwa } from "./legacyFiles.ts"
+import { journalKey, legacyFiles, retirePwa } from "./legacyFiles.ts"
 
 const operationJson = Schema.fromJsonString(Operation.Operation)
 const completedKey = "webCarryOverDone"
@@ -132,8 +130,3 @@ export const carryOverPwa = (report: (pending: number) => void, databaseName = "
 /** Run carry-over assuming the caller already holds the PWA carry-over Web Locks. */
 export const carryOverLockedPwa = (report: (pending: number) => void) =>
   Effect.runPromise(carryOverPwa(report).pipe(Effect.provide(Transport.layerHttp(location.origin))))
-
-/** Serialize new tabs with each other AND with any still-running old PWA. */
-export async function runPwaCarryOver(report: (pending: number) => void) {
-  await withPwaCarryOverLocks(() => carryOverLockedPwa(report))
-}

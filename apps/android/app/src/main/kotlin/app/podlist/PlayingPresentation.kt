@@ -225,7 +225,6 @@ private fun OtherChoices(playing: Boolean, controllable: Boolean, model: AppMode
 /** Play was pressed here while another Device plays. Nothing has changed yet. */
 @Composable
 internal fun PlayingQuestionSheet(question: CorePlayingQuestion, view: CorePlayingView, session: Session, model: AppModel) {
-    val here = episodeTitle(question.here, session)
     val there = episodeTitle(question.there, session)
     val controllable = (view.bar as? CorePlayingBar.PlayingOn)?.canControl != false
     fun choose(choice: CorePlayingChoice) = model.playing.choose(choice)
@@ -236,7 +235,7 @@ internal fun PlayingQuestionSheet(question: CorePlayingQuestion, view: CorePlayi
                 Modifier.fillMaxWidth().semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             Text(there, Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (!question.sameEpisode) Text(stringResource(R.string.playing_where, here), Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            if (!question.sameEpisode) Text(stringResource(R.string.playing_where, episodeTitle(question.here, session)), Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
             val wide = Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(min = 56.dp)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {

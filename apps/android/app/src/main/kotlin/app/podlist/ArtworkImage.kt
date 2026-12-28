@@ -461,10 +461,6 @@ internal fun ensureArtworkCacheFile(
     return file.takeIf { it.exists() } ?: largerCachedArtworkFiles(context, source, url, bucket, direct).firstOrNull()
 }
 
-/** Blocking: the cached Artwork, else fetched (deduplicated across concurrent callers), decoded at bucketed [pixels] and stored as WebP. Null when unavailable. */
-internal fun fetchArtwork(context: Context, source: LibrarySource, url: String, pixels: Int, direct: Boolean = false): Bitmap? =
-    fetchArtworkEntry(context, source, url, pixels, direct)?.bitmap
-
 // Keep a feed recognizable across the directory, the queue and playback.
 // Initials remain legible in the clear centre, even on a small monochrome tile.
 private val coverInks = listOf(

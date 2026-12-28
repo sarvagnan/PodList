@@ -1,14 +1,9 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
 // First run: an empty Library gets starter Views and an introduction that can be skipped.
 
-let demo: { base: string; stop: () => void; fixtures: string }
-test.beforeEach(async () => {
-  demo = await startDemo({ empty: true })
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest({ empty: true })
 
 test("a new Library starts with Views and an introduction; adding a podcast ends it", async ({
   page

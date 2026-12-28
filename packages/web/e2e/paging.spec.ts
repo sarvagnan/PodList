@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
 import { startDemo } from "../ui-flows/demo.mjs"
 
 test("Down crosses a server page boundary without another scroll", async ({ page }) => {

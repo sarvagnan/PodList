@@ -1,14 +1,9 @@
 import { expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
 // The View editor and Search (docs/design/ui-layout.md › View editor and Search).
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 const rows = (page: Page) => page.locator("main [role=row]")
 

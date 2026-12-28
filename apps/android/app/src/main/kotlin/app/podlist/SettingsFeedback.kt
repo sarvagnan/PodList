@@ -21,7 +21,7 @@ private fun Context.speed(value: Double) = getString(R.string.speed_value, java.
         minimumFractionDigits = 1; maximumFractionDigits = 2; isGroupingUsed = false
     }.format(value))
 
-private fun SettingKey.title(): Int = when (this) {
+internal fun SettingKey.title(): Int = when (this) {
     SettingKey.Speed -> R.string.speed
     SettingKey.SkipIntro -> R.string.m4_skip_intro
     SettingKey.SkipOutro -> R.string.m4_skip_outro

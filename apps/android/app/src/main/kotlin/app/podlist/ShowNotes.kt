@@ -66,8 +66,6 @@ internal fun clearShowNotesCache() {
     showNotesCache.evictAll()
 }
 
-internal fun showNotesCacheSizeBytes(): Int = showNotesCache.size()
-
 @Composable
 internal fun showNotes(html: String): AnnotatedString {
     if (html.isEmpty()) return EmptyAnnotatedString
@@ -234,7 +232,7 @@ private fun parseShowNotesHtml(html: String, typography: Typography, links: Text
                         }
 
                         when (classifyTag(html, nameStart, tagLen)) {
-                            TagKind.H1, TagKind.H2, TagKind.H3, TagKind.H4, TagKind.H5, TagKind.H6 -> {
+                            TagKind.HEADING -> {
                                 val level = html[nameStart + 1] - '0'
                                 closeListItemLine()
                                 if (!closing) {
@@ -439,7 +437,7 @@ private fun parseShowNotesHtml(html: String, typography: Typography, links: Text
     }.toAnnotatedString()
 }
 
-private enum class TagKind { H1, H2, H3, H4, H5, H6, BLOCK, BR, BOLD, ITALIC, UL, OL, LI, LINK, OTHER }
+private enum class TagKind { HEADING, BLOCK, BR, BOLD, ITALIC, UL, OL, LI, LINK, OTHER }
 
 private fun isAsciiSpace(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000c'
 private fun isAsciiLetter(c: Char): Boolean = (c in 'a'..'z') || (c in 'A'..'Z')
@@ -504,14 +502,7 @@ private fun classifyTag(src: String, start: Int, len: Int): TagKind = when (len)
             c0 == 'u' && c1 == 'l' -> TagKind.UL
             c0 == 'o' && c1 == 'l' -> TagKind.OL
             c0 == 'l' && c1 == 'i' -> TagKind.LI
-            c0 == 'h' && c1 in '1'..'6' -> when (c1) {
-                '1' -> TagKind.H1
-                '2' -> TagKind.H2
-                '3' -> TagKind.H3
-                '4' -> TagKind.H4
-                '5' -> TagKind.H5
-                else -> TagKind.H6
-            }
+            c0 == 'h' && c1 in '1'..'6' -> TagKind.HEADING
             else -> TagKind.OTHER
         }
     }
@@ -525,7 +516,7 @@ private fun extractHref(html: String, start: Int, end: Int): String? {
     var p = start
     while (p < end) {
         while (p < end && (isAsciiSpace(html[p]) || html[p] == '/')) p++
-        if (p >= end) return null
+        if (p >= end || html[p] == '>') return null
         val nameStart = p
         while (p < end && !isAsciiSpace(html[p]) && html[p] != '=' && html[p] != '>') p++
         val nameLen = p - nameStart

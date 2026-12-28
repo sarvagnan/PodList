@@ -560,7 +560,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
     val trashCount = rememberAvailableTrash(data.state).size
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val columns = directoryColumns(layout.style, maxWidth, LocalDensity.current.fontScale)
-    val directoryRows = remember(directory, columns) { directoryRows(directory, columns) }
+    val directoryRows = remember(directory, columns) { directory.chunked(columns) }
     val keys = remember(destination, data, session.deviceId, hasOpmlProgress, inlineGuide, showHeader, directoryRows) {
         buildList {
             when (destination) {
@@ -678,7 +678,6 @@ private fun Detail(route: String?, data: ScreenData, session: Session, nameFocus
                 data,
                 session,
                 open,
-                empty = R.string.no_matches,
                 hasMore = data.episodes.size < data.totalEpisodeCount,
                 onLoadMore = onLoadMore,
                 partial = data.partial,
@@ -711,7 +710,6 @@ internal fun EpisodeList(
     data: ScreenData,
     session: Session,
     open: (String) -> Unit,
-    empty: Int,
     hasMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
     /** [rows] are the first of a list that is still being read. */
@@ -747,7 +745,6 @@ internal fun EpisodeList(
     }
     EpisodeResults(list, listKeys, Modifier.fillMaxSize().listSelectionKeys(selection)) {
         if (summary != null) item(key = "summary", contentType = "summary") { Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = ListHeaderGap), verticalArrangement = Arrangement.spacedBy(8.dp)) { summary() } }
-        if (rows.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(empty) }
         items(rows, key = { it["id"] as String }, contentType = { "episode" }) { row ->
             val episodeId = row["id"] as String
             val onClick = remember(open, episodeId) { { open("episode:$episodeId") } }
@@ -1111,11 +1108,10 @@ internal fun SubscriptionSelectionRow(tabletop: Boolean, selected: Boolean, open
 }
 
 @Composable
-internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, actionLabel: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)?) {
+internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, actionLabel: String? = null, onClick: (() -> Unit)?) {
     val background = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
     ListItem(colors = ListItemDefaults.colors(containerColor = background),
         modifier = Modifier.keyboardOutline().selectionMark(selected).clickable(enabled = onClick != null, onClickLabel = actionLabel) { onClick?.invoke() }.semantics { this.selected = selected }, content = { Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = subtitle.takeIf { it.isNotBlank() }?.let { { Text(it) } },
-        trailingContent = trailing,
         leadingContent = if (session != null) { { ArtworkImage(session, artwork, placeholderTitle = title, subscriptionId = subscriptionId) } } else icon?.let { { Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Icon(painterResource(it), null) } } })
     ContentDivider()
 }

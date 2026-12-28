@@ -1,10 +1,10 @@
 import { Effect } from "effect"
 import { Atom } from "effect/reactivity"
 import { DataLayer } from "../data/DataLayer.ts"
-import { pageControls } from "../data/PagedRead.ts"
 import { LibraryClient } from "../library/LibraryClient.ts"
 import { opmlImport } from "../library/OpmlImport.ts"
 import { getCoreWasm } from "../platform/CoreWasm.ts"
+import { allSubscriptions } from "./runFeedRefresh.ts"
 import { runtime } from "./runtime.ts"
 
 // Library actions. Each asks the server, then syncs at once so the new Subscription
@@ -42,12 +42,8 @@ export const opmlCommandAtom = runtime
         const data = yield* DataLayer
         const services = yield* Effect.context<LibraryClient | DataLayer>()
         const known = async () => {
-          let items = await Effect.runPromise(data.subscriptions)
-          for (;;) {
-            const more = pageControls(items)?.more
-            if (!more) return new Set(items.map((s) => s.feedUrl))
-            items = await more()
-          }
+          const items = await Effect.runPromise(allSubscriptions(data))
+          return new Set(items.map((s) => s.feedUrl))
         }
         if (typeof command !== "string") {
           yield* Effect.promise(() => opmlImport.select(command, known))
@@ -68,12 +64,7 @@ export const opmlCommandAtom = runtime
 export const exportOpmlAtom = runtime.fn(() =>
   Effect.gen(function* () {
     const data = yield* DataLayer
-    let items = yield* data.subscriptions
-    for (;;) {
-      const more = pageControls(items)?.more
-      if (!more) break
-      items = yield* Effect.tryPromise(() => more())
-    }
+    const items = yield* allSubscriptions(data)
     const core = getCoreWasm()
     if (core) {
       return core.writeOpml(items.map((s) => ({ title: s.title, feedUrl: s.feedUrl })))

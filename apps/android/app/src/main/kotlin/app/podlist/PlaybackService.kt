@@ -187,11 +187,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
 
     override fun onCreate() {
         super.onCreate()
-        val http = AuthorizedHttpDataSourceFactory(
-            originProvider = { (loadedSession ?: model.session.value)?.source?.server?.origin },
-            connectTimeoutMs = 10_000,
-            readTimeoutMs = 20_000,
-        )
+        val http = AuthorizedHttpDataSourceFactory { (loadedSession ?: model.session.value)?.source?.server?.origin }
         streams = StreamCache(this, http)
         scope.launch(Dispatchers.IO) { runCatching { streams.deleteEarlier() } }
         audio = ExoPlayer.Builder(this, PodcastRenderers(this, processor))

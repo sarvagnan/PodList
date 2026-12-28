@@ -113,7 +113,6 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
         var waiting = emptyList<Episode>()
         var deferredSearch = false
         var lastNotifiedAt = System.nanoTime()
-        var dirty = false
         while (true) {
             val page = ProtocolJson.decodeFromString<LibraryPage>(transport.request("GET", "/api/library/changes?since=$cursor", null))
             require(page.cursor >= cursor && (!page.more || page.cursor > cursor)) { "Library cursor did not advance" }
@@ -141,7 +140,6 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
                 received += ready.size
                 initialPage(received)
             }
-            dirty = true
             cursor = page.cursor
             if (!page.more) break
             // Avoid a per-page UI query storm on multi-page syncs. During initial
@@ -152,12 +150,11 @@ class SyncClient(private val db: LocalDatabase, private val transport: SyncTrans
                 if (now - lastNotifiedAt >= 3_000_000_000L) {
                     db.notifyChanged()
                     lastNotifiedAt = now
-                    dirty = false
                 }
             }
         }
         if (waiting.isNotEmpty()) throw SyncResponseFailure()
-        if (dirty) db.notifyChanged()
+        db.notifyChanged()
     }
 }
 

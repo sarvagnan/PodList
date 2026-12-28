@@ -2,6 +2,7 @@ import {
   defaultRangeExtractor,
   useVirtualizer,
   useWindowVirtualizer,
+  type ReactVirtualizer,
   type VirtualItem
 } from "@tanstack/react-virtual"
 import {
@@ -382,6 +383,93 @@ function VirtualListBody({
   )
 }
 
+function indexEntries(ids: readonly string[]) {
+  const map = new Map<string, number>()
+  for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
+  return map
+}
+
+function useEntryLayout(
+  memoryKey: string,
+  drawer: boolean,
+  ids: readonly string[],
+  savedIds = ids,
+  active: string | null = null
+) {
+  const savedIndexById = useMemo(() => indexEntries(savedIds), [savedIds])
+  const indexById = useMemo(
+    () => (ids === savedIds ? savedIndexById : indexEntries(ids)),
+    [ids, savedIds, savedIndexById]
+  )
+  const root = useRef<HTMLDivElement>(null)
+  const containerWidthRef = useRef<number | null>(null)
+  const [initialSnapshot] = useState<StoredVirtualSnapshot>(() =>
+    readInitialSnapshot(makeStorageKey(drawer, memoryKey))
+  )
+  const listRef = useRef<AnyVirtualList | null>(null)
+  const onWidthChange = useCallback(() => {
+    listRef.current?.measure()
+  }, [])
+  const { margin, refreshMargin } = useMeasuredMargin(
+    root,
+    drawer,
+    memoryKey,
+    containerWidthRef,
+    onWidthChange,
+    initialSnapshot.containerWidth
+  )
+  const [dragged, setDragged] = useState<string | null>(null)
+  const [focused, setFocused] = useState<string | null>(null)
+  const options = {
+    count: ids.length,
+    initialMeasurementsCache: initialSnapshot.items,
+    estimateSize: () => (drawer ? 72 : 88),
+    getItemKey: (index: number) => ids[index] ?? index,
+    overscan: 2,
+    directDomUpdates: true,
+    useFlushSync: false,
+    measureElement: drawer ? measureDrawerElement : measureWindowElement,
+    scrollMargin: margin,
+    rangeExtractor: (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const base = defaultRangeExtractor(range)
+      if (dragged === null && active === null && focused === null) return base
+      const indexes = new Set(base)
+      for (const id of [dragged, active, focused]) {
+        const index = id === null ? -1 : (indexById.get(id) ?? -1)
+        if (index >= 0) indexes.add(index)
+      }
+      return indexes.size === base.length ? base : [...indexes].sort((a, b) => a - b)
+    }
+  }
+  return {
+    options,
+    listRef,
+    containerWidthRef,
+    refreshMargin,
+    indexById,
+    body: { root, margin, setDragged, setFocused, savedIndexById }
+  }
+}
+
+function useEntryScroller<T extends Window | HTMLElement>(
+  list: ReactVirtualizer<T, Element>,
+  scroller: Ref<EntryScroller> | undefined,
+  refreshMargin: () => number,
+  activeIndex?: number
+) {
+  const scrollToIndex = useCallback(
+    (index: number) => {
+      list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
+      list.scrollToIndex(index, { align: "auto" })
+    },
+    [list, refreshMargin]
+  )
+  useLayoutEffect(() => {
+    if (activeIndex !== undefined) scrollToIndex(activeIndex)
+  }, [activeIndex, scrollToIndex])
+  useImperativeHandle(scroller, () => ({ scrollToIndex }), [scrollToIndex])
+}
+
 function WindowVirtualSortableList({
   ids: savedIds,
   memoryKey,
@@ -392,77 +480,18 @@ function WindowVirtualSortableList({
   scroller,
   grid
 }: Omit<VirtualSortableListProps, "drawer">) {
-  const keyboard = useKeyboardReorder({ ids: savedIds, label, onMove, enabled: true })
+  const keyboard = useKeyboardReorder({ ids: savedIds, label, onMove })
   const ids = keyboard.ids
-  const savedIndexById = useMemo(() => {
-    const map = new Map<string, number>()
-    for (let i = 0; i < savedIds.length; i++) map.set(savedIds[i]!, i)
-    return map
-  }, [savedIds])
-  const indexById = useMemo(() => {
-    if (ids === savedIds) return savedIndexById
-    const map = new Map<string, number>()
-    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
-    return map
-  }, [ids, savedIds, savedIndexById])
-  const root = useRef<HTMLDivElement>(null)
-  const containerWidthRef = useRef<number | null>(null)
-  const [initialSnapshot] = useState<StoredVirtualSnapshot>(() =>
-    readInitialSnapshot(makeStorageKey(false, memoryKey))
+  const layout = useEntryLayout(memoryKey, false, ids, savedIds, keyboard.active)
+  const list = useWindowVirtualizer({ ...layout.options, initialOffset: () => window.scrollY })
+  layout.listRef.current = list
+  useEntryScroller(
+    list,
+    scroller,
+    layout.refreshMargin,
+    keyboard.active === null ? undefined : layout.indexById.get(keyboard.active)
   )
-  const listRef = useRef<AnyVirtualList | null>(null)
-  const onWidthChange = useCallback(() => {
-    listRef.current?.measure()
-  }, [])
-  const { margin, refreshMargin } = useMeasuredMargin(
-    root,
-    false,
-    memoryKey,
-    containerWidthRef,
-    onWidthChange,
-    initialSnapshot.containerWidth
-  )
-  const [dragged, setDragged] = useState<string | null>(null)
-  const [focused, setFocused] = useState<string | null>(null)
-  const list = useWindowVirtualizer({
-    count: ids.length,
-    initialMeasurementsCache: initialSnapshot.items,
-    estimateSize: () => 88,
-    getItemKey: (index: number) => ids[index] ?? index,
-    overscan: 2,
-    directDomUpdates: true,
-    useFlushSync: false,
-    measureElement: measureWindowElement,
-    scrollMargin: margin,
-    initialOffset: () => window.scrollY,
-    rangeExtractor: (range) => {
-      const base = defaultRangeExtractor(range)
-      if (dragged === null && keyboard.active === null && focused === null) return base
-      const indexes = new Set(base)
-      for (const id of [dragged, keyboard.active, focused]) {
-        const index = id === null ? -1 : (indexById.get(id) ?? -1)
-        if (index >= 0) indexes.add(index)
-      }
-      return indexes.size === base.length ? base : [...indexes].sort((a, b) => a - b)
-    }
-  })
-  listRef.current = list
-  useLayoutEffect(() => {
-    if (keyboard.active !== null) {
-      const idx = indexById.get(keyboard.active)
-      if (idx !== undefined) {
-        list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
-        list.scrollToIndex(idx, { align: "auto" })
-      }
-    }
-  }, [indexById, keyboard.active, list, refreshMargin])
-  usePersistVirtualSnapshot(list, memoryKey, false, containerWidthRef)
-  useImperativeHandle(scroller, () => ({
-    scrollToIndex: (index) => {
-      list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
-      list.scrollToIndex(index, { align: "auto" })
-    }
-  }))
+  usePersistVirtualSnapshot(list, memoryKey, false, layout.containerWidthRef)
   return (
     <KeyboardReorderContext value={keyboard.handle}>
       <span id={keyboard.instructions} className="sr-only">
@@ -475,17 +504,13 @@ function WindowVirtualSortableList({
       </div>
       {/* The grid owns only rows. The reorder instructions and live regions sit beside it. */}
       <VirtualListBody
+        {...layout.body}
         ids={ids}
-        savedIndexById={savedIndexById}
         list={list}
-        margin={margin}
-        root={root}
         grid={grid}
         label={label}
         onMove={onMove}
         rowVersion={rowVersion}
-        setDragged={setDragged}
-        setFocused={setFocused}
       >
         {children}
       </VirtualListBody>
@@ -503,74 +528,25 @@ function DrawerVirtualSortableList({
   scroller,
   grid
 }: Omit<VirtualSortableListProps, "drawer">) {
-  const indexById = useMemo(() => {
-    const map = new Map<string, number>()
-    for (let i = 0; i < ids.length; i++) map.set(ids[i]!, i)
-    return map
-  }, [ids])
-  const root = useRef<HTMLDivElement>(null)
-  const containerWidthRef = useRef<number | null>(null)
-  const [initialSnapshot] = useState<StoredVirtualSnapshot>(() =>
-    readInitialSnapshot(makeStorageKey(true, memoryKey))
-  )
-  const listRef = useRef<AnyVirtualList | null>(null)
-  const onWidthChange = useCallback(() => {
-    listRef.current?.measure()
-  }, [])
-  const { margin, refreshMargin } = useMeasuredMargin(
-    root,
-    true,
-    memoryKey,
-    containerWidthRef,
-    onWidthChange,
-    initialSnapshot.containerWidth
-  )
-  const [dragged, setDragged] = useState<string | null>(null)
-  const [focused, setFocused] = useState<string | null>(null)
+  const layout = useEntryLayout(memoryKey, true, ids)
   const list = useVirtualizer({
-    count: ids.length,
-    initialMeasurementsCache: initialSnapshot.items,
-    estimateSize: () => 72,
-    getItemKey: (index: number) => ids[index] ?? index,
-    overscan: 2,
-    directDomUpdates: true,
-    useFlushSync: false,
-    measureElement: measureDrawerElement,
-    scrollMargin: margin,
-    getScrollElement: () => root.current?.closest<HTMLElement>("[data-drawer-scroll]") ?? null,
-    rangeExtractor: (range) => {
-      const base = defaultRangeExtractor(range)
-      if (dragged === null && focused === null) return base
-      const indexes = new Set(base)
-      for (const id of [dragged, focused]) {
-        const index = id === null ? -1 : (indexById.get(id) ?? -1)
-        if (index >= 0) indexes.add(index)
-      }
-      return indexes.size === base.length ? base : [...indexes].sort((a, b) => a - b)
-    }
+    ...layout.options,
+    getScrollElement: () =>
+      layout.body.root.current?.closest<HTMLElement>("[data-drawer-scroll]") ?? null
   })
-  listRef.current = list
-  usePersistVirtualSnapshot(list, memoryKey, true, containerWidthRef)
-  useImperativeHandle(scroller, () => ({
-    scrollToIndex: (index) => {
-      list.setOptions({ ...list.options, scrollMargin: refreshMargin() })
-      list.scrollToIndex(index, { align: "auto" })
-    }
-  }))
+  layout.listRef.current = list
+  useEntryScroller(list, scroller, layout.refreshMargin)
+  usePersistVirtualSnapshot(list, memoryKey, true, layout.containerWidthRef)
   return (
     <KeyboardReorderContext value={null}>
       <VirtualListBody
+        {...layout.body}
         ids={ids}
-        savedIndexById={indexById}
         list={list}
-        margin={margin}
-        root={root}
         grid={grid}
         label={label}
         onMove={onMove}
         rowVersion={rowVersion}
-        setDragged={setDragged}
-        setFocused={setFocused}
       >
         {children}
       </VirtualListBody>

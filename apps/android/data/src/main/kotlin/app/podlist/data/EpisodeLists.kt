@@ -209,7 +209,7 @@ private fun View.asList(now: Long) = CoreEpisodeList.View(ProtocolJson.encodeToS
 fun LocalDatabase.readPage(view: View, now: Long, limit: Int, read: ListRead = ListRead(), local: Boolean = false,
     early: ((EpisodePage) -> Unit)? = null): EpisodePage? = fromRust(read) { it.list(view.asList(now), limit, read, local, early) }
 
-private const val SummaryColumns = """e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
+internal const val SummaryColumns = """e.id, e.subscription_id, e.title, e.published, e.duration, e.artwork_url, e.audio_url <> '' AS has_audio,
             s.title AS podcast, s.artwork_url AS podcast_artwork_url, s.website_url AS podcast_website_url, s.feed_url AS feed_url,
             st.played_at, COALESCE(st.starred, 0) AS starred"""
 

@@ -9,12 +9,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.unit.dp
 import app.podlist.data.LocalDatabase
-import app.podlist.data.Row
 import app.podlist.data.searchPaged
 import app.podlist.data.withPlaybackDurations
 import app.podlist.domain.*
@@ -156,7 +153,6 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
             data,
             session,
             open,
-            R.string.no_search_matches,
             hasMore = rows.size < totalCount,
             onLoadMore = { searchLimit += DefaultEpisodePageSize },
             partial = paged.partial,

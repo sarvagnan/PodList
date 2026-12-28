@@ -1,28 +1,9 @@
 import { Menu } from "@base-ui/react/menu"
 import { Ellipsis } from "lucide-react"
 import { useId, useRef, useState } from "react"
-import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
+import { focusMenuItem, useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { Tip } from "../feedback/Tip.tsx"
 import { resolveRowCommands, type RowCommands, RowMenuItems } from "./RowMenu.tsx"
-
-const focusMenuItem = (popupId: string, which: "first" | "last") => {
-  const pick = () => {
-    const popup = document.getElementById(popupId)
-    if (!popup) return false
-    const items = [
-      ...popup.querySelectorAll<HTMLElement>(
-        '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"])'
-      )
-    ]
-    const target = which === "last" ? items.at(-1) : items[0]
-    if (!target) return false
-    target.focus()
-    return true
-  }
-  requestAnimationFrame(() => {
-    if (!pick()) requestAnimationFrame(() => void pick())
-  })
-}
 
 /**
  * A row's commands behind a ⋯ button: where there is no right-click (a phone) and no room

@@ -29,6 +29,5 @@ tasks.test {
     systemProperty("podlist.protocol", rootProject.file("../../packages/domain/protocol").absolutePath)
     inputs.dir(rootProject.file("../../packages/domain/protocol"))
     inputs.dir(rootProject.file("build/core-host"))
-    inputs.file(rootProject.file("app/src/main/res/values/strings.xml"))
     testLogging { events("passed", "skipped", "failed") }
 }
