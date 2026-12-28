@@ -84,10 +84,7 @@ pub(super) fn fetch(transport: &impl SyncTransport, id: &str) -> Option<Playback
 
 impl SessionActor {
     pub(super) fn has_entry(&self, playlist: &str, episode: &str) -> bool {
-        self.state
-            .playlists
-            .iter()
-            .any(|p| p.id == playlist && p.entries.iter().any(|e| e.episode_id == episode))
+        self.entry(playlist, episode).is_some()
     }
 
     /// What playing an Episode needs, from the replica or as the server last sent it.

@@ -329,18 +329,14 @@ pub fn parse_json_chapters(raw: &str) -> Vec<Chapter> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let artwork = obj
-            .get("img")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|u| !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://")))
-            .map(|u| Artwork { url: u.to_string() });
-        let url = obj
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|u| !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://")))
-            .map(str::to_string);
+        let http_url = |key: &str| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        };
+        let artwork = http_url("img").map(|u| Artwork { url: u.to_string() });
+        let url = http_url("url").map(str::to_string);
         chapters.push(Chapter {
             start,
             title,

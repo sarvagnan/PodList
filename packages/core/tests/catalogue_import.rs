@@ -2,8 +2,12 @@
 //! like and whatever happens meanwhile.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "scripted/paths.rs"]
+mod paths;
+
+use paths::{BOTH, Through, import};
 use podlist_core::storage::LocalDatabase;
-use podlist_core::sync::{ImportStep, SyncClient, SyncError, SyncTransport};
+use podlist_core::sync::{SyncError, SyncTransport};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -90,38 +94,6 @@ impl SyncTransport for &Server {
             _ => json!({ "cursor": 1, "snapshot": null, "operations": [] }).to_string(),
         })
     }
-}
-
-/// Through a connection that also browses and edits, or one of its own, which reads further ahead.
-#[derive(Clone, Copy, PartialEq)]
-enum Through {
-    Shared,
-    Own,
-}
-
-const BOTH: [Through; 2] = [Through::Shared, Through::Own];
-
-fn import(
-    db: &Mutex<LocalDatabase>,
-    server: impl SyncTransport,
-    through: Through,
-) -> Result<usize, SyncError> {
-    if through == Through::Own {
-        let mut db = db.lock().unwrap();
-        SyncClient::new(server).import(&mut db, "Mac", &mut |_| {})?;
-        return Ok(db
-            .connection()
-            .query_row("SELECT count(*) FROM episode", [], |r| r.get::<_, i64>(0))
-            .unwrap() as usize);
-    }
-    let mut last = 0;
-    SyncClient::new(server).import_with_db_mutex(db, "Phone", &mut |step, received| {
-        assert!(received >= last);
-        if step == ImportStep::Catalogue {
-            last = received;
-        }
-    })?;
-    Ok(last)
 }
 
 fn check(db: &Mutex<LocalDatabase>, server: &Server) {

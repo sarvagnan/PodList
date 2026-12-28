@@ -118,21 +118,8 @@ impl CoreLibrary {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use crate::CoreSecretsStore;
+    use crate::test_support::NoSecrets;
     use podlist_core::domain::types::State;
-
-    struct NoSecrets;
-    impl CoreSecretsStore for NoSecrets {
-        fn read(&self, _: String) -> Result<Option<String>, CoreFfiError> {
-            Ok(None)
-        }
-        fn write(&self, _: String, _: String) -> Result<(), CoreFfiError> {
-            panic!("an edit wrote a credential")
-        }
-        fn delete(&self, _: String) -> Result<(), CoreFfiError> {
-            panic!("an edit deleted a credential")
-        }
-    }
 
     fn edit(change: &str, id: &str) -> CoreEdit {
         CoreEdit {

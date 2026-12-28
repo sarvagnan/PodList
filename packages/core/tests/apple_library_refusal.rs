@@ -169,11 +169,10 @@ fn refusing_an_apple_backup_preserves_its_journal_mode() {
     assert!(profile.files() == before, "refusal changed the backup");
 }
 
-#[test]
-fn every_way_of_migrating_refuses_a_swift_library() {
+fn check_migration_refusal(journal: &str, assert_refused: impl Fn(&StorageError)) {
     let conn = || {
         let conn = Connection::open_in_memory().unwrap();
-        native_library(&conn, "apple_migration");
+        native_library(&conn, journal);
         conn
     };
     for migrate in [schema::migrate_all, |c: &mut Connection| {
@@ -191,6 +190,11 @@ fn every_way_of_migrating_refuses_a_swift_library() {
         assert_eq!(journal, 0);
     }
     assert_refused(&LocalDatabase::from_connection(conn()).err().unwrap());
+}
+
+#[test]
+fn every_way_of_migrating_refuses_a_swift_library() {
+    check_migration_refusal("apple_migration", assert_refused);
 }
 
 /// Older Rust builds ran some or all of their migrations on Swift Libraries. The journal looks
@@ -398,23 +402,9 @@ fn an_android_library_that_is_not_lent_is_refused_without_touching_its_files() {
 
 #[test]
 fn every_way_of_migrating_refuses_an_android_library() {
-    let conn = || {
-        let conn = Connection::open_in_memory().unwrap();
-        native_library(&conn, "android_migration");
-        conn
-    };
-    for migrate in [schema::migrate_all, |c: &mut Connection| {
-        schema::migrate_shared_up_to(c, 1)
-    }] {
-        let mut conn = conn();
-        let error = migrate(&mut conn).unwrap_err().into();
-        assert_android_refused(&error, "hasn't prepared");
-        let journal = "SELECT count(*) FROM sqlite_schema WHERE name = '_podlist_migrations'";
-        let made: i64 = conn.query_row(journal, [], |r| r.get(0)).unwrap();
-        assert_eq!(made, 0);
-    }
-    let error = LocalDatabase::from_connection(conn()).err().unwrap();
-    assert_android_refused(&error, "hasn't prepared");
+    check_migration_refusal("android_migration", |error| {
+        assert_android_refused(error, "hasn't prepared")
+    });
 }
 
 #[test]

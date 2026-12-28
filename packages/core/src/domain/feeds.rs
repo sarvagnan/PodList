@@ -52,7 +52,7 @@ impl std::error::Error for FeedParseError {}
 pub fn parse_duration(raw: Option<&str>) -> Option<f64> {
     let raw = raw?;
     let parts: Vec<&str> = raw.split(':').collect();
-    if parts.is_empty() || parts.len() > 3 {
+    if parts.len() > 3 {
         return None;
     }
     let mut total = 0.0_f64;
@@ -75,11 +75,7 @@ pub fn parse_date(raw: Option<&str>) -> i64 {
     let Some(raw) = raw else {
         return 0;
     };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.bytes().any(|b| b.is_ascii_digit()) {
-        return 0;
-    }
-    let bytes = trimmed.as_bytes();
+    let bytes = raw.trim().as_bytes();
     if bytes.len() >= 10
         && bytes[0..4].iter().all(u8::is_ascii_digit)
         && bytes[4] == b'-'
@@ -200,20 +196,14 @@ fn parse_tz_offset(tz: &[u8]) -> Option<i64> {
         b'Z' | b'z' if tz.len() == 1 => Some(0),
         b'+' | b'-' => {
             let sign = if tz[0] == b'+' { 1i64 } else { -1i64 };
-            if tz.len() == 6 && tz[3] == b':' {
-                let h = parse_fixed_digits(tz, 1, 2)?;
-                let m = parse_fixed_digits(tz, 4, 2)?;
-                if h <= 23 && m <= 59 {
-                    return Some(sign * i64::from(h * 3600 + m * 60));
-                }
-            } else if tz.len() == 5 {
-                let h = parse_fixed_digits(tz, 1, 2)?;
-                let m = parse_fixed_digits(tz, 3, 2)?;
-                if h <= 23 && m <= 59 {
-                    return Some(sign * i64::from(h * 3600 + m * 60));
-                }
-            }
-            None
+            let minutes_at = match tz.len() {
+                5 => 3,
+                6 if tz[3] == b':' => 4,
+                _ => return None,
+            };
+            let h = parse_fixed_digits(tz, 1, 2)?;
+            let m = parse_fixed_digits(tz, minutes_at, 2)?;
+            (h <= 23 && m <= 59).then_some(sign * i64::from(h * 3600 + m * 60))
         }
         _ => {
             let upper: String = tz
@@ -422,61 +412,26 @@ fn decode_entities(raw: &str) -> Cow<'_, str> {
         if j < bytes.len() {
             if bytes[j] == b'#' {
                 j += 1;
-                if j < bytes.len() && matches!(bytes[j], b'x' | b'X') {
+                let radix = if matches!(bytes.get(j), Some(b'x' | b'X')) {
                     j += 1;
-                    let start = j;
-                    let mut cp = 0u32;
-                    let mut overflow = false;
-                    while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
-                        let d = match bytes[j] {
-                            b'0'..=b'9' => (bytes[j] - b'0') as u32,
-                            b'a'..=b'f' => (bytes[j] - b'a' + 10) as u32,
-                            _ => (bytes[j] - b'A' + 10) as u32,
-                        };
-                        if cp > 0x10_ffff {
-                            overflow = true;
-                        } else {
-                            cp = (cp << 4) | d;
-                        }
-                        j += 1;
-                    }
-                    if j > start && bytes.get(j) == Some(&b';') {
-                        matched_end = Some(j + 1);
-                        if !overflow && cp <= 0x10_ffff {
-                            if cp == 0
-                                || (0xd800..=0xdfff).contains(&cp)
-                                || (cp < 32 && !matches!(cp, 9 | 10 | 13))
-                            {
-                                replacement = Some("");
-                            } else if let Some(ch) = char::from_u32(cp) {
-                                replacement = Some(ch.encode_utf8(&mut buf));
-                            }
-                        }
-                    }
+                    16
                 } else {
-                    let start = j;
-                    let mut cp = 0u32;
-                    let mut overflow = false;
-                    while j < bytes.len() && bytes[j].is_ascii_digit() {
-                        if cp > 0x10_ffff {
-                            overflow = true;
-                        } else {
-                            cp = cp * 10 + (bytes[j] - b'0') as u32;
-                        }
-                        j += 1;
+                    10
+                };
+                let start = j;
+                let mut cp = 0u32;
+                while let Some(digit) = bytes.get(j).and_then(|&b| char::from(b).to_digit(radix)) {
+                    if cp <= 0x10_ffff {
+                        cp = cp * radix + digit;
                     }
-                    if j > start && bytes.get(j) == Some(&b';') {
-                        matched_end = Some(j + 1);
-                        if !overflow && cp <= 0x10_ffff {
-                            if cp == 0
-                                || (0xd800..=0xdfff).contains(&cp)
-                                || (cp < 32 && !matches!(cp, 9 | 10 | 13))
-                            {
-                                replacement = Some("");
-                            } else if let Some(ch) = char::from_u32(cp) {
-                                replacement = Some(ch.encode_utf8(&mut buf));
-                            }
-                        }
+                    j += 1;
+                }
+                if j > start && bytes.get(j) == Some(&b';') {
+                    matched_end = Some(j + 1);
+                    if (0xd800..=0xdfff).contains(&cp) || (cp < 32 && !matches!(cp, 9 | 10 | 13)) {
+                        replacement = Some("");
+                    } else if let Some(ch) = char::from_u32(cp) {
+                        replacement = Some(ch.encode_utf8(&mut buf));
                     }
                 }
             } else if bytes[j].is_ascii_alphabetic() {
@@ -1096,10 +1051,9 @@ pub fn normalize_apple_directory_results(
         let Some(feed_url) = obj.get("feedUrl").and_then(Value::as_str) else {
             continue;
         };
-        if standalone && (!is_playable_feed(feed_url) || seen.contains(feed_url)) {
+        if standalone && (!is_playable_feed(feed_url) || !seen.insert(feed_url)) {
             continue;
         }
-        seen.insert(feed_url.to_string());
         let title = if standalone {
             extract_text(obj, "collectionName").unwrap_or_else(|| feed_url.to_string())
         } else {

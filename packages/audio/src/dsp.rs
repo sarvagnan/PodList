@@ -218,9 +218,7 @@ impl Processor {
         let Some(buffer) = scratch.get_mut(..count + 11) else {
             return;
         };
-        let Some((history, frames)) = buffer.split_at_mut_checked(11) else {
-            return;
-        };
+        let (history, frames) = buffer.split_at_mut(11);
         history.copy_from_slice(&self.prior);
         if let Some(r) = right.as_deref() {
             for (dest, (&l, &r)) in frames.iter_mut().zip(left.iter().zip(r)) {

@@ -2,21 +2,26 @@
 //! still being built, and the handover to it, against an in-process server over HTTP.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/profile.rs"]
+mod profile;
+#[path = "support/session.rs"]
+mod session;
+
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
     Change, Entry, Episode, Operation, PlaybackSettings, Playlist, State, Subscription,
 };
 use podlist_core::session::{
-    Command, Episode as Row, Event, Library, OpenedRustSession, Player, RustSession,
-    SessionBackend, SessionConfig,
+    Command, Episode as Row, Event, Library, OpenedRustSession, Player, SessionBackend,
 };
 use podlist_core::storage::LocalDatabase;
+use profile::profile_dir;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use session::open_session;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -441,13 +446,7 @@ struct Session {
 
 impl Session {
     fn open(dir: PathBuf) -> Self {
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(dir.clone()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: None,
-            use_memory_secrets: true,
-        });
+        let opened = open_session(&dir);
         Self {
             opened,
             dir,
@@ -1049,11 +1048,6 @@ fn a_slow_server_shows_the_partial_replica_of_a_saved_profile_meanwhile() {
     release(&server);
     s.list("done", |l| !l.busy && l.total == 1_000);
     s.quit();
-}
-
-fn profile_dir(dir: &Path, origin: &str) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
-    dir.join(format!("server-{}", &hash[..16]))
 }
 
 fn populated_replica(total: usize, pending: bool) -> (Session, Shared) {

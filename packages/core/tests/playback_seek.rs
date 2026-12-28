@@ -264,7 +264,7 @@ fn check_stream(name: &str, bytes: &[u8], targets: &[f64], budget: u64, first: u
 fn a_seek_in_a_constant_mp3_stream_is_exact_and_fetches_little() {
     // Every repetition starts its padding again, so after a few hundred of them, unlike in
     // any real file, a frame would no longer be where the bitrate says.
-    let bare = repeated(untagged(MPEG1), 40);
+    let bare = untagged(MPEG1).repeat(40);
     let targets = [200.0, 7.0, 319.0, 123.456];
     check_stream("MP3 stream", &bare, &targets, 3 * CHUNK, 6 * CHUNK);
 }
@@ -285,7 +285,7 @@ fn a_seek_in_an_m4a_stream_is_exact_and_fetches_little() {
 /// everything before the target.
 #[test]
 fn a_seek_in_an_adts_stream_is_near_and_fetches_little() {
-    let bytes = repeated(ADTS, 60);
+    let bytes = ADTS.repeat(60);
     check_variable("ADTS stream", &bytes, 6.0, true);
 }
 
@@ -293,7 +293,7 @@ fn a_seek_in_an_adts_stream_is_near_and_fetches_little() {
 /// what is before it, and the audio is whole from its first sample.
 #[test]
 fn a_seek_in_a_variable_stream_is_near_and_fetches_little() {
-    let audio = repeated(untagged(VBR), 60);
+    let audio = untagged(VBR).repeat(60);
     check_variable("VBR MP3 with Xing", &vbr::with_xing(&audio), 0.2, false);
     check_variable("VBR MP3 with VBRI", &vbr::with_vbri(&audio), 0.5, false);
     check_variable("VBR MP3 without a tag", &audio, 6.0, true);
@@ -334,7 +334,7 @@ fn check_variable(name: &str, bytes: &[u8], most: f64, unsure_length: bool) {
 
 #[test]
 fn a_seek_into_the_cache_is_the_same_as_one_to_the_host() {
-    let bytes = repeated(untagged(MPEG1), 10);
+    let bytes = untagged(MPEG1).repeat(10);
     let host = Host::new(&bytes, Answer::Ranges, None);
     let dir = Dir::new();
     let (input, _) = host.cached(&dir);
@@ -466,10 +466,7 @@ fn the_clock_does_not_jump_at_a_chapter_or_the_next_track() {
 fn re_opened_downloads_play_the_same_pcm_as_uninterrupted_playback() {
     use podlist_core::playback::AudioInput;
     let dir = Dir::new();
-    for (name, bytes) in [
-        ("mpeg", repeated(untagged(MPEG1), 6)),
-        ("aac", repeated(ADTS, 6)),
-    ] {
+    for (name, bytes) in [("mpeg", untagged(MPEG1).repeat(6)), ("aac", ADTS.repeat(6))] {
         let path = dir.path().join(name);
         std::fs::write(&path, &bytes).unwrap();
         let whole = Heard::of(&mut open(memory(&bytes), 44_100).unwrap(), usize::MAX);

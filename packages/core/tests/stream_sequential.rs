@@ -3,19 +3,30 @@
 #![cfg(feature = "playback")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/stream.rs"]
+mod stream;
+#[path = "support/stream_dir.rs"]
+mod stream_dir;
+#[path = "support/wait.rs"]
+mod wait;
+
 use podlist_core::domain::stream_policy::{MAX_FAILURES, MAX_WHOLE_BYTES, READ_BUDGET};
 use podlist_core::domain::types::{EnhanceSpeech, ResolvedAudioSettings, TrimSilence};
 use podlist_core::playback::stream::{HttpRangeSource, StreamCache, StreamControl, StreamRequest};
 use podlist_core::playback::{AudioDecoder, AudioInput};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use stream::{audio, read_at};
+use stream_dir::Dir;
 use symphonia::core::io::MediaSource;
+use wait::until;
 
+const DIR_PREFIX: &str = "podlist-sequential";
+const PATIENCE: Duration = Duration::from_secs(60);
 /// What the player gets at once from a file that is still arriving.
 const PIECE: usize = 16 * 1024;
 const ALL: u64 = u64::MAX;
@@ -166,34 +177,6 @@ fn answer(
     Ok(())
 }
 
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("podlist-sequential-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn audio(length: usize, seed: usize) -> Vec<u8> {
-    (0..length)
-        .map(|i| (i * 31 + i / 251 + seed) as u8)
-        .collect()
-}
-
-fn read_at(source: &mut HttpRangeSource, at: usize, length: usize) -> io::Result<Vec<u8>> {
-    source.seek(SeekFrom::Start(at as u64))?;
-    let mut out = vec![0; length];
-    source.read_exact(&mut out).map(|()| out)
-}
-
 /// Everything before the first failure, and that failure. The end is not one.
 fn read_to_failure(source: &mut HttpRangeSource) -> (Vec<u8>, io::Error) {
     let (mut out, mut buf) = (Vec::new(), vec![0; 10_000]);
@@ -206,14 +189,6 @@ fn read_to_failure(source: &mut HttpRangeSource) -> (Vec<u8>, io::Error) {
                 return (out, error);
             }
         }
-    }
-}
-
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(Instant::now() < deadline, "waiting for {what}");
-        thread::sleep(Duration::from_millis(5));
     }
 }
 

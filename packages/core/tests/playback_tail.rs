@@ -4,6 +4,9 @@
 #![cfg(feature = "playback")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "audio_fixtures/pcm.rs"]
+mod pcm;
+
 use podlist_core::domain::types::{Chapter, ResolvedAudioSettings, TrimSilence};
 use podlist_core::playback::{
     AudioDecoder, AudioInput, AudioTrack, PlaybackCommand, PlaybackEngine, PlaybackEvent,
@@ -46,15 +49,8 @@ fn left(pcm: &[f32]) -> Vec<f32> {
 /// 16-bit stereo WAV with `samples` on the left, inverted on the right.
 fn wav(rate: u32, samples: &[i16]) -> AudioInput {
     let data = samples.len() as u32 * 4;
-    let mut out = b"RIFF".to_vec();
-    out.extend((36 + data).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    out.extend([1u16, 2].map(u16::to_le_bytes).concat());
-    out.extend([rate, rate * 4].map(u32::to_le_bytes).concat());
-    out.extend([4u16, 16].map(u16::to_le_bytes).concat());
-    out.extend(b"data");
-    out.extend(data.to_le_bytes());
+    let mut out = Vec::new();
+    pcm::write_header(&mut out, rate, 2, data);
     for &s in samples {
         out.extend([s, -s].map(i16::to_le_bytes).concat());
     }

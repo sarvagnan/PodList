@@ -16,6 +16,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use symphonia::core::audio::SignalSpec;
 use symphonia::core::codecs::{
     CODEC_TYPE_AAC, CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3, CODEC_TYPE_NULL,
     CODEC_TYPE_VORBIS, CodecParameters,
@@ -272,10 +273,28 @@ pub(super) struct Unit {
 
 impl Unit {
     /// Which of the `frames` that it decoded to are the file's.
-    pub fn own(&self, frames: usize, rate: u32) -> Range<usize> {
+    fn own(&self, frames: usize, rate: u32) -> Range<usize> {
         let place = |seconds: f64| ((seconds * f64::from(rate)).round() as usize).min(frames);
         let start = place(self.skip);
         start..self.end.map_or(frames, place).max(start)
+    }
+
+    /// Playback and gain analysis use the same trimmed stereo frames.
+    pub fn stereo(
+        &self,
+        samples: &[f32],
+        spec: SignalSpec,
+    ) -> impl ExactSizeIterator<Item = [f32; 2]> {
+        let packet = samples.chunks_exact(spec.channels.count().max(1));
+        let own = self.own(packet.len(), spec.rate);
+        packet
+            .take(own.end)
+            .skip(own.start)
+            .map(|frame| match *frame {
+                [left, right, ..] => [left, right],
+                [one] => [one; 2],
+                [] => [0.0; 2],
+            })
     }
 }
 
@@ -453,7 +472,7 @@ impl Demuxer {
         let prefix = source.window(first, WINDOW)?;
         let run = Run::of(&prefix);
         if let Some(length) = audio
-            && let Some(key) = key.or_else(|| arrival.as_ref()?.index_key())
+            && let Some(key) = key.or_else(|| arrival.as_ref()?.bind_index())
             && let Some(mut index) = Index::open(key, first, length, header, &prefix)
         {
             index.observe(first, &prefix);

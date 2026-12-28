@@ -4,6 +4,12 @@
 #![cfg(feature = "playback")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "audio_fixtures/dir.rs"]
+mod dir;
+#[path = "audio_fixtures/pcm.rs"]
+mod pcm;
+
+use dir::Dir;
 use podlist_core::domain::playback_session::{PlaybackObservation, PlaybackSession};
 use podlist_core::domain::types::{Chapter, EnhanceSpeech, ResolvedAudioSettings, TrimSilence};
 use podlist_core::playback::engine::PlaybackSnapshot;
@@ -14,7 +20,6 @@ use podlist_core::playback::{
 use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -40,16 +45,8 @@ const EVENTUALLY: Duration = Duration::from_secs(60);
 /// A quiet tone in 16-bit mono.
 fn wav(seconds: usize) -> Vec<u8> {
     let data = (seconds * SECOND) as u32;
-    let mut out = b"RIFF".to_vec();
-    out.extend((36 + data).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
-    let rates = [RATE as u32, SECOND as u32];
-    out.extend(rates.map(u32::to_le_bytes).concat());
-    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
-    out.extend(b"data");
-    out.extend(data.to_le_bytes());
+    let mut out = Vec::new();
+    pcm::write_header(&mut out, RATE as u32, 1, data);
     // The changing host builds a fresh file inside each timed request. Repeat
     // one period in bulk to keep debug fixture generation off the critical path.
     let period: Vec<_> = (0..40i16).flat_map(|i| (i * 50).to_le_bytes()).collect();
@@ -220,7 +217,7 @@ impl Host {
     }
 
     fn request(&self, dir: &Dir) -> StreamRequest {
-        let cache = StreamCache::with_free_space(dir.0.join("streams"), |_| Some(10 << 30));
+        let cache = StreamCache::with_free_space(dir.path().join("streams"), |_| Some(10 << 30));
         StreamRequest::new(self.url.clone(), None, None, cache)
     }
 }
@@ -327,28 +324,6 @@ fn answer(
         wait()?;
     }
     stream.write_all(&bytes(now..range.end))
-}
-
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "podlist-stalls-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, SeqCst)
-        );
-        let dir = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 struct Player {
@@ -648,13 +623,7 @@ fn a_seek_leaves_a_stalled_request_behind() {
 #[test]
 fn every_seek_is_answered_while_nothing_arrives() {
     let (host, mut player, _) = stalled(&[]);
-    for round in 0..12 {
-        let target = 20.0 + round as f64 * 5.0;
-        player.send(PlaybackCommand::Seek(target));
-        let seen = player.until("the seek", AT_ONCE, |s| s.position == target);
-        assert!(seen.playing && seen.buffering, "{seen:?}");
-        thread::sleep(Duration::from_millis(200));
-    }
+    seek_into_silence(&mut player, 12, Duration::from_millis(200));
     // One stalled, and only a few were left behind.
     assert!(host.count() <= 8, "{}", host.count());
     player.send(PlaybackCommand::Skip(5.0));
@@ -668,19 +637,19 @@ fn every_seek_is_answered_while_nothing_arrives() {
 }
 
 /// As [`stalled`], with or without a cache, where new requests get nothing at all.
-fn silent(cached: bool) -> (Host, Player) {
+fn silent(cached: bool, start: f64) -> (Host, Player) {
     let host = Host::new(wav(120));
     host.set(|s| s.until = CHUNK);
     let mut player = Player::new();
     if cached {
-        player.stream(&host, FIRST_CHUNK - 0.6);
+        player.stream(&host, start);
     } else {
         let input = AudioInput::RemoteUrl {
             url: host.url.clone(),
             bearer: None,
             hint: Some("wav".into()),
         };
-        player.load("a", input, FIRST_CHUNK - 0.6, &[]);
+        player.load("a", input, start, &[]);
     }
     player.until_playing(0.0);
     host.set(|s| s.until = 0);
@@ -689,21 +658,21 @@ fn silent(cached: bool) -> (Host, Player) {
 }
 
 /// More than may be left behind at once, each long enough to get stuck.
-fn seek_into_silence(player: &mut Player) {
-    for round in 0..8 {
+fn seek_into_silence(player: &mut Player, rounds: usize, delay: Duration) {
+    for round in 0..rounds {
         let target = 20.0 + round as f64 * 5.0;
         player.send(PlaybackCommand::Seek(target));
         let seen = player.until("the seek", AT_ONCE, |s| s.position == target);
         assert!(seen.playing && seen.buffering, "{seen:?}");
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(delay);
     }
 }
 
 #[test]
 fn the_latest_of_many_seeks_plays_while_the_requests_before_it_stall() {
     for cached in [true, false] {
-        let (host, mut player) = silent(cached);
-        seek_into_silence(&mut player);
+        let (host, mut player) = silent(cached, FIRST_CHUNK - 0.6);
+        seek_into_silence(&mut player, 8, Duration::from_millis(250));
         // Requests made until now never get an answer.
         host.set(|s| s.until = usize::MAX);
         let asked = Instant::now();
@@ -727,8 +696,8 @@ fn the_latest_of_many_seeks_plays_while_the_requests_before_it_stall() {
 #[test]
 fn commands_stay_immediate_after_many_seeks_into_silence() {
     for cached in [true, false] {
-        let (host, mut player) = silent(cached);
-        seek_into_silence(&mut player);
+        let (host, mut player) = silent(cached, FIRST_CHUNK - 0.6);
+        seek_into_silence(&mut player, 8, Duration::from_millis(250));
         player.send(PlaybackCommand::Pause);
         let seen = player.until("the pause", AT_ONCE, |s| !s.playing);
         assert_eq!(seen.position, 55.0);
@@ -1019,15 +988,19 @@ fn a_host_that_always_changes_plays_on_from_one_response() {
     }
 }
 
-#[test]
-fn a_changing_host_whose_file_is_too_large_is_opened_again_only_once() {
-    let (host, mut player, heard) = plays_far_in(|s| s.growing = true, 130 << 20);
+fn check_failed_replay(
+    host: &Host,
+    player: &mut Player,
+    heard: f64,
+    error: &str,
+    check_requests: impl Fn(usize),
+) {
     for again in [false, true] {
         let before = host.count();
         if again {
             player.send(PlaybackCommand::Play);
         }
-        let refused = |s: &PlaybackSnapshot| s.error.contains("too large");
+        let refused = |s: &PlaybackSnapshot| s.error.contains(error);
         let seen = player.until("the error", EVENTUALLY, refused);
         assert!(!seen.playing && !seen.buffering);
         assert!(
@@ -1036,10 +1009,17 @@ fn a_changing_host_whose_file_is_too_large_is_opened_again_only_once() {
         );
         player.assert_stopped(seen.position);
         assert!(player.listen(Duration::from_millis(500)).is_empty());
-        let requests = host.count() - before;
+        check_requests(host.count() - before);
+    }
+}
+
+#[test]
+fn a_changing_host_whose_file_is_too_large_is_opened_again_only_once() {
+    let (host, mut player, heard) = plays_far_in(|s| s.growing = true, 130 << 20);
+    check_failed_replay(&host, &mut player, heard, "too large", |requests| {
         assert!(requests <= 6, "{requests}");
         assert_eq!(host.wholes(), 0);
-    }
+    });
     // Once it settles, its ranges are used again.
     host.set(|s| s.growing = false);
     player.send(PlaybackCommand::Play);
@@ -1051,20 +1031,13 @@ fn a_changing_host_whose_file_is_too_large_is_opened_again_only_once() {
 fn a_changing_host_that_also_cuts_its_files_is_an_error_and_not_the_end() {
     let cut = |s: &mut Serving| (s.growing, s.cut) = (true, Some(20 * CHUNK / 2));
     let (host, mut player, heard) = plays_far_in(cut, 0);
-    for again in [false, true] {
-        let before = host.count();
-        if again {
-            player.send(PlaybackCommand::Play);
-        }
-        let changed = |s: &PlaybackSnapshot| s.error.contains("Audio changed on its host");
-        let seen = player.until("the error", EVENTUALLY, changed);
-        assert!(!seen.playing && !seen.buffering);
-        assert!((heard - 0.2..=heard + 0.02).contains(&seen.position));
-        player.assert_stopped(seen.position);
-        assert!(player.listen(Duration::from_millis(500)).is_empty());
-        let requests = host.count() - before;
-        assert!(requests <= 8, "{requests}");
-    }
+    check_failed_replay(
+        &host,
+        &mut player,
+        heard,
+        "Audio changed on its host",
+        |requests| assert!(requests <= 8, "{requests}"),
+    );
     host.set(|s| s.cut = None);
     player.send(PlaybackCommand::Play);
     player.until_playing(heard + 0.4);
@@ -1139,18 +1112,7 @@ fn a_seek_the_host_refuses_says_so_and_loses_no_position() {
 
 #[test]
 fn an_unfinished_stream_without_a_cache_is_left_behind_too() {
-    let host = Host::new(wav(120));
-    host.set(|s| s.until = CHUNK);
-    let mut player = Player::new();
-    let input = AudioInput::RemoteUrl {
-        url: host.url.clone(),
-        bearer: None,
-        hint: Some("wav".into()),
-    };
-    player.load("a", input, 2.0, &[]);
-    player.until_playing(0.0);
-    host.set(|s| s.until = 0);
-    player.until_stalled(FIRST_CHUNK);
+    let (host, mut player) = silent(false, 2.0);
     host.set(|s| s.until = usize::MAX);
     player.send(PlaybackCommand::Seek(60.0));
     let seen = player.until("audio", SOON, |s| s.playing && !s.buffering);

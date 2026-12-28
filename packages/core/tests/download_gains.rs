@@ -2,6 +2,12 @@
 //! decoder makes of them, and the session's download actions. Synthetic audio and
 //! hosts on this machine only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "audio_fixtures/dir.rs"]
+mod dir;
+#[path = "audio_fixtures/pcm.rs"]
+mod pcm;
+
+use dir::Dir as Folder;
 use podlist_core::domain::types::{ResolvedAudioSettings, TrimSilence};
 use podlist_core::playback::{AudioDecoder, AudioInput, DownloadGains};
 use std::f64::consts::TAU;
@@ -12,29 +18,17 @@ use std::time::{Duration, Instant};
 
 const RATE: u32 = 8_000;
 
-struct Folder(PathBuf);
-
 impl Folder {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("podlist-gains-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
     /// As `DownloadFiles` writes: a new file renamed over the old one.
     fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let (part, audio) = (self.path(&format!("{name}.part")), self.audio(name));
+        let (part, audio) = (self.path().join(format!("{name}.part")), self.audio(name));
         fs::write(&part, bytes).unwrap();
         fs::rename(part, &audio).unwrap();
         audio
     }
 
-    fn path(&self, file: &str) -> PathBuf {
-        self.0.join(file)
-    }
-
     fn audio(&self, name: &str) -> PathBuf {
-        self.path(&format!("{name}.audio"))
+        self.path().join(format!("{name}.audio"))
     }
 
     fn files(&self) -> Vec<String> {
@@ -44,12 +38,6 @@ impl Folder {
             .collect();
         names.sort();
         names
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -67,14 +55,8 @@ fn wav(levels: &[f64], each: f64) -> Vec<u8> {
         .map(|(i, level)| ((TAU * 440.0 * i as f64 / RATE as f64).sin() * level * 32767.0) as i16)
         .collect();
     let data = samples.len() as u32 * 2;
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(36 + data).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    for word in [16, 1 | 1 << 16, RATE, RATE * 2, 2 | 16 << 16] {
-        out.extend_from_slice(&word.to_le_bytes());
-    }
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data.to_le_bytes());
+    let mut out = Vec::new();
+    pcm::write_header(&mut out, RATE, 1, data);
     out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
     out
 }
@@ -191,7 +173,7 @@ fn trimmed_playback_keeps_gains_on_their_source_time() {
 fn the_setting_alone_decides_whether_a_map_is_heard() {
     let folder = Folder::new();
     let audio = scanned(&folder);
-    let plain = folder.path("plain.wav");
+    let plain = folder.path().join("plain.wav");
     fs::copy(&audio, &plain).unwrap();
     let stored = fs::read(map(&audio)).unwrap();
 
@@ -231,7 +213,7 @@ fn a_relaunch_uses_the_stored_map_and_rebuilds_a_damaged_one() {
 
     // Files are done in turn, so "b" finishing means "a" was looked at.
     fs::write(folder.audio("gone").with_extension("audio.gain"), b"x").unwrap();
-    fs::write(folder.path("a.audio.gain.part"), b"x").unwrap();
+    fs::write(folder.path().join("a.audio.gain.part"), b"x").unwrap();
     let gains = DownloadGains::open(&folder.0);
     until("the sweep", || {
         folder.files() == ["a.audio", "a.audio.gain"]
@@ -302,7 +284,7 @@ fn a_replaced_download_gets_its_own_map_and_the_old_player_keeps_none() {
     folder.write("a", &next);
 
     // The stale map is ignored even before the new scan.
-    let plain = folder.path("plain.wav");
+    let plain = folder.path().join("plain.wav");
     fs::copy(&audio, &plain).unwrap();
     let on = settings(true);
     let mut waiting = open(&audio, &on);
@@ -426,7 +408,7 @@ mod session {
         let files = library(&folder.0, &host(wav(&[0.1], 2.0)));
         let (old, new) = (files.path_for("old"), files.path_for("new"));
         files.write("old", &wav(&[0.3], 2.0)).unwrap();
-        let other = folder.path("server-0123456789abcdef/downloads");
+        let other = folder.path().join("server-0123456789abcdef/downloads");
         fs::create_dir_all(&other).unwrap();
         let foreign = other.join("x.audio");
         fs::write(&foreign, wav(&[0.3], 1.0)).unwrap();

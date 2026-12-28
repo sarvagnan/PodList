@@ -116,8 +116,8 @@ impl AudioInput {
 pub(super) struct Arrival(Arc<Loader>);
 
 impl Arrival {
-    pub fn index_key(&self) -> Option<super::seek_index::Key> {
-        self.0.index_key()
+    pub fn bind_index(&self) -> Option<super::seek_index::Key> {
+        self.0.bind_index()
     }
 
     pub fn extend_index(&self, index: &mut super::seek_index::Index, target: u64) {

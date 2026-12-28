@@ -269,7 +269,6 @@ impl Client {
                                 client.prompt = Some(PromptState {
                                     kind: prompt,
                                     title,
-                                    value,
                                     target_id,
                                 });
                             }
@@ -282,15 +281,7 @@ impl Client {
                                 let running = client.feeds.refreshing();
                                 client.accept_feed_refresh(status, cx);
                                 if running != client.feeds.refreshing() {
-                                    menus::update(
-                                        cx,
-                                        &client.library,
-                                        &client.player,
-                                        client.has_created_view(&client.library),
-                                        !running,
-                                        client.can_show_restored(&client.library),
-                                        client.editing.is_some(),
-                                    );
+                                    client.refresh_edit_menu(cx);
                                 }
                             }
                             Event::OpmlImport(status) => client.accept_opml(status),
@@ -303,7 +294,6 @@ impl Client {
                             event @ (Event::Devices(_) | Event::BringOver(_)) => {
                                 client.connection_event(event, cx)
                             }
-                            #[allow(unreachable_patterns)]
                             other => client.queue_event(other, cx),
                         }
                         cx.notify();
@@ -629,7 +619,10 @@ impl Client {
             }
             PanelState::Tools(t)
                 if !t.focus_key.is_empty()
-                    && self.dock.as_deref() == Some(t.focus_key.as_str()) => {}
+                    && self.dock.as_deref() == Some(t.focus_key.as_str()) =>
+            {
+                self.acknowledge_view(t);
+            }
             PanelState::Tools(t) => {
                 self.dock = None;
                 self.page = Some(panels::tab_page(&t.tab));
@@ -697,13 +690,18 @@ impl Client {
             return;
         }
         let batch = self.batch();
-        let n = batch.rows_count();
+        let n = batch.rows.count();
         if n == 0 {
             return;
         }
         batch.apply("remove", "", None);
         self.multi = Selection::default();
         self.menu = false;
+        self.removed_toast(n);
+        cx.notify();
+    }
+
+    fn removed_toast(&mut self, n: usize) {
         self.show_toast(
             if n == 1 {
                 "Removed 1 Entry".into()
@@ -712,7 +710,6 @@ impl Client {
             },
             true,
         );
-        cx.notify();
     }
 
     /// Whether keys should reach the Library bindings rather than a field or dialog.
@@ -806,6 +803,7 @@ impl Client {
                 self.message.clear();
                 cx.notify();
             }
+            "up" | "down" | "backspace" | "delete" if !self.list_keys_enabled() => return,
             "up" | "down"
                 if k.modifiers.alt
                     && !self.playlist().is_empty()
@@ -890,11 +888,7 @@ impl Client {
             }))
             .on_action(cx.listener(|this, _: &menus::OpenCreatedView, _, _| {
                 if let Some(id) = &this.created_view
-                    && this
-                        .library
-                        .items
-                        .iter()
-                        .any(|i| i.scope == "view" && i.key == *id)
+                    && this.has_created_view(&this.library)
                 {
                     send("browse", "view", id, 0.);
                 }

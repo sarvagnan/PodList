@@ -22,6 +22,7 @@
 
 use super::playback_session::{
     AudioEnd, AudioEndAction, PlaybackObservation, PlaybackSession, SessionReport, at_audio_end,
+    known_duration,
 };
 use super::stream_policy::{
     PrefetchDecision, PrefetchFacts, Recovery, SleepStop, StreamFailure, prefetch_decision,
@@ -518,7 +519,7 @@ impl Loaded {
     }
 
     fn set_details(&mut self, duration: Option<f64>, played_threshold: Option<f64>) {
-        self.feed_duration = known(duration);
+        self.feed_duration = known_duration(duration);
         let duration = self.duration.or(self.feed_duration);
         self.session.set_details(duration, played_threshold);
     }
@@ -750,7 +751,7 @@ impl PlaybackContract {
             load: command,
             heard: command,
             speed,
-            feed_duration: known(request.duration),
+            feed_duration: known_duration(request.duration),
             duration: None,
             ready: false,
             buffering: true,
@@ -835,7 +836,7 @@ impl PlaybackContract {
                 let Some(position) = position.source() else {
                     return Vec::new();
                 };
-                loaded.duration = known(duration).or(loaded.duration);
+                loaded.duration = known_duration(duration).or(loaded.duration);
                 loaded.state(at, command, position, playing)
             }
             TransportEvent::Interrupted {
@@ -924,8 +925,4 @@ impl PlaybackContract {
             }),
         })
     }
-}
-
-fn known(duration: Option<f64>) -> Option<f64> {
-    duration.filter(|d| d.is_finite() && *d > 0.0)
 }

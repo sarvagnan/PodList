@@ -13,10 +13,10 @@
 //! overlap the actor's, and it uses the stored credential through
 //! [`HttpTransport`] only.
 
-use super::SessionActor;
 use super::bring_over_plan::{
     self, Checkpoint, EpisodeRef, SOURCE_DEVICE_NAME, SourceDownload, SourceSnapshot, Target,
 };
+use super::{SessionActor, now_millis as now_ms};
 use crate::domain::reducer::apply_operations;
 use crate::domain::types::{Device, DeviceKind, Operation, Subscription};
 use crate::session::{BringOverSnapshot, Event};
@@ -65,15 +65,6 @@ struct Job {
     access: ServerAccess,
     device_name: String,
     stop: Arc<AtomicBool>,
-}
-
-enum Step {
-    /// Saved progress, and the target Episode of a download just copied.
-    Progress(Checkpoint, Option<String>),
-}
-
-fn now_ms() -> i64 {
-    super::now_millis()
 }
 
 fn fail(error: SyncError) -> String {
@@ -348,7 +339,8 @@ impl Job {
             .map_err(fail)
     }
 
-    fn run(&self, progress: &dyn Fn(Step)) -> Result<(), String> {
+    /// Reports saved progress and the target Episode of a download just copied.
+    fn run(&self, progress: &dyn Fn(Checkpoint, Option<String>)) -> Result<(), String> {
         let mut db = LocalDatabase::open(&self.target_db).map_err(storage)?;
         let Some(raw) = db.get_meta(SOURCE_KEY).map_err(storage)? else {
             return Ok(());
@@ -361,7 +353,7 @@ impl Job {
             return Ok(());
         }
         let transport = HttpTransport::new(self.address.clone(), self.access.clone());
-        progress(Step::Progress(job.clone(), None));
+        progress(job.clone(), None);
 
         if !job.queued {
             let health = SyncClient::new(transport.clone())
@@ -405,7 +397,7 @@ impl Job {
                     }
                     job.imported.push(sub.id.clone());
                     save_job(&db, &job)?;
-                    progress(Step::Progress(job.clone(), None));
+                    progress(job.clone(), None);
                 }
             }
             self.sync(&mut db, &transport)?;
@@ -459,7 +451,7 @@ impl Job {
             let fresh = queue(&db, &operations, &job)?;
             let local = apply_operations(&db.load_state().map_err(storage)?, &fresh, None).state;
             db.save_state(&local).map_err(storage)?;
-            progress(Step::Progress(job.clone(), None));
+            progress(job.clone(), None);
         }
         self.sync(&mut db, &transport)?;
 
@@ -486,17 +478,14 @@ impl Job {
                 }
                 job.copied.push(item.source.clone());
                 save_job(&db, &job)?;
-                progress(Step::Progress(
-                    job.clone(),
-                    copied.map(|_| item.target.clone()),
-                ));
+                progress(job.clone(), copied.map(|_| item.target.clone()));
             }
         }
 
         job.complete = true;
         save_job(&db, &job)?;
         db.delete_meta(SOURCE_KEY).map_err(storage)?;
-        progress(Step::Progress(job, None));
+        progress(job, None);
         Ok(())
     }
 
@@ -856,8 +845,7 @@ impl SessionActor {
         self.spawn_task(
             "podlist-bring-over",
             move || {
-                let progress = move |step: Step| {
-                    let Step::Progress(job, copied) = step;
+                let progress = move |job, copied| {
                     let _ = msg_tx.try_send(super::InternalMsg::Task {
                         profile_epoch: epoch,
                         run: Box::new(move |actor| {

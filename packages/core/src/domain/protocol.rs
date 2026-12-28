@@ -133,20 +133,13 @@ pub fn rebuild_with_seen(
 ) -> (State, State) {
     let base = snapshot.unwrap_or(previous);
     let confirmed_seen = if snapshot.is_some() { None } else { seen };
-    let mut combined_seen: HashSet<String> = confirmed_seen.cloned().unwrap_or_default();
-    let confirmed = if operations.is_empty() {
-        base.clone()
-    } else {
-        let replayed = reducer::apply_operations(base, operations, confirmed_seen);
-        combined_seen.extend(replayed.applied);
-        replayed.state
-    };
+    let confirmed = reducer::apply_operations(base, operations, confirmed_seen);
     let local = if pending.is_empty() {
-        confirmed.clone()
+        confirmed.state.clone()
     } else {
-        reducer::apply_operations(&confirmed, pending, Some(&combined_seen)).state
+        reducer::apply_operations(&confirmed.state, pending, Some(&confirmed.applied)).state
     };
-    (confirmed, local)
+    (confirmed.state, local)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

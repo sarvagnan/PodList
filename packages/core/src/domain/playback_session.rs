@@ -10,6 +10,10 @@ pub use transitions::{AudioEnd, PlaybackObservation, PlaybackSession, chapter_ta
 
 pub const REPORT_EVERY_MILLIS: i64 = 15_000;
 
+pub(super) fn known_duration(duration: Option<f64>) -> Option<f64> {
+    duration.filter(|d| d.is_finite() && *d > 0.0)
+}
+
 pub fn should_report(position: f64, last: f64, finished: bool, pending: bool) -> bool {
     pending || (!finished && (position - last).abs() >= 1.0)
 }
@@ -44,18 +48,13 @@ pub struct SourceCandidate {
 }
 
 pub fn source_candidates(url: &str, proxy: Option<&str>, boost: bool) -> Vec<SourceCandidate> {
-    let Some(proxy) = proxy.filter(|p| !p.is_empty() && *p != url) else {
+    let Some(proxy) = proxy.filter(|p| !p.is_empty() && *p != url && !url.starts_with("blob:"))
+    else {
         return vec![SourceCandidate {
             url: url.into(),
             boost,
         }];
     };
-    if url.starts_with("blob:") {
-        return vec![SourceCandidate {
-            url: url.into(),
-            boost,
-        }];
-    }
     if boost {
         vec![
             SourceCandidate {
@@ -235,12 +234,10 @@ impl PlaybackSessionTracker {
         if self.playing {
             self.sample_anchor = Some(listening::Sample { at, position });
         }
+        self.flush(at, &mut reports);
         if !self.finished && playlist::is_finished(position, self.duration, self.threshold) {
-            self.flush(at, &mut reports);
             self.finished = true;
             reports.push(SessionReport::MarkPlayed);
-        } else {
-            self.flush(at, &mut reports);
         }
         reports
     }

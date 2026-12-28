@@ -2,41 +2,30 @@
 //! Library, the headless engine and an audio host on this machine only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use podlist_core::domain::types::{
-    Entry, Episode, PlaybackSettings, Playlist, State, Subscription,
-};
-use podlist_core::session::{
-    Command, Event, OpenedRustSession, Player, RustSession, SessionBackend, SessionConfig,
-};
-use podlist_core::storage::{DownloadFiles, LocalDatabase};
+#[path = "support/commute.rs"]
+mod commute;
+#[path = "support/playback.rs"]
+mod playback;
+#[path = "support/silence.rs"]
+mod silence;
+#[path = "support/wait.rs"]
+mod wait;
+
+use commute::seed_queue;
+use playback::{player, quit, send};
+use podlist_core::domain::types::{DownloadMode, DownloadRule, Episode, Subscription};
+use podlist_core::session::{Event, OpenedRustSession};
+use podlist_core::storage::{DownloadFiles, FeedPollRecord, LocalDatabase};
+use silence::wav;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use wait::until;
 
-const RATE: u32 = 8_000;
-
-/// Silent 16-bit mono WAV, 16 KB for each second.
-fn wav(seconds: u32) -> Vec<u8> {
-    let data = RATE * seconds * 2;
-    let mut out = Vec::with_capacity(44 + data as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&RATE.to_le_bytes());
-    out.extend_from_slice(&(RATE * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data.to_le_bytes());
-    out.resize(44 + data as usize, 0);
-    out
-}
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Serves `/<seconds>/<name>.wav`. Names with "slow" get 64 KB per second, and names
 /// with "stall" no answer. "crawl" and "halt" are the same for a stream only, not for a
@@ -194,26 +183,7 @@ impl Fixture {
             db.save_fetched_chapters(&e.id, &[], None, Some(i64::MAX), None, &e.audio_url)
                 .unwrap();
         }
-        let mut state = State::initial(PlaybackSettings::default());
-        state.playlists.push(Playlist {
-            id: "q".into(),
-            name: "Commute".into(),
-            is_default: false,
-            clear_on_played: false,
-            entries: tracks
-                .iter()
-                .map(|t| Entry {
-                    episode_id: t.id.into(),
-                    position: t.position,
-                    position_at: 1,
-                })
-                .collect(),
-            cursor: Some(tracks[0].id.into()),
-            history: Vec::new(),
-            timeline: Vec::new(),
-            edits: None,
-        });
-        db.save_state(&state).unwrap();
+        seed_queue(&mut db, tracks.iter().map(|t| (t.id, t.position)));
         let files = DownloadFiles::new(base.join("downloads")).unwrap();
         for t in tracks.iter().filter(|t| t.downloaded) {
             files.write(t.id, &wav(t.seconds)).unwrap();
@@ -230,16 +200,7 @@ impl Fixture {
 
     /// Before the shell knows what the connection costs.
     fn open_unreported(&self) -> OpenedRustSession {
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(self.dir.clone()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: Some(false),
-            use_memory_secrets: true,
-        });
-        send(&opened, "start", "", "", 0.0);
-        send(&opened, "standalone", "", "", 0.0);
-        opened
+        playback::open(&self.dir)
     }
 
     fn streams(&self) -> PathBuf {
@@ -264,39 +225,6 @@ fn episode(host: &Host, id: &str, file: &str, seconds: u32) -> Episode {
     }
 }
 
-fn send(s: &OpenedRustSession, action: &str, id: &str, value: &str, number: f64) {
-    s.backend.send(Command::new(action, id, value, number));
-}
-
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(Instant::now() < deadline, "waiting for {what}");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn player(s: &OpenedRustSession, what: &str, mut pred: impl FnMut(&Player) -> bool) -> Player {
-    let mut found = None;
-    until(what, || {
-        while let Ok(event) = s.events.try_recv() {
-            if let Event::Player(p) = event
-                && pred(&p)
-            {
-                found = Some(p);
-                return true;
-            }
-        }
-        false
-    });
-    found.unwrap()
-}
-
-fn quit(s: OpenedRustSession) {
-    send(&s, "quit", "", "", 0.0);
-    s.closed.recv_blocking().unwrap();
-}
-
 /// Several playback ticks.
 fn ticks() {
     thread::sleep(Duration::from_millis(1200));
@@ -306,6 +234,232 @@ fn files_in(dir: &Path) -> usize {
     let runs = std::fs::read_dir(dir).into_iter().flatten().flatten();
     runs.map(|run| std::fs::read_dir(run.path()).into_iter().flatten().count())
         .sum()
+}
+
+#[test]
+fn entry_downloads_follow_edits_and_protect_stars_and_manual_copies() {
+    let fixture = Fixture::new(&[
+        track("added", 1),
+        track("manual", 1),
+        track("played", 1),
+        track("entry", 1),
+    ]);
+    let db = LocalDatabase::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    let files = DownloadFiles::new(fixture.dir.join("standalone/downloads")).unwrap();
+    let s = fixture.open();
+    send(&s, "remove", "added", "q", 0.0);
+    send(&s, "played", "played", "", 1.0);
+    send(&s, "download", "manual", "", 0.0);
+    send(&s, "setDownloadRules", "onEntry", r#"["pod"]"#, 0.0);
+    until("the Manual Download", || {
+        db.get_download("manual").unwrap().is_some()
+    });
+    until("the existing Entry", || {
+        db.get_download("entry").unwrap().is_some()
+    });
+    assert_eq!(fixture.host.count("/added.wav"), 0);
+    send(&s, "add", "added", "q", 0.0);
+    until("the new Entry's download", || {
+        db.get_download("added").unwrap().is_some()
+    });
+    assert!(!db.get_download("added").unwrap().unwrap().manual);
+    assert_eq!(fixture.host.count("/played.wav"), 0);
+    send(&s, "star", "added", "", 1.0);
+    send(&s, "setDownloadRule", "pod", "never", 0.0);
+    until("the unstarred copy to be removed", || {
+        db.get_download("entry").unwrap().is_none()
+    });
+    assert!(files.exists("added"));
+    send(&s, "star", "added", "", 0.0);
+    until("rule cleanup", || {
+        db.get_download("added").unwrap().is_none()
+    });
+    assert!(!files.exists("added"));
+    assert!(db.get_download("manual").unwrap().unwrap().manual);
+    assert!(files.exists("manual"));
+    assert_eq!(fixture.host.count("/manual.wav"), 1);
+    quit(s);
+}
+
+#[test]
+fn automatic_downloads_share_two_slots_and_honor_cancellation() {
+    let fixture = Fixture::new(&[track("a-slow", 8), track("b-slow", 8), track("c-slow", 8)]);
+    let db = LocalDatabase::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    let s = fixture.open();
+    send(&s, "setDownloadRule", "pod", "onEntry", 0.0);
+    let mut running = Vec::new();
+    let mut queued = String::new();
+    until("two transfers and one queued download", || {
+        while let Ok(event) = s.events.try_recv() {
+            if let Event::Library(l) = event {
+                running.clear();
+                queued.clear();
+                for row in l.rows {
+                    match row.download.as_str() {
+                        "transferring" => running.push(row.id),
+                        "queued" => queued = row.id,
+                        _ => {}
+                    }
+                }
+                if running.len() == 2 && !queued.is_empty() {
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    until("both transfers receiving audio", || {
+        running.iter().all(|id| fixture.host.pieces(id) > 0)
+    });
+    send(&s, "removeDownload", &queued, "", 0.0);
+    send(&s, "removeDownload", &running[0], "", 0.0);
+    send(&s, "download", &running[1], "", 0.0);
+    until("the manual transfer", || {
+        db.get_download(&running[1]).unwrap().is_some()
+    });
+    assert!(db.get_download(&running[1]).unwrap().unwrap().manual);
+    assert_eq!(fixture.host.count(&running[1]), 1);
+    assert_eq!(fixture.host.count(&queued), 0);
+    assert!(fixture.host.pieces(&running[0]) < fixture.host.pieces(&running[1]));
+    assert_eq!(db.list_downloads().unwrap().len(), 1);
+    quit(s);
+}
+
+#[test]
+fn all_new_applies_this_devices_cap_on_catalogue_refresh() {
+    let fixture = Fixture::new(&[track("entry", 1)]);
+    let mut db = LocalDatabase::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    let mut state = db.load_state().unwrap();
+    state.download_rules.push(DownloadRule {
+        subscription_id: "pod".into(),
+        device_id: "elsewhere".into(),
+        mode: DownloadMode::AllNew,
+        keep_at_most: None,
+        since: Some(0),
+    });
+    db.save_state(&state).unwrap();
+    db.save_feed_poll(&FeedPollRecord {
+        subscription_id: "pod".into(),
+        checked_at: Some(i64::MAX / 2),
+        ..Default::default()
+    })
+    .unwrap();
+    let s = fixture.open();
+    send(&s, "setDownloadRule", "pod", "allNew", 1.0);
+    until("the Entry outside the cap", || {
+        db.get_download("entry").unwrap().is_some()
+    });
+    let since = db
+        .load_state()
+        .unwrap()
+        .download_rules
+        .into_iter()
+        .find(|r| r.device_id != "elsewhere")
+        .unwrap()
+        .since
+        .unwrap();
+    let dated = |id, published| Episode {
+        published,
+        ..episode(&fixture.host, id, id, 1)
+    };
+    db.upsert_episodes(&[
+        dated("old", since - 1),
+        dated("fresh", since),
+        dated("newest", since + 1),
+    ])
+    .unwrap();
+    send(&s, "sync", "", "", 0.0);
+    until("the latest Episode", || {
+        db.get_download("newest").unwrap().is_some()
+    });
+    send(&s, "played", "newest", "", 1.0);
+    until("the previous Episode and cleanup", || {
+        db.get_download("fresh").unwrap().is_some() && db.get_download("newest").unwrap().is_none()
+    });
+    assert_eq!(fixture.host.count("/old.wav"), 0);
+    assert_eq!(db.list_downloads().unwrap().len(), 2);
+    send(&s, "removeDownload", "entry", "", 0.0);
+    until("explicit removal", || {
+        db.get_download("entry").unwrap().is_none()
+    });
+    // A new plan must repair a vanished file while respecting an explicit removal.
+    let files = DownloadFiles::new(fixture.dir.join("standalone/downloads")).unwrap();
+    files.remove("fresh").unwrap();
+    send(&s, "sync", "", "", 0.0);
+    until("replacement audio", || files.exists("fresh"));
+    assert_eq!(fixture.host.count("/fresh.wav"), 2);
+    assert_eq!(fixture.host.count("/entry.wav"), 1, "do not undo a removal");
+    quit(s);
+}
+
+#[test]
+fn failed_download_removal_keeps_the_record_and_reports_the_error() {
+    let fixture = Fixture::new(&[track("kept", 1)]);
+    let db = LocalDatabase::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    let files = DownloadFiles::new(fixture.dir.join("standalone/downloads")).unwrap();
+    let path = files.path_for("kept");
+    let s = fixture.open();
+    // Fail at COMMIT, after the filesystem rename has already succeeded.
+    db.connection()
+        .execute_batch(
+            "CREATE TABLE violation(id TEXT REFERENCES episode(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_save AFTER INSERT ON download
+         BEGIN INSERT INTO violation VALUES ('absent'); END;",
+        )
+        .unwrap();
+    let failed_save = || {
+        send(&s, "download", "kept", "", 0.0);
+        until("the save error", || {
+            std::iter::from_fn(|| s.events.try_recv().ok()).any(
+                |event| matches!(event, Event::Error { message } if message.contains("Download failed")),
+            )
+        });
+    };
+    failed_save();
+    assert!(db.get_download("kept").unwrap().is_none());
+    assert!(!path.exists());
+    // An older Library can have audio without a row. A failed replacement
+    // must leave the old file available for playback.
+    files.write("kept", &wav(2)).unwrap();
+    failed_save();
+    assert_eq!(std::fs::read(&path).unwrap(), wav(2));
+    assert!(db.get_download("kept").unwrap().is_none());
+    db.connection()
+        .execute_batch("DROP TRIGGER fail_save")
+        .unwrap();
+    send(&s, "download", "kept", "", 0.0);
+    until("the Download", || {
+        db.get_download("kept").unwrap().is_some()
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), wav(1));
+    let failed_removal = || {
+        send(&s, "removeDownload", "kept", "", 0.0);
+        until("the removal error", || {
+            std::iter::from_fn(|| s.events.try_recv().ok()).any(
+                |event| matches!(event, Event::Error { message } if message.contains("remove")),
+            )
+        });
+        assert!(db.get_download("kept").unwrap().is_some());
+    };
+    db.connection()
+        .execute_batch(
+            "CREATE TRIGGER fail_delete AFTER DELETE ON download
+             BEGIN INSERT INTO violation VALUES ('absent'); END;",
+        )
+        .unwrap();
+    failed_removal();
+    assert!(path.is_file());
+    db.connection()
+        .execute_batch("DROP TRIGGER fail_delete")
+        .unwrap();
+    // A directory in the way reliably fails remove_file, even when running as root.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    failed_removal();
+    std::fs::remove_dir(&path).unwrap();
+    send(&s, "removeDownload", "kept", "", 0.0);
+    until("the retry", || db.get_download("kept").unwrap().is_none());
+    quit(s);
 }
 
 #[test]

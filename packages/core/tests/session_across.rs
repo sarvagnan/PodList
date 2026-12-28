@@ -3,7 +3,13 @@
 #![cfg(feature = "desktop")]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use podlist_core::automation::{Endpoint, PROTOCOL_VERSION, bridge_endpoint};
+#[path = "support/cli.rs"]
+mod cli;
+#[path = "support/profile.rs"]
+mod profile;
+#[path = "support/silence.rs"]
+mod silence;
+
 use podlist_core::domain::edit_history::PlayPlacement;
 use podlist_core::domain::play_choices::PlayChoices;
 use podlist_core::domain::playing::wire::{
@@ -17,11 +23,12 @@ use podlist_core::domain::types::{
 };
 use podlist_core::session::{Command, Event, Player, RustSession, SessionBackend, SessionConfig};
 use podlist_core::storage::{DownloadFiles, LocalDatabase};
+use profile::profile_dir;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use silence::wav;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -292,21 +299,6 @@ fn podcast(speed: Option<f64>) -> Subscription {
     }
 }
 
-/// A minute of silence.
-fn wav() -> Vec<u8> {
-    let (rate, data) = (8_000_u32, 8_000 * 60 * 2_u32);
-    let mut out = b"RIFF".to_vec();
-    out.extend((36 + data).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    for word in [16, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
-        out.extend(word.to_le_bytes());
-    }
-    out.extend(b"data");
-    out.extend(data.to_le_bytes());
-    out.resize(44 + data as usize, 0);
-    out
-}
-
 /// `default` and `other` hold "one" and "two". "one" is loaded here, "two" is the Cursor's.
 fn library() -> State {
     let mut state = State::initial(PlaybackSettings::default());
@@ -360,7 +352,7 @@ impl Desk {
         let server = Server::start(library());
         server.change(before);
         let dir = std::env::temp_dir().join(format!("podlist-across-{}", uuid::Uuid::new_v4()));
-        let base = base_of(&dir, &server.origin);
+        let base = profile_dir(&dir, &server.origin);
         std::fs::create_dir_all(&base).unwrap();
         let mut db = LocalDatabase::open(base.join("library.sqlite")).unwrap();
         db.save_state(&library()).unwrap();
@@ -406,8 +398,8 @@ impl Desk {
         db.upsert_episodes(&[episode("one"), episode("two")])
             .unwrap();
         let files = DownloadFiles::new(base.join("downloads")).unwrap();
-        files.write("one", &wav()).unwrap();
-        files.write("two", &wav()).unwrap();
+        files.write("one", &wav(60)).unwrap();
+        files.write("two", &wav(60)).unwrap();
         let (_, events) = async_channel::unbounded();
         let mut desk = Self {
             server,
@@ -504,39 +496,42 @@ impl Desk {
     }
 
     fn database(&self) -> PathBuf {
-        base_of(&self.dir, &self.server.origin).join("library.sqlite")
+        profile_dir(&self.dir, &self.server.origin).join("library.sqlite")
     }
 
     /// Runs a tool as `podlist` does. An error is its words.
     fn tool(&self, name: &str, arguments: &Value) -> Result<Value, String> {
-        let call = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": name,
-                "arguments": arguments,
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }
-            }
-        });
-        let mut answer = Vec::new();
-        let input = Cursor::new(format!("{call}\n"));
-        bridge_endpoint(&self.dir, Endpoint::Cli, input, &mut answer).unwrap();
-        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        let answer = cli::call(&self.dir, name, arguments);
         let result = &answer["result"];
         match result["isError"].as_bool() {
             Some(true) => Err(result["content"][0]["text"].to_string()),
-            _ => Ok(answer),
+            Some(false) => Ok(answer),
+            None => panic!("{name}: missing or invalid result.isError in {answer}"),
         }
     }
 }
 
-fn base_of(dir: &Path, origin: &str) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
-    dir.join(format!("server-{}", &hash[..16]))
+#[test]
+fn switching_to_local_keeps_pending_listening_in_the_servers_outbox() {
+    let mut desk = Desk::new();
+    desk.send("play", "one", "default", 0.0);
+    desk.until("a little playback", |p| p.playing && p.position > 6.5);
+    let heard = desk.player.position;
+    desk.server.change(|world| world.down = true);
+    desk.send("standalone", "", "", 0.0);
+    desk.until("the empty local Library", |p| p.id.is_empty());
+
+    let old = LocalDatabase::open(desk.database()).unwrap();
+    assert!(desk.position("one") >= heard - 0.01);
+    assert!(old.load_outbox().unwrap().iter().any(|op| matches!(
+        &op.change,
+        Change::ReportPosition { episode_id, position, listening: Some(amounts), .. }
+            if episode_id == "one" && *position >= heard - 0.01
+                && amounts.iter().any(|a| a.subscription_id == "pod" && a.seconds > 0.5)
+    )));
+    let local = LocalDatabase::open(desk.dir.join("standalone/library.sqlite")).unwrap();
+    assert!(local.load_state().unwrap().listening_log.is_none());
+    assert!(local.get_meta("last_playback").unwrap().is_none());
 }
 
 #[test]
@@ -775,6 +770,46 @@ fn a_play_choice_made_before_the_server_answers_stays() {
         d.own_choices == PlayChoices::default()
     });
     assert_eq!(shared(&desk).resume_context, Some(true));
+}
+
+#[test]
+fn automation_only_reports_edits_and_undo_after_saving() {
+    let desk = Desk::new();
+    let db = rusqlite::Connection::open(desk.database()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(FAIL, 'full'); END",
+    )
+    .unwrap();
+    for (tool, args) in [
+        ("add_episodes", json!({"episode_ids": ["one"]})),
+        ("add_current", json!({"playlist_id": "other"})),
+        (
+            "set_starred",
+            json!({"episode_ids": ["one"], "starred": true}),
+        ),
+        (
+            "set_played",
+            json!({"episode_ids": ["two"], "played": true}),
+        ),
+    ] {
+        let error = desk.tool(tool, &args).unwrap_err();
+        assert!(error.contains("Could not save"), "{tool}: {error}");
+    }
+    assert!(
+        desk.tool("undo", &json!({}))
+            .unwrap_err()
+            .contains("Nothing to undo")
+    );
+
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    let saved = desk
+        .tool(
+            "set_starred",
+            &json!({"episode_ids": ["one"], "starred": true}),
+        )
+        .unwrap();
+    assert_eq!(saved["result"]["structuredContent"]["undo"], "set_starred");
+    desk.tool("undo", &json!({})).unwrap();
 }
 
 #[test]

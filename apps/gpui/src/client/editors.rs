@@ -134,31 +134,8 @@ pub fn unique_name<'a>(names: impl IntoIterator<Item = &'a str> + Clone, base: &
         .unwrap_or_else(|| base.to_owned())
 }
 
-/// A random version 4 UUID without another dependency.
 pub fn new_id() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut bytes = [0u8; 16];
-    for half in bytes.chunks_mut(8) {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default(),
-        );
-        half.copy_from_slice(&h.finish().to_le_bytes());
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
+    uuid::Uuid::new_v4().to_string()
 }
 
 pub fn view_json(view: &View) -> String {
@@ -189,6 +166,36 @@ pub struct Confirm {
     /// Toast after confirming. Undo is offered when the action is undoable.
     pub done: String,
     pub undoable: bool,
+}
+
+impl Confirm {
+    pub(super) fn delete_view(id: String, name: &str) -> Self {
+        Self {
+            title: format!("Delete the View “{name}”?"),
+            detail: "Its Episodes stay in the Library. Undo brings the View back.".into(),
+            button: "Delete View",
+            action: "deleteView",
+            id,
+            value: String::new(),
+            number: 0.,
+            done: "Deleted View".into(),
+            undoable: true,
+        }
+    }
+
+    pub(super) fn delete_playlist(id: String, name: &str) -> Self {
+        Self {
+            title: format!("Delete the Playlist “{name}”?"),
+            detail: "It moves to Trash with its Entries and History. Restore it from Trash, or Undo now.".into(),
+            button: "Delete Playlist",
+            action: "deletePlaylist",
+            id,
+            value: String::new(),
+            number: 0.,
+            done: "Moved Playlist to Trash".into(),
+            undoable: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -237,24 +244,31 @@ impl Client {
         self.dock = None;
     }
 
-    pub(super) fn new_view(&mut self) {
-        let names: Vec<String> = self
+    fn create_view(&mut self, mentions: Option<String>) -> View {
+        let names = self
             .library
             .items
             .iter()
             .filter(|i| i.scope == "view")
-            .map(|i| i.name.clone())
-            .collect();
+            .map(|i| i.name.as_str());
         let view = View {
             id: new_id(),
-            name: unique_name(names.iter().map(String::as_str), "New View"),
-            filter: ViewFilter::default(),
+            name: unique_name(names, mentions.as_deref().unwrap_or("New View")),
+            filter: ViewFilter {
+                text: mentions,
+                ..Default::default()
+            },
             sort: ViewSort::PublishedDesc,
             limit: None,
         };
         self.created_view = Some(view.id.clone());
         send("saveView", "", &view_json(&view), 0.);
         send("browse", "view", &view.id, 0.);
+        view
+    }
+
+    pub(super) fn new_view(&mut self) {
+        let view = self.create_view(None);
         self.open_dock("views", &view.id);
     }
 
@@ -264,26 +278,7 @@ impl Client {
         if query.is_empty() {
             return;
         }
-        let names: Vec<String> = self
-            .library
-            .items
-            .iter()
-            .filter(|i| i.scope == "view")
-            .map(|i| i.name.clone())
-            .collect();
-        let view = View {
-            id: new_id(),
-            name: unique_name(names.iter().map(String::as_str), &query),
-            filter: ViewFilter {
-                text: Some(query),
-                ..Default::default()
-            },
-            sort: ViewSort::PublishedDesc,
-            limit: None,
-        };
-        self.created_view = Some(view.id.clone());
-        send("saveView", "", &view_json(&view), 0.);
-        send("browse", "view", &view.id, 0.);
+        let view = self.create_view(Some(query));
         self.show_toast(format!("Created View “{}”", view.name), true);
     }
 
@@ -317,7 +312,7 @@ impl Client {
                 .podcasts
                 .iter()
                 .find(|v| v.id == t.focus_key)
-                .map(|v| self.podcast_settings(v, cx)),
+                .map(|v| self.podcast_settings(v, t, cx)),
             _ => None,
         };
         let title = match t.tab.as_str() {
@@ -498,7 +493,7 @@ impl Client {
                             cx,
                         ))
                         .children(self.field_error(&["playlist-name"]))
-                            .child(self.save_cancel("playlist-name", cx))
+                        .child(self.save_cancel("playlist-name", cx))
                     }),
             )
             .child(p.sub(format!(
@@ -512,40 +507,44 @@ impl Client {
                 }
             )))
             .when(!row.active, |s| {
-                s.child(p.action("Make Active", "activate", &id, "", 0.).id("pl-activate"))
+                s.child(
+                    p.action("Make Active", "activate", &id, "", 0.)
+                        .id("pl-activate"),
+                )
             })
-            .child(
-                self.condition(
-                    "When an Entry is played",
-                    vec![
-                        self.chip(
-                            "cop-1".into(),
-                            "Remove it",
-                            clear,
-                            {
-                                let id = id.clone();
-                                move |_: &mut Self| send("setClearOnPlayed", &id, "", 1.)
-                            },
-                            cx,
-                        ),
-                        self.chip(
-                            "cop-0".into(),
-                            "Keep it",
-                            !clear,
-                            {
-                                let id = id.clone();
-                                move |_: &mut Self| send("setClearOnPlayed", &id, "", 0.)
-                            },
-                            cx,
-                        ),
-                    ],
-                ),
-            )
+            .child(self.condition(
+                "When an Entry is played",
+                vec![
+                    self.chip(
+                        "cop-1".into(),
+                        "Remove it",
+                        clear,
+                        {
+                            let id = id.clone();
+                            move |_: &mut Self| send("setClearOnPlayed", &id, "", 1.)
+                        },
+                        cx,
+                    ),
+                    self.chip(
+                        "cop-0".into(),
+                        "Keep it",
+                        !clear,
+                        {
+                            let id = id.clone();
+                            move |_: &mut Self| send("setClearOnPlayed", &id, "", 0.)
+                        },
+                        cx,
+                    ),
+                ],
+            ))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(p.action("History", "browse", "history", &id, 0.).id("pl-history"))
+                    .child(
+                        p.action("History", "browse", "history", &id, 0.)
+                            .id("pl-history"),
+                    )
                     .child(self.copy_link(PodListLink::Playlist(id.clone()), "pl-copy", cx)),
             )
             .when(!default, |s| {
@@ -555,17 +554,7 @@ impl Client {
                             .id("pl-delete")
                             .text_color(rgb(p.warning))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ask(Confirm {
-                                    title: format!("Delete the Playlist “{name}”?"),
-                                    detail: "It moves to Trash with its Entries and History. Restore it from Trash, or Undo now.".into(),
-                                    button: "Delete Playlist",
-                                    action: "deletePlaylist",
-                                    id: id.clone(),
-                                    value: String::new(),
-                                    number: 0.,
-                                    done: "Moved Playlist to Trash".into(),
-                                    undoable: true,
-                                });
+                                this.ask(Confirm::delete_playlist(id.clone(), &name));
                                 cx.notify();
                             })),
                     ),
@@ -576,15 +565,15 @@ impl Client {
     /// One Podcast's settings, as on the web Podcast page: its Download Rule on this
     /// computer, Played threshold, Playback overrides and audio effects (each "Default"
     /// until changed), then Unsubscribe with Undo.
-    fn podcast_settings(&self, row: &ToolPodcastRow, cx: &mut Context<Self>) -> Div {
+    fn podcast_settings(
+        &self,
+        row: &ToolPodcastRow,
+        t: &ToolsSnapshot,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.colors;
         let id = row.id.clone();
-        let (defaults, audio_defaults) = match &self.panel {
-            super::session::PanelState::Tools(t) => {
-                (t.playback_defaults.clone(), t.audio_defaults.clone())
-            }
-            _ => Default::default(),
-        };
+        let defaults = &t.playback_defaults;
         let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
             (Some(a), Some(b)) => (a - b).abs() < 1e-6,
             (a, b) => a.is_none() && b.is_none(),
@@ -717,7 +706,7 @@ impl Client {
             .map(|field| {
                 let (key, label, help, options) = *field;
                 let current = podcast::audio_value(&row.audio, key);
-                let inherited = podcast::audio_value(&audio_defaults, key)
+                let inherited = podcast::audio_value(&t.audio_defaults, key)
                     .unwrap_or_else(|| options[0].0.to_owned());
                 let send_audio = |value: Option<&str>| {
                     serde_json::to_string(&podcast::with_audio(&row.audio, key, value))

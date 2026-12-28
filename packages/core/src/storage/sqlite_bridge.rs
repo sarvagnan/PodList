@@ -5,10 +5,8 @@
 //! statement caching, `sqlite3_interrupt` cancellation, and `update_hook` tracking)
 //! instead of shipping separate native SQLite copies.
 
-use super::database::turns;
-use crate::domain::mentions;
+use super::database::{register_podlist_functions, turns};
 pub use rusqlite::InterruptHandle as InterruptHandleReexport;
-use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::Action;
 use rusqlite::types::{Value as RusqliteValue, ValueRef};
 use rusqlite::{Connection, InterruptHandle, OpenFlags, params_from_iter};
@@ -77,7 +75,7 @@ impl SqliteBridge {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut conn = Connection::open_with_flags(path, flags)?;
-        register_scalar_functions(&conn)?;
+        register_podlist_functions(&conn)?;
         if !read_only {
             // Edits come through this connection, and Rust's background work gives way to those it
             // knows of. `PRAGMA busy_timeout` would replace this.
@@ -91,7 +89,7 @@ impl SqliteBridge {
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
         let conn = Connection::open_in_memory()?;
-        register_scalar_functions(&conn)?;
+        register_podlist_functions(&conn)?;
         Ok(Self {
             conn,
             updates: Arc::new(Mutex::new(Vec::new())),
@@ -191,21 +189,4 @@ impl SqliteBridge {
             checkpointed_frames,
         })
     }
-}
-
-fn register_scalar_functions(conn: &Connection) -> rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
-    conn.create_scalar_function("podlist_fold", 1, flags, |ctx| {
-        let text: Option<String> = ctx.get(0)?;
-        Ok(text.map(|s| mentions::fold(&s)))
-    })?;
-    conn.create_scalar_function("podlist_contains", 2, flags, |ctx| {
-        let haystack: Option<String> = ctx.get(0)?;
-        let needle: Option<String> = ctx.get(1)?;
-        match (haystack, needle) {
-            (Some(h), Some(n)) => Ok(i64::from(h.contains(&n))),
-            _ => Ok(0_i64),
-        }
-    })?;
-    Ok(())
 }

@@ -2,6 +2,9 @@
 //! are told apart, whatever order commands and events cross in.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "audio_fixtures/pcm.rs"]
+mod pcm;
+
 use podlist_core::domain::playback_session::{
     AudioEnd, PlaybackObservation, PlaybackSession, SessionReport::MarkPlayed,
 };
@@ -211,14 +214,7 @@ fn wav(millis: u32) -> Vec<u8> {
     let rate = 8_000u32;
     let data = rate * millis / 1000 * 2;
     let mut out = Vec::new();
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    for word in [16, 1 | 1 << 16, rate, rate * 2, 2 | 16 << 16] {
-        out.extend_from_slice(&word.to_le_bytes());
-    }
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data.to_le_bytes());
+    pcm::write_header(&mut out, rate, 1, data);
     out.resize(44 + data as usize, 0);
     out
 }

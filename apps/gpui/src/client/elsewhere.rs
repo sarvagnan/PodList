@@ -3,11 +3,11 @@
 //! question on Play.
 
 use super::assets::icon;
+pub(super) use super::drafts::now_ms as now;
 use super::queue::post;
 use super::ui::{column, line, time};
 use super::*;
 use podlist_core::session::Elsewhere;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Keyboard focus for the question and the line. Handles outlive frames, so the button in the
 /// same place keeps the focus when the line changes.
@@ -55,12 +55,6 @@ fn clock(at: i64) -> String {
                 .to_string()
         })
         .unwrap_or_default()
-}
-
-pub(super) fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// "Played on Pixel 2 minutes ago", for a Device whose app is too old to say more.

@@ -4,7 +4,17 @@
 //! also run connected to an in-process server.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use podlist_core::automation::{Endpoint, PROTOCOL_VERSION, bridge_endpoint};
+#[path = "support/cli.rs"]
+mod cli;
+#[path = "support/http.rs"]
+pub mod http;
+#[path = "support/session.rs"]
+mod session;
+#[path = "support/session_events.rs"]
+mod session_events;
+#[path = "support/wait.rs"]
+mod wait;
+
 use podlist_core::domain::types::{
     Artwork, Episode, EpisodeState, PlaybackSettings, Played, PlayedSource, State, Subscription,
 };
@@ -14,28 +24,18 @@ use podlist_core::session::{
 };
 use podlist_core::storage::{FeedPollRecord, LocalDatabase};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use session::open_session;
+use session_events::{library, wait_for};
+use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use wait::until;
 
 /// Only a failure takes this long. On a busy machine a local request can take a second.
 const PATIENCE: Duration = Duration::from_secs(40);
-
-fn wait_for(rx: &async_channel::Receiver<Event>, mut pred: impl FnMut(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        if let Ok(evt) = rx.try_recv()
-            && pred(&evt)
-        {
-            return evt;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for event");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
 
 fn tools(
     rx: &async_channel::Receiver<Event>,
@@ -46,13 +46,6 @@ fn tools(
         |e| matches!(e, Event::Panel(PanelState::Tools(t)) if pred(t)),
     ) {
         Event::Panel(PanelState::Tools(t)) => t,
-        _ => unreachable!(),
-    }
-}
-
-fn library(rx: &async_channel::Receiver<Event>, mut pred: impl FnMut(&Library) -> bool) -> Library {
-    match wait_for(rx, |e| matches!(e, Event::Library(l) if pred(l))) {
-        Event::Library(l) => l,
         _ => unreachable!(),
     }
 }
@@ -122,16 +115,53 @@ fn seed(dir: &std::path::Path) {
 }
 
 #[test]
+fn shared_audio_edits_merge_before_the_next_settings_snapshot() {
+    let dir = std::env::temp_dir().join(format!("podlist-audio-{}", uuid::Uuid::new_v4()));
+    let opened = open_session(&dir);
+    let send = |action: &str, value: &str| {
+        opened.backend.send(Command::new(action, "", value, 0.));
+    };
+    let defaults = || {
+        let Event::Panel(PanelState::Settings(s)) = wait_for(&opened.events, |e| {
+            matches!(e, Event::Panel(PanelState::Settings(_)))
+        }) else {
+            unreachable!()
+        };
+        json!(s.raw_audio.defaults)
+    };
+    send("start", "");
+    send("standalone", "");
+    library(&opened.events, |l| !l.busy && !l.source.is_empty());
+    send("setAudioSettings", r#"{"monoAudio":true}"#);
+    // Consecutive clicks from a single Settings snapshot.
+    send("patchAudioDefaults", r#"{"normalizeVolume":true}"#);
+    send("patchAudioDefaults", r#"{"enhanceSpeech":"light"}"#);
+    send("patchAudioDefaults", r#"{"trimSilence":"gentle"}"#);
+    send("patchAudioDefaults", r#"{"monoAudio":false}"#);
+    send("patchAudioDefaults", r#"{"enhanceSpeech":"strong"}"#);
+    send("settings", "");
+    assert_eq!(
+        defaults(),
+        json!({
+            "monoAudio": false,
+            "normalizeVolume": true,
+            "enhanceSpeech": "strong",
+            "trimSilence": "gentle"
+        })
+    );
+    // A full replacement still clears omitted fields.
+    send("setAudioSettings", r#"{"monoAudio":true}"#);
+    assert_eq!(defaults(), json!({"monoAudio":true}));
+    send("quit", "");
+    opened.closed.recv_blocking().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn podcast_settings_unsubscribe_undo_and_bulk_rules() {
     let dir = std::env::temp_dir().join(format!("podlist-podcasts-test-{}", uuid::Uuid::new_v4()));
     seed(&dir);
-    let opened = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    });
+    let opened = open_session(&dir);
     let (s, rx) = (&opened.backend, &opened.events);
     let send = |a: &str, i: &str, v: &str, n: f64| s.send(Command::new(a, i, v, n));
 
@@ -267,16 +297,6 @@ fn podcast_settings_unsubscribe_undo_and_bulk_rules() {
 
 const FAIL_UNSUBSCRIBE: &str = "CREATE TRIGGER fail_unsubscribe BEFORE UPDATE OF unsubscribed_at
      ON subscription BEGIN SELECT RAISE(ABORT, 'disk trouble'); END;";
-
-fn open_session(dir: &Path) -> OpenedRustSession {
-    RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.to_owned()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    })
-}
 
 const FAIL_SETTINGS: &str = "CREATE TRIGGER fail_settings BEFORE UPDATE OF playback_settings
      ON subscription BEGIN SELECT RAISE(ABORT, 'disk trouble'); END;";
@@ -454,42 +474,22 @@ impl Server {
         }
     }
 
-    fn respond(server: &Mutex<Self>, mut stream: TcpStream) -> std::io::Result<()> {
-        let mut reader = BufReader::new(stream.try_clone()?);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        let mut parts = line.split_whitespace();
-        let method = parts.next().unwrap_or_default().to_owned();
-        let path = parts.next().unwrap_or_default().to_owned();
-        let mut length = 0;
-        loop {
-            let mut header = String::new();
-            if reader.read_line(&mut header)? == 0 || header == "\r\n" {
-                break;
-            }
-            if let Some((name, value)) = header.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = value.trim().parse().unwrap_or(0);
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body)?;
-        let body = serde_json::from_slice(&body).unwrap_or_default();
-        let route = path.split('?').next().unwrap_or_default();
-        if (method.as_str(), route) == ("POST", "/api/subscriptions") {
+    fn respond(server: &Mutex<Self>, stream: TcpStream) -> std::io::Result<()> {
+        let Some(request) = http::request(&mut BufReader::new(&stream))? else {
+            return Ok(());
+        };
+        let route = request.path.split('?').next().unwrap_or_default();
+        if (request.method.as_str(), route) == ("POST", "/api/subscriptions") {
             let hold = server.lock().unwrap().hold.take();
             if let Some(hold) = hold {
                 let _ = hold.recv();
             }
         }
-        let (status, value) = server.lock().unwrap().answer(&method, route, body);
-        let text = value.to_string();
-        write!(
-            stream,
-            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-PodList-Pairing: paired\r\nConnection: close\r\n\r\n{text}",
-            text.len()
-        )
+        let reply = server
+            .lock()
+            .unwrap()
+            .answer(&request.method, route, request.body);
+        http::reply(stream, reply, http::Connection::Close)
     }
 
     fn serve(podcast: Subscription) -> (Arc<Mutex<Self>>, String) {
@@ -521,6 +521,28 @@ fn connected_library(dir: &Path) -> PathBuf {
     let mut folders = std::fs::read_dir(dir).unwrap().flatten();
     let folder = folders.find(|f| f.file_name().to_string_lossy().starts_with("server-"));
     folder.unwrap().path().join("library.sqlite")
+}
+
+#[test]
+fn disconnect_during_sync_leaves_welcome_ready() {
+    let dir = std::env::temp_dir().join(format!("podlist-disconnect-{}", uuid::Uuid::new_v4()));
+    // Accept no requests until Disconnect has handed back the welcome screen.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let opened = open_session(&dir);
+    let send =
+        |action: &str, value: &str| opened.backend.send(Command::new(action, "", value, 0.0));
+    send("connect", &origin);
+    library(&opened.events, |l| l.busy && !l.source.is_empty());
+    send("disconnect", "");
+    let welcome = library(&opened.events, |l| l.source.is_empty());
+    assert!(!welcome.busy);
+    drop(listener);
+    send("standalone", "");
+    library(&opened.events, |l| !l.source.is_empty() && !l.busy);
+    send("quit", "");
+    opened.closed.recv_blocking().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -727,7 +749,9 @@ impl Unsubscribed {
 
     /// Waits until the server has the Subscribe it holds.
     fn asked(&self) {
-        wait_until(|| self.server.lock().unwrap().hold.is_none());
+        until("a pending subscribe request", || {
+            self.server.lock().unwrap().hold.is_none()
+        });
     }
 
     fn star(&self) {
@@ -742,14 +766,6 @@ impl Unsubscribed {
     }
 }
 
-fn wait_until(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 fn titled(title: &Option<String>, text: &str) -> bool {
     title.as_deref().is_some_and(|t| t.contains(text))
 }
@@ -760,17 +776,7 @@ fn undoes(lib: &Library, text: &str) -> bool {
 
 /// Runs a `podlist` command.
 fn cli(dir: &Path, tool: &str) -> Value {
-    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": tool, "arguments": {},
-        "_meta": {
-            "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {}
-        }
-    }});
-    let mut output = Vec::new();
-    let input = std::io::Cursor::new(format!("{line}\n"));
-    bridge_endpoint(dir, Endpoint::Cli, input, &mut output).unwrap();
-    serde_json::from_slice::<Value>(&output).unwrap()["result"].clone()
+    cli::call(dir, tool, &json!({}))["result"].clone()
 }
 
 #[test]
@@ -890,7 +896,7 @@ fn connected_undo_of_unsubscribe_does_not_reach_a_later_profile() {
     s.send("unsubscribe", "");
     s.library(|l| undoes(l, "Beta"));
     release.send(()).unwrap();
-    wait_until(|| s.server.lock().unwrap().subscribes == 1);
+    until("subscription", || s.server.lock().unwrap().subscribes == 1);
     std::thread::sleep(Duration::from_millis(200));
     s.send("create", "Commute");
     let lib = s.library(|l| {

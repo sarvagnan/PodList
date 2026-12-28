@@ -179,6 +179,46 @@ fn episode_list_box_holds_only_its_options(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn episode_row_uses_its_own_playlist_position_and_play_action(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.event(Event::Player(Player {
+        id: "r0".into(),
+        key: "p".into(),
+        playing: true,
+        position: 900.,
+        duration: 1200.,
+        ..Default::default()
+    }));
+    for (scope, key, live) in [
+        ("playlist", "q", false),
+        ("playlist", "p", true),
+        ("all", "", true),
+    ] {
+        let mut list = library(scope, key, 0, true);
+        list.rows[0].position = 150.;
+        list.rows[0].duration = 600.;
+        ui.event(Event::Library(list));
+        let tree = Tree::of(&mut ui);
+        let play = tree.get(r#"NamedInteger("play", 0)"#);
+        assert_eq!(label(play), if live { "Pause" } else { "Play" });
+        let row = tree.get(r#"NamedInteger("row", 0)"#);
+        assert_eq!(label(row).ends_with(", playing"), live);
+        // The progress strip spans a quarter or three quarters of the 48px cover.
+        let progress = ui.cx.debug_bounds("episode-progress-0").unwrap();
+        assert_eq!(progress.size.width, px(if live { 36. } else { 12. }));
+
+        session::commands();
+        ui.click("episode-play-0");
+        let expected = if live {
+            session::Command::new("toggle", "", "", 0.)
+        } else {
+            session::Command::new("playRow", "r0", "q", 0.)
+        };
+        assert_eq!(session::commands(), [expected]);
+    }
+}
+
+#[gpui::test]
 fn what_is_not_synced_yet_is_not_announced_as_unplayed(cx: &mut TestAppContext) {
     let mut ui = activated(cx);
     let mut library = library("view", "v", 0, true);
@@ -325,6 +365,143 @@ fn dialogs_take_the_keyboard_from_controls_behind_them(cx: &mut TestAppContext) 
     }
     tap(&mut ui, "enter");
     assert!(!ui.read(|c| c.shortcuts));
+}
+
+fn activate_control(ui: &mut Ui, id: &str) {
+    let stops = Tree::of(ui).0["frame"]["tab_stop_count"].as_u64().unwrap();
+    for _ in 0..=stops {
+        let tree = Tree::of(ui);
+        if tree.focus()["element_id"] == tree.get(id)["element_id"] {
+            tap(ui, "enter");
+            return;
+        }
+        tap(ui, "tab");
+    }
+    panic!("could not tab to {id}");
+}
+
+#[gpui::test]
+fn sound_controls_preserve_other_shared_effects(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.update(|c| c.prefs.settings_group = SettingsGroup::Playback);
+    let mut settings = session::SettingsSnapshot::default();
+    settings.raw_audio.defaults.mono_audio = Some(true);
+    settings.audio.mono_audio = true;
+    ui.event(Event::Panel(PanelState::Settings(settings)));
+    // All four controls still see the same frame of Settings. Each must send
+    // just its own change, leaving the session to combine them in order.
+    for (id, patch) in [
+        ("normalize-volume", r#"{"normalizeVolume":true}"#),
+        (
+            r#"NamedInteger("enhance-speech", 1)"#,
+            r#"{"enhanceSpeech":"light"}"#,
+        ),
+        (
+            r#"NamedInteger("trim-silence", 1)"#,
+            r#"{"trimSilence":"gentle"}"#,
+        ),
+        ("mono-audio", r#"{"monoAudio":false}"#),
+    ] {
+        session::commands();
+        activate_control(&mut ui, id);
+        let command = session::commands()
+            .into_iter()
+            .find(|c| c.action == "patchAudioDefaults")
+            .unwrap();
+        assert!(command.id.is_empty());
+        assert_eq!(command.value, patch);
+    }
+}
+
+#[gpui::test]
+fn acknowledged_view_edits_do_not_override_undo(cx: &mut TestAppContext) {
+    use podlist_core::domain::types::{PlayedFilter, View, ViewSort};
+
+    let mut ui = activated(cx);
+    ui.event(Event::Library(library("view", "v", 0, true)));
+    ui.update(|c| c.open_dock("views", "v"));
+    let mut tools = session::ToolsSnapshot {
+        tab: "views".into(),
+        focus_key: "v".into(),
+        views: vec![session::ToolViewRow {
+            id: "v".into(),
+            name: "Saved".into(),
+            sort: ViewSort::PublishedDesc,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    ui.event(Event::Panel(PanelState::Tools(tools.clone())));
+    let save = |ui: &mut Ui, id: &str| -> View {
+        session::commands();
+        activate_control(ui, id);
+        let command = session::commands()
+            .into_iter()
+            .find(|c| c.action == "saveView")
+            .unwrap();
+        serde_json::from_str(&command.value).unwrap()
+    };
+    let first = save(&mut ui, "played-3");
+    assert_eq!(first.filter.played, Some(PlayedFilter::Played));
+    let second = save(&mut ui, "star-1");
+    assert_eq!(second.filter.played, first.filter.played);
+    assert_eq!(second.filter.starred, Some(true));
+    tools.views[0].filter = first.filter;
+    ui.event(Event::Panel(PanelState::Tools(tools.clone())));
+    // Acknowledging the first edit must leave the second one visible.
+    // The Episode list also has a "star-1" button, so look in the editor group.
+    let tree = Tree::of(&mut ui);
+    let starred = tree
+        .children("chips-Starred")
+        .into_iter()
+        .find(|n| label(n) == "Starred")
+        .unwrap();
+    assert_eq!(starred["aria"]["toggled"], "True");
+    tools.views[0].filter = second.filter;
+    ui.event(Event::Panel(PanelState::Tools(tools.clone())));
+    // Undo both changes before the pending-edit timeout.
+    tools.views[0].filter.starred = None;
+    ui.event(Event::Panel(PanelState::Tools(tools.clone())));
+    tools.views[0].filter.played = None;
+    ui.event(Event::Panel(PanelState::Tools(tools)));
+    let sorted = save(&mut ui, "sort-1");
+    assert_eq!(sorted.sort, ViewSort::PublishedAsc);
+    assert_eq!(sorted.filter, Default::default());
+}
+
+#[gpui::test]
+fn hidden_playlist_entries_ignore_edit_shortcuts(cx: &mut TestAppContext) {
+    let mut ui = activated(cx);
+    ui.event(Event::Library(library("playlist", "p", 0, true)));
+    ui.event(Event::Player(Player {
+        id: "r0".into(),
+        key: "p".into(),
+        ..Default::default()
+    }));
+    let edits = |ui: &mut Ui| {
+        session::commands();
+        tap(ui, "alt-down backspace delete");
+        session::commands()
+            .into_iter()
+            .filter(|c| matches!(c.action.as_str(), "move" | "batch"))
+            .count()
+    };
+    ui.cx.dispatch_action(crate::menus::NowPlaying);
+    ui.frame();
+    assert!(ui.read(|c| c.expanded));
+    assert_eq!(edits(&mut ui), 0);
+    assert!(ui.read(|c| c.expanded));
+    tap(&mut ui, "escape");
+    ui.update(|c| c.timeline_tab = true);
+    assert_eq!(edits(&mut ui), 0);
+    ui.update(|c| c.timeline_tab = false);
+    assert_eq!(edits(&mut ui), 3);
+    ui.event(Event::Panel(PanelState::Tools(session::ToolsSnapshot {
+        tab: "views".into(),
+        ..Default::default()
+    })));
+    assert_eq!(edits(&mut ui), 0);
+    assert_eq!(ui.read(|c| c.selected), Some(0));
 }
 
 #[gpui::test]
@@ -636,7 +813,6 @@ fn elsewhere(e: podlist_core::session::Elsewhere) -> Event {
         chapter_list: vec![session::Chapter::default()],
         elsewhere: podlist_core::session::Elsewhere {
             name: "Pixel".into(),
-            can_control: true,
             ..e
         },
         ..Default::default()
@@ -646,6 +822,7 @@ fn elsewhere(e: podlist_core::session::Elsewhere) -> Event {
 fn status(status: &str) -> podlist_core::session::Elsewhere {
     podlist_core::session::Elsewhere {
         status: status.into(),
+        can_control: true,
         ..Default::default()
     }
 }
@@ -711,11 +888,7 @@ fn the_question_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
         ..status("playing")
     };
     let ask = |ui: &mut Ui, can_control| {
-        let mut event = elsewhere(asked(can_control));
-        if let Event::Player(player) = &mut event {
-            player.elsewhere.can_control = can_control;
-        }
-        ui.event(event);
+        ui.event(elsewhere(asked(can_control)));
         ui.frame();
     };
     ask(&mut ui, true);

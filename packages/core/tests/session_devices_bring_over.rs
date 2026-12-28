@@ -3,19 +3,25 @@
 //! Bring Over catalogue import over real HTTP.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/http.rs"]
+pub mod http;
+#[path = "support/profile.rs"]
+mod profile;
+#[path = "support/session.rs"]
+mod session;
+
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
     Change, Device, Entry, Episode, EpisodeState, Operation, Placement, PlaybackSettings, Played,
     PlayedSource, Playlist, State, Subscription,
 };
-use podlist_core::session::{
-    BringOverSnapshot, Command, DevicesSnapshot, Event, RustSession, SessionBackend, SessionConfig,
-};
+use podlist_core::session::{BringOverSnapshot, Command, DevicesSnapshot, Event, SessionBackend};
 use podlist_core::storage::{DownloadFiles, DownloadRecord, LocalDatabase};
+use profile::profile_dir;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use session::open_session;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -213,13 +219,12 @@ impl Server {
         (204, Value::Null)
     }
 
-    fn handle(&mut self, method: &str, path: &str, auth: &str, body: &str) -> (u16, Value) {
+    fn handle(&mut self, method: &str, path: &str, auth: &str, body: Value) -> (u16, Value) {
         let (route, query) = path.split_once('?').unwrap_or((path, ""));
         let since: i64 = query
             .strip_prefix("since=")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        let body: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         let me = auth.strip_prefix("Bearer ").and_then(|t| self.by_token(t));
         *self.hits.entry(route.to_string()).or_default() += 1;
         match (method, route) {
@@ -315,54 +320,18 @@ fn serve(server: Arc<Mutex<Server>>) -> String {
 }
 
 fn respond(stream: TcpStream, server: &Mutex<Server>) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
-        // Closed without asking for anything, as a live connection is when the app quits.
+    let Some(request) = http::request(&mut BufReader::new(&stream))? else {
         return Ok(());
-    }
-    let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let path = parts.next().unwrap_or("").to_string();
-    let mut length = 0;
-    let mut auth = String::new();
-    let mut upgrade = false;
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header == "\r\n" {
-            break;
-        }
-        let (name, value) = header.split_once(':').unwrap_or((&header, ""));
-        let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
-            "content-length" => length = value.parse().unwrap_or(0),
-            "authorization" => auth = value.to_string(),
-            "upgrade" => upgrade = true,
-            _ => {}
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    let (status, value) = if upgrade {
+    };
+    let reply = if request.upgrade {
         (404, json!({}))
     } else {
         server
             .lock()
             .unwrap()
-            .handle(&method, &path, &auth, &String::from_utf8_lossy(&body))
+            .handle(&request.method, &request.path, &request.auth, request.body)
     };
-    let text = if status == 204 {
-        String::new()
-    } else {
-        value.to_string()
-    };
-    let mut out = stream;
-    write!(
-        out,
-        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-PodList-Pairing: paired\r\nConnection: close\r\n\r\n{text}",
-        text.len()
-    )?;
-    out.flush()
+    http::reply(stream, reply, http::Connection::Close)
 }
 
 fn now() -> i64 {
@@ -379,13 +348,7 @@ struct Session {
 
 impl Session {
     fn open(dir: &Path) -> Self {
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(dir.to_path_buf()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: None,
-            use_memory_secrets: true,
-        });
+        let opened = open_session(dir);
         Self {
             opened,
             seen: Vec::new(),
@@ -454,11 +417,6 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn pairing_link(origin: &str, code: &str) -> String {
     format!("{origin}/devices#pair={code}&server={SERVER_ID}")
-}
-
-fn library_dir(dir: &Path, origin: &str) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
-    dir.join(format!("server-{}", &hash[..16]))
 }
 
 #[test]
@@ -879,7 +837,7 @@ fn bring_over_previews_resumes_after_interruption_and_keeps_the_source() {
     }
 
     // The download is copied as a Manual Download of the matched Episode.
-    let target = library_dir(&dir, &origin);
+    let target = profile_dir(&dir, &origin);
     let db = LocalDatabase::open_read_only(target.join("library.sqlite")).unwrap();
     let copied = server
         .lock()

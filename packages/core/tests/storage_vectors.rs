@@ -12,6 +12,12 @@ use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Deserialize)]
+struct Catalogue {
+    subscriptions: Vec<Subscription>,
+    episodes: Vec<Episode>,
+}
+
 fn protocol_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../domain/protocol")
 }
@@ -148,28 +154,18 @@ fn migrations_json_mentions_backfill_and_catalogue_replay() {
         expected: ExpectedMentions,
     }
     #[derive(Deserialize)]
-    struct ReplayPage {
-        subscriptions: Vec<Subscription>,
-        episodes: Vec<Episode>,
-    }
-    #[derive(Deserialize)]
     struct ReplayExpected {
         podcast: Option<String>,
         episode: Option<String>,
     }
     #[derive(Deserialize)]
     struct ReplayStep {
-        page: ReplayPage,
+        page: Catalogue,
         expected: ReplayExpected,
     }
     #[derive(Deserialize)]
-    struct ReplayInitial {
-        subscriptions: Vec<Subscription>,
-        episodes: Vec<Episode>,
-    }
-    #[derive(Deserialize)]
     struct CatalogueReplay {
-        initial: ReplayInitial,
+        initial: Catalogue,
         steps: Vec<ReplayStep>,
     }
     #[derive(Deserialize)]
@@ -589,11 +585,6 @@ fn existing_search_index_survives_upgrade_without_a_rebuild() {
 
 #[test]
 fn interrupted_index_keeps_pending_changes_searchable() {
-    #[derive(Deserialize)]
-    struct Catalogue {
-        subscriptions: Vec<Subscription>,
-        episodes: Vec<Episode>,
-    }
     let mut data: Catalogue = read_json("views.json");
     let mut db = LocalDatabase::open_in_memory().unwrap();
     db.upsert_subscriptions(&data.subscriptions).unwrap();
@@ -635,11 +626,6 @@ fn interrupted_index_keeps_pending_changes_searchable() {
 
 #[test]
 fn unsubscribe_hides_episodes_from_lists_but_not_from_the_retained_podcast() {
-    #[derive(Deserialize)]
-    struct Catalogue {
-        subscriptions: Vec<Subscription>,
-        episodes: Vec<Episode>,
-    }
     let mut data: Catalogue = read_json("views.json");
     let template = data.episodes.remove(0);
     let episodes: Vec<Episode> = [("b", 5), ("a", 5), ("star", 9), ("entry", 1), ("other", 7)]

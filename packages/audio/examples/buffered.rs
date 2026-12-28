@@ -44,6 +44,19 @@ fn read_pcm(mut input: impl Read) -> Result<Vec<[f32; 2]>> {
     Ok(pcm)
 }
 
+fn analyze<'a>(packets: impl Iterator<Item = &'a [[f32; 2]]>) -> Plan {
+    let mut plan = Plan::default();
+    let mut analyzer = Analyzer::default();
+    for packet in packets {
+        analyzer.push(packet, |r| plan.append(r));
+    }
+    if let Some(last) = analyzer.finish() {
+        plan.append(last);
+    }
+    plan.finish();
+    plan
+}
+
 // Simulate a transport with 1.6 s of decoded lead and one that starts immediately.
 // Only the worker sees future PCM. A bounded queue publishes completed buckets.
 fn progressive(pcm: &[[f32; 2]]) -> Result<()> {
@@ -102,13 +115,7 @@ fn progressive(pcm: &[[f32; 2]]) -> Result<()> {
     }
     fs::write("analysis.bin", &bytes)?;
     let start = Instant::now();
-    let mut worker = Analyzer::default();
-    let mut other = Plan::default();
-    worker.push(pcm, |r| other.append(r));
-    if let Some(last) = worker.finish() {
-        other.append(last);
-    }
-    other.finish();
+    let other = analyze(std::iter::once(pcm));
     let micros = start.elapsed().as_micros();
     if map.records != other.records || player.misses != 0 {
         return Err("packet-dependent analysis or unexpected underrun".into());
@@ -194,18 +201,7 @@ fn main() -> Result<()> {
 // Wait between batches so the parent can read the kernel counters outside
 // the timed path. No process launches, file reads or decoding in the interval.
 fn energy(pcm: &[[f32; 2]]) -> Result<()> {
-    let build = || {
-        let mut plan = Plan::default();
-        let mut a = Analyzer::default();
-        for packet in pcm.chunks(983) {
-            a.push(packet, |r| plan.append(r));
-        }
-        if let Some(last) = a.finish() {
-            plan.append(last);
-        }
-        plan.finish();
-        plan
-    };
+    let build = || analyze(pcm.chunks(983));
     let saved = build();
     let mut out = pcm.to_vec();
     println!("ready");

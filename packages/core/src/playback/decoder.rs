@@ -289,26 +289,9 @@ impl AudioDecoder {
             };
 
             let spec = *decoded.spec();
-            let channels = spec.channels.count().max(1);
             let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sample_buf.copy_interleaved_ref(decoded);
-            let raw = sample_buf.samples();
-            let own = unit.own(raw.len() / channels, spec.rate);
-            let raw = &raw[own.start * channels..own.end * channels];
-
-            // Convert to stereo interleaved f32.
-            let mut stereo = Vec::with_capacity((raw.len() / channels) * 2);
-            if channels == 1 {
-                for &s in raw {
-                    stereo.push(s);
-                    stereo.push(s);
-                }
-            } else {
-                for frame in raw.chunks_exact(channels) {
-                    stereo.push(frame[0]);
-                    stereo.push(frame[1]);
-                }
-            }
+            let stereo = unit.stereo(sample_buf.samples(), spec).flatten().collect();
             return Ok(Some(Decoded {
                 stereo,
                 rate: spec.rate.max(1),

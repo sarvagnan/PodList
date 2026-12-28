@@ -11,7 +11,7 @@ use std::io::{self, Cursor, Read};
 use std::path::Path;
 use std::time::Duration;
 use ureq::http::{HeaderMap, Response, header};
-use ureq::{Agent, Body};
+use ureq::{Agent, Body, RequestBuilder};
 use url::Url;
 
 /// Long enough for a cold search of a very large Library.
@@ -142,6 +142,18 @@ impl HttpTransport {
         }
     }
 
+    fn headers<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        let request = request
+            .header("User-Agent", &self.user_agent)
+            .header("Accept", "application/json")
+            .header(header::ACCEPT_ENCODING, ENCODINGS)
+            .header(VERSION_HEADER, PROTOCOL_VERSION.to_string());
+        match self.access.bearer_header(self.address.origin()) {
+            Some(bearer) => request.header("Authorization", bearer),
+            None => request,
+        }
+    }
+
     fn agent(limit: Limit, timeout: Duration) -> Agent {
         let config = Agent::config_builder()
             .tls_config(crate::http::tls_config())
@@ -177,20 +189,10 @@ impl SyncTransport for HttpTransport {
             Self::agent(self.limit, timeout)
         };
         let most = Self::most_for(path);
-        let auth = self.access.bearer_header(self.address.origin());
-        let version_str = PROTOCOL_VERSION.to_string();
 
         let response = match method.to_ascii_uppercase().as_str() {
             "GET" => {
-                let mut req = agent
-                    .get(url.as_str())
-                    .header("User-Agent", &self.user_agent)
-                    .header("Accept", "application/json")
-                    .header(header::ACCEPT_ENCODING, ENCODINGS)
-                    .header(VERSION_HEADER, &version_str);
-                if let Some(bearer) = &auth {
-                    req = req.header("Authorization", bearer);
-                }
+                let mut req = self.headers(agent.get(url.as_str()));
                 // An answer that may be this large may also take long, as long as it keeps coming.
                 if let Some(wait) = agent.config().timeouts().global
                     && most > MOST
@@ -205,32 +207,15 @@ impl SyncTransport for HttpTransport {
                 }
                 req.call().map_err(|e| SyncError::Network(e.to_string()))?
             }
-            "POST" => {
-                let mut req = agent
-                    .post(url.as_str())
-                    .header("User-Agent", &self.user_agent)
-                    .header("Accept", "application/json")
-                    .header(header::ACCEPT_ENCODING, ENCODINGS)
-                    .header("Content-Type", "application/json; charset=utf-8")
-                    .header(VERSION_HEADER, &version_str);
-                if let Some(bearer) = &auth {
-                    req = req.header("Authorization", bearer);
-                }
-                req.send(body.unwrap_or(""))
-                    .map_err(|e| SyncError::Network(e.to_string()))?
-            }
-            "DELETE" => {
-                let mut req = agent
-                    .delete(url.as_str())
-                    .header("User-Agent", &self.user_agent)
-                    .header("Accept", "application/json")
-                    .header(header::ACCEPT_ENCODING, ENCODINGS)
-                    .header(VERSION_HEADER, &version_str);
-                if let Some(bearer) = &auth {
-                    req = req.header("Authorization", bearer);
-                }
-                req.call().map_err(|e| SyncError::Network(e.to_string()))?
-            }
+            "POST" => self
+                .headers(agent.post(url.as_str()))
+                .header("Content-Type", "application/json; charset=utf-8")
+                .send(body.unwrap_or(""))
+                .map_err(|e| SyncError::Network(e.to_string()))?,
+            "DELETE" => self
+                .headers(agent.delete(url.as_str()))
+                .call()
+                .map_err(|e| SyncError::Network(e.to_string()))?,
             other => {
                 return Err(SyncError::InvalidResponse(format!(
                     "Unsupported HTTP method {other}"
@@ -403,6 +388,18 @@ pub fn fetch_episode_audio(
     raw_url: &str,
     server: Option<(&ServerAddress, &ServerAccess)>,
 ) -> Result<Vec<u8>, SyncError> {
+    let mut bytes = Vec::new();
+    episode_audio_reader(raw_url, server)?
+        .read_to_end(&mut bytes)
+        .map_err(|e| SyncError::Network(e.to_string()))?;
+    Ok(bytes)
+}
+
+/// Desktop transfers can stop between reads and stream straight to a temporary file.
+pub(crate) fn episode_audio_reader(
+    raw_url: &str,
+    server: Option<(&ServerAddress, &ServerAccess)>,
+) -> Result<impl Read + use<>, SyncError> {
     let parsed =
         Url::parse(raw_url).map_err(|_| SyncError::InvalidResponse("Invalid audio URL".into()))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -425,12 +422,11 @@ pub fn fetch_episode_audio(
         req = req.header("Authorization", &bearer);
     }
     let response = req.call().map_err(|e| SyncError::Network(e.to_string()))?;
-    response
+    Ok(response
         .into_body()
-        .with_config()
+        .into_with_config()
         .limit(512 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| SyncError::Network(e.to_string()))
+        .reader())
 }
 
 #[cfg(test)]

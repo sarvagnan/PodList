@@ -299,8 +299,8 @@ impl SessionActor {
             return None;
         }
         let detail = self.stored_detail(id)?;
-        let url = detail.episode.audio_url;
-        if !can_prefetch(&url) {
+        let url = &detail.episode.audio_url;
+        if !can_prefetch(url) {
             return None;
         }
         let start = if entry.position > 1.0 {
@@ -314,12 +314,7 @@ impl SessionActor {
         };
         Some(Target {
             episode_id: id.clone(),
-            request: StreamRequest::new(
-                url.clone(),
-                self.audio_bearer(&url),
-                detail.episode.audio_updated_at,
-                self.streams.cache.clone()?,
-            ),
+            request: self.stream_request(url, Some(&detail))?,
             start,
             duration: detail.episode.duration,
         })

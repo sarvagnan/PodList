@@ -3,6 +3,13 @@
 #![cfg(feature = "playback")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/stream.rs"]
+mod stream;
+#[path = "support/stream_dir.rs"]
+mod stream_dir;
+#[path = "support/wait.rs"]
+mod wait;
+
 use podlist_core::domain::types::{EnhanceSpeech, ResolvedAudioSettings, TrimSilence};
 use podlist_core::playback::stream::{
     HttpRangeSource, Prefetched, StreamCache, StreamControl, StreamRequest,
@@ -10,12 +17,16 @@ use podlist_core::playback::stream::{
 use podlist_core::playback::{AudioDecoder, AudioInput};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use stream::{audio, read_at};
+use stream_dir::Dir;
+use wait::until;
 
+const DIR_PREFIX: &str = "podlist-stream";
+const PATIENCE: Duration = Duration::from_secs(60);
 const CHUNK: usize = 64 * 1024;
 const MB: usize = 1024 * 1024;
 /// A player that waited for a silent host would take the 30 seconds a request may last.
@@ -191,51 +202,17 @@ fn answer(
     }
 }
 
-struct Dir(PathBuf);
-
 impl Dir {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("podlist-stream-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
     fn cache(&self, free: usize) -> StreamCache {
         StreamCache::with_free_space(self.0.join("streams"), move |_| Some(free as u64))
     }
 }
 
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 const PLENTY: usize = 10_000 * MB;
-
-fn audio(length: usize, seed: usize) -> Vec<u8> {
-    (0..length)
-        .map(|i| (i * 31 + i / 251 + seed) as u8)
-        .collect()
-}
 
 fn open(request: StreamRequest) -> (HttpRangeSource, StreamControl) {
     let control = request.control();
     (request.open().unwrap(), control)
-}
-
-fn read_at(source: &mut HttpRangeSource, at: usize, length: usize) -> std::io::Result<Vec<u8>> {
-    source.seek(SeekFrom::Start(at as u64))?;
-    let mut out = vec![0; length];
-    source.read_exact(&mut out).map(|()| out)
-}
-
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(Instant::now() < deadline, "waiting for {what}");
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 /// Longer than a stopped stream needs to notice, on a busy computer too.
@@ -711,6 +688,54 @@ fn variable_mp3(frames: usize) -> Vec<u8> {
         out.resize(start + 144 * kbps * 1000 / 44_100, 0);
     }
     out
+}
+
+#[test]
+fn a_reopened_seek_index_cannot_time_a_same_size_replacement() {
+    let host = Host::new(variable_mp3(10_000));
+    let dir = Dir::new();
+    let decoder = |cache: &StreamCache| {
+        let input = AudioInput::Stream {
+            request: host.request(cache),
+            hint: Some("mp3".into()),
+        };
+        AudioDecoder::open(input, 44_100, 1.0, &ResolvedAudioSettings::default()).unwrap()
+    };
+    // Count past the eventual seek, then discard the audio cache but keep the index.
+    let cache = dir.cache(PLENTY);
+    let mut first = decoder(&cache);
+    for at in [100., 150., 180., 210.] {
+        first.seek(at).unwrap();
+    }
+    assert!(!first.position_is_approximate());
+    drop(first);
+    cache.close();
+
+    let cache = dir.cache(PLENTY);
+    let mut reopened = decoder(&cache);
+    let before = host.count();
+    // Beyond the opening read-ahead, replace each 320 kbps frame with two 160 kbps
+    // frames. The old anchor still lands on a header, but its time is now wrong.
+    let start = 5000 * 208 + 1250 * 1044;
+    let end = start + 500 * 1044;
+    host.set(|s| {
+        s.etag = "b";
+        for frame in Arc::make_mut(&mut s.audio)[start..end]
+            .as_chunks_mut::<522>()
+            .0
+        {
+            frame[..4].copy_from_slice(&[0xff, 0xfb, 0xa0, 0xc4]);
+        }
+    });
+    for _ in 0..2 {
+        let error = reopened.seek(200.0).unwrap_err();
+        assert!(error.to_string().contains("Audio changed"), "{error}");
+    }
+    // A restored anchor allowed the player to jump over the altered passage.
+    let starts = host.starts();
+    assert!(starts[before..].iter().flatten().any(|&at| at > end));
+    assert!(starts[before..].iter().all(Option::is_some));
+    cache.close();
 }
 
 #[test]

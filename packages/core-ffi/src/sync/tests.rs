@@ -2,49 +2,11 @@
 //! A held request stands for a slow one: whatever a test does before it lets go happened
 //! while the other side was still working.
 use super::*;
-use crate::CoreSecretsStore;
+use crate::test_support::{Home, serve_with_etag};
 use podlist_core::storage::LocalDatabase;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
-
-struct NoSecrets;
-impl CoreSecretsStore for NoSecrets {
-    fn read(&self, _: String) -> Result<Option<String>, CoreFfiError> {
-        Ok(None)
-    }
-    fn write(&self, _: String, _: String) -> Result<(), CoreFfiError> {
-        panic!("a sync wrote a credential")
-    }
-    fn delete(&self, _: String) -> Result<(), CoreFfiError> {
-        panic!("a sync deleted a credential")
-    }
-}
-
-/// A Library in a directory of its own, removed at the end.
-struct Home(PathBuf);
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Home {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!("podlist-ffi-sync-{}-{n}", std::process::id())))
-    }
-    fn open(&self) -> Arc<CoreLibrary> {
-        let path = self.0.join("podlist.sqlite");
-        CoreLibrary::open(path.to_str().unwrap().into(), Box::new(NoSecrets)).unwrap()
-    }
-}
 
 /// Lets a test wait until `path` was asked for, and keep it waiting.
 #[derive(Default)]
@@ -455,37 +417,22 @@ fn a_sync_waiting_for_another_can_be_cancelled_and_a_failure_is_told_apart() {
 /// A publisher on 127.0.0.1. `/<name>` is a feed of that name with one Episode, except that
 /// `/same` never changes and `/broken` never works.
 fn publisher() -> (String, Arc<Gate>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
     let gate = Arc::new(Gate::default());
     let shared = gate.clone();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let (mut stream, gate) = (stream.unwrap(), shared.clone());
-            thread::spawn(move || {
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let first = lines.next().unwrap().unwrap();
-                while !lines.next().unwrap().unwrap().is_empty() {}
-                let path = first.split(' ').nth(1).unwrap();
-                gate.pass(path);
-                let name = &path[1..];
-                let body = format!(
-                    "<rss version=\"2.0\"><channel><title>New {name}</title><item><guid>{name}-1</guid>\
-                     <title>First</title><enclosure url=\"https://example.test/{name}.mp3\" \
-                     type=\"audio/mpeg\"/></item></channel></rss>"
-                );
-                let (status, body) = match name {
-                    "same" => ("304 Not Modified", String::new()),
-                    "broken" => ("503 Service Unavailable", String::new()),
-                    _ => ("200 OK", body),
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {name}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
+    let origin = serve_with_etag(move |path| {
+        shared.pass(path);
+        let name = &path[1..];
+        let body = format!(
+            "<rss version=\"2.0\"><channel><title>New {name}</title><item><guid>{name}-1</guid>\
+             <title>First</title><enclosure url=\"https://example.test/{name}.mp3\" \
+             type=\"audio/mpeg\"/></item></channel></rss>"
+        );
+        let (status, body) = match name {
+            "same" => (304, String::new()),
+            "broken" => (503, String::new()),
+            _ => (200, body),
+        };
+        (status, body, Some(name.to_owned()))
     });
     (origin, gate)
 }

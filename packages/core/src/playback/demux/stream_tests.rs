@@ -360,8 +360,7 @@ fn a_stream_that_is_opened_again_counts_what_is_here() {
     let bytes = adts_passages(&[(20.0, 160), (400.0, 64)]);
     let host = Host::new(&bytes, Answer::Ranges, None);
     let dir = Dir::new();
-    let root = std::env::temp_dir().join(format!("podlist-again-{}", std::process::id()));
-    let cache = StreamCache::with_free_space(&root, |_| Some(10 << 30));
+    let cache = StreamCache::with_free_space(dir.path(), |_| Some(10 << 30));
     let input = || AudioInput::Stream {
         request: StreamRequest::new(host.url.clone(), None, None, cache.clone()),
         hint: None,

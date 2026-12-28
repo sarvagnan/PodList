@@ -3,17 +3,19 @@
 //! really lasts, so only the ten second step is used. The others are unit tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/playback.rs"]
+mod playback;
+
+use playback::{player, quit, send};
 use podlist_core::domain::types::{
     AudioSettings, Entry, Episode, PlaybackSettings, Playlist, State, Subscription, TrimSilence,
-};
-use podlist_core::session::{
-    Command, Event, OpenedRustSession, Player, RustSession, SessionBackend, SessionConfig,
 };
 use podlist_core::storage::{DownloadFiles, LocalDatabase};
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+const PATIENCE: Duration = Duration::from_secs(30);
 const RATE: u32 = 8_000;
 /// Speech starts again here after a second of silence, as in every ten seconds.
 const ONSET: f64 = 36.0;
@@ -115,34 +117,10 @@ impl Library {
     }
 }
 
-fn send(s: &OpenedRustSession, action: &str, id: &str, value: &str, number: f64) {
-    s.backend.send(Command::new(action, id, value, number));
-}
-
-fn player(s: &OpenedRustSession, what: &str, pred: impl Fn(&Player) -> bool) -> Player {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        match s.events.try_recv() {
-            Ok(Event::Player(p)) if pred(&p) => return p,
-            Ok(_) => {}
-            Err(_) => thread::sleep(Duration::from_millis(5)),
-        }
-        assert!(Instant::now() < deadline, "waiting for {what}");
-    }
-}
-
 /// Paused at 37.5, two seconds back is 35.5. Speech began again at 36.
 fn resumes_at_speech(trim: TrimSilence) {
     let library = Library::new(trim);
-    let s = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(library.dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: Some(false),
-        use_memory_secrets: true,
-    });
-    send(&s, "start", "", "", 0.0);
-    send(&s, "standalone", "", "", 0.0);
+    let s = playback::open(&library.dir);
     send(&s, "resumeContext", "", "", 1.0);
     send(&s, "play", "a", "q", 0.0);
     player(&s, "the speech", |p| p.playing && p.position >= 37.5);
@@ -159,8 +137,7 @@ fn resumes_at_speech(trim: TrimSilence) {
     );
     player(&s, "playback", |p| p.playing && p.position > ONSET + 0.5);
     assert_eq!(library.saved(), saved);
-    send(&s, "quit", "", "", 0.0);
-    s.closed.recv_blocking().unwrap();
+    quit(s);
 }
 
 #[test]

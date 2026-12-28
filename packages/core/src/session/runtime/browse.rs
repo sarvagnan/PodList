@@ -292,8 +292,7 @@ fn left_out(old: &[String], new: &[String]) -> Option<Vec<usize>> {
 }
 
 pub(super) fn state_merged(db: &LocalDatabase) -> bool {
-    db.get_meta("userCursor")
-        .is_ok_and(|cursor| cursor.is_some())
+    first_merge::merged(db).unwrap_or(false)
 }
 
 pub(super) enum ListSource {
@@ -304,7 +303,7 @@ pub(super) enum ListSource {
 }
 
 impl SessionActor {
-    fn nav(&self) -> NavLocation {
+    pub(super) fn nav(&self) -> NavLocation {
         NavLocation {
             scope: self.scope.clone(),
             key: self.key.clone(),
@@ -381,8 +380,7 @@ impl SessionActor {
 
     /// State was merged from the server, by a whole sync if `synced`.
     pub(super) fn state_pulled(&mut self, synced: bool) {
-        let before = std::mem::take(&mut self.state);
-        self.state = before.clone();
+        let before = self.state.clone();
         self.reload_state_from_db();
         self.check_synced_finish(&before);
         self.state_came();
@@ -405,6 +403,7 @@ impl SessionActor {
     pub(super) fn catalogue_grew(&mut self) {
         self.queue.catalogue = self.queue.catalogue.wrapping_add(1);
         self.podcasts.catalogue_changed();
+        self.schedule_downloads();
         self.emit_library_keeping_rows();
     }
 
@@ -1000,9 +999,13 @@ impl SessionActor {
         self.browse.pager.waiting_on(request)
     }
 
-    fn after(&self, wait: Duration, run: impl FnOnce(&mut SessionActor) + Send + 'static) {
+    pub(super) fn after(
+        &self,
+        wait: Duration,
+        run: impl FnOnce(&mut SessionActor) + Send + 'static,
+    ) {
         self.spawn_task(
-            "podlist-list-wait",
+            "podlist-session-wait",
             move || thread::sleep(wait),
             move |actor, ()| run(actor),
         );
@@ -1199,11 +1202,12 @@ impl SessionActor {
             return;
         }
         let had_rows = self.order.is_some() || self.browse.pager.window().is_some();
-        match self
-            .browse
-            .pager
-            .list_loaded(request, result, self.selected_index)
-        {
+        match self.browse.pager.list_loaded_with_replica(
+            request,
+            result,
+            self.selected_index,
+            self.db.as_ref(),
+        ) {
             ListUpdate::Stale => {}
             ListUpdate::Failed(error) => self.server_list_failed(error),
             ListUpdate::Shrank(ask) => {
@@ -2050,8 +2054,7 @@ mod tests {
             db.set_meta("userCursor", "2").unwrap();
         }
 
-        /// The replica's list of these Episodes on screen instead, under this filter.
-        fn list(&mut self, episodes: usize, filter: serde_json::Value) {
+        fn seed_episodes(&mut self, episodes: usize) {
             let podcast = json!({ "id": "pod", "feedUrl": "http://127.0.0.1:9/feed",
                 "title": "Podcast", "subscribedAt": 0 });
             let episode = |i: usize| {
@@ -2060,12 +2063,17 @@ mod tests {
                     "published": 0, "audioUrl": "http://127.0.0.1:9/0.mp3", "chapters": [] });
                 serde_json::from_value(episode).unwrap()
             };
-            let actor = &mut self.actor;
-            let db = actor.db.as_mut().unwrap();
+            let db = self.actor.db.as_mut().unwrap();
             db.upsert_subscriptions(&[serde_json::from_value(podcast).unwrap()])
                 .unwrap();
             db.upsert_episodes(&(0..episodes).map(episode).collect::<Vec<_>>())
                 .unwrap();
+        }
+
+        /// The replica's list of these Episodes on screen instead, under this filter.
+        fn list(&mut self, episodes: usize, filter: serde_json::Value) {
+            self.seed_episodes(episodes);
+            let actor = &mut self.actor;
             let view = json!({ "id": "v", "name": "View", "filter": filter,
                 "sort": "publishedDesc", "limit": null });
             actor.state.views = vec![serde_json::from_value(view).unwrap()];
@@ -2241,16 +2249,7 @@ mod tests {
     #[test]
     fn automation_edits_undo_to_the_servers_facts() {
         let mut merging = Merging::new(0);
-        let db = merging.actor.db.as_mut().unwrap();
-        let podcast = json!({ "id": "pod", "feedUrl": "http://127.0.0.1:9/feed",
-            "title": "Podcast", "subscribedAt": 0 });
-        db.upsert_subscriptions(&[serde_json::from_value(podcast).unwrap()])
-            .unwrap();
-        let episode = json!({ "id": "0", "subscriptionId": "pod", "guid": "0", "title": "0",
-            "description": "", "published": 0, "audioUrl": "http://127.0.0.1:9/0.mp3",
-            "chapters": [] });
-        db.upsert_episodes(&[serde_json::from_value(episode).unwrap()])
-            .unwrap();
+        merging.seed_episodes(1);
         for (tool, fact, cleared) in [
             ("set_starred", "starred", (true, false)),
             ("set_played", "played", (false, true)),

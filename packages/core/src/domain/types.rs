@@ -481,41 +481,30 @@ impl State {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
 pub enum Change {
     AddEntry {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
         placement: Placement,
     },
     MoveEntry {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
         after: Option<String>,
     },
     RemoveEntry {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
     },
     SetCursor {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: Option<String>,
     },
     ReportPosition {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
         position: f64,
-        #[serde(rename = "listenedAt")]
         listened_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         listening: Option<Vec<ListeningAmount>>,
@@ -524,51 +513,39 @@ pub enum Change {
         amounts: Vec<ListeningAmount>,
     },
     MarkPlayed {
-        #[serde(rename = "episodeId")]
         episode_id: String,
         source: PlayedSource,
     },
     MarkUnplayed {
-        #[serde(rename = "episodeId")]
         episode_id: String,
     },
     MarkSubscriptionPlayed {
-        #[serde(rename = "subscriptionId")]
         subscription_id: String,
     },
     SetStar {
-        #[serde(rename = "episodeId")]
         episode_id: String,
         starred: bool,
     },
     CreatePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
         name: String,
-        #[serde(rename = "clearOnPlayed")]
         clear_on_played: bool,
     },
     RenamePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
         name: String,
     },
     SetClearOnPlayed {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "clearOnPlayed")]
         clear_on_played: bool,
     },
     DeletePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     PurgePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     RestorePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     SetTrashDays {
@@ -578,11 +555,9 @@ pub enum Change {
         minutes: i64,
     },
     SetActivePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     Rewind {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
         to: i64,
     },
@@ -590,32 +565,26 @@ pub enum Change {
         view: View,
     },
     DeleteView {
-        #[serde(rename = "viewId")]
         view_id: String,
     },
     SetDownloadRule {
         rule: DownloadRule,
     },
     SetAudioSettings {
-        #[serde(rename = "subscriptionId")]
         subscription_id: Option<String>,
         settings: AudioChoices,
     },
     /// Sets the choices given. With `if_unset`, only those that nobody has chosen yet.
     SetPlayChoices {
         choices: PlayChoices,
-        #[serde(rename = "ifUnset")]
         if_unset: bool,
     },
     SetPlaybackSettings {
         settings: PlaybackSettings,
     },
     SetSubscriptionOverrides {
-        #[serde(rename = "subscriptionId")]
         subscription_id: String,
-        #[serde(rename = "playbackSettings")]
         playback_settings: PlaybackSettingsOverride,
-        #[serde(rename = "playedThreshold")]
         played_threshold: Option<f64>,
     },
 }

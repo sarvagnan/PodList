@@ -19,21 +19,29 @@ use std::time::{Duration, Instant};
 const PENDING: Duration = Duration::from_secs(3);
 
 impl Client {
+    /// Tools snapshots arrive in save order. Retire only through this save:
+    /// later edits still need to stand in for their snapshots.
+    pub(super) fn acknowledge_view(&mut self, tools: &ToolsSnapshot) {
+        let pending = &mut self.input.pending;
+        if !pending.is_empty()
+            && let Some(row) = tools.views.iter().find(|v| v.id == tools.focus_key)
+        {
+            let saved = view_of(row);
+            if let Some(index) = pending.iter().position(|(v, _)| *v == saved) {
+                pending.drain(..=index);
+            }
+        }
+    }
+
     /// The View as last edited here: the snapshot, or a newer edit still on
     /// its way to the session.
     pub(super) fn view_base(&self, row: &ToolViewRow) -> View {
-        let saved = view_of(row);
-        let latest = self
-            .input
+        self.input
             .pending
             .iter()
             .rev()
-            .find(|(v, at)| v.id == saved.id && at.elapsed() < PENDING)
-            .map(|(v, _)| v);
-        match latest {
-            Some(v) if *v != saved => v.clone(),
-            _ => saved,
-        }
+            .find(|(v, at)| v.id == row.id && at.elapsed() < PENDING)
+            .map_or_else(|| view_of(row), |(v, _)| v.clone())
     }
 
     /// Change the docked View, building on edits not yet in the snapshot.
@@ -41,21 +49,17 @@ impl Client {
         let Some(row) = self
             .docked()
             .and_then(|t| t.views.iter().find(|v| v.id == id))
-            .cloned()
         else {
             return;
         };
-        let mut view = self.view_base(&row);
+        let mut view = self.view_base(row);
         let before = view.clone();
         edit(&mut view);
         if view == before {
             return;
         }
         send("saveView", "", &view_json(&view), 0.);
-        let saved = view_of(&row);
-        self.input
-            .pending
-            .retain(|(v, at)| at.elapsed() < PENDING && *v != saved);
+        self.input.pending.retain(|(_, at)| at.elapsed() < PENDING);
         self.input.pending.push((view, Instant::now()));
     }
 
@@ -341,11 +345,6 @@ impl Client {
             .collect();
 
         let mode = f.podcasts.as_ref().map(|p| p.mode);
-        let chosen: Vec<&str> = f
-            .podcasts
-            .as_ref()
-            .map(|p| p.subscription_ids.iter().map(String::as_str).collect())
-            .unwrap_or_default();
         let effective = mode.or(self.pod_mode);
         let modes = [
             ("Any", None),
@@ -369,39 +368,46 @@ impl Client {
             )
         })
         .collect();
-        let pick_mode = effective;
-        let podcasts = t
-            .podcasts
-            .iter()
-            .enumerate()
-            .map(|(i, pod)| {
-                let id = vid.clone();
-                let pod_id = pod.id.clone();
-                let picked = chosen.contains(&pod.id.as_str());
-                let pick_mode = pick_mode.unwrap_or(PodcastFilterMode::Include);
-                self.chip(
-                    format!("pod-{i}"),
-                    &pod.title,
-                    picked,
-                    move |this: &mut Self| {
-                        let pod_id = pod_id.clone();
-                        this.edit_view(&id, move |v| {
-                            if v.filter.podcasts.is_none() {
-                                v.filter.podcasts = Some(PodcastFilter {
-                                    mode: pick_mode,
+        let podcasts = self
+            .condition("Podcasts", modes)
+            .when_some(effective, |s, mode| {
+                let choices = t.podcasts.iter().enumerate().map(|(i, pod)| {
+                    let id = vid.clone();
+                    let pod_id = pod.id.clone();
+                    let picked = f
+                        .podcasts
+                        .as_ref()
+                        .is_some_and(|p| p.subscription_ids.contains(&pod_id));
+                    self.chip(
+                        format!("pod-{i}"),
+                        &pod.title,
+                        picked,
+                        move |this: &mut Self| {
+                            this.edit_view(&id, |v| {
+                                v.filter.podcasts.get_or_insert_with(|| PodcastFilter {
+                                    mode,
                                     subscription_ids: Vec::new(),
                                 });
-                            }
-                            toggle_podcast(&mut v.filter, &pod_id);
-                        });
-                    },
-                    cx,
+                                toggle_podcast(&mut v.filter, &pod_id);
+                            });
+                        },
+                        cx,
+                    )
+                    .role(Role::CheckBox)
+                    .max_w(px(300.))
+                    .truncate()
+                });
+                s.child(
+                    div()
+                        .id("choose-podcasts")
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .role(Role::Group)
+                        .aria_label("Choose Podcasts")
+                        .children(choices),
                 )
-                .role(Role::CheckBox)
-                .max_w(px(300.))
-                .truncate()
-            })
-            .collect::<Vec<_>>();
+            });
 
         let id = row.id.clone();
         let name = view.name.clone();
@@ -492,21 +498,7 @@ impl Client {
                         ))
                     }),
             )
-            .child(self.condition("Podcasts", modes).when(
-                pick_mode.is_some() || !chosen.is_empty(),
-                |s| {
-                    s.child(
-                        div()
-                            .id("choose-podcasts")
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .role(Role::Group)
-                            .aria_label("Choose Podcasts")
-                            .children(podcasts),
-                    )
-                },
-            ))
+            .child(podcasts)
             .child(
                 div()
                     .flex()
@@ -568,19 +560,7 @@ impl Client {
                         .id("view-delete")
                         .text_color(rgb(p.warning))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ask(Confirm {
-                                title: format!("Delete the View “{}”?", row_name(this, &id)),
-                                detail:
-                                    "Its Episodes stay in the Library. Undo brings the View back."
-                                        .into(),
-                                button: "Delete View",
-                                action: "deleteView",
-                                id: id.clone(),
-                                value: String::new(),
-                                number: 0.,
-                                done: "Deleted View".into(),
-                                undoable: true,
-                            });
+                            this.ask(Confirm::delete_view(id.clone(), &row_name(this, &id)));
                             cx.notify();
                         })),
                 ),

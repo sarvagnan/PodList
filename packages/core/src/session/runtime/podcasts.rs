@@ -3,14 +3,12 @@
 //! Podcasts as one undoable step.
 
 use super::{SessionActor, UndoStep, feed_jobs, now_millis};
-use crate::domain::edit_history::inverse_changes;
-use crate::domain::reducer;
 use crate::domain::types::{
     Change, DownloadMode, DownloadRule, PlaybackSettingsOverride, Subscription,
 };
 use crate::session::ToolPodcastRow;
+use crate::storage::LocalDatabase;
 use crate::storage::database::PodcastCount;
-use crate::storage::{EditState, LocalDatabase};
 use crate::sync::{HttpTransport, StandaloneError, SyncTransport, unsubscribe_feed};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -171,13 +169,8 @@ impl SessionActor {
         );
     }
 
-    fn find_subscription(&self, id: &str) -> Option<Subscription> {
-        self.db
-            .as_ref()?
-            .list_subscriptions(true)
-            .ok()?
-            .into_iter()
-            .find(|s| s.id == id)
+    pub(super) fn find_subscription(&self, id: &str) -> Option<Subscription> {
+        self.db.as_ref()?.subscription(id).ok()?
     }
 
     fn device_rule(&self, subscription_id: &str, device_id: &str) -> Option<&DownloadRule> {
@@ -488,10 +481,12 @@ impl SessionActor {
     fn store_subscribed(&mut self, id: &str, subscribed: bool) -> Result<(), StandaloneError> {
         let db = self.db.as_mut().ok_or(StandaloneError::NotFound)?;
         if subscribed {
-            resubscribe(db, id)
+            resubscribe(db, id)?;
         } else {
-            unsubscribe_feed(db, id)
+            unsubscribe_feed(db, id)?;
         }
+        self.schedule_downloads();
+        Ok(())
     }
 
     /// `setDownloadRules`: `id` is the mode and `value` a JSON array of Subscription ids.
@@ -522,16 +517,9 @@ impl SessionActor {
                 },
             })
             .collect();
-        let now = now_millis();
-        let mut before = EditState::copy(&self.state, &changes);
-        let mut undo = Vec::new();
-        for change in &changes {
-            undo.extend(inverse_changes(&before, change, now));
-            before = reducer::apply(&before, change, now);
-        }
-        undo.reverse();
+        let undo = (ids.len() > 1).then(|| self.batch_inverse(&changes, now_millis()));
         self.record_changes(changes);
-        if ids.len() > 1 {
+        if let Some(undo) = undo {
             let title = format!(
                 "Set Downloads to “{}” for {} Podcasts",
                 mode_label(mode),

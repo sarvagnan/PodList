@@ -228,7 +228,7 @@ impl SessionActor {
             return;
         };
         self.queue.reveal = Some(id);
-        self.navigate("playlist", playlist_id, "", true);
+        self.navigate("playlist", playlist_id, "");
         self.queue.reveal = None;
     }
 

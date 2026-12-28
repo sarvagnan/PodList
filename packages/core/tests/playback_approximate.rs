@@ -90,7 +90,7 @@ fn guesses(s: &PlaybackSnapshot) -> (bool, bool, bool) {
 
 #[test]
 fn the_engine_says_which_times_are_guesses() {
-    let bytes = repeated(ADTS, 100);
+    let bytes = ADTS.repeat(100);
     let host = Host::new(&bytes, Answer::Ranges, None);
     let rig = Rig::new();
     let now = rig.playing(rig.load("a", host.uncached(), 0.0, 800.0, 0.0));
@@ -123,7 +123,7 @@ fn the_engine_says_which_times_are_guesses() {
 
 #[test]
 fn many_seeks_in_a_row_stay_small_and_marked() {
-    let bytes = repeated(ADTS, 200);
+    let bytes = ADTS.repeat(200);
     let host = Host::new(&bytes, Answer::Ranges, None);
     let rig = Rig::new();
     rig.playing(rig.load("a", host.uncached(), 0.0, 1600.0, 0.0));
@@ -144,7 +144,7 @@ fn many_seeks_in_a_row_stay_small_and_marked() {
 /// Only audio that was heard to its end, or to a counted outro, ends an Episode.
 #[test]
 fn a_guess_does_not_end_the_audio() {
-    let bytes = repeated(ADTS, 40);
+    let bytes = ADTS.repeat(40);
     let length = 40.0 * ONCE;
     let ends = |start: f64, hint: f64, outro: f64| {
         let host = Host::new(&bytes, Answer::Ranges, None);

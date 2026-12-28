@@ -290,7 +290,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::domain::types::{
-        Entry, EpisodeState, HISTORY_LIMIT, Placement, Played, PlaylistEditKind,
+        Entry, EpisodeState, HISTORY_LIMIT, Placement, Played, Playlist, PlaylistEditKind,
     };
 
     fn op(sequence: i64, change: Change) -> Operation {
@@ -301,6 +301,14 @@ mod tests {
             recorded_at: 1_000 + sequence,
             change,
         }
+    }
+
+    fn entries(playlist: &Playlist) -> Vec<(String, f64)> {
+        playlist
+            .entries
+            .iter()
+            .map(|e| (e.episode_id.clone(), e.position))
+            .collect()
     }
 
     fn played(id: &str) -> Change {
@@ -364,13 +372,7 @@ mod tests {
         let undo = undo_all(&ids, &undo_each(&before, &edits)).unwrap();
         let state = undone(after, &undo, 2_000);
         assert_eq!(state.episode_states, before.episode_states);
-        let entries = |s: &State| -> Vec<_> {
-            let entries = s.playlists[0].entries.iter();
-            entries
-                .map(|e| (e.episode_id.clone(), e.position))
-                .collect()
-        };
-        assert_eq!(entries(&state), entries(&before));
+        assert_eq!(entries(&state.playlists[0]), entries(&before.playlists[0]));
         assert_eq!(state.playlists[0].cursor, before.playlists[0].cursor);
     }
 
@@ -455,12 +457,6 @@ mod tests {
                 // `b` came back by hand and is last now, but `c` followed it then.
                 assert_eq!(now.history, was.history, "{}", was.id);
                 assert_eq!(now.cursor, was.cursor, "{}", was.id);
-                let entries = |p: &crate::domain::types::Playlist| -> Vec<_> {
-                    let entries = p.entries.iter();
-                    entries
-                        .map(|e| (e.episode_id.clone(), e.position))
-                        .collect()
-                };
                 assert_eq!(entries(now), entries(was), "{}", was.id);
             }
             assert!(undo_all(&["elsewhere".into()], &each).is_none());
@@ -531,12 +527,6 @@ mod tests {
                 for (now, was) in state.playlists.iter().zip(&before.playlists) {
                     assert_eq!(now.history, was.history, "{what}");
                     assert_eq!(now.cursor, was.cursor, "{what}");
-                    let entries = |p: &crate::domain::types::Playlist| -> Vec<_> {
-                        let entries = p.entries.iter();
-                        entries
-                            .map(|e| (e.episode_id.clone(), e.position))
-                            .collect()
-                    };
                     assert_eq!(entries(now), entries(was), "{what}");
                     // Nothing is said to have been marked by hand when it wasn't.
                     let marks = |p: &crate::domain::types::Playlist| -> HashSet<_> {
@@ -619,12 +609,6 @@ mod tests {
             for (now, was) in state.playlists.iter().zip(&before.playlists) {
                 assert_eq!(now.history, was.history, "{round}");
                 assert_eq!(now.cursor, was.cursor, "{round}");
-                let entries = |p: &crate::domain::types::Playlist| -> Vec<_> {
-                    let entries = p.entries.iter();
-                    entries
-                        .map(|e| (e.episode_id.clone(), e.position))
-                        .collect()
-                };
                 assert_eq!(entries(now), entries(was), "{round}");
             }
         }

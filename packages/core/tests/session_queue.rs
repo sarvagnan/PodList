@@ -2,31 +2,23 @@
 //! against a seeded temporary standalone Library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/session.rs"]
+mod session;
+#[path = "support/session_events.rs"]
+mod session_events;
+
 use podlist_core::domain::types::{
     Entry, Episode, EpisodeState, HistoryItem, PlaybackSettings, Played, PlayedSource, Playlist,
     State, Subscription, TimelinePoint,
 };
-use podlist_core::session::{
-    Command, Event, Library, QueueSnapshot, RestoredEntries, RustSession, SessionBackend,
-    SessionConfig,
-};
+use podlist_core::session::{Command, Event, QueueSnapshot, RestoredEntries, SessionBackend};
 use podlist_core::storage::LocalDatabase;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use session::open_session;
+use session_events::{library, wait_for};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const HOUR: i64 = 3_600_000;
-
-fn wait_for(rx: &async_channel::Receiver<Event>, mut pred: impl FnMut(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Ok(evt) = rx.try_recv()
-            && pred(&evt)
-        {
-            return evt;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for event");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
+const PATIENCE: Duration = Duration::from_secs(10);
 
 fn queue(
     rx: &async_channel::Receiver<Event>,
@@ -139,13 +131,7 @@ fn up_next_target_reorder_timeline_and_rewind() {
         .as_millis() as i64;
     let dir = std::env::temp_dir().join(format!("podlist-queue-test-{}", uuid::Uuid::new_v4()));
     seed(&dir, now);
-    let opened = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    });
+    let opened = open_session(&dir);
     let (s, rx) = (&opened.backend, &opened.events);
     let send = |a: &str, i: &str, v: &str, n: f64| s.send(Command::new(a, i, v, n));
 
@@ -316,13 +302,6 @@ fn up_next_target_reorder_timeline_and_rewind() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn library(rx: &async_channel::Receiver<Event>, mut pred: impl FnMut(&Library) -> bool) -> Library {
-    match wait_for(rx, |e| matches!(e, Event::Library(l) if pred(l))) {
-        Event::Library(l) => l,
-        _ => unreachable!(),
-    }
-}
-
 fn restored(rx: &async_channel::Receiver<Event>) -> Vec<RestoredEntries> {
     match wait_for(rx, |e| matches!(e, Event::Restored { .. })) {
         Event::Restored { entries } => entries,
@@ -338,13 +317,7 @@ fn inspect_beside_the_list_and_show_restored_entries() {
         .as_millis() as i64;
     let dir = std::env::temp_dir().join(format!("podlist-reveal-test-{}", uuid::Uuid::new_v4()));
     seed(&dir, now);
-    let opened = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    });
+    let opened = open_session(&dir);
     let (s, rx) = (&opened.backend, &opened.events);
     let send = |a: &str, i: &str, v: &str, n: f64| s.send(Command::new(a, i, v, n));
 

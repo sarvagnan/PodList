@@ -3,6 +3,7 @@
 use super::address::{ServerAccess, ServerAddress};
 use super::first_merge::{self, Recorded};
 use super::read_ahead::{Page, ReadAhead, Ready};
+use super::standalone::now_millis;
 use super::transport::SyncTransport;
 use crate::domain::protocol::{
     LEGACY_VERSION, PROTOCOL_VERSION, Replica, ReplicaEvent, minimum_version, required_version,
@@ -20,7 +21,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,12 @@ pub struct Health {
     pub protocol_version: i64,
     #[serde(default)]
     pub release: Option<String>,
+}
+
+impl Health {
+    fn save_version(&self, db: &LocalDatabase) -> Result<(), SyncError> {
+        Ok(db.set_meta("serverProtocolVersion", &self.protocol_version.to_string())?)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,13 +133,6 @@ fn with_ids(changes: Vec<(Change, i64)>) -> Vec<(String, Change, i64)> {
     changes.into_iter().map(named).collect()
 }
 
-fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// The most one push carries, unless a single edit is larger. The server refuses a body over
 /// 16 MB, which about 69,000 stars make.
 const MOST_PUSHED: usize = 4 * 1024 * 1024;
@@ -168,6 +168,30 @@ type Progress<'a> = &'a mut dyn FnMut(ImportStep, usize);
 fn lock(db: &Mutex<LocalDatabase>) -> Result<MutexGuard<'_, LocalDatabase>, SyncError> {
     db.lock()
         .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))
+}
+
+// Compatibility failures pause syncing, even when the other request also failed.
+fn sync_result(
+    state: Result<(), SyncError>,
+    library: Result<(), SyncError>,
+) -> Result<(), SyncError> {
+    match (state, library) {
+        (Err(e @ SyncError::Compatibility(_)), _) | (_, Err(e @ SyncError::Compatibility(_))) => {
+            Err(e)
+        }
+        (state, library) => state.and(library),
+    }
+}
+
+fn require_version(minimum: i64, server: i64) -> Result<(), SyncError> {
+    if server < minimum {
+        return Err(SyncError::Compatibility(SyncCompatibilityFailure {
+            tag: "UnsupportedOperation".into(),
+            minimum_protocol_version: Some(minimum),
+            server_protocol_version: Some(server),
+        }));
+    }
+    Ok(())
 }
 
 /// Protocol 12 sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
@@ -209,17 +233,33 @@ impl<T: SyncTransport> SyncClient<T> {
     }
 
     pub fn health(&self, db: &LocalDatabase) -> Result<Health, SyncError> {
+        let health = self.fetch_health()?;
+        health.save_version(db)?;
+        Ok(health)
+    }
+
+    fn fetch_health(&self) -> Result<Health, SyncError> {
         // What the Library knows stays until the answer: edits made meanwhile go by it.
         let text = self.transport.request("GET", "/api/health", None)?;
         let health: Health = serde_json::from_str(&text)?;
         if health.status != "ok" {
             return Err(SyncError::InvalidResponse("Unhealthy server status".into()));
         }
-        db.set_meta(
-            "serverProtocolVersion",
-            &health.protocol_version.to_string(),
-        )?;
         Ok(health)
+    }
+
+    fn register(&self, device: &Device) -> Result<(), SyncError> {
+        let body = serde_json::to_string(device)?;
+        let text = self
+            .transport
+            .request("POST", "/api/devices", Some(&body))?;
+        let registered: Device = serde_json::from_str(&text)?;
+        if registered.id != device.id {
+            return Err(SyncError::InvalidResponse(
+                "Registration returned a different Device".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn ensure_device(
@@ -375,15 +415,7 @@ impl<T: SyncTransport> SyncClient<T> {
             Self::server_protocol_version(db)?
         };
         let req = required_version(&changes.map(Change::tag).collect::<Vec<_>>());
-        if req > server_version {
-            return Err(SyncError::Compatibility(SyncCompatibilityFailure {
-                tag: "UnsupportedOperation".into(),
-                minimum_protocol_version: Some(req),
-                server_protocol_version: Some(server_version),
-            }));
-        }
-
-        Ok(())
+        require_version(req, server_version)
     }
 
     /// Call this in the transaction that records the edits. Each has the id of its Operation.
@@ -506,16 +538,7 @@ impl<T: SyncTransport> SyncClient<T> {
 
         if db.get_meta("registered")?.as_deref() != Some("true") {
             let device = self.ensure_device(db, device_name)?;
-            let body = serde_json::to_string(&device)?;
-            let text = self
-                .transport
-                .request("POST", "/api/devices", Some(&body))?;
-            let registered: Device = serde_json::from_str(&text)?;
-            if registered.id != device.id {
-                return Err(SyncError::InvalidResponse(
-                    "Registration returned a different Device".into(),
-                ));
-            }
+            self.register(&device)?;
             db.set_meta("registered", "true")?;
         }
 
@@ -543,13 +566,7 @@ impl<T: SyncTransport> SyncClient<T> {
         }
         let lib_res = self.import_pages(db, hooks);
 
-        match (state_res, lib_res) {
-            (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
-            (_, Err(e @ SyncError::Compatibility(_))) => Err(e),
-            (Err(e), _) => Err(e),
-            (Ok(()), Err(e)) => Err(e),
-            (Ok(()), Ok(())) => Ok(()),
-        }
+        sync_result(state_res, lib_res)
     }
 
     pub fn sync_state(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
@@ -559,28 +576,28 @@ impl<T: SyncTransport> SyncClient<T> {
             return Ok(());
         }
         let sent = db.load_outbox()?;
-        let min_needed = sent
-            .iter()
-            .filter_map(|op| minimum_version(op.change.tag()))
-            .max()
-            .unwrap_or(LEGACY_VERSION);
-        if min_needed > LEGACY_VERSION {
-            let health = self.health(db)?;
-            if health.protocol_version < min_needed {
-                return Err(SyncError::Compatibility(SyncCompatibilityFailure {
-                    tag: "UnsupportedOperation".into(),
-                    minimum_protocol_version: Some(min_needed),
-                    server_protocol_version: Some(health.protocol_version),
-                }));
-            }
-        }
-        self.push(&sent)?;
+        self.push(&sent, |health| health.save_version(db))?;
         self.pull_state(db, &sent, false)
     }
 
     /// Sends edits in order, in as many requests as they need. The server knows an Operation by its
     /// id, so if a request fails, those before it can be sent again.
-    fn push(&self, operations: &[Operation]) -> Result<(), SyncError> {
+    fn push(
+        &self,
+        operations: &[Operation],
+        save_version: impl FnOnce(&Health) -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
+        let minimum = operations
+            .iter()
+            .filter_map(|op| minimum_version(op.change.tag()))
+            .max()
+            .unwrap_or(LEGACY_VERSION);
+        if minimum > LEGACY_VERSION {
+            let health = self.fetch_health()?;
+            save_version(&health)?;
+            require_version(minimum, health.protocol_version)?;
+        }
+
         const OPEN: &str = r#"{"operations":["#;
         let send = |body: &mut String| -> Result<(), SyncError> {
             body.push_str("]}");
@@ -786,32 +803,17 @@ impl<T: SyncTransport> SyncClient<T> {
         }
 
         let needs_reg = {
-            let guard = db
-                .lock()
-                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            let guard = lock(db)?;
             guard.refuse_native_standalone_sync()?;
             guard.get_meta("registered")?.as_deref() != Some("true")
         };
         if needs_reg {
             let device = {
-                let guard = db
-                    .lock()
-                    .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+                let guard = lock(db)?;
                 self.ensure_device(&guard, device_name)?
             };
-            let body = serde_json::to_string(&device)?;
-            let text = self
-                .transport
-                .request("POST", "/api/devices", Some(&body))?;
-            let registered: Device = serde_json::from_str(&text)?;
-            if registered.id != device.id {
-                return Err(SyncError::InvalidResponse(
-                    "Registration returned a different Device".into(),
-                ));
-            }
-            let guard = db
-                .lock()
-                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            self.register(&device)?;
+            let guard = lock(db)?;
             guard.set_meta("registered", "true")?;
         }
 
@@ -826,13 +828,7 @@ impl<T: SyncTransport> SyncClient<T> {
         }
         let lib_res = self.import_pages_shared(db, progress);
 
-        match (state_res, lib_res) {
-            (Err(e @ SyncError::Compatibility(_)), _) => Err(e),
-            (_, Err(e @ SyncError::Compatibility(_))) => Err(e),
-            (Err(e), _) => Err(e),
-            (Ok(()), Err(e)) => Err(e),
-            (Ok(()), Ok(())) => Ok(()),
-        }
+        sync_result(state_res, lib_res)
     }
 
     pub fn sync_state_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
@@ -842,9 +838,7 @@ impl<T: SyncTransport> SyncClient<T> {
     /// Sends the edits made here and gets those made elsewhere. False if there were none.
     fn exchange_state(&self, db: &Mutex<LocalDatabase>) -> Result<bool, SyncError> {
         let (sent, mut since) = {
-            let guard = db
-                .lock()
-                .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
+            let guard = lock(db)?;
             guard.require_owner()?;
             let sent = guard.load_outbox()?;
             let since = guard
@@ -854,36 +848,7 @@ impl<T: SyncTransport> SyncClient<T> {
             (sent, since)
         };
 
-        let min_needed = sent
-            .iter()
-            .filter_map(|op| minimum_version(op.change.tag()))
-            .max()
-            .unwrap_or(LEGACY_VERSION);
-        if min_needed > LEGACY_VERSION {
-            let text = self.transport.request("GET", "/api/health", None)?;
-            let health: Health = serde_json::from_str(&text)?;
-            if health.status != "ok" {
-                return Err(SyncError::InvalidResponse("Unhealthy server status".into()));
-            }
-            {
-                let guard = db
-                    .lock()
-                    .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-                guard.set_meta(
-                    "serverProtocolVersion",
-                    &health.protocol_version.to_string(),
-                )?;
-            }
-            if health.protocol_version < min_needed {
-                return Err(SyncError::Compatibility(SyncCompatibilityFailure {
-                    tag: "UnsupportedOperation".into(),
-                    minimum_protocol_version: Some(min_needed),
-                    server_protocol_version: Some(health.protocol_version),
-                }));
-            }
-        }
-
-        self.push(&sent)?;
+        self.push(&sent, |health| health.save_version(&*lock(db)?))?;
 
         loop {
             let page = self.fetch_pull(since)?;

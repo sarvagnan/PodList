@@ -4,8 +4,7 @@
 
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{Operation, State};
-use podlist_core::storage::LocalDatabase;
-use podlist_core::sync::{ImportStep, SyncClient, SyncError, SyncTransport};
+use podlist_core::sync::{SyncError, SyncTransport};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,6 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::Duration;
+
+mod paths;
+pub use paths::{BOTH, Through, import};
 
 pub const PAGE: usize = 500;
 
@@ -319,36 +321,6 @@ fn copy_as_if_killed(library: &Path) -> PathBuf {
         std::fs::copy(with(library, end), with(&copy, end)).unwrap();
     }
     copy
-}
-
-/// Through a connection that also browses and edits, or one of its own, which reads further ahead.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Through {
-    Shared,
-    Own,
-}
-
-pub const BOTH: [Through; 2] = [Through::Shared, Through::Own];
-
-/// A first sync, or what is left of it. How many Episodes a phone was told of.
-pub fn import(
-    db: &Mutex<LocalDatabase>,
-    server: impl SyncTransport,
-    through: Through,
-) -> Result<usize, SyncError> {
-    if through == Through::Own {
-        let mut db = db.lock().unwrap();
-        SyncClient::new(server).import(&mut db, "Mac", &mut |_| {})?;
-        return Ok(db.catalogue_size().unwrap());
-    }
-    let mut last = 0;
-    SyncClient::new(server).import_with_db_mutex(db, "Phone", &mut |step, received| {
-        assert!(received >= last);
-        if step == ImportStep::Catalogue {
-            last = received;
-        }
-    })?;
-    Ok(last)
 }
 
 /// A directory for one Library, removed at the end.

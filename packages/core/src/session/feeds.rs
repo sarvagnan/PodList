@@ -287,15 +287,10 @@ impl OpmlImportStatus {
         if !allowed {
             return None;
         }
-        let targets: Vec<usize> = self
-            .podcasts
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| !retry || p.result == "failed")
-            .map(|(i, _)| i)
-            .collect();
-        for &i in &targets {
-            if let Some(row) = self.podcasts.get_mut(i) {
+        let mut targets = Vec::new();
+        for (i, row) in self.podcasts.iter_mut().enumerate() {
+            if !retry || row.result == "failed" {
+                targets.push(i);
                 row.result = "pending".into();
                 row.reason.clear();
             }
@@ -402,27 +397,9 @@ pub fn preview_episodes(mut episodes: Vec<PreviewEpisode>) -> Vec<PreviewEpisode
     episodes.retain(|e| seen.insert(e.guid.clone()));
     episodes.sort_by_key(|a| std::cmp::Reverse(a.published));
     for e in &mut episodes {
-        e.date = published_label(e.published);
+        e.date = super::runtime::format_date_ms(e.published);
     }
     episodes
-}
-
-fn published_label(ms: i64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    if ms <= 0 {
-        return String::new();
-    }
-    let Ok(ts) = jiff::Timestamp::from_millisecond(ms) else {
-        return String::new();
-    };
-    let day = ts.to_zoned(jiff::tz::TimeZone::system());
-    let month = MONTHS
-        .get((day.month() as usize).saturating_sub(1))
-        .copied()
-        .unwrap_or("");
-    format!("{month} {}, {}", day.day(), day.year())
 }
 
 /// Text typed into Add Podcasts that is a feed address rather than a name.
