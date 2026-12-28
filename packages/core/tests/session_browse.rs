@@ -9,7 +9,7 @@ mod session;
 
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
-    Change, Entry, Episode, Operation, PlaybackSettings, Playlist, State, Subscription,
+    Change, Entry, Episode, HistoryItem, Operation, PlaybackSettings, Playlist, State, Subscription,
 };
 use podlist_core::session::{
     Command, Episode as Row, Event, Library, OpenedRustSession, Player, SessionBackend,
@@ -132,6 +132,7 @@ fn state(entries: &[usize]) -> State {
                 .collect(),
             cursor: None,
             clear_on_played: false,
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,
@@ -968,6 +969,34 @@ fn playlists_show_and_play_entries_ahead_of_their_catalogue() {
     s.list("handover", |l| !l.busy);
     assert_eq!((s.library.total, s.library.key.as_str()), (200, "default"));
     assert_eq!(s.row(199).title, title(2_199));
+    s.quit();
+}
+
+#[test]
+fn history_keeps_the_same_500_rows_through_catalogue_handover() {
+    let (origin, server) = serve(1_000);
+    let mut initial = state(&[]);
+    initial.playlists[0].rewind_history = true;
+    initial.playlists[0].history = (0..502)
+        .rev()
+        .map(|i| HistoryItem {
+            episode_id: id(i),
+            finished_at: i as i64,
+            followed_by: None,
+        })
+        .collect();
+    server.lock().unwrap().state = initial;
+    let mut s = Session::connect(&origin);
+    s.settled(&server);
+    s.send("browse", "history", "default", 0.0);
+    s.list("history", |l| l.scope == "history" && l.total > 0);
+    assert_eq!(s.library.total, 500);
+    assert_eq!(s.row(0).id, id(501));
+    assert_eq!(s.row(499).id, id(2));
+    release(&server);
+    s.list("handover", |l| !l.busy);
+    assert_eq!(s.library.total, 500);
+    assert_eq!(s.row(499).id, id(2));
     s.quit();
 }
 

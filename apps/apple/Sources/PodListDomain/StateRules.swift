@@ -21,6 +21,13 @@ public enum StateRules {
         func withPlaylist(_ id: String, _ transform: (Playlist) -> Playlist) {
             if let index = next.playlists.firstIndex(where: { $0.id == id }) { next.playlists[index] = transform(next.playlists[index]) }
         }
+        func markPlayed(_ id: String, source: PlayedSource, legacy: Bool) {
+            next.setEpisodeFacts(id, played: Played(at: at, source: source), starred: next.episodeStates[id]?.starred ?? false)
+            next.playlists = next.playlists.map { p in
+                let after = PlayedRules.onPlayed(p, episodeId: id, finishedHere: source == .playback(playlistId: p.id), at: at, legacy: legacy)
+                return source == .user && p.entries.contains(where: { $0.episodeId == id }) ? TimelineRules.recordEdit(after, kind: "markedPlayed", episodeId: id, at: at) : after
+            }
+        }
         switch change {
         case let .addEntry(id, episodeId, placement):
             withPlaylist(id) { playlist in
@@ -63,12 +70,8 @@ public enum StateRules {
         case let .setFeedRefreshInterval(minutes): next.feedRefreshMinutes = minutes
         case let .setActivePlaylist(id): if next.playlists.contains(where: { $0.id == id }) { next.activePlaylistId = id }
         case let .setStar(id, starred): next.setEpisodeFacts(id, played: next.episodeStates[id]?.played, starred: starred)
-        case let .markPlayed(id, source):
-            next.setEpisodeFacts(id, played: Played(at: at, source: source), starred: next.episodeStates[id]?.starred ?? false)
-            next.playlists = next.playlists.map { p in
-                let after = PlayedRules.onPlayed(p, episodeId: id, finishedHere: source == .playback(playlistId: p.id), at: at)
-                return source == .user && p.entries.contains(where: { $0.episodeId == id }) ? TimelineRules.recordEdit(after, kind: "markedPlayed", episodeId: id, at: at) : after
-            }
+        case let .finishEntry(id, playlistId): markPlayed(id, source: .playback(playlistId: playlistId), legacy: false)
+        case let .markPlayed(id, source): markPlayed(id, source: source, legacy: true)
         case let .markUnplayed(id): next.setEpisodeFacts(id, played: nil, starred: next.episodeStates[id]?.starred ?? false)
         case let .saveView(view):
             if let i = next.views.firstIndex(where: { $0.id == view.id }) { next.views[i] = view } else { next.views.append(view) }
@@ -97,6 +100,9 @@ public enum StateRules {
                 return recorded
             }
         case let .rewind(id, to): next = Rewind.apply(next, playlistId: id, to: to, at: at)
+        case let .undoRewind(undo):
+            guard let edits = try? undo.edits(in: state, at: at) else { return state }
+            for edit in edits { next = apply(next, change: edit.change, at: edit.at) }
         // Intentions requiring the Library are expanded by the server or Standalone Device.
         case .markSubscriptionPlayed, .setSubscriptionOverrides: break
         }

@@ -235,6 +235,19 @@ fn each_episode_finishes_once_and_the_queue_stops_at_its_end() {
     let q = state.playlists.iter().find(|p| p.id == "q").unwrap();
     let finished: Vec<&str> = q.history.iter().map(|h| h.episode_id.as_str()).collect();
     assert_eq!(finished, ["b", "a"]);
+    let db = LocalDatabase::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    let mut finishes = db
+        .connection()
+        .prepare(
+            "SELECT json_extract(operation, '$.change.episodeId') FROM standalone_playlist_log
+             WHERE json_extract(operation, '$.change._tag') = 'FinishEntry'
+             AND json_extract(operation, '$.change.playlistId') = 'q' ORDER BY seq",
+        )
+        .unwrap();
+    let ids = finishes
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap();
+    assert_eq!(ids.collect::<Result<Vec<_>, _>>().unwrap(), ["a", "b"]);
     assert_eq!(q.cursor, None);
     // Becoming Played reset both; nothing reported a Position after that.
     assert_eq!(entry(&state, "a").position, 0.0);

@@ -460,7 +460,12 @@ func moveOneStepRecordsOnlyTheSelectedEntriesThatCanMove(down: Bool) async throw
 }
 
 @MainActor @Test func rewindCanUndoRedoWithoutReplacingTheListeningLog() async throws {
-    let (db, model) = try await editingFixture()
+    let db = try await fixtureDatabase()
+    try await db.setMeta("serverProtocolVersion", "13")
+    let model = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), checkServerVersion: { minimum in
+        #expect(minimum == 14)
+        try await db.setMeta("serverProtocolVersion", "14")
+    })
     var state = try await db.loadState()
     state.playlists[0].timeline = [.init(at: 1_000, episodeId: "a", position: 15)]
     state = StateRules.apply(state, change: .markPlayed(episodeId: "a", source: .playback(playlistId: "default")), at: 80_000)

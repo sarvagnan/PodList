@@ -34,9 +34,11 @@ const decodeOperation = Schema.decodeUnknownSync(Operation.Operation)
 export const buildVectors = () =>
   [...scenarios, ...contractScenarios].map((scenario) => {
     const operations: Array<Operation.Operation> = []
-    scenario.changes.forEach((step, index) => {
+    const setup = scenario.setup ?? []
+    const steps = [...setup, ...scenario.changes]
+    steps.forEach((step, index) => {
       if (step.duplicateOf !== undefined) {
-        const original = operations[step.duplicateOf]
+        const original = operations[step.duplicateOf + (index < setup.length ? 0 : setup.length)]
         if (original) operations.push(original)
         return
       }
@@ -54,7 +56,7 @@ export const buildVectors = () =>
         })
       )
     })
-    const initial = initialState()
+    const initial = State.applyOperations(initialState(), operations.splice(0, setup.length)).state
     const expected = State.applyOperations(initial, operations).state
     const checkpoints = operations.map((_, index) =>
       encodeState(State.applyOperations(initial, operations.slice(0, index + 1)).state)

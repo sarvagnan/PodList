@@ -92,6 +92,16 @@ public struct RestoredEntries: Equatable, Sendable {
     }
 }
 
+/// A cached server version can predate an upgrade. Retry the refused write once after a fresh health check.
+@MainActor func retryWithCurrentServerVersion<T>(_ check: (@MainActor (Int) async throws -> Void)?,
+                                                _ write: @MainActor () async throws -> T) async throws -> T {
+    do { return try await write() } catch let required as ServerVersionRequired {
+        guard let check else { throw required }
+        do { try await check(required.minimum) } catch { throw required }
+        return try await write()
+    }
+}
+
 /// App-wide, session-scoped edit history. Playback reporting and sync are never undo steps.
 @MainActor @Observable
 public final class PlaylistEditingModel {
@@ -253,12 +263,7 @@ public final class PlaylistEditingModel {
                 if let player = self.player() { try await player.performUserEdit(reload: reload, start: start, grant: grant, at: pick?.place, action: action) }
                 else { try await action() }
             }
-            do { try await attempt() } catch let required as ServerVersionRequired {
-                // A paired Library learns the server's version only on some requests, so the stored one
-                // can predate a server update. Ask again, and refuse as before if it still falls short.
-                do { try await checkServerVersion(required.minimum) } catch { throw required }
-                try await attempt()
-            }
+            try await retryWithCurrentServerVersion(checkServerVersion, attempt)
             recorded = true
             await changed()
             return true
@@ -285,7 +290,7 @@ public final class PlaylistEditingModel {
         for change in changes {
             switch change {
             case let .setStar(id, starred): facts[id, default: .init()].starred = starred
-            case let .markPlayed(id, _): facts[id, default: .init()].played = true
+            case let .finishEntry(id, _), let .markPlayed(id, _): facts[id, default: .init()].played = true
             case let .markUnplayed(id): facts[id, default: .init()].played = false
             default: break
             }
@@ -379,7 +384,9 @@ public final class PlaylistEditingModel {
                         return
                     }
                     let playback = step.restorePlayback == nil ? nil : self.player()?.wantsPlayback
-                    let result = try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
+                    let result = try await retryWithCurrentServerVersion(self.checkServerVersion) {
+                        try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
+                    }
                     self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse,
                         reload: step.reload, origin: step.origin, restorePlayback: playback), redo: redo)
                     restoredByUndo = result.restoredEntries.map(RestoredEntries.init)

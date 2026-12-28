@@ -1,6 +1,6 @@
-import { Ids, Operation, PlaylistPlay, PlayPlacement, type State } from "@podlist/domain"
+import { Ids, Operation, PlaylistPlay, PlayPlacement, State, Units } from "@podlist/domain"
 import { Schema } from "effect"
-import type { RecordPlan } from "../data/DataLayer.ts"
+import type { PlannedChange, RecordPlan } from "../data/DataLayer.ts"
 
 // What can be done to an Episode from a list, and how to take it back. Each action
 // records its operations and answers with a confirmation and the operations that undo
@@ -22,7 +22,7 @@ export type EpisodeAction =
 
 export interface Outcome {
   readonly message: string
-  readonly undo: ReadonlyArray<Operation.Change>
+  readonly undo: ReadonlyArray<PlannedChange>
   /** Server work runs before local restoration; a failure leaves the step available. */
   readonly undoAsync?: () => Promise<void>
 }
@@ -145,13 +145,36 @@ export const undoFor = (
       ]
     case "Played": {
       const played = before.episodeStates[action.episodeId]?.played
-      return [
-        played == null
-          ? change({ _tag: "MarkUnplayed", episodeId: action.episodeId })
-          : change({ _tag: "MarkPlayed", episodeId: action.episodeId, source: played.source }),
-        // Clear on Played took it out of Playlists: put it back as it was.
-        ...restoreEntries(before, after, action.episodeId, at)
-      ]
+      const episodeId = action.episodeId
+      if (played == null)
+        return [
+          change({ _tag: "MarkUnplayed", episodeId }),
+          ...restoreEntries(before, after, episodeId, at)
+        ]
+      // A deliberate re-add must survive Undo. Take it out of the source Playlist
+      // while restoring its Played fact so it cannot create a second finish.
+      const source = played.source
+      const steps: Array<PlannedChange> = []
+      if (
+        source._tag === "Playback" &&
+        after.playlists.some(
+          (p) => p.id === source.playlistId && p.entries.some((e) => e.episodeId === episodeId)
+        )
+      ) {
+        steps.push(change({ _tag: "RemoveEntry", playlistId: source.playlistId, episodeId }))
+      }
+      const mark =
+        source._tag === "Playback"
+          ? change({ _tag: "FinishEntry", episodeId, playlistId: source.playlistId })
+          : change({ _tag: "MarkPlayed", episodeId, source })
+      steps.push({ ...mark, restoreAt: played.at })
+      if (!before.playlists.some((p) => p.entries.some((e) => e.episodeId === episodeId)))
+        return steps
+      const restored = steps.reduce(
+        (s, c) => State.apply(s, c, { at: Units.EpochMillis.make(c.restoreAt ?? at) }),
+        after
+      )
+      return [...steps, ...restoreEntries(before, restored, episodeId, at)]
     }
     case "Remove":
       // Back in its place, with its Position and Cursor.

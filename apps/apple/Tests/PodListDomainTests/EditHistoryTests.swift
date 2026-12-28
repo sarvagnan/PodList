@@ -157,7 +157,7 @@ private func checkPlay<Choice: CaseIterable & RawRepresentable<String>>(
     let rewound = applying(state, [.rewind(playlistId: "default", to: 1_000)], at: 100_000)
     #expect(rewound.episodeStates["a"]?.played?.source == .user)
     #expect(rewound.playlists[0].entries.contains { $0.episodeId == "x" })
-    let reversed = applying(rewound, TimelinePresentation.undo(before: state, after: rewound, playlistID: "default", at: 110_000), at: 110_000)
+    let reversed = applying(rewound, EditUndo.inverse(state, change: .rewind(playlistId: "default", to: 1_000), at: 100_000), at: 110_000)
     #expect(reversed.playlists[0].entries.map(\.episodeId) == state.playlists[0].entries.map(\.episodeId))
     #expect(reversed.playlists[0].cursor == state.playlists[0].cursor)
     #expect(reversed.episodeStates["b"]?.played?.source == .playback(playlistId: "default"))
@@ -174,4 +174,26 @@ private func checkPlay<Choice: CaseIterable & RawRepresentable<String>>(
     #expect(events.count == 3)
     #expect(events.allSatisfy { $0.episodeID == "edge" && $0.at == cutoff })
     #expect(TimelinePresentation.events(playlist, now: now + 1).isEmpty)
+}
+
+@Test func lateLegacyFinishPreservesExtendedHistoryUntilTheTimelineAdvances() throws {
+    var state = State.initial()
+    let id = state.activePlaylistId
+    let now = TimelineRules.retentionMillis + 2
+    state.playlists[0].entries = ["new", "late", "next"].map { Entry(episodeId: $0, position: 0, positionAt: 0) }
+    state.playlists[0].history = (0..<499).map { HistoryItem(episodeId: "e\($0)", finishedAt: $0 == 498 ? 2 : 1) }
+    state.playlists[0].timeline = [.init(at: 1, episodeId: "new", position: 3)]
+    let old = Change.markPlayed(episodeId: "late", source: .playback(playlistId: id))
+    let legacy = applying(state, [.markPlayed(episodeId: "new", source: .playback(playlistId: id)), old], at: 3)
+    #expect(legacy.playlists[0].history.count == 500)
+    #expect(legacy.playlists[0].rewindHistory == nil)
+    state = StateRules.apply(state, change: .finishEntry(episodeId: "new", playlistId: id), at: now + 10_000)
+    state = try JSONDecoder().decode(State.self, from: JSONEncoder().encode(state))
+    #expect(state.playlists[0].history.count == 500)
+    state = StateRules.apply(state, change: old, at: 3)
+    #expect(state.playlists[0].history.count == 501)
+    #expect(state.playlists[0].history.last?.episodeId == "e498")
+    state = StateRules.apply(state, change: .reportPosition(playlistId: id, episodeId: "next", position: 5, listenedAt: now + 1), at: now + 1)
+    #expect(state.playlists[0].history.count == 500)
+    #expect(state.playlists[0].history.last?.episodeId == "e497")
 }

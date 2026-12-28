@@ -1295,7 +1295,11 @@ mod tests {
 
     #[test]
     fn ffi_domain_sqlite_bridge_and_library_roundtrip() {
-        assert_eq!(core_protocol_version(), 13);
+        assert_eq!(core_protocol_version(), 14);
+        assert_eq!(
+            core_minimum_protocol_version("FinishEntry".into()),
+            Some(14)
+        );
         assert_eq!(
             core_minimum_protocol_version("SetAudioSettings".into()),
             Some(12)

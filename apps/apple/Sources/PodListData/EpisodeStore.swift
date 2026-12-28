@@ -81,7 +81,12 @@ package enum EpisodeListQuery: Equatable, Sendable {
     }
 
     private var playlistRecords: String {
-        "json_each((\(playlistDocument)), '$.\(isHistory ? "history" : "entries")') h"
+        if isHistory {
+            // History displays the newest 500 in reverse order. Rewind reads the whole document.
+            "(SELECT key, value FROM json_each((\(playlistDocument)), '$.history') WHERE key < \(PlayedRules.historyLimit)) h"
+        } else {
+            "json_each((\(playlistDocument)), '$.entries') h"
+        }
     }
 
     fileprivate var sourceParams: [SQLValue] {

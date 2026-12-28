@@ -88,6 +88,7 @@ fn seed(dir: &std::path::Path, now: i64) {
             })
             .collect(),
         cursor: Some(id(0)),
+        rewind_history: false,
         history: vec![HistoryItem {
             episode_id: id(120),
             finished_at: now - 2 * HOUR,

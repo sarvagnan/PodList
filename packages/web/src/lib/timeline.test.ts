@@ -1,4 +1,4 @@
-import { Operation, PlaybackSettings, Playlist, State, Units } from "@podlist/domain"
+import { Operation, PlaybackSettings, State, Units } from "@podlist/domain"
 import { Schema } from "effect"
 import { describe, expect, it } from "vitest"
 import { previewRewind, timelineEvents, undoRewind } from "./timeline.ts"
@@ -69,40 +69,49 @@ describe("the Listening Timeline", () => {
     expect(back.episodeStates.A?.played).not.toBeNull()
   })
 
-  it("undoes positions in original order using the first rewound entry for each episode", () => {
-    const before = listened()
-    const playlist = before.playlists[0]
-    if (playlist === undefined) throw new Error("no Default Playlist")
-    const decodeEntry = Schema.decodeUnknownSync(Playlist.Entry)
-    const entry = (episodeId: string, position: number) =>
-      decodeEntry({ episodeId, position, positionAt: min(32) })
-    const original = Playlist.clonePlaylist(playlist, {
-      entries: [entry("B", 60), entry("C", 30), entry("missing", 20), entry("same", 10)]
-    })
-    const rewound = Playlist.clonePlaylist(playlist, {
-      entries: [
-        entry("C", 0),
-        entry("A", 15),
-        entry("B", 5),
-        entry("C", 30),
-        entry("same", 10),
-        entry("D", 0)
-      ]
-    })
-    const undo = undoRewind(
-      State.cloneState(before, { playlists: [original] }),
-      State.cloneState(s0, { playlists: [rewound] }),
-      "default",
-      min(41)
+  it("previews and undoes every finish beyond the History display limit in listening order", () => {
+    const playlistId = "default"
+    const ids = Array.from({ length: 502 }, (_, index) => "ep-" + index)
+    // An earlier Star puts the last Episode first in episodeStates.
+    let before = run(s0, 0, { _tag: "SetStar", episodeId: ids.at(-1), starred: true })
+    for (const episodeId of ids) {
+      before = run(before, 0, { _tag: "AddEntry", playlistId, episodeId, placement: "last" })
+    }
+    before = run(before, 0, report(ids[0]!, 10, 0))
+    for (const [i, episodeId] of ids.entries()) {
+      before = run(before, i + 1, { _tag: "FinishEntry", playlistId, episodeId })
+    }
+    const preview = previewRewind(before, playlistId, min(0), min(503))
+    if (!preview) throw new Error("no preview")
+    expect(preview.restored).toEqual(ids)
+    expect(preview.unplayed).toHaveLength(ids.length)
+    const undo = undoRewind(before, preview.after, playlistId, min(504))
+    const back = undo.reduce(
+      (state, c) => State.apply(state, c, { at: Units.EpochMillis.make(c.restoreAt ?? min(504)) }),
+      preview.after
     )
-    expect(undo).toEqual([
-      report("B", 60, 41),
-      report("C", 30, 41),
-      { _tag: "SetCursor", playlistId: "default", episodeId: "B" },
-      { _tag: "MarkPlayed", episodeId: "A", source: { _tag: "Playback", playlistId: "default" } },
-      { _tag: "RemoveEntry", playlistId: "default", episodeId: "A" },
-      { _tag: "RemoveEntry", playlistId: "default", episodeId: "D" }
-    ])
+    expect(back.playlists[0]?.history).toEqual(before.playlists[0]?.history)
+    expect(back.playlists[0]?.history.map((h) => h.episodeId)).toEqual(ids.toReversed())
+    expect(back.episodeStates[ids.at(-1)!]?.starred).toBe(true)
+  })
+
+  it("puts back repeat listens with their original times and keeps a later manual mark", () => {
+    const playlistId = "default"
+    let before = run(s0, 0, { _tag: "SetClearOnPlayed", playlistId, clearOnPlayed: false })
+    before = run(before, 0, { _tag: "AddEntry", playlistId, episodeId: "A", placement: "last" })
+    before = run(before, 0, report("A", 42, 0))
+    for (let i = 1; i <= 502; i++)
+      before = run(before, i, { _tag: "FinishEntry", playlistId, episodeId: "A" })
+    before = run(before, 503, { _tag: "MarkPlayed", episodeId: "A", source: { _tag: "User" } })
+    const preview = previewRewind(before, playlistId, min(0), min(504))!
+    const undo = undoRewind(before, preview.after, playlistId, min(505))
+    const restored = undo.reduce(
+      (state, c) => State.apply(state, c, { at: Units.EpochMillis.make(c.restoreAt ?? min(505)) }),
+      preview.after
+    )
+    expect(restored.playlists[0]?.history).toEqual(before.playlists[0]?.history)
+    expect(restored.episodeStates).toEqual(before.episodeStates)
+    expect(restored.playlists[0]?.entries[0]?.position).toBe(0)
   })
 })
 

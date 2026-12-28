@@ -323,13 +323,15 @@ describe("Playback", () => {
                   .slice(before)
                   .map((c) => c._tag)
                   .filter((tag) =>
-                    ["ReportPosition", "RecordListening", "MarkPlayed"].includes(tag)
+                    ["ReportPosition", "RecordListening", "FinishEntry"].includes(tag)
                   )
               )
               yield* eventually(reported, (tags) => tags.length >= step.reports.length)
               // Nothing may follow either.
               yield* Effect.sleep("15 millis")
-              expect(yield* reported, step.action).toEqual(step.reports)
+              expect(yield* reported, step.action).toEqual(
+                step.reports.map((tag) => (tag === "MarkPlayed" ? "FinishEntry" : tag))
+              )
               if (step.action === "ended") {
                 yield* eventually(now, (n) => n?.episodeId === "e1")
                 expect((yield* now)?.playing).toBe(session.endAction === "advance")
@@ -710,7 +712,7 @@ describe("Playback", () => {
               yield* playback.play
               yield* eventually(now, (n) => n?.chapters[0]?.title === "Original")
               fake.position(played ? 580 : 100, 600)
-              if (played) yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
+              if (played) yield* eventually(recorded("FinishEntry"), (c) => c.length === 1)
               library.setEpisode("e2", { audioUrl: "https://cdn.test/new.mp3", chapters: [] })
               yield* Reactivity.invalidate([catalogueKey])
               yield* eventually(now, (n) => n?.chapters[0]?.title === "Updated")
@@ -887,15 +889,15 @@ describe("Playback", () => {
             library.setSubscriptions({ playedThreshold: Units.Seconds.make(570) })
             yield* Reactivity.invalidate([catalogueKey, chaptersKey])
             yield* Effect.sleep("30 millis")
-            expect(yield* recorded("MarkPlayed")).toHaveLength(0)
+            expect(yield* recorded("FinishEntry")).toHaveLength(0)
             yield* hear(2000, 31)
-            yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
+            yield* eventually(recorded("FinishEntry"), (c) => c.length === 1)
             library.setSubscriptions({ playedThreshold: Units.Seconds.make(560) })
             yield* Reactivity.invalidate([catalogueKey, chaptersKey])
             yield* Effect.sleep("30 millis")
             yield* hear(2000, 33)
             yield* hide("pagehide")
-            expect(yield* recorded("MarkPlayed")).toHaveLength(1)
+            expect(yield* recorded("FinishEntry")).toHaveLength(1)
             yield* eventually(listened, (seconds) => seconds === 13)
 
             expect(fake.asked).toEqual(asked)
@@ -1378,7 +1380,7 @@ describe("Playback", () => {
         fake.emit(PlayerEvent.Ended({ command: before }))
         yield* settled
         expect(yield* now).toMatchObject({ episodeId: "e2", position: 400.5, playing: true })
-        expect(yield* recorded("MarkPlayed")).toEqual([])
+        expect(yield* recorded("FinishEntry")).toEqual([])
       })
     )
   )
@@ -1432,18 +1434,18 @@ describe("Playback", () => {
           fake.emit(PlayerEvent.State({ command, seconds: 59, duration: 60, playing: true }))
           yield* settled
           expect(yield* now).toMatchObject({ episodeId: "e2", position: 20, playing: true })
-          expect(yield* recorded("MarkPlayed")).toEqual([
+          expect(yield* recorded("FinishEntry")).toEqual([
             {
-              _tag: "MarkPlayed",
+              _tag: "FinishEntry",
               episodeId: "e1",
-              source: { _tag: "Playback", playlistId: "default" }
+              playlistId: "default"
             }
           ])
           expect(fake.loads).toHaveLength(loads + 1)
         }),
       {
         record: (record) => (c) =>
-          c._tag === "MarkPlayed" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
+          c._tag === "FinishEntry" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
       }
     )
   })
@@ -1461,14 +1463,14 @@ describe("Playback", () => {
           yield* eventually(now, (n) => n?.playing === false)
           yield* playback.seek(10)
           yield* Deferred.succeed(release, undefined)
-          yield* eventually(recorded("MarkPlayed"), (changes) => changes.length === 1)
+          yield* eventually(recorded("FinishEntry"), (changes) => changes.length === 1)
           yield* settled
           expect(yield* now).toMatchObject({ episodeId: "e2", position: 10 })
           expect(fake.loads).toHaveLength(1)
         }),
       {
         record: (record) => (c) =>
-          c._tag === "MarkPlayed" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
+          c._tag === "FinishEntry" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
       }
     )
   })
@@ -1553,7 +1555,7 @@ describe("Playback", () => {
             const seconds = played ? 580 : 100
             fake.position(seconds, 600)
             yield* eventually(now, (n) => n?.position === seconds)
-            yield* eventually(recorded("MarkPlayed"), (c) => c.length === (played ? 1 : 0))
+            yield* eventually(recorded("FinishEntry"), (c) => c.length === (played ? 1 : 0))
             yield* playback.setSpeed(2)
             yield* playback.setSleep({ _tag: "EndOfEpisode" })
             const { command } = fake.audio
@@ -1579,7 +1581,7 @@ describe("Playback", () => {
             fake.position(599, 600)
             fake.ended()
             yield* eventually(now, (n) => n === null || n.episodeId !== "e2")
-            expect(yield* recorded("MarkPlayed")).toHaveLength(1)
+            expect(yield* recorded("FinishEntry")).toHaveLength(1)
           })
         )
     )
@@ -1746,7 +1748,7 @@ describe("Playback of real audio", () => {
           1000
         )
         expect(Math.min(...seen)).toBeGreaterThanOrEqual(5)
-        expect((yield* recorded("MarkPlayed")).map((c) => c.episodeId)).toEqual(["e1"])
+        expect((yield* recorded("FinishEntry")).map((c) => c.episodeId)).toEqual(["e1"])
         expect((yield* now)?.position).toBeLessThan(3)
       })
     )
@@ -1790,7 +1792,7 @@ describe("Playback of real audio", () => {
           yield* playback.playEntry("default", "e1")
           yield* eventually(now, (n) => n?.note === "Playing without audio effects.", 600)
           yield* eventually(now, (n) => n?.episodeId === "e2" && n.playing, 1000)
-          expect((yield* recorded("MarkPlayed")).map((c) => c.episodeId)).toEqual(["e1"])
+          expect((yield* recorded("FinishEntry")).map((c) => c.episodeId)).toEqual(["e1"])
         })
       ).pipe(
         Effect.ensuring(

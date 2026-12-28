@@ -8,7 +8,7 @@ use podlist_core::domain::artwork;
 use podlist_core::domain::downloads::{
     EpisodeFacts, RuleFacts, StoredFacts, active_entries, plan_downloads,
 };
-use podlist_core::domain::edit_history::inverse_changes;
+use podlist_core::domain::edit_history::{inverse_changes, undo_rewind};
 use podlist_core::domain::episode_identity::{EpisodeIdentity, StoredItem, match_episodes};
 use podlist_core::domain::feeds::{feed_poll_decision, parse_feed};
 use podlist_core::domain::id3_chapters::{from_id3, id3_tag_byte_length, parse_json_chapters};
@@ -139,6 +139,19 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
             let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
             let next = apply(&req.state, &req.change, req.at);
             serde_json::to_string(&next).map_err(|e| e.to_string())
+        }
+        "undo_rewind" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Req {
+                before: State,
+                after: State,
+                playlist_id: String,
+                at: i64,
+            }
+            let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            let plan = undo_rewind(&req.before, &req.after, &req.playlist_id, req.at);
+            serde_json::to_string(&plan.map(|undo| undo.changes)).map_err(|e| e.to_string())
         }
         "inverse_changes" => {
             #[derive(Deserialize)]
@@ -599,7 +612,7 @@ mod tests {
     #[test]
     fn dispatch_covers_core_domain_operations() {
         let ver: Value = serde_json::from_str(&dispatch_json("version", "{}").unwrap()).unwrap();
-        assert_eq!(ver["protocolVersion"], 13);
+        assert_eq!(ver["protocolVersion"], 14);
 
         let folded: Value = serde_json::from_str(
             &dispatch_json("fold_mentions", r#"{"text":"Café Résumé"}"#).unwrap(),

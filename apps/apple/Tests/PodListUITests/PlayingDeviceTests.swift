@@ -17,6 +17,7 @@ import Testing
 
     init(clear: Bool = false, place: PlayPlacement = .beforeCurrent, play: PlaylistPlay = .keep, connect: Bool = true, now: Int64 = 1_000_000) async throws {
         db = try LocalDatabase(path: ":memory:")
+        try await db.setMeta("serverProtocolVersion", String(SyncProtocol.version))
         var state = State.initial()
         state.playlists[0].clearOnPlayed = clear
         state.playlists[0].entries = [.init(episodeId: "a", position: 5, positionAt: 0), .init(episodeId: "b", position: 10, positionAt: 0)]

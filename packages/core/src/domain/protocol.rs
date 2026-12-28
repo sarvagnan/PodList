@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 
-pub const PROTOCOL_VERSION: i64 = 13;
+pub const PROTOCOL_VERSION: i64 = 14;
 pub const LEGACY_VERSION: i64 = 4;
 pub const VERSION_HEADER: &str = "x-podlist-protocol-version";
 pub const WEBSITE_URLS_VERSION: i64 = 6;
@@ -45,6 +45,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "SetFeedRefreshInterval",
     "SetAudioSettings",
     "SetPlayChoices",
+    "FinishEntry",
 ];
 
 pub fn reader_version(declared: Option<&str>) -> i64 {
@@ -86,6 +87,7 @@ pub fn minimum_version(operation: &str) -> Option<i64> {
         "SetFeedRefreshInterval" => Some(8),
         "SetAudioSettings" => Some(12),
         "SetPlayChoices" => Some(13),
+        "FinishEntry" => Some(14),
         _ => None,
     }
 }

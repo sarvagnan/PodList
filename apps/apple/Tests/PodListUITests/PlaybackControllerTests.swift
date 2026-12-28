@@ -45,6 +45,7 @@ final class FakePlayerClock: Sendable {
 }
 @MainActor private func playbackFixture(clear: Bool = true, intro: Double = 0, outro: Double = 0, chapters: [Chapter] = [], title: String = "Alpha") async throws -> (LocalDatabase, PlaybackController, FakeAudio, FakePlayerClock) {
     let db = try LocalDatabase(path: ":memory:")
+    try await db.setMeta("serverProtocolVersion", String(SyncProtocol.version))
     var state = State.initial()
     state.playlists[0].clearOnPlayed = clear
     state.playlists[0].entries = [.init(episodeId: "a", position: 0, positionAt: 0), .init(episodeId: "b", position: 10, positionAt: 0)]

@@ -179,6 +179,7 @@ public final class PlaybackController {
     @ObservationIgnored private let downloads: DownloadStore?
     @ObservationIgnored private let changed: @MainActor () async -> Void
     @ObservationIgnored private let syncRequested: @MainActor () -> Void
+    @ObservationIgnored var checkServerVersion: (@MainActor (Int) async throws -> Void)?
     @ObservationIgnored var syncNow: @MainActor () async -> Void = {}
     /// Periodic playing ReportPosition ticks persist locally every 15s, but only trigger
     /// a network sync push every 60s. Pause, seek, speed, end, flush, and user edits push immediately.
@@ -742,7 +743,9 @@ public final class PlaybackController {
             do {
                 let interval = PerformanceSignposts.begin("PositionReportCommit")
                 defer { PerformanceSignposts.end("PositionReportCommit", interval) }
-                try await db.recordPlaybackReport(report.changes, at: report.at, ids: report.ids, isPlaying: report.isPlaying)
+                try await retryWithCurrentServerVersion(checkServerVersion) {
+                    try await db.recordPlaybackReport(report.changes, at: report.at, ids: report.ids, isPlaying: report.isPlaying)
+                }
             } catch {
                 guard await db.isLosingLibrary else { throw error }
                 return
@@ -812,7 +815,7 @@ public final class PlaybackController {
                     if !amounts.isEmpty { changes.append(.recordListening(amounts: amounts)) }
                 case let .markPlayed(episode, playlist):
                     if !externallyPlayed {
-                        changes.append(.markPlayed(episodeId: episode, source: .playback(playlistId: playlist)))
+                        changes.append(.finishEntry(episodeId: episode, playlistId: playlist))
                     }
                 case .advance: advances = true
                 default: perform(effect)

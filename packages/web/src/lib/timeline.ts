@@ -1,5 +1,7 @@
 import { Operation, type Playlist, State, Units } from "@podlist/domain"
 import { Schema } from "effect"
+import type { PlannedChange } from "../data/DataLayer.ts"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 
 // The Listening Timeline as people read it (docs/design/ui-layout.md › Rewind): stretches
 // of listening and finished Episodes, newest first, each a moment to Rewind to; what a
@@ -112,49 +114,21 @@ export const previewRewind = (
   }
 }
 
-/** The operations that take a Rewind back: Played again, Entries out, Cursor and Positions. */
+/** Replay every removed finish with its successor and time, including repeat listens. */
 export const undoRewind = (
   before: State.State,
   after: State.State,
   playlistId: string,
   at: number
-): ReadonlyArray<Operation.Change> => {
-  const was = before.playlists.find((p) => p.id === playlistId)
-  const now = after.playlists.find((p) => p.id === playlistId)
-  if (was === undefined || now === undefined) return []
-  // Keep the first match for each Episode, even if the rewound queue has duplicates.
-  const positions = new Map<string, number>()
-  for (const e of now.entries) {
-    if (!positions.has(e.episodeId)) positions.set(e.episodeId, e.position)
-  }
-  const had = new Set<string>()
-  const ops: Array<Operation.Change> = []
-  for (const e of was.entries) {
-    had.add(e.episodeId)
-    const position = positions.get(e.episodeId)
-    if (position !== undefined && position !== e.position) {
-      ops.push(
-        change({
-          _tag: "ReportPosition",
-          playlistId,
-          episodeId: e.episodeId,
-          position: e.position,
-          listenedAt: at
-        })
-      )
-    }
-  }
-  if (was.cursor !== null)
-    ops.push(change({ _tag: "SetCursor", playlistId, episodeId: was.cursor }))
-  for (const id of Object.keys(before.episodeStates)) {
-    const played = before.episodeStates[id]?.played
-    if (played != null && after.episodeStates[id]?.played == null) {
-      ops.push(change({ _tag: "MarkPlayed", episodeId: id, source: played.source }))
-    }
-  }
-  for (const e of now.entries) {
-    if (!had.has(e.episodeId))
-      ops.push(change({ _tag: "RemoveEntry", playlistId, episodeId: e.episodeId }))
-  }
-  return ops
+): ReadonlyArray<PlannedChange> => {
+  const plan = getCoreWasm()?.call<Array<[Operation.Change, number | null]> | null>("undo_rewind", {
+    before,
+    after,
+    playlistId,
+    at
+  })
+  return (
+    plan?.map(([change, restoreAt]) => (restoreAt === null ? change : { ...change, restoreAt })) ??
+    []
+  )
 }

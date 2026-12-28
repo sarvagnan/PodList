@@ -16,6 +16,7 @@ import PodListData
     init(path: String = ":memory:", seeded: Bool = false, now: Int64 = 0, threshold: Double? = nil,
          outro: Double = 0, chapters: [Double] = [], origin: URL? = nil, downloads: DownloadStore? = nil) async throws {
         db = try LocalDatabase(path: path)
+        try await db.setMeta("serverProtocolVersion", String(SyncProtocol.version))
         clock = FakePlayerClock(now: now)
         if !seeded {
             var state = State.initial()
@@ -40,7 +41,7 @@ import PodListData
     func end(at position: Double = 100) { audio.position = position; audio.event?(.ended) }
     func changes() async throws -> [Change] { try await db.outbox().map(\.change) }
     func played() async throws -> [String] {
-        try await changes().compactMap { if case let .markPlayed(id, _) = $0 { id } else { nil } }
+        try await changes().compactMap { if case let .finishEntry(id, _) = $0 { id } else { nil } }
     }
     func positions() async throws -> [Double] {
         try await changes().compactMap { if case let .reportPosition(_, _, position, _, _) = $0 { position } else { nil } }
@@ -87,6 +88,40 @@ struct PlaybackAdapterTests {
         #expect(it.player.display?.episodeID == "b" && it.player.display?.position == 10)
         #expect(it.audio.loads.count == 2 && it.audio.isPlaying && it.player.error == nil)
         #expect(try await it.db.loadState().playlists[0].history.map(\.episodeId) == ["a"])
+        await it.player.shutdown()
+    }
+
+    @Test("A cached v13 server version is refreshed before retrying the same finish")
+    func refreshBeforeFinishing() async throws {
+        let it = try await Adapter()
+        try await it.db.setMeta("serverProtocolVersion", "13")
+        it.player.checkServerVersion = { [db = it.db] minimum in
+            #expect(minimum == 14)
+            #expect(try await db.outbox().isEmpty)
+            try await db.setMeta("serverProtocolVersion", "14")
+        }
+        await it.play()
+        it.end()
+        await it.player.settle()
+        #expect(try await it.played() == ["a"])
+        #expect(it.player.display?.episodeID == "b" && it.player.error == nil)
+        await it.player.shutdown()
+    }
+
+    @Test("A v13 server pauses playback before the unsupported finish, then a retry advances exactly once")
+    func finishAfterUpgrade() async throws {
+        let it = try await Adapter()
+        try await it.db.setMeta("serverProtocolVersion", "13")
+        await it.play()
+        it.end()
+        await it.player.settle()
+        #expect(it.player.error == "Update the PodList server to save this change.")
+        #expect(it.player.display?.episodeID == "a")
+        #expect(try await it.db.outbox().isEmpty)
+        try await it.db.setMeta("serverProtocolVersion", "14")
+        await it.play()
+        #expect(try await it.played() == ["a"])
+        #expect(it.player.display?.episodeID == "b" && it.player.error == nil)
         await it.player.shutdown()
     }
 
@@ -448,7 +483,7 @@ struct PlaybackAdapterTests {
         player.seek(5)
         try await wait("advances") { player.display?.episodeID == "b" && (player.display?.position ?? 0) > 0.3 }
         #expect(player.wantsPlayback && output.rate > 0 && player.error == nil)
-        let played = try await db.outbox().filter { if case .markPlayed = $0.change { true } else { false } }
+        let played = try await db.outbox().filter { if case .finishEntry = $0.change { true } else { false } }
         #expect(played.count == 1)
         #expect(try await db.loadState().playlists[0].history.map(\.episodeId) == ["a"])
         await player.shutdown()
@@ -459,6 +494,7 @@ struct PlaybackAdapterTests {
 @MainActor
 func localPlaybackDatabase(in folder: URL, fileExtension: String, write: (Double, URL) throws -> Void) async throws -> LocalDatabase {
     let db = try LocalDatabase(path: ":memory:")
+    try await db.setMeta("serverProtocolVersion", String(SyncProtocol.version))
     var state = State.initial()
     state.playlists[0].entries = ["a", "b"].map { .init(episodeId: $0, position: 0, positionAt: 0) }
     state.playlists[0].cursor = "a"

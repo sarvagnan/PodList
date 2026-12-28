@@ -48,6 +48,7 @@ pub(super) fn affects_plan(change: &Change) -> bool {
         Change::AddEntry { .. }
             | Change::RemoveEntry { .. }
             | Change::MarkPlayed { .. }
+            | Change::FinishEntry { .. }
             | Change::MarkUnplayed { .. }
             | Change::MarkSubscriptionPlayed { .. }
             | Change::SetStar { .. }

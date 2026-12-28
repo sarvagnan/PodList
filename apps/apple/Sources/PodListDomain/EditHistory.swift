@@ -140,7 +140,7 @@ public enum EpisodeActions {
         return changes
     }
     public static func undoPlayed(_ before: State, ids: [String], at: Int64) -> [Change] {
-        var changes = ids.map { id in before.episodeStates[id]?.played.map { Change.markPlayed(episodeId: id, source: $0.source) } ?? .markUnplayed(episodeId: id) }
+        var changes = ids.map { id in before.episodeStates[id]?.played.map { Change.restorePlayed(episodeId: id, source: $0.source) } ?? .markUnplayed(episodeId: id) }
         for playlist in before.playlists {
             for (index, entry) in playlist.entries.enumerated() where ids.contains(entry.episodeId) {
                 changes += [.addEntry(playlistId: playlist.id, episodeId: entry.episodeId, placement: .last),
@@ -178,7 +178,7 @@ public enum EditUndo {
         func playlist(_ id: String) -> Playlist? { before.playlists.first { $0.id == id } }
         switch change {
         case let .setStar(id, _): return [.setStar(episodeId: id, starred: before.episodeStates[id]?.starred == true)]
-        case let .markPlayed(id, _), let .markUnplayed(id): return EpisodeActions.undoPlayed(before, ids: [id], at: at)
+        case let .finishEntry(id, _), let .markPlayed(id, _), let .markUnplayed(id): return EpisodeActions.undoPlayed(before, ids: [id], at: at)
         case let .renamePlaylist(id, _): return playlist(id).map { [.renamePlaylist(playlistId: id, name: $0.name)] } ?? []
         case let .setAudioSettings(id, _):
             return [.setAudioSettings(subscriptionId: id, settings: before.audioSettings?.choices(for: id) ?? AudioChoices())]
@@ -214,7 +214,10 @@ public enum EditUndo {
                 .reportPosition(playlistId: id, episodeId: episode, position: p.entries[index].position, listenedAt: at), .setCursor(playlistId: id, episodeId: p.cursor)]
         case let .setCursor(id, _): return playlist(id).map { [.setCursor(playlistId: id, episodeId: $0.cursor)] } ?? []
         case let .reportPosition(id, episode, _, _, _): return playlist(id)?.entries.first { $0.episodeId == episode }.map { [.reportPosition(playlistId: id, episodeId: episode, position: $0.position, listenedAt: at)] } ?? []
-        case let .rewind(id, to): return TimelinePresentation.undo(before: before, after: Rewind.apply(before, playlistId: id, to: to, at: at), playlistID: id, at: at)
+        case let .rewind(id, to):
+            guard let undo = RewindUndo(before: before, playlistId: id, to: to, at: at) else { return [] }
+            return [.undoRewind(undo)]
+        case let .undoRewind(undo): return [undo.redo]
         default: return []
         }
     }

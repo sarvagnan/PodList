@@ -124,6 +124,7 @@ struct SharedLibraryScreensTests {
             [.setStar(episodeId: "episode-14", starred: true), .setStar(episodeId: "episode-5", starred: false)],
             [.markPlayed(episodeId: Profile.sharedEpisode, source: .user)],
             [.markUnplayed(episodeId: "episode-8")],
+            [.finishEntry(episodeId: "episode-2", playlistId: defaultPlaylistId)],
             [.addEntry(playlistId: Profile.morning, episodeId: "episode-13", placement: .next)],
             [.moveEntry(playlistId: Profile.morning, episodeId: "episode-13", after: "episode-6")],
             [.createPlaylist(playlistId: "new", name: "New", clearOnPlayed: false), .addEntry(playlistId: "new", episodeId: "episode-9", placement: .last)],

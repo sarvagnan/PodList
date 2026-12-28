@@ -39,7 +39,7 @@ private func listeningSession(duration: Double? = 1000, subscription: String? = 
     _ = session.accept(.play, at: 0, offsetMinutes: 0)
     let finished = session.accept(.position(seconds: 70, duration: nil), at: 1000, offsetMinutes: 0)
     #expect(finished.count == 2)
-    #expect(finished.last == .markPlayed(episodeId: "e", source: .playback(playlistId: "p")))
+    #expect(finished.last == .finishEntry(episodeId: "e", playlistId: "p"))
     _ = session.accept(.position(seconds: 75, duration: nil), at: 6000, offsetMinutes: 0)
     let tail = session.accept(.pause, at: 6000, offsetMinutes: 0)
     #expect(tail == [.recordListening(amounts: [.init(day: "1970-01-01", subscriptionId: "s", seconds: 5)])])

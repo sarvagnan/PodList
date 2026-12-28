@@ -77,7 +77,7 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
             val episodesById = data.episodesById
             LazyColumn(state = rememberBrowsingListState("history")) {
                 if (playlist.history.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_history, R.string.show_entries) { tab = 0 } }
-                itemsIndexed(playlist.history, key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }, contentType = { _, _ -> "history" }) { _, history ->
+                itemsIndexed(PlayedRules.visibleHistory(playlist), key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }, contentType = { _, _ -> "history" }) { _, history ->
                     ListItem(
                         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                         modifier = Modifier.clickable { open("episode:${history.episodeId}") },

@@ -75,7 +75,7 @@ abstract class PlaybackServiceHarness {
     protected fun playing(id: String) = await("$id plays") { loaded() == id && model.playback.value?.playing == true && position() > 0.5 }
     protected fun playlist() = db.loadState().playlists.first { it.id == DefaultPlaylistId }
     protected fun played(id: String) = db.query("SELECT operation FROM local_operation").count {
-        (Operation.decode(it["operation"] as String).change as? Change.MarkPlayed)?.episodeId == id
+        (Operation.decode(it["operation"] as String).change as? Change.FinishEntry)?.episodeId == id
     }
     protected fun stored() = playlist().entries.first().position
 

@@ -457,3 +457,60 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 10, listenedAt: 3), at: 3)
     #expect(try await db.downloadScope(since: scope.revision).subscriptions == [])
 }
+
+@Test func historyShowsTheLatest500WhileRewindUsesEveryFinishInTheLast30Days() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    let id = state.activePlaylistId
+    state.playlists[0].clearOnPlayed = true
+    state.playlists[0].entries = (0..<502).map { Entry(episodeId: "e\($0)", position: 0, positionAt: 0) }
+    state.playlists[0].cursor = "e0"
+    state.playlists[0].timeline = [.init(at: 1, episodeId: "e0", position: 5)]
+    try await db.saveState(state)
+    let changes = state.playlists[0].entries.map { Change.finishEntry(episodeId: $0.episodeId, playlistId: id) }
+    let now = TimelineRules.retentionMillis + 1
+    try await db.recordAll(changes, at: now)
+    let store = db.episodeStore
+    #expect(try await store.count(.history(id), generation: 0).value == 500)
+    let rows = try await store.rows(.history(id), range: 0..<502, generation: 0).value
+    #expect(rows.map(\.id) == (2..<502).map { "e\($0)" })
+    let edge = try await store.summaries(.history(id), rowIDs: [499, 500], generation: 0).value
+    #expect(edge.map(\.id) == ["e2"])
+    let rewind = try await store.rewind(playlistID: id, target: 1, now: now).value
+    #expect(rewind?.preview.unplayed.count == 502)
+    #expect(rewind?.preview.restored == state.playlists[0].entries.map(\.episodeId))
+    try await db.record(.rewind(playlistId: id, to: 1), at: now)
+    let after = try await db.loadState()
+    #expect(after.episodeStates.isEmpty)
+    #expect(after.playlists[0].rewindHistory == true)
+    #expect(after.playlists[0].entries.map(\.episodeId) == state.playlists[0].entries.map(\.episodeId))
+}
+
+@Test func undoRewindRestoresRepeatedFinishesInOrderAtTheirOriginalTimes() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.setMeta("serverProtocolVersion", "14")
+    var state = State.initial()
+    let id = state.activePlaylistId
+    state.playlists[0].entries = ["z", "a"].map { Entry(episodeId: $0, position: 0, positionAt: 0) }
+    state.playlists[0].timeline = [.init(at: 1, episodeId: "z", position: 5)]
+    try await db.saveState(state)
+    try await db.record(.finishEntry(episodeId: "z", playlistId: id), at: 2)
+    try await db.record(.finishEntry(episodeId: "a", playlistId: id), at: 3)
+    try await db.record(.addEntry(playlistId: id, episodeId: "z", placement: .last), at: 4)
+    try await db.record(.finishEntry(episodeId: "z", playlistId: id), at: 5)
+    try await db.record(.markPlayed(episodeId: "a", source: .user), at: 6)
+    let before = try await db.loadState()
+    let undo = try await db.reversibleEdit(at: 7) { _ in [.rewind(playlistId: id, to: 1)] }
+    let redo = try await db.reverseEdit(undo, at: 8)
+    let restored = try await db.loadState()
+    #expect(restored.playlists[0].history == before.playlists[0].history)
+    #expect(restored.playlists[0].entries.isEmpty)
+    #expect(restored.episodeStates == before.episodeStates)
+    let finishes = try await db.outbox().dropFirst(6).compactMap { operation -> Int64? in
+        if case .finishEntry = operation.change { return operation.recordedAt }
+        return nil
+    }
+    #expect(finishes == [2, 3, 5])
+    _ = try await db.reverseEdit(redo.inverse, at: 9)
+    #expect(try await db.loadState().playlists[0].history.isEmpty)
+}

@@ -367,6 +367,7 @@ mod tests {
             clear_on_played: false,
             entries: ids.iter().map(|i| entry(i, 0.0)).collect(),
             cursor: cursor.map(Into::into),
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,

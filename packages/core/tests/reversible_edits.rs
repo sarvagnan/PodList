@@ -341,6 +341,7 @@ fn a_step_is_undone_and_redone_as_a_whole() {
 #[test]
 fn a_rewind_is_undone_with_the_episodes_it_brought_back() {
     both(|mut library| {
+        library.db.set_meta("serverProtocolVersion", "14").unwrap();
         let finished = json!({"_tag": "MarkPlayed", "episodeId": "b", "source": {"_tag": "Playback", "playlistId": "morning"}});
         library
             .record(vec![edit(position("b", 60.0, 20))], 20)
@@ -358,7 +359,12 @@ fn a_rewind_is_undone_with_the_episodes_it_brought_back() {
                 .get("b")
                 .is_none_or(|s| s.played.is_none())
         );
-        library.undo(done, 110).unwrap();
+        let undone = library.undo(done, 110).unwrap();
+        assert!(undone.operations.iter().any(|op| matches!(
+            &op.change,
+            Change::FinishEntry { episode_id, playlist_id }
+                if episode_id == "b" && playlist_id == "morning"
+        )));
         let state = library.state();
         assert_eq!(visible(&state), visible(&before));
         let history = |s: &State| {

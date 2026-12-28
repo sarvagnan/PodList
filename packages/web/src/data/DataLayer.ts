@@ -18,16 +18,19 @@ export const progressMembershipKey = "local:progress-membership"
 /** Invalidated when saved View definitions change on the server. */
 export const viewsKey = "views"
 
+/** Local Undo metadata. The original time belongs on the envelope, never in the wire Change. */
+export type PlannedChange = Operation.Change & { readonly restoreAt?: number }
+
 type Batch<A> =
-  | { readonly changes: ReadonlyArray<Operation.Change>; readonly result: A }
-  | Generator<Operation.Change, A, State.State>
+  | { readonly changes: ReadonlyArray<PlannedChange>; readonly result: A }
+  | Generator<PlannedChange, A, State.State>
 
 /** Prepare independent edits from the locked starting State, or yield edits one at a
  * time when the next edit or Undo needs an immutable intermediate State. */
 export type RecordPlan<A> = (state: State.State) => Batch<A>
 export type RecordBatch = <A>(plan: RecordPlan<A>) => Effect.Effect<A>
 
-export function* recordSteps<A>(batch: Batch<A>): Generator<Operation.Change, A, State.State> {
+export function* recordSteps<A>(batch: Batch<A>): Generator<PlannedChange, A, State.State> {
   if (!("changes" in batch)) return yield* batch
   yield* batch.changes
   return batch.result

@@ -7,10 +7,11 @@ import kotlin.test.*
 /** The end of an Entry against the durable Playlist, including edits that arrive by sync. */
 class PlaybackCompletionTest {
     private val id = DefaultPlaylistId
-    private val hoop = Change.MarkPlayed("hoop", PlayedSource.Playback(id))
+    private val hoop = Change.FinishEntry("hoop", id)
 
     private fun library(clear: Boolean = true, run: LocalDatabase.() -> Unit) = LocalDatabase(":memory:").use { db ->
         db.ensureState()
+        db.setMeta("serverProtocolVersion", "14")
         if (!clear) db.record(Change.SetClearOnPlayed(id, false), 1)
         listOf("hoop", "bill", "robot", "last").forEachIndexed { index, episode ->
             db.record(Change.AddEntry(id, episode, if (index == 0) Placement.Now else Placement.Last), 2L + index)
@@ -41,7 +42,7 @@ class PlaybackCompletionTest {
         assertEquals(setOf("hoop", "country", "already"), state.episodeStates.filterValues { it.played != null }.keys)
         assertEquals(listOf("hoop"), state.playlists.single().history.map { it.episodeId })
         assertEquals(listOf("bill", "robot", "last"), state.playlists.single().entries.map { it.episodeId })
-        assertEquals(1, outbox().count { (it.change as? Change.MarkPlayed)?.episodeId == "country" })
+        assertEquals(1, outbox().count { (it.change as? Change.FinishEntry)?.episodeId == "country" })
     }
 
     @Test fun `manual Played does not propagate to a matching recording`() = library {
@@ -61,7 +62,7 @@ class PlaybackCompletionTest {
             assertEquals("bill", cursor())
             val sent = outbox()
             // The other Device's clock is behind this one.
-            commitPull(PullPage(10, before, sent.filter { it.change is Change.MarkPlayed } +
+            commitPull(PullPage(10, before, sent.filter { it.change is Change.FinishEntry } +
                 remote(Change.MoveEntry(id, "bill", "last"), 500)), sent)
             assertEquals("bill", cursor())
             assertEquals(Change.SetCursor(id, "robot"), completeEntry(id, "hoop", finished, 2_000))
@@ -74,7 +75,7 @@ class PlaybackCompletionTest {
         val before = loadState()
         val finished = recordPlayback(listOf(hoop), 1_000)
         val sent = outbox()
-        commitPull(PullPage(10, before, sent.filter { it.change is Change.MarkPlayed } + listOf(
+        commitPull(PullPage(10, before, sent.filter { it.change is Change.FinishEntry } + listOf(
             remote(Change.MoveEntry(id, "bill", "last"), 1_100), remote(Change.SetCursor(id, "last"), 1_200))), sent)
         assertNull(completeEntry(id, "hoop", finished, 2_000))
         assertEquals("last", cursor())
@@ -88,7 +89,63 @@ class PlaybackCompletionTest {
         assertEquals("bill", state.playlists.single().cursor)
         assertNotNull(state.episodeStates.getValue("hoop").played)
         assertEquals(listOf("hoop"), state.playlists.single().history.map { it.episodeId })
-        assertEquals(1, outbox().count { it.change is Change.MarkPlayed })
+        assertEquals(1, outbox().count { it.change is Change.FinishEntry })
+    }
+
+    @Test fun `a finish needs a compatible server and survives a subsequent downgrade`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.setMeta("registered", "true")
+            db.record(Change.AddEntry(id, "hoop", Placement.Last), 1)
+            val pending = db.outbox()
+            assertFailsWith<UnsupportedServerChange> { db.completeEntry(id, "hoop", null, 2) }
+            db.setMeta("serverProtocolVersion", "13")
+            assertFailsWith<UnsupportedServerChange> { db.recordPlayback(listOf(Change.ReportPosition(id, "hoop", 9.0, 3), hoop), 3) }
+            assertEquals(pending, db.outbox())
+            assertEquals("hoop", db.cursor())
+            var version: Int? = 14
+            val sync = SyncClient(db, SyncTransport { _, path, _ ->
+                when {
+                    path == "/api/health" -> {
+                        if (version == null) throw java.io.IOException("offline")
+                        """{"status":"ok","protocolVersion":$version}"""
+                    }
+                    path.startsWith("/api/library/changes") -> """{"cursor":0,"subscriptions":[],"episodes":[],"more":false}"""
+                    else -> fail("Unexpected request $path")
+                }
+            })
+            sync.health()
+            version = null
+            assertFailsWith<java.io.IOException> { sync.health() }
+            db.completeEntry(id, "hoop", null, 4)
+            val queued = db.outbox()
+            assertEquals(hoop, queued.last().change)
+            version = 13
+            assertEquals(13, assertFailsWith<SyncCompatibilityFailure> { sync.sync() }.serverProtocolVersion)
+            assertFailsWith<UnsupportedServerChange> { db.recordPlayback(listOf(hoop), 5) }
+            assertEquals(queued, db.outbox())
+            assertNull(db.getMeta("userCursor"))
+        }
+    }
+
+    @Test fun `retrying playback detects an upgraded server before recording the finish`() {
+        LocalDatabase(":memory:").use { db ->
+            db.ensureState()
+            db.record(Change.AddEntry(id, "hoop", Placement.Last), 1)
+            db.setMeta("serverProtocolVersion", "13")
+            assertFailsWith<UnsupportedServerChange> { db.completeEntry(id, "hoop", null, 2) }
+            var probes = 0
+            val library = ServerLibrary(db, ServerAddress.parse("https://podlist.test", false), SyncTransport { _, path, _ ->
+                assertEquals("/api/health", path)
+                probes++
+                """{"status":"ok","protocolVersion":14}"""
+            })
+            library.refreshIfUnsupported(hoop)
+            assertEquals(hoop, db.completeEntry(id, "hoop", null, 3))
+            library.refreshIfUnsupported(hoop)
+            assertEquals(1, probes)
+            assertEquals(listOf(hoop), db.outbox().map { it.change }.filterIsInstance<Change.FinishEntry>())
+        }
     }
 
     @Test fun `ordinary completion writes nothing more`() = library {

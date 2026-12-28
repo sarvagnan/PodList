@@ -1800,10 +1800,16 @@ impl SessionActor {
         let recorded = SyncClient::<HttpTransport>::record_dated(
             db, &device_id, changes, !connected, unmerged,
         );
-        let Ok((recorded, after)) = recorded else {
-            self.browse.last_edit = LastEdit::Lost;
-            self.emit_error(SAVE_FAILED.into());
-            return false;
+        let (recorded, after) = match recorded {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.browse.last_edit = LastEdit::Lost;
+                self.emit_error(match error {
+                    SyncError::Compatibility(failure) => failure.message().into(),
+                    _ => SAVE_FAILED.into(),
+                });
+                return false;
+            }
         };
         self.browse.last_edit = match recorded {
             Recorded::Known => LastEdit::Known(played_at),
@@ -2840,11 +2846,9 @@ impl SessionActor {
                     }
                 }
                 SessionReport::MarkPlayed => {
-                    changes.push(Change::MarkPlayed {
+                    changes.push(Change::FinishEntry {
                         episode_id: self.player.id.clone(),
-                        source: PlayedSource::Playback {
-                            playlist_id: self.player.key.clone(),
-                        },
+                        playlist_id: self.player.key.clone(),
                     });
                 }
             }

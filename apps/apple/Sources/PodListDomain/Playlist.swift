@@ -44,10 +44,12 @@ public struct Playlist: Codable, Equatable, Sendable {
     public var entries: [Entry]
     public var cursor: String?
     public var history: [HistoryItem]
+    /// The first v14 finish enables 30-day retention even for late legacy finishes.
+    public var rewindHistory: Bool?
     public var timeline: [TimelinePoint]
     public var edits: [PlaylistEdit]?
 
-    public init(id: String, name: String, isDefault: Bool, clearOnPlayed: Bool, entries: [Entry], cursor: String?, history: [HistoryItem], timeline: [TimelinePoint], edits: [PlaylistEdit]? = nil) {
+    public init(id: String, name: String, isDefault: Bool, clearOnPlayed: Bool, entries: [Entry], cursor: String?, history: [HistoryItem], timeline: [TimelinePoint], edits: [PlaylistEdit]? = nil, rewindHistory: Bool? = nil) {
         self.id = id
         self.name = name
         self.isDefault = isDefault
@@ -55,12 +57,13 @@ public struct Playlist: Codable, Equatable, Sendable {
         self.entries = entries
         self.cursor = cursor
         self.history = history
+        self.rewindHistory = rewindHistory
         self.timeline = timeline
         self.edits = edits
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, isDefault, clearOnPlayed, entries, cursor, history, timeline, edits
+        case id, name, isDefault, clearOnPlayed, entries, cursor, history, rewindHistory, timeline, edits
     }
 
     public init(from decoder: any Decoder) throws {
@@ -72,6 +75,7 @@ public struct Playlist: Codable, Equatable, Sendable {
         entries = try c.decode([Entry].self, forKey: .entries)
         cursor = try c.decode(String?.self, forKey: .cursor)
         history = try c.decode([HistoryItem].self, forKey: .history)
+        rewindHistory = try c.decodeIfPresent(Bool.self, forKey: .rewindHistory)
         timeline = try c.decode([TimelinePoint].self, forKey: .timeline)
         edits = try c.decodeIfPresent([PlaylistEdit].self, forKey: .edits)
     }
@@ -85,6 +89,7 @@ public struct Playlist: Codable, Equatable, Sendable {
         try c.encode(entries, forKey: .entries)
         try c.encode(cursor, forKey: .cursor)
         try c.encode(history, forKey: .history)
+        try c.encodeIfPresent(rewindHistory, forKey: .rewindHistory)
         try c.encode(timeline, forKey: .timeline)
         try c.encodeIfPresent(edits, forKey: .edits)
     }

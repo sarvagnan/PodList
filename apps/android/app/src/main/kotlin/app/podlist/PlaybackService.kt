@@ -132,6 +132,8 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
     private var reportAt = 0L
     /** A queued action failed, for example on a full disk. */
     private var actionFailed = false
+    // A refresh may reload the Entry and clear actionFailed before the listener taps Retry.
+    private var refusedFinish: ServerLibrary? = null
     private val error get() = actionFailed || coordinator.status?.failure != null
     /** Counts loaded Entries, so work started for an earlier one is recognized. */
     private var generation = 0L
@@ -281,6 +283,11 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
                 val action = events.next(refresh = ::refresh, tick = ::tick)
                 try { action() } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
+                    if (failure is UnsupportedServerChange) {
+                        refusedFinish = loadedSession?.source as? ServerLibrary
+                        refusedFinish?.askHealthAgain()
+                        model.messages.trySend(AppMessage(R.string.playback_server_update, feedbackSheet = model.feedbackSheet))
+                    }
                     android.util.Log.w("PodList", "Playback action failed", failure)
                     actionFailed = true
                     transport.halt()
@@ -624,6 +631,11 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
         loadedSession = session
         val playlist = if (isPick) recordPick(session, pick, item) else item.playlistId ?: playlistId
             ?: withContext(Dispatchers.IO) { session.db.loadState().activePlaylistId }
+        val server = session.source as? ServerLibrary
+        if (server != null && server === refusedFinish) {
+            withContext(Dispatchers.IO) { server.refreshIfUnsupported(Change.FinishEntry(item.episodeId, playlist)) }
+            refusedFinish = null
+        }
         val loaded = info?.episodeId == item.episodeId
         if (loaded && playlistId == playlist && coordinator.status?.ended == false && !error && !coordinator.stuck) {
             if (kotlin.math.abs(position() - item.position) >= SamePlace) {
@@ -634,7 +646,7 @@ class PlaybackService : MediaLibraryService(), PlaybackHost {
             if (allowed && !wanted()) resume()
             if (!sameSleep(currentSleep(), item.sleep, 0.0)) setSleep(item.sleep)
         } else if (loaded && !isPick && coordinator.stuck) {
-            // It is over, and moving on failed, for example on a full disk.
+            // It is over, and moving on failed, for example on a full disk or an old server.
             coordinator.retryFinish()
             actionFailed = false
             if (info != null && allowed) resume()

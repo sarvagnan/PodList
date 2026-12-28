@@ -27,6 +27,8 @@ const report = (minute: number, episodeId: string, position: number, playlistId 
   })
 const playedBy = (minute: number, episodeId: string, playlistId = "default") =>
   op(minute, { _tag: "MarkPlayed", episodeId, source: { _tag: "Playback", playlistId } })
+const finish = (minute: number, episodeId: string) =>
+  op(minute, { _tag: "FinishEntry", episodeId, playlistId: "default" })
 const rewind = (minute: number, to: number, playlistId = "default") =>
   op(minute, { _tag: "Rewind", playlistId, to: min(to) })
 
@@ -55,6 +57,61 @@ const asleep = () => [
 ]
 
 describe("Rewind", () => {
+  it("restores all 502 finishes, their order and the position at the 30-day boundary", () => {
+    const ids = Array.from({ length: 502 }, (_, i) => `ep-${i}`)
+    const before = replay(
+      ...ids.map((id) => add(0, id)),
+      add(0, "next"),
+      report(0, ids[0]!, 42),
+      ...ids.map((id, i) => finish(i === 501 ? 31 * 1440 : i + 1, id)),
+      report(30 * 1440, "next", 12)
+    )
+    const snapshot = Schema.decodeUnknownSync(State.State)(JSON.parse(JSON.stringify(before)))
+    const after = State.applyOperations(snapshot, [rewind(30 * 1440, 0)]).state
+    expect(def(after).entries.map((e) => e.episodeId)).toEqual([...ids, "next"])
+    expect(def(after).entries[0]?.position).toBe(42)
+    expect(after.episodeStates).toEqual({})
+    expect(def(after).history).toHaveLength(0)
+  })
+
+  it("a legacy finish crossing 500 cannot drop a v14 finish after a reload", () => {
+    const ids = Array.from({ length: 500 }, (_, i) => String(i))
+    const full = replay(
+      ...ids.map((id) => add(0, id)),
+      add(0, "late"),
+      report(0, "0", 42),
+      ...ids.map((id) => finish(1, id))
+    )
+    const saved = Schema.decodeUnknownSync(State.State)(JSON.parse(JSON.stringify(full)))
+    const after = State.applyOperations(saved, [playedBy(2, "late"), rewind(3, 0)]).state
+    expect(after.episodeStates).toEqual({})
+    expect(def(after).entries.map((e) => e.episodeId)).toEqual([...ids, "late"])
+  })
+
+  it("keeps the v13 replay cap, then retains out-of-order finishes until they expire", () => {
+    const old = Array.from({ length: 501 }, (_, i) => [
+      add(0, String(i)),
+      playedBy(i === 1 ? 2 : 1, String(i))
+    ]).flat()
+    const legacy = replay(...old)
+    expect(def(legacy).history).toHaveLength(500)
+    const atLimit = 30 * 1440 + 2
+    const extended = State.applyOperations(legacy, [
+      add(0, "new"),
+      finish(atLimit, "new"),
+      add(0, "late"),
+      playedBy(3, "late")
+    ]).state
+    expect(def(extended).history).toHaveLength(501)
+    expect(def(extended).history.at(-1)?.episodeId).toBe("1")
+    const advanced = State.applyOperations(extended, [
+      add(0, "next"),
+      report(atLimit + 1, "next", 10)
+    ]).state
+    expect(def(advanced).history).toHaveLength(500)
+    expect(def(advanced).history.at(-1)?.episodeId).toBe("3")
+  })
+
   it("undoes what playback did since the moment and keeps deliberate edits", () => {
     const before = replay(...asleep())
     expect(def(before).entries.map((e) => e.episodeId)).toEqual(["C", "X"])

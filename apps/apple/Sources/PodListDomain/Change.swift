@@ -7,6 +7,7 @@ public enum Change: Codable, Equatable, Sendable {
     case setCursor(playlistId: String, episodeId: String?)
     case reportPosition(playlistId: String, episodeId: String, position: Double, listenedAt: Int64, listening: [ListeningAmount]? = nil)
     case recordListening(amounts: [ListeningAmount])
+    case finishEntry(episodeId: String, playlistId: String)
     case markPlayed(episodeId: String, source: PlayedSource)
     case markUnplayed(episodeId: String)
     case markSubscriptionPlayed(subscriptionId: String)
@@ -20,6 +21,8 @@ public enum Change: Codable, Equatable, Sendable {
     case setTrashDays(days: Int64)
     case setActivePlaylist(playlistId: String)
     case rewind(playlistId: String, to: Int64)
+    /// Only on the local undo stack. The database expands it to dated Operations before recording.
+    indirect case undoRewind(RewindUndo)
     case saveView(view: View)
     case deleteView(viewId: String)
     case setDownloadRule(rule: DownloadRule)
@@ -30,6 +33,13 @@ public enum Change: Codable, Equatable, Sendable {
     case setSubscriptionOverrides(subscriptionId: String, playbackSettings: PlaybackSettingsOverride, playedThreshold: Double?)
     /// How often every feed in the Library may be checked, one of `FeedRefreshInterval.choices` (protocol v8).
     case setFeedRefreshInterval(minutes: Int64)
+
+    static func restorePlayed(episodeId: String, source: PlayedSource) -> Change {
+        switch source {
+        case .user: .markPlayed(episodeId: episodeId, source: .user)
+        case let .playback(id): .finishEntry(episodeId: episodeId, playlistId: id)
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case _tag, playlistId, episodeId, placement, after, position, listenedAt, listening, amounts, source, subscriptionId, starred, name, clearOnPlayed, days, to, view, viewId, rule, settings, playbackSettings, playedThreshold, minutes, choices, ifUnset
@@ -44,6 +54,7 @@ public enum Change: Codable, Equatable, Sendable {
         case "SetCursor": self = .setCursor(playlistId: try c.decode(String.self, forKey: .playlistId), episodeId: try c.decode(String?.self, forKey: .episodeId))
         case "ReportPosition": self = .reportPosition(playlistId: try c.decode(String.self, forKey: .playlistId), episodeId: try c.decode(String.self, forKey: .episodeId), position: try c.decode(Double.self, forKey: .position), listenedAt: try c.decode(Int64.self, forKey: .listenedAt), listening: try c.decodeIfPresent([ListeningAmount].self, forKey: .listening))
         case "RecordListening": self = .recordListening(amounts: try c.decode([ListeningAmount].self, forKey: .amounts))
+        case "FinishEntry": self = .finishEntry(episodeId: try c.decode(String.self, forKey: .episodeId), playlistId: try c.decode(String.self, forKey: .playlistId))
         case "MarkPlayed": self = .markPlayed(episodeId: try c.decode(String.self, forKey: .episodeId), source: try c.decode(PlayedSource.self, forKey: .source))
         case "MarkUnplayed": self = .markUnplayed(episodeId: try c.decode(String.self, forKey: .episodeId))
         case "MarkSubscriptionPlayed": self = .markSubscriptionPlayed(subscriptionId: try c.decode(String.self, forKey: .subscriptionId))
@@ -109,6 +120,10 @@ public enum Change: Codable, Equatable, Sendable {
         case let .recordListening(amounts):
             try c.encode("RecordListening", forKey: ._tag)
             try c.encode(amounts, forKey: .amounts)
+        case let .finishEntry(episodeId, playlistId):
+            try c.encode("FinishEntry", forKey: ._tag)
+            try c.encode(episodeId, forKey: .episodeId)
+            try c.encode(playlistId, forKey: .playlistId)
         case let .markPlayed(episodeId, source):
             try c.encode("MarkPlayed", forKey: ._tag)
             try c.encode(episodeId, forKey: .episodeId)
@@ -151,6 +166,8 @@ public enum Change: Codable, Equatable, Sendable {
         case let .setActivePlaylist(playlistId):
             try c.encode("SetActivePlaylist", forKey: ._tag)
             try c.encode(playlistId, forKey: .playlistId)
+        case .undoRewind:
+            throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "Expand Rewind undo before sync"))
         case let .rewind(playlistId, to):
             try c.encode("Rewind", forKey: ._tag)
             try c.encode(playlistId, forKey: .playlistId)

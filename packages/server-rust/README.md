@@ -1,6 +1,6 @@
 # PodList Rust server
 
-This is the production Unix server for PodList protocol 13 clients. Node remains available for compatibility testing and rollback. The Rust binary includes SQLite with FTS5, the pairing UI, OpenAPI, and the schema and migration manifests. It uses the Rust core reducer, protocol rules, feed and chapter parsers, identity matching, polling policy, OPML codec and view compiler. It needs a CA certificate store for HTTPS. The separately built web app is optional.
+This is the production Unix server for PodList protocol 14 clients. Node remains available for compatibility testing and rollback. The Rust binary includes SQLite with FTS5, the pairing UI, OpenAPI, and the schema and migration manifests. It uses the Rust core reducer, protocol rules, feed and chapter parsers, identity matching, polling policy, OPML codec and view compiler. It needs a CA certificate store for HTTPS. The separately built web app is optional.
 
 ## Build and launch privately
 
@@ -79,6 +79,8 @@ Only the listening device knows the local day.
 
 For routine releases use [deploy/deploy](../../deploy/README.md#deploy-from-the-mac).
 The following manual steps apply when changing engines.
+
+After the first `FinishEntry` operation, both the active server and the rollback build must support protocol 14. A matching SQLite schema alone cannot guarantee correct replay. A v13 client can read the existing log until it encounters this operation, then sync pauses for an update. History still shows 500 finishes. Rewind can use additional finishes from the 30-day window. Upgrading cannot reconstruct records already lost to the old cap.
 
 1. Prepare a separate release directory with the executable under `bin/`, the built web app, `packages/server/devices` and `release.env`. Use `deploy/build-server` for the Debian amd64 target, or `make -C packages/server-rust stage DESTDIR="$new_release"` on a compatible Linux builder. Keep the working Node release and its dependencies available.
 2. Verify a backup and rehearse both server versions against a disposable copy with isolated credentials and private networking. Confirm that both builds support the same migrations. Use a maintenance window and stop the current service before switching. Keep the original data location and access store intact.

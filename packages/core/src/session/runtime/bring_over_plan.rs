@@ -518,6 +518,13 @@ pub(super) fn map_operations(
             Change::RecordListening { amounts } => Change::RecordListening {
                 amounts: map_amounts(amounts, &sub)?,
             },
+            Change::FinishEntry {
+                episode_id,
+                playlist_id,
+            } => Change::FinishEntry {
+                episode_id: ep(episode_id)?,
+                playlist_id: p(playlist_id),
+            },
             Change::MarkPlayed { episode_id, source } => Change::MarkPlayed {
                 episode_id: ep(episode_id)?,
                 source: match source {
@@ -720,6 +727,7 @@ mod tests {
                 })
                 .collect(),
             cursor: cursor.map(Into::into),
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,

@@ -99,6 +99,7 @@ impl Library {
                 position_at: 1,
             }],
             cursor: Some("a".into()),
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,

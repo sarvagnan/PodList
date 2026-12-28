@@ -1,4 +1,4 @@
-//! Protocol 12 SyncClient and WebSocket live-update listener (`SyncClient.swift`).
+//! SyncClient and WebSocket live-update listener (`SyncClient.swift`).
 
 use super::address::{ServerAccess, ServerAddress};
 use super::first_merge::{self, Recorded};
@@ -194,7 +194,7 @@ fn require_version(minimum: i64, server: i64) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// Protocol 12 sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
+/// Sync engine operating over [`LocalDatabase`] and [`SyncTransport`].
 pub struct SyncClient<T: SyncTransport> {
     transport: T,
     device_kind: DeviceKind,
@@ -1250,10 +1250,23 @@ mod push_tests {
     struct Server {
         pushes: Mutex<Vec<Vec<Operation>>>,
         fails: Vec<usize>,
+        version: Option<i64>,
     }
 
     impl SyncTransport for Server {
         fn request(&self, _: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
+            if path == "/api/health" {
+                let version = self
+                    .version
+                    .ok_or_else(|| SyncError::Network("offline".into()))?;
+                return Ok(json!({"status": "ok", "protocolVersion": version}).to_string());
+            }
+            if path == "/api/sync/pull?since=1" {
+                let operations = self.pushes.lock().unwrap().concat();
+                return Ok(
+                    json!({"cursor": 2, "snapshot": null, "operations": operations}).to_string(),
+                );
+            }
             if path != "/api/sync/push" {
                 let snapshot = State::default();
                 let page = json!({ "cursor": 1, "snapshot": snapshot, "operations": [] });
@@ -1270,6 +1283,57 @@ mod push_tests {
             }
             Ok(json!({ "cursor": 1, "accepted": 1 }).to_string())
         }
+    }
+
+    #[test]
+    fn a_server_rollback_keeps_the_whole_finish_batch_for_retry_after_upgrade() {
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        let mut client = SyncClient::new(Server {
+            version: Some(13),
+            ..Server::default()
+        });
+        client.sync_state(&mut db).unwrap();
+        let record = |db: &mut LocalDatabase| {
+            let changes = vec![
+                Change::SetStar {
+                    episode_id: "a".into(),
+                    starred: true,
+                },
+                Change::FinishEntry {
+                    episode_id: "b".into(),
+                    playlist_id: "default".into(),
+                },
+            ];
+            SyncClient::<Server>::record_edits(db, "phone", changes, 100, false)
+        };
+        client.health(&db).unwrap();
+        assert!(matches!(record(&mut db), Err(SyncError::Compatibility(_))));
+        assert!(!db.has_outbox().unwrap());
+        assert!(db.load_state().unwrap().episode_states.is_empty());
+
+        client.transport.version = Some(14);
+        client.health(&db).unwrap();
+        client.transport.version = None;
+        assert!(matches!(client.health(&db), Err(SyncError::Network(_))));
+        let recorded = record(&mut db).unwrap();
+        let local = db.load_state().unwrap();
+        client.transport.version = Some(13);
+        assert!(matches!(
+            client.sync_state(&mut db),
+            Err(SyncError::Compatibility(_))
+        ));
+        assert!(client.transport.pushes.lock().unwrap().is_empty());
+        assert!(matches!(record(&mut db), Err(SyncError::Compatibility(_))));
+        assert_eq!(db.load_outbox().unwrap(), recorded);
+        assert_eq!(db.get_meta("userCursor").unwrap().as_deref(), Some("1"));
+        assert_eq!(db.load_state().unwrap(), local);
+
+        client.transport.version = Some(14);
+        client.sync_state(&mut db).unwrap();
+        assert_eq!(*client.transport.pushes.lock().unwrap(), [recorded]);
+        assert!(!db.has_outbox().unwrap());
+        assert_eq!(db.get_meta("userCursor").unwrap().as_deref(), Some("2"));
+        assert_eq!(db.load_state().unwrap(), local);
     }
 
     fn library(ids: impl Iterator<Item = String>) -> LocalDatabase {

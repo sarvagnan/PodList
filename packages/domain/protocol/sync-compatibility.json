@@ -1,5 +1,5 @@
 {
-  "protocolVersion": 13,
+  "protocolVersion": 14,
   "versions": [
     {
       "version": 1,
@@ -390,9 +390,65 @@
         "SetPlayChoices"
       ],
       "added": "SetPlayChoices; one Playing Device at a time through POST /api/playing and the live connection"
+    },
+    {
+      "version": 14,
+      "operations": [
+        "AddEntry",
+        "MoveEntry",
+        "RemoveEntry",
+        "SetCursor",
+        "ReportPosition",
+        "RecordListening",
+        "MarkPlayed",
+        "MarkUnplayed",
+        "MarkSubscriptionPlayed",
+        "SetStar",
+        "CreatePlaylist",
+        "RenamePlaylist",
+        "SetClearOnPlayed",
+        "DeletePlaylist",
+        "RestorePlaylist",
+        "PurgePlaylist",
+        "SetTrashDays",
+        "SetActivePlaylist",
+        "Rewind",
+        "SaveView",
+        "DeleteView",
+        "SetDownloadRule",
+        "SetPlaybackSettings",
+        "SetSubscriptionOverrides",
+        "SetFeedRefreshInterval",
+        "SetAudioSettings",
+        "SetPlayChoices",
+        "FinishEntry"
+      ],
+      "added": "FinishEntry retains 30 days of playback for Rewind while History displays 500 items"
     }
   ],
   "cases": [
+    {
+      "name": "v13 reader stops before an extended playback finish",
+      "clientVersion": 13,
+      "operations": [
+        "MarkPlayed",
+        "FinishEntry",
+        "Rewind"
+      ],
+      "minimumProtocolVersion": 14,
+      "allowed": false
+    },
+    {
+      "name": "v14 reader accepts legacy and extended playback finishes",
+      "clientVersion": 14,
+      "operations": [
+        "MarkPlayed",
+        "FinishEntry",
+        "Rewind"
+      ],
+      "minimumProtocolVersion": 14,
+      "allowed": true
+    },
     {
       "name": "v12 reader stops before a shared Play choice",
       "clientVersion": 12,
@@ -490,7 +546,7 @@
     },
     {
       "name": "future reader accepts current log",
-      "clientVersion": 14,
+      "clientVersion": 15,
       "operations": [
         "PurgePlaylist"
       ],

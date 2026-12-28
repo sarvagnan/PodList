@@ -797,7 +797,7 @@ scenario("podcast-speed", async () => {
   await plays(mac.page)
   const own = async () => {
     const at = `${origin}/api/reads/episodes/${episodeId}`
-    const headers = { "x-podlist-protocol-version": "13" }
+    const headers = { "x-podlist-protocol-version": "14" }
     return (await admin.request.get(at, { headers })).json()
   }
   const { subscriptionId } = await own()
@@ -1297,7 +1297,7 @@ scenario(
 
 const state = async () => {
   const answer = await admin.request.get(`${origin}/api/sync/pull?since=0`, {
-    headers: { "x-podlist-protocol-version": values.server ? "12" : "13" }
+    headers: { "x-podlist-protocol-version": values.server ? "12" : "14" }
   })
   const pulled = await answer.json()
   assert(pulled.snapshot, JSON.stringify(pulled).slice(0, 300))
@@ -1306,7 +1306,7 @@ const state = async () => {
 let sequence = 1000
 const push = async (changes) => {
   const answer = await admin.request.post(`${origin}/api/sync/push`, {
-    headers: { origin, "x-podlist-protocol-version": "13" },
+    headers: { origin, "x-podlist-protocol-version": "14" },
     data: {
       operations: changes.map((change) => ({
         id: `playing-${++sequence}`,

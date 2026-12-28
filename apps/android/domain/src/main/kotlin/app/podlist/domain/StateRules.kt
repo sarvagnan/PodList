@@ -50,7 +50,7 @@ object StateRules {
                     updateDraftFact(change.episodeId, null, prev?.starred ?: false)
                     current = pruneTrash(current, at)
                 }
-                is Change.MarkPlayed -> {
+                is Change.PlayedChange -> {
                     val prev = if (episodeStatesDraft != null) episodeStatesDraft!![change.episodeId] else current.episodeStates[change.episodeId]
                     updateDraftFact(change.episodeId, Played(at, change.source), prev?.starred ?: false)
                     val epSet = ensurePlaylistEpisodes()
@@ -104,7 +104,7 @@ object StateRules {
     private fun edited(before: Playlist, after: Playlist, kind: String, episodeId: String, at: Long): Playlist =
         if (before === after) before else TimelineRules.recordEdit(after, kind, episodeId, at)
 
-    private fun applyMarkPlayedToPlaylists(playlists: List<Playlist>, change: Change.MarkPlayed, at: Long): List<Playlist> {
+    private fun applyMarkPlayedToPlaylists(playlists: List<Playlist>, change: Change.PlayedChange, at: Long): List<Playlist> {
         var changed = false
         val mapped = ArrayList<Playlist>(playlists.size)
         for (playlist in playlists) {
@@ -117,7 +117,8 @@ object StateRules {
                 playlist,
                 change.episodeId,
                 (change.source as? PlayedSource.Playback)?.playlistId == playlist.id,
-                at
+                at,
+                retainForRewind = change is Change.FinishEntry
             )
             val result = if (change.source == PlayedSource.User) TimelineRules.recordEdit(next, "markedPlayed", change.episodeId, at) else next
             if (result !== playlist) changed = true
@@ -178,7 +179,7 @@ object StateRules {
         is Change.SetFeedRefreshInterval -> state.copy(feedRefreshMinutes = change.minutes)
         is Change.SetActivePlaylist -> if (state.playlists.none { it.id == change.playlistId }) state else state.copy(activePlaylistId = change.playlistId)
         is Change.SetStar -> state.copy(episodeStates = episodeFacts(state, change.episodeId, state.episodeStates[change.episodeId]?.played, change.starred))
-        is Change.MarkPlayed -> state.copy(
+        is Change.PlayedChange -> state.copy(
             episodeStates = episodeFacts(state, change.episodeId, Played(at, change.source), state.episodeStates[change.episodeId]?.starred ?: false),
             playlists = applyMarkPlayedToPlaylists(state.playlists, change, at)
         )

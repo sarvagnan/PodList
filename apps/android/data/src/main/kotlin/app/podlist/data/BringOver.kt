@@ -67,6 +67,7 @@ private fun LocalDatabase.bringOverEpisodes(): List<Episode> = query("SELECT * F
         is Change.SetCursor -> c.copy(playlistId = playlist(c.playlistId), episodeId = c.episodeId?.let(::episode))
         is Change.ReportPosition -> c.copy(playlistId = playlist(c.playlistId), episodeId = episode(c.episodeId), listening = c.listening?.let(::amounts))
         is Change.RecordListening -> c.copy(amounts = amounts(c.amounts))
+        is Change.FinishEntry -> c.copy(episodeId = episode(c.episodeId), playlistId = playlist(c.playlistId))
         is Change.MarkPlayed -> c.copy(episodeId = episode(c.episodeId), source = when (val source = c.source) {
             PlayedSource.User -> source
             is PlayedSource.Playback -> source.copy(playlistId = playlist(source.playlistId))
@@ -157,9 +158,7 @@ class BringOver(
         val snapshot = job.snapshot
         val minimum = snapshot.operations.maxOfOrNull { SyncProtocol.minimumVersion(it.change) } ?: SyncProtocol.LegacyVersion
         if (minimum > SyncProtocol.LegacyVersion) {
-            destination.setMeta("serverProtocolVersion", SyncProtocol.LegacyVersion.toString())
-            val version = checkHealth(transport).protocolVersion
-            destination.setMeta("serverProtocolVersion", version.toString())
+            val version = SyncClient(destination, transport).health().protocolVersion
             if (version < minimum) throw SyncCompatibilityFailure("UnsupportedOperation", serverProtocolVersion = version)
         }
         if (!job.queued) {
@@ -313,7 +312,7 @@ class BringOver(
                 is Change.SetCursor -> c.episodeId?.let { neededEpisodes += it }
                 is Change.ReportPosition -> { neededEpisodes += c.episodeId; neededSubscriptions += c.listening.orEmpty().map { it.subscriptionId } }
                 is Change.RecordListening -> neededSubscriptions += c.amounts.map { it.subscriptionId }
-                is Change.MarkPlayed -> neededEpisodes += c.episodeId
+                is Change.PlayedChange -> neededEpisodes += c.episodeId
                 is Change.MarkUnplayed -> neededEpisodes += c.episodeId
                 is Change.SetStar -> neededEpisodes += c.episodeId
                 is Change.SaveView -> neededSubscriptions += c.view.filter.podcasts?.subscriptionIds.orEmpty()

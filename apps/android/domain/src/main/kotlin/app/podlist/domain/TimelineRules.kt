@@ -11,8 +11,11 @@ object TimelineRules {
         val newest = maxOf(at, playlist.timeline.maxOfOrNull { it.at } ?: at)
         if (at < newest - RetentionMillis) return playlist
         if (playlist.timeline.any { it.episodeId == episodeId && abs(it.at - at) < SpacingMillis }) return playlist
-        return playlist.copy(timeline = (playlist.timeline.filter { it.at >= newest - RetentionMillis } +
-            TimelinePoint(at, episodeId, position)).sortedBy { it.at })
+        return playlist.copy(
+            history = PlayedRules.retainHistory(playlist.history, newest),
+            timeline = (playlist.timeline.filter { it.at >= newest - RetentionMillis } +
+                TimelinePoint(at, episodeId, position)).sortedBy { it.at }
+        )
     }
 
     fun pointAt(playlist: Playlist, to: Long): TimelinePoint? = playlist.timeline.lastOrNull { it.at <= to }

@@ -1,4 +1,4 @@
-//! Protocol 13 HTTP + WebSocket sync engine, device pairing, OS keyring access,
+//! Protocol 14 HTTP + WebSocket sync engine, device pairing, OS keyring access,
 //! standalone feed polling, podcast directory search, and OPML import/export (pod-ejn.4).
 
 pub mod address;

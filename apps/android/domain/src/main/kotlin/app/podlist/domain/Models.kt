@@ -26,7 +26,9 @@ typealias ListeningLog = Map<String, Map<String, Double>>
 @Serializable data class Playlist(
     val id: String, val name: String, val isDefault: Boolean, val clearOnPlayed: Boolean,
     val entries: List<Entry>, val cursor: String?, val history: List<HistoryItem>,
-    val timeline: List<TimelinePoint>, val edits: List<PlaylistEdit>? = null
+    val timeline: List<TimelinePoint>, val edits: List<PlaylistEdit>? = null,
+    /** Sticky after the first v14 finish, even if Rewind leaves fewer than 500 items. */
+    val rewindHistory: Boolean? = null
 )
 @Serializable sealed interface PlayedSource {
     @Serializable @SerialName("User") data object User : PlayedSource
@@ -103,11 +105,22 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     @Serializable @SerialName("SetCursor") data class SetCursor(val playlistId: String, val episodeId: String?) : Change
     @Serializable @SerialName("ReportPosition") data class ReportPosition(val playlistId: String, val episodeId: String, val position: Double, val listenedAt: Long, val listening: List<ListeningAmount>? = null) : Change
     @Serializable @SerialName("RecordListening") data class RecordListening(val amounts: List<ListeningAmount>) : Change
-    @Serializable @SerialName("MarkPlayed") data class MarkPlayed(
-        val episodeId: String, val source: PlayedSource,
+    @Serializable sealed interface PlayedChange : Change {
+        val episodeId: String
+        val source: PlayedSource
         // Local undo metadata. Only Operation.recordedAt carries the time over sync.
-        @kotlinx.serialization.Transient val restoreAt: Long? = null
-    ) : Change
+        val restoreAt: Long?
+    }
+    @Serializable @SerialName("MarkPlayed") data class MarkPlayed(
+        override val episodeId: String, override val source: PlayedSource,
+        @kotlinx.serialization.Transient override val restoreAt: Long? = null
+    ) : PlayedChange
+    @Serializable @SerialName("FinishEntry") data class FinishEntry(
+        override val episodeId: String, val playlistId: String,
+        @kotlinx.serialization.Transient override val restoreAt: Long? = null
+    ) : PlayedChange {
+        override val source get() = PlayedSource.Playback(playlistId)
+    }
     @Serializable @SerialName("MarkUnplayed") data class MarkUnplayed(val episodeId: String) : Change
     @Serializable @SerialName("MarkSubscriptionPlayed") data class MarkSubscriptionPlayed(val subscriptionId: String) : Change
     @Serializable @SerialName("SetStar") data class SetStar(val episodeId: String, val starred: Boolean) : Change

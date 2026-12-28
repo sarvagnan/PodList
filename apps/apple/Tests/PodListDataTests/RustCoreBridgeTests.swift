@@ -69,7 +69,7 @@ struct RustCoreBridgeTests {
 
     @Test("Pure domain functions and Mentions delegate to podlist-core")
     func domainBridgeRoundTrip() throws {
-        #expect(coreProtocolVersion() == 13)
+        #expect(coreProtocolVersion() == Int64(SyncProtocol.version))
         #expect(Mentions.fold("Café Résumé") == "cafe resume")
         #expect(Mentions.fold("Straße") == "strasse")
         #expect(coreRequiredProtocolVersion(tags: ["SetAudioSettings"]) == 12)

@@ -719,6 +719,8 @@
     <string name="opml_library_progress">Importing %1$d of %2$d</string>
     <string name="opml_library_finished">Imported %1$d of %2$d. Open Settings for results and retry.</string>
     <string name="sync_update_required">Update PodList to keep syncing. Local edits are kept. Update, then retry.</string>
+    <string name="playback_server_update">Update the PodList server to save this finish, then retry playback.</string>
+    <string name="edit_server_update">Update the PodList server, then retry this edit.</string>
     <string name="sync_server_update_required">Update the PodList server to keep syncing. Local edits are kept. Update, then retry.</string>
     <string name="trim_silence">Trim silence</string>
     <string name="trim_help">Shorten long pauses without changing speech speed.</string>

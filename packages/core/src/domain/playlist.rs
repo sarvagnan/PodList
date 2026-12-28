@@ -146,22 +146,53 @@ pub fn on_played(
     finished_here: bool,
     at: i64,
 ) -> (Playlist, bool) {
-    changed(playlist, |p| on_played_in(p, episode_id, finished_here, at))
+    changed(playlist, |p| {
+        on_played_in(p, episode_id, finished_here.then_some(Finish::Entry), at)
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Finish {
+    Legacy,
+    Entry,
+}
+
+/// The display uses arrival order, but a late finish can be older than its neighbours.
+fn retain_history(history: &mut Vec<HistoryItem>, timeline: &[TimelinePoint]) {
+    if history.len() <= HISTORY_LIMIT {
+        return;
+    }
+    // A Device's clock can be ahead. Only Timeline points advance the Rewind window.
+    let newest = timeline
+        .iter()
+        .map(|p| p.at)
+        .max()
+        .or_else(|| history.iter().map(|h| h.finished_at).max())
+        .unwrap_or_default();
+    let cutoff = newest.saturating_sub(TIMELINE_RETENTION_MILLIS);
+    let mut index = 0;
+    history.retain(|h| {
+        index += 1;
+        index <= HISTORY_LIMIT || h.finished_at >= cutoff
+    });
 }
 
 pub(super) fn on_played_in(
     playlist: &mut Playlist,
     episode_id: &str,
-    finished_here: bool,
+    finish: Option<Finish>,
     at: i64,
 ) -> bool {
     let entries = &mut playlist.entries;
     let Some(index) = index_of(entries, episode_id) else {
         return false;
     };
-    if finished_here {
+    if let Some(finish) = finish {
         let followed_by = entries.get(index + 1).map(|e| e.episode_id.clone());
-        playlist.history.truncate(HISTORY_LIMIT - 1);
+        playlist.rewind_history |= matches!(finish, Finish::Entry);
+        if !playlist.rewind_history {
+            playlist.history.truncate(HISTORY_LIMIT - 1);
+        }
         playlist.history.insert(
             0,
             HistoryItem {
@@ -170,6 +201,7 @@ pub(super) fn on_played_in(
                 followed_by: Some(followed_by.clone()),
             },
         );
+        retain_history(&mut playlist.history, &playlist.timeline);
         if !playlist.clear_on_played {
             for entry in entries.iter_mut().filter(|e| e.episode_id == episode_id) {
                 entry.position = 0.0;
@@ -184,7 +216,7 @@ pub(super) fn on_played_in(
         remove_entry_from(playlist, episode_id);
         return true;
     }
-    finished_here
+    finish.is_some()
 }
 
 pub fn record_timeline(playlist: &Playlist, episode_id: &str, position: f64, at: i64) -> Playlist {
@@ -216,6 +248,7 @@ pub(super) fn record_timeline_of(
         let first_keep = timeline.iter().position(|t| t.at >= cutoff);
         timeline.drain(..first_keep.unwrap_or(timeline.len()));
         timeline.push(point);
+        retain_history(&mut playlist.history, timeline);
         return;
     }
 
@@ -237,6 +270,7 @@ pub(super) fn record_timeline_of(
         timeline.push(point);
         timeline.sort_by_key(|t| t.at);
     }
+    retain_history(&mut playlist.history, timeline);
 }
 
 pub fn point_at(playlist: &Playlist, to: i64) -> Option<&TimelinePoint> {

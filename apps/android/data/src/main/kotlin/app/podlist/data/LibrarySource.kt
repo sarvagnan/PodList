@@ -44,6 +44,10 @@ class ServerLibrary(private val db: LocalDatabase, override val server: ServerAd
     /** The server may have been updated since it last said what it supports, so the next sync asks. */
     val needsHealthRefresh get() = healthAnswered < healthAsked.get()
     fun askHealthAgain() { healthAsked.incrementAndGet() }
+    /** A retry needs the answer before it writes. A known-compatible Device can still finish offline. */
+    fun refreshIfUnsupported(change: Change) {
+        if (!db.accepts(change)) sync.health()
+    }
     private val healthAsked = AtomicInteger(1)
     @Volatile private var healthAnswered = 0
     override val key = server.origin

@@ -241,7 +241,7 @@ export const startRig = async (build: string, options: RigOptions = {}): Promise
       }
       const all = operations.map((operation) => operation.change)
       return {
-        played: all.flatMap((c) => (c._tag === "MarkPlayed" && c.episodeId ? [c.episodeId] : [])),
+        played: all.flatMap((c) => (c._tag === "FinishEntry" && c.episodeId ? [c.episodeId] : [])),
         listened: all
           .flatMap((c) => c.listening ?? c.amounts ?? [])
           .reduce((total, amount) => total + amount.seconds, 0)

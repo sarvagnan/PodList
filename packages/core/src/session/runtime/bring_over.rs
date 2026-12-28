@@ -215,6 +215,7 @@ fn episode_ids(op: &Operation) -> Vec<&str> {
         | RemoveEntry { episode_id, .. }
         | ReportPosition { episode_id, .. }
         | MarkPlayed { episode_id, .. }
+        | FinishEntry { episode_id, .. }
         | MarkUnplayed { episode_id }
         | SetStar { episode_id, .. } => vec![episode_id.as_str()],
         MoveEntry {

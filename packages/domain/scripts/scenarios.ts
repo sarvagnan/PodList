@@ -6,6 +6,8 @@ import type { Operation } from "../src/index.ts"
 export interface Scenario {
   readonly name: string
   readonly description: string
+  /** Replay into a starting snapshot before the first checkpoint. */
+  readonly setup?: Scenario["changes"]
   /** Operations as JSON, without ids; ids, Devices and times are filled in. */
   readonly changes: ReadonlyArray<{
     readonly change: Operation.Operation["change"] | Record<string, unknown>

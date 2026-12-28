@@ -318,6 +318,7 @@ fn library() -> State {
         clear_on_played: false,
         entries,
         cursor: Some("two".into()),
+        rewind_history: false,
         history: Vec::new(),
         timeline: Vec::new(),
         edits: None,

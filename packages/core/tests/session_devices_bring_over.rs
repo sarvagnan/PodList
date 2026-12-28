@@ -229,7 +229,7 @@ impl Server {
         *self.hits.entry(route.to_string()).or_default() += 1;
         match (method, route) {
             ("GET", "/api/health") => {
-                return (200, json!({ "status": "ok", "protocolVersion": 12 }));
+                return (200, json!({ "status": "ok", "protocolVersion": 14 }));
             }
             ("POST", "/api/access") => return self.access(me, &body),
             _ => {}
@@ -627,6 +627,7 @@ fn seed_standalone(dir: &Path, now: i64) {
             position_at: now - 2_000,
         }],
         cursor: Some("b1".into()),
+        rewind_history: false,
         history: Vec::new(),
         timeline: Vec::new(),
         edits: None,
@@ -659,11 +660,9 @@ fn seed_standalone(dir: &Path, now: i64) {
             listened_at: now - 700,
             listening: None,
         },
-        Change::MarkPlayed {
+        Change::FinishEntry {
             episode_id: "b4".into(),
-            source: PlayedSource::Playback {
-                playlist_id: "pl-walk".into(),
-            },
+            playlist_id: "pl-walk".into(),
         },
         Change::RemoveEntry {
             playlist_id: "pl-walk".into(),

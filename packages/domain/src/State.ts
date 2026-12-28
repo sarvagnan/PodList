@@ -316,9 +316,13 @@ const applyChange = (
         ? state
         : replace(state, { episodeStates })
     }
+    case "FinishEntry":
     case "MarkPlayed": {
-      const played = makePlayed({ at: context.at, source: change.source })
-      const source = change.source
+      const source =
+        change._tag === "FinishEntry"
+          ? { _tag: "Playback" as const, playlistId: change.playlistId }
+          : change.source
+      const played = makePlayed({ at: context.at, source })
       const episodeStates = setEpisodeState(
         state.episodeStates,
         change.episodeId,
@@ -333,7 +337,8 @@ const applyChange = (
           p,
           change.episodeId,
           source._tag === "Playback" && source.playlistId === p.id,
-          context.at
+          context.at,
+          change._tag === "FinishEntry"
         )
         // Marked Played by hand, while it was one of this Playlist's Entries.
         const byHand =

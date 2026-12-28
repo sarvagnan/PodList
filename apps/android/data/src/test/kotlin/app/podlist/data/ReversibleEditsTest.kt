@@ -9,6 +9,7 @@ class ReversibleEditsTest {
     @Test fun `Undo Rewind preserves requeues original successors and marks even on another clearing Playlist`() {
         LocalDatabase(":memory:").use { db ->
             val initial = db.ensureState()
+            db.setMeta("serverProtocolVersion", "14")
             val id = initial.activePlaylistId
             db.recordAll(listOf(Change.AddEntry(id, "a", Placement.Last), Change.AddEntry(id, "b", Placement.Last),
                 Change.CreatePlaylist("other", "Other", true), Change.ReportPosition(id, "a", 10.0, 100)), 100)
@@ -82,6 +83,7 @@ class ReversibleEditsTest {
     @Test fun `Undo Unplayed restores an existing finish once with its original time across Redo`() {
         LocalDatabase(":memory:").use { db ->
             val initial = db.ensureState()
+            db.setMeta("serverProtocolVersion", "14")
             val id = initial.activePlaylistId
             db.record(Change.SetClearOnPlayed(id, false), 1)
             db.record(Change.AddEntry(id, "a", Placement.Last), 2)

@@ -1,7 +1,7 @@
 import * as Operation from "./Operation.ts"
 
 /** Every wire or reducer change increments this version (ADR 0014). */
-export const version = 13
+export const version = 14
 export const legacyVersion = 4
 export const versionHeader = "x-podlist-protocol-version"
 export const websiteUrlsVersion = 6
@@ -97,6 +97,36 @@ const operationsV8 = [
   "SetPlaybackSettings",
   "SetSubscriptionOverrides",
   "SetFeedRefreshInterval"
+] as const
+
+const operationsV13 = [
+  "AddEntry",
+  "MoveEntry",
+  "RemoveEntry",
+  "SetCursor",
+  "ReportPosition",
+  "RecordListening",
+  "MarkPlayed",
+  "MarkUnplayed",
+  "MarkSubscriptionPlayed",
+  "SetStar",
+  "CreatePlaylist",
+  "RenamePlaylist",
+  "SetClearOnPlayed",
+  "DeletePlaylist",
+  "RestorePlaylist",
+  "PurgePlaylist",
+  "SetTrashDays",
+  "SetActivePlaylist",
+  "Rewind",
+  "SaveView",
+  "DeleteView",
+  "SetDownloadRule",
+  "SetPlaybackSettings",
+  "SetSubscriptionOverrides",
+  "SetFeedRefreshInterval",
+  "SetAudioSettings",
+  "SetPlayChoices"
 ] as const
 
 /** Frozen version boundaries, reconstructed from the version-bump commits. */
@@ -236,37 +266,14 @@ export const versions = [
   },
   {
     version: 13,
-    operations: [
-      "AddEntry",
-      "MoveEntry",
-      "RemoveEntry",
-      "SetCursor",
-      "ReportPosition",
-      "RecordListening",
-      "MarkPlayed",
-      "MarkUnplayed",
-      "MarkSubscriptionPlayed",
-      "SetStar",
-      "CreatePlaylist",
-      "RenamePlaylist",
-      "SetClearOnPlayed",
-      "DeletePlaylist",
-      "RestorePlaylist",
-      "PurgePlaylist",
-      "SetTrashDays",
-      "SetActivePlaylist",
-      "Rewind",
-      "SaveView",
-      "DeleteView",
-      "SetDownloadRule",
-      "SetPlaybackSettings",
-      "SetSubscriptionOverrides",
-      "SetFeedRefreshInterval",
-      "SetAudioSettings",
-      "SetPlayChoices"
-    ],
+    operations: [...operationsV13],
     added:
       "SetPlayChoices; one Playing Device at a time through POST /api/playing and the live connection"
+  },
+  {
+    version: 14,
+    operations: [...operationsV13, "FinishEntry"],
+    added: "FinishEntry retains 30 days of playback for Rewind while History displays 500 items"
   }
 ] as const
 

@@ -118,6 +118,7 @@ impl Server {
     fn answer(&self, route: &str, body: &Value, hold: bool) -> (u16, Value) {
         let mut library = self.library.lock().unwrap();
         let value = match route {
+            "/api/health" => json!({ "status": "ok", "protocolVersion": 14 }),
             "/api/devices" => body.clone(),
             "/api/sync/push" => {
                 let sent: Vec<Operation> =
@@ -1506,11 +1507,9 @@ fn listen(shell: &mut Shell, now: i64, later: Vec<Change>) {
         episode_id: id(i),
         placement: Placement::Last,
     };
-    let finished = Change::MarkPlayed {
+    let finished = Change::FinishEntry {
         episode_id: id(0),
-        source: PlayedSource::Playback {
-            playlist_id: default.clone(),
-        },
+        playlist_id: default.clone(),
     };
     let edits = [
         (add(0), now - 9 * MINUTE),

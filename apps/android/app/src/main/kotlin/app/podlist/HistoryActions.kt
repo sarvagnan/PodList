@@ -5,6 +5,7 @@ import androidx.compose.ui.input.key.*
 import androidx.lifecycle.viewModelScope
 import android.app.Application
 import app.podlist.domain.*
+import app.podlist.data.UnsupportedServerChange
 import app.podlist.data.reversibleEdit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
@@ -107,9 +108,10 @@ private fun AppModel.traverseHistory(redo: Boolean) {
                     actionResource = if (redo) R.string.undo else R.string.m4_redo, undo = if (redo) ::undoEdit else ::redoEdit,
                     feedbackSheet = sheet))
             } catch (error: CancellationException) { throw error }
-            catch (_: Exception) {
+            catch (error: Exception) {
                 subscriptionTransitions.value -= expected.subscriptionTargets.keys
-                val failure = AppMessage(R.string.edit_reverse_failed, R.string.retry_action, undo = if (redo) ::redoEdit else ::undoEdit, feedbackSheet = sheet)
+                val message = if (error is UnsupportedServerChange) R.string.edit_server_update else R.string.edit_reverse_failed
+                val failure = AppMessage(message, R.string.retry_action, undo = if (redo) ::redoEdit else ::undoEdit, feedbackSheet = sheet)
                 subscriptionFailures.value += expected.subscriptionTargets.mapValues { failure }
                 messages.trySend(failure)
             }

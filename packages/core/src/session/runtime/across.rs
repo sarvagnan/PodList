@@ -1610,9 +1610,9 @@ impl SessionActor {
         })
     }
 
-    /// Asks the server for its version beside a sync, until it is one that shares the choices.
+    /// Refresh the version alongside sync until the server understands all our edits.
     pub(super) fn ask_version(&self) {
-        if self.across.version >= Some(SHARES_CHOICES) {
+        if self.across.version >= Some(crate::domain::protocol::PROTOCOL_VERSION) {
             return;
         }
         let Some(address) = self.server.clone() else {
@@ -1629,6 +1629,9 @@ impl SessionActor {
                 let Ok(health) = serde_json::from_str::<Health>(&text) else {
                     return;
                 };
+                if health.status != "ok" {
+                    return;
+                }
                 let _ = messages.try_send(InternalMsg::Task {
                     profile_epoch,
                     run: Box::new(move |session| session.server_is(health.protocol_version)),

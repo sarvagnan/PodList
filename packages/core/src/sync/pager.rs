@@ -839,13 +839,15 @@ impl UnmergedEdits {
 
     /// Only which facts an edit decides. The State has their values, with every edit
     /// applied in order. A rewind also clears Played, but before the merge only where
-    /// a `MarkPlayed` from here set it.
+    /// a playback finish from here set it.
     fn add(&mut self, change: Change) {
         match change {
             Change::SetStar { episode_id, .. } => {
                 self.facts.entry(episode_id).or_default().starred = true;
             }
-            Change::MarkPlayed { episode_id, .. } | Change::MarkUnplayed { episode_id } => {
+            Change::MarkPlayed { episode_id, .. }
+            | Change::FinishEntry { episode_id, .. }
+            | Change::MarkUnplayed { episode_id } => {
                 self.facts.entry(episode_id).or_default().played = true;
             }
             _ => {}

@@ -245,7 +245,7 @@ internal class PlaybackCoordinator(
             is CorePlaybackEffect.RecordListening -> listening(effect.listenedSeconds, entry, at)
             is CorePlaybackEffect.MarkPlayed ->
                 if (entry?.playedElsewhere == true) emptyList()
-                else listOf(Change.MarkPlayed(effect.episodeId, PlayedSource.Playback(effect.playlistId)))
+                else listOf(Change.FinishEntry(effect.episodeId, effect.playlistId))
             else -> null
         }
     }

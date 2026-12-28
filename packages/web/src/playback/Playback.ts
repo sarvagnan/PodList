@@ -506,9 +506,9 @@ export class Playback extends Context.Service<
               }
               case "MarkPlayed":
                 record({
-                  _tag: "MarkPlayed",
+                  _tag: "FinishEntry",
                   episodeId: effect.episodeId,
-                  source: { _tag: "Playback", playlistId: effect.playlistId }
+                  playlistId: effect.playlistId
                 })
                 break
               // Waits for the reports: see `apply`.

@@ -858,6 +858,16 @@ public actor LocalDatabase {
                 #if PODLIST_STATE_BENCH
                 try StateBenchmarkTrace.current?.checkBudget()
                 #endif
+                if case let .undoRewind(undo) = requested {
+                    for edit in try undo.edits(in: state, at: at) {
+                        _ = try appendOperations([edit.change], at: edit.at, ids: [UUID().uuidString]) { operation in
+                            try applyLocalOperation(operation, to: &state, at: operation.recordedAt)
+                        }
+                    }
+                    inverse.insert(undo.redo, at: 0)
+                    appendedAny = true
+                    continue
+                }
                 let expanded: [Change]
                 if case let .restorePlaylist(id) = requested {
                     if reversing, let playlist = state.playlists.first(where: { $0.id == id }) {

@@ -20,6 +20,7 @@ describe("Operation", () => {
       { _tag: "RemoveEntry", playlistId: "pl", episodeId: "ep" },
       { _tag: "SetCursor", playlistId: "pl", episodeId: null },
       { _tag: "ReportPosition", playlistId: "pl", episodeId: "ep", position: 12.5, listenedAt: 5 },
+      { _tag: "FinishEntry", episodeId: "ep", playlistId: "pl" },
       { _tag: "MarkPlayed", episodeId: "ep", source: { _tag: "Playback", playlistId: "pl" } },
       { _tag: "MarkUnplayed", episodeId: "ep" },
       { _tag: "MarkSubscriptionPlayed", subscriptionId: "sub" },

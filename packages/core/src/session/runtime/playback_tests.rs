@@ -95,6 +95,7 @@ impl Held {
                 })
                 .into(),
             cursor: Some("a".into()),
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,

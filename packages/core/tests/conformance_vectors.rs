@@ -44,7 +44,7 @@ fn all_state_operation_vectors_match_exactly() {
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
         .collect();
     entries.sort();
-    assert_eq!(entries.len(), 26, "expected all state merge vectors");
+    assert_eq!(entries.len(), 27, "expected all state merge vectors");
 
     for path in entries {
         let raw = fs::read_to_string(&path).unwrap();

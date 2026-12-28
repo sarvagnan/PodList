@@ -20,7 +20,7 @@ use super::server_reads::{Job, Reader};
 use super::stream::PlaybackDetail;
 use super::{NavLocation, SessionActor, UiEpisode, UndoStep, now_millis};
 use crate::domain::mentions::fold;
-use crate::domain::types::{Change, PlayedFilter, Playlist};
+use crate::domain::types::{Change, HISTORY_LIMIT, PlayedFilter, Playlist};
 use crate::domain::view_query::ViewQueryInput;
 use crate::session::{Command, Event};
 use crate::storage::database::{LibraryVersion, PodcastCount};
@@ -333,7 +333,13 @@ impl SessionActor {
                     .map(|p| p.entries.iter().map(|e| e.episode_id.clone()).collect())
                     .unwrap_or_default(),
                 EpisodeListQuery::History { playlist_id } => playlist(playlist_id)
-                    .map(|p| p.history.iter().map(|h| h.episode_id.clone()).collect())
+                    .map(|p| {
+                        p.history
+                            .iter()
+                            .take(HISTORY_LIMIT)
+                            .map(|h| h.episode_id.clone())
+                            .collect()
+                    })
                     .unwrap_or_default(),
                 EpisodeListQuery::Downloads { episode_ids } => episode_ids.clone(),
                 _ => Vec::new(),

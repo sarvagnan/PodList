@@ -10,7 +10,7 @@ class PlaybackEndTest {
             entries = ids.map { Entry(it, 0.0, 0) }, cursor = cursor)))
     }
     private val playlist = DefaultPlaylistId
-    private val played = { id: String -> Change.MarkPlayed(id, PlayedSource.Playback(playlist)) }
+    private val played = { id: String -> Change.FinishEntry(id, playlist) }
     private fun State.then(vararg changes: Change) = changes.foldIndexed(this) { index, state, change -> StateRules.apply(state, change, 100L + index) }
     private fun State.end(id: String, finished: FinishedEntry?) = PlaybackPolicy.atEnd(this, playlist, id, finished)
     private fun State.next(id: String, finished: FinishedEntry?) = PlaybackPolicy.upcoming(this, playlist, id, finished)?.entry?.episodeId

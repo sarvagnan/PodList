@@ -18,6 +18,7 @@ pub fn seed_queue<'a>(db: &mut LocalDatabase, tracks: impl Iterator<Item = (&'a 
         clear_on_played: false,
         cursor: Some(entries[0].episode_id.clone()),
         entries,
+        rewind_history: false,
         history: Vec::new(),
         timeline: Vec::new(),
         edits: None,

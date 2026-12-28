@@ -345,6 +345,7 @@ fn a_stream_shows_its_chapters_and_cover_once_it_plays() {
             position_at: 1,
         }],
         cursor: Some("e".into()),
+        rewind_history: false,
         history: Vec::new(),
         timeline: Vec::new(),
         edits: None,

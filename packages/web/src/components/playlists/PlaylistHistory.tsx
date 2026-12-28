@@ -1,5 +1,5 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react"
-import type { Playlist } from "@podlist/domain"
+import { Playlist } from "@podlist/domain"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import {
@@ -24,8 +24,9 @@ import {
   timelineEvents,
   undoRewind
 } from "../../lib/timeline.ts"
+import { initCoreWasm } from "../../platform/CoreWasm.ts"
 import { ConfirmDialog } from "../feedback/ConfirmDialog.tsx"
-import { useConfirm } from "../feedback/useConfirm.ts"
+import { useConfirm, useNotice } from "../feedback/useConfirm.ts"
 import { EmptyState } from "../lists/ListRow.tsx"
 
 // A Playlist's History (Entries it finished) and Listening Timeline (what it was playing
@@ -103,7 +104,7 @@ export function PlaylistHistory({ playlist }: { readonly playlist: Playlist.Play
   }
   const clock = makeClock()
   return (
-    <ByDay items={playlist.history} at={(h) => h.finishedAt}>
+    <ByDay items={playlist.history.slice(0, Playlist.historyLimit)} at={(h) => h.finishedAt}>
       {(h) => (
         <li
           key={`${h.episodeId}-${h.finishedAt}`}
@@ -145,6 +146,7 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
   const record = useAtomSet(recordAtom, { mode: "promise" })
   const stopElsewhere = useAtomSet(beforeRewindAtom, { mode: "promise" })
   const confirm = useConfirm()
+  const notice = useNotice()
   const [asking, setAsking] = useState<TimelineEvent | null>(null)
   const events = timelineEvents(playlist)
   const title = (id: string) => episodes.get(id)?.title ?? "Episode unavailable"
@@ -166,11 +168,15 @@ export function PlaylistTimeline({ playlist }: { readonly playlist: Playlist.Pla
       if (before === null) return null
       const done = previewRewind(before, playlist.id, to, Date.now())
       if (done === null) return null
-      await record(rewindChange(playlist.id, to))
-      return {
-        message: `Rewound ${playlist.name} to ${clock(to)}`,
-        undo: undoRewind(before, done.after, playlist.id, Date.now())
+      // A Rewind must have a complete inverse before changing the queue.
+      await initCoreWasm().catch(() => undefined)
+      const undo = undoRewind(before, done.after, playlist.id, Date.now())
+      if (undo.length === 0) {
+        notice("Couldn’t prepare Undo. The Playlist hasn’t changed. Try again.")
+        return null
       }
+      await record(rewindChange(playlist.id, to))
+      return { message: `Rewound ${playlist.name} to ${clock(to)}`, undo }
     }
     const step = await apply()
     if (step !== null) confirm(step, apply)

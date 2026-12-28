@@ -408,7 +408,8 @@ class PortableHandoffTest {
         Change.MoveEntry("commute", "e1", "e${4 + round}"),
         Change.SetStar("e$round", true),
         Change.RecordListening(listOf(ListeningAmount("2026-09-21", "history", 5.0))),
-        Change.MarkPlayed("e${4 + round}", PlayedSource.Playback("commute")),
+        if (round == 1) Change.MarkPlayed("e5", PlayedSource.Playback("commute"))
+        else Change.FinishEntry("e${4 + round}", "commute"),
         Change.MarkSubscriptionPlayed(if (round % 2 == 0) "science" else "history"),
         Change.MarkUnplayed("e${6 + round}"),
         Change.SetSubscriptionOverrides("science", PlaybackSettingsOverride(speed = 1.0 + round / 4.0), 10.0 * round),
@@ -430,7 +431,7 @@ class PortableHandoffTest {
         override fun request(method: String, path: String, body: String?): String {
             fun field(name: String) = ProtocolJson.parseToJsonElement(body!!).jsonObject.getValue(name)
             return when {
-                path == "/api/health" -> """{"status":"ok","protocolVersion":12}"""
+                path == "/api/health" -> """{"status":"ok","protocolVersion":14}"""
                 path == "/api/devices" -> body!!
                 path == "/api/subscriptions" -> {
                     val feed = field("feedUrl").jsonPrimitive.content
@@ -510,7 +511,9 @@ class PortableHandoffTest {
         assertEquals(plain(expected), plain(history))
         assertEquals(history.size, history.map { it.id }.toSet().size)
         assertTrue(history.count { it.change is Change.MarkPlayed } > 4, "Marking a Podcast Played should name its Episodes")
-        assertEquals(alone(twin) { loadState() }, alone(path) { loadState() })
+        val returned = alone(path) { loadState() }
+        assertEquals(alone(twin) { loadState() }, returned)
+        assertEquals(true, returned.playlists.single { it.id == "commute" }.rewindHistory)
         fun settings(from: Path) = alone(from) { query("SELECT id, playback_settings, played_threshold FROM subscription ORDER BY id") }
             .map { row -> Triple(row["id"], ProtocolJson.decodeFromString<PlaybackSettingsOverride>(row["playback_settings"] as String), row["played_threshold"]) }
         assertEquals(settings(twin), settings(path))

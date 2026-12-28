@@ -62,7 +62,7 @@ async function withServer(kind, file, fn) {
       const resp = await fetch(url + "/api" + path, {
         headers: {
           authorization: "Bearer " + credentials.get(file),
-          "x-podlist-protocol-version": "13",
+          "x-podlist-protocol-version": "14",
           "accept-encoding": "identity",
           "content-type": "application/json"
         },
@@ -85,7 +85,7 @@ async function withServer(kind, file, fn) {
     for (;;) {
       try {
         const health = await json("/health")
-        assert.equal(health.protocolVersion, 13)
+        assert.equal(health.protocolVersion, 14)
         break
       } catch (e) {
         if (

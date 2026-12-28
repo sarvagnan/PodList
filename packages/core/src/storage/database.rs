@@ -13,8 +13,8 @@ use crate::domain::mentions;
 use crate::domain::play_choices::PlayChoices;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
-    ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
-    Playlist, PodcastFilterMode, State, Subscription, TrashedPlaylist, View,
+    HISTORY_LIMIT, ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played,
+    PlayedSource, Playlist, PodcastFilterMode, State, Subscription, TrashedPlaylist, View,
 };
 use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use rusqlite::functions::FunctionFlags;
@@ -1830,7 +1830,12 @@ impl LocalDatabase {
                     return Ok(Vec::new());
                 };
                 let playlist: Playlist = serde_json::from_str(&doc)?;
-                Ok(playlist.history.into_iter().map(|h| h.episode_id).collect())
+                Ok(playlist
+                    .history
+                    .into_iter()
+                    .take(HISTORY_LIMIT)
+                    .map(|h| h.episode_id)
+                    .collect())
             }
             EpisodeListQuery::Downloads { episode_ids } => Ok(episode_ids.clone()),
             EpisodeListQuery::RetainedPodcast { subscription_id } => {

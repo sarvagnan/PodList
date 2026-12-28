@@ -84,6 +84,7 @@ const stateChanges = (
         if (
           o.change._tag === "SetStar" ||
           o.change._tag === "MarkPlayed" ||
+          o.change._tag === "FinishEntry" ||
           o.change._tag === "MarkUnplayed"
         ) {
           ids.add(o.change.episodeId)
@@ -437,29 +438,37 @@ export const serverDataLayer = (options: {
           let serverVersion: number | undefined
           const staged: Array<Pending> = []
           while (!step.done) {
-            const change = step.value
+            const { restoreAt, ...change } = step.value
             // Playback reports keep the measured tail in tab memory while disconnected.
             // User edits are blocked in both the UI and this boundary.
             const report =
               change._tag === "ReportPosition" ||
               change._tag === "RecordListening" ||
+              change._tag === "FinishEntry" ||
               (change._tag === "MarkPlayed" && change.source._tag === "Playback")
-            if ((knownOffline || !navigator.onLine) && !report)
+            const disconnected = knownOffline || !navigator.onLine
+            if (disconnected && !report)
               return yield* Effect.die(new Error("New edits need a connection to your server."))
             const minimum =
               getCoreWasm()?.minimumProtocolVersion(change._tag) ??
               Protocol.minimumVersion(change._tag) ??
               Protocol.version + 1
             if (minimum > Protocol.legacyVersion) {
+              if (disconnected && report) {
+                serverVersion ??= transport.lastKnownServerVersion?.()
+                yield* transport.invalidateServerVersion ?? Effect.void
+              }
               serverVersion ??= yield* (
                 transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)
               ).pipe(Effect.orDie)
               if (serverVersion < minimum) {
                 yield* transport.invalidateServerVersion ?? Effect.void
+                // Automatic reports have no editor to surface a refused write.
+                if (report) yield* failure(new SyncBlocked("UnsupportedOperation", serverVersion))
                 return yield* Effect.die(new Error("Update the PodList server to save this change"))
               }
             }
-            const recordedAt = Units.EpochMillis.make(Date.now())
+            const recordedAt = Units.EpochMillis.make(restoreAt ?? Date.now())
             staged.push({
               id: Ids.OperationId.make(crypto.randomUUID()),
               batchId: nextBatchId + 1,
