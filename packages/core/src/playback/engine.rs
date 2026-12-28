@@ -1434,7 +1434,6 @@ impl Player {
         self.flush_seek_trace();
         self.pursue_seek();
         let outro = self.outro();
-        // Whichever comes first.
         self.output().stop_at = [self.sleep.chapter_end, outro]
             .into_iter()
             .flatten()

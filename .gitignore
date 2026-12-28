@@ -12,6 +12,7 @@
 *.gate.lock*
 
 # Build and tooling output
+__pycache__/
 node_modules/
 .svelte-kit/
 build/

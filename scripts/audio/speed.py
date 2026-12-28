@@ -1050,13 +1050,13 @@ def main():
                 row["end_error_ms"] = row["ended_ms"] - SECONDS / float(speed) * 1000
 
     for speed in SPEEDS[1:]:
-        for label in ("Control: resampled", "Control: hard cuts"):
-            info = data["controls"].setdefault(label, {"scale": {}})
-            info["scale"][str(speed)] = {
-                n: measure(n, controls(sources[n], speed)[label], speed, sources[n])
-                for n in sources
-                if n not in ("steady", "sweep")
-            }
+        for name, source in sources.items():
+            if name in ("steady", "sweep"):
+                continue
+            for label, pcm in controls(source, speed).items():
+                info = data["controls"].setdefault(label, {"scale": {}})
+                rows = info["scale"].setdefault(str(speed), {})
+                rows[name] = measure(name, pcm, speed, source)
         shifted = data["controls"]["Control: resampled"]["scale"][str(speed)]
         expected = 1200 * np.log2(speed)
         if abs(shifted["tones"]["220"]["cents"] - expected) > 1:

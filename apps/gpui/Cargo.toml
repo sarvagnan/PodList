@@ -26,6 +26,7 @@ ego-tree = "0.11"
 # Local calendar days for View date conditions (already locked via podlist-core).
 jiff = "0.2"
 raw-window-handle = "0.6"
+uuid = { version = "1", features = ["v4"] }
 
 [features]
 title-preview = ["podlist-core/title-preview"]
@@ -60,7 +61,3 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSWorkspace",
   "NSAccessibility"
 ] }
-
-# Per-run secret for the single-instance endpoint (src/client/activation.rs).
-[target.'cfg(windows)'.dependencies]
-uuid = { version = "1", features = ["v4"] }

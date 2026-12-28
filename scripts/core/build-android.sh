@@ -62,22 +62,16 @@ if [ "${1:-}" = "--android-abis" ]; then
             "$jni_out/$abi/libpodlist_core_ffi.so"
     }
 
-    if [ -n "${PODLIST_ANDROID_ABIS:-}" ]; then
-        for abi in $PODLIST_ANDROID_ABIS; do
-            case "$abi" in
-                arm64-v8a) build_abi aarch64-linux-android arm64-v8a aarch64-linux-android ;;
-                armeabi-v7a) build_abi armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi ;;
-                x86_64) build_abi x86_64-linux-android x86_64 x86_64-linux-android ;;
-                x86) build_abi i686-linux-android x86 i686-linux-android ;;
-                *) echo "Unknown Android ABI: $abi" >&2; exit 1 ;;
-            esac
-        done
-    else
-        build_abi aarch64-linux-android arm64-v8a aarch64-linux-android
-        build_abi armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi
-        build_abi x86_64-linux-android x86_64 x86_64-linux-android
-        build_abi i686-linux-android x86 i686-linux-android
-    fi
+    abis="${PODLIST_ANDROID_ABIS:-arm64-v8a armeabi-v7a x86_64 x86}"
+    for abi in $abis; do
+        case "$abi" in
+            arm64-v8a) build_abi aarch64-linux-android "$abi" aarch64-linux-android ;;
+            armeabi-v7a) build_abi armv7-linux-androideabi "$abi" armv7a-linux-androideabi ;;
+            x86_64) build_abi x86_64-linux-android "$abi" x86_64-linux-android ;;
+            x86) build_abi i686-linux-android "$abi" i686-linux-android ;;
+            *) echo "Unknown Android ABI: $abi" >&2; exit 1 ;;
+        esac
+    done
     echo "Built Android ABI libraries in $jni_out"
 fi
 

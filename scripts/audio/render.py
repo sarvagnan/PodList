@@ -21,7 +21,7 @@ import numpy as np
 import speed as base
 from quality import RESULTS
 from scipy import signal
-from speech import FAULTS, measure, stereo_wav
+from speech import FAULTS, measure, stereo_wav, trimmed
 from speed import SPEEDS, stereo, table
 from verify import RATE
 
@@ -213,14 +213,6 @@ def longest_hole(pcm):
     quiet = np.concatenate(([0], np.all(pcm[:RATE] == 0, axis=1), [0])).astype(int)
     edges = np.flatnonzero(np.diff(quiet)).reshape(-1, 2)
     return float(np.diff(edges, axis=1).max() / RATE * 1000) if len(edges) else 0.0
-
-
-def trimmed(pcm, source, speed):
-    """As speech.py does it: from the first sound, after the silence the source starts with."""
-    heard = np.flatnonzero(np.abs(pcm).max(axis=1) > 1e-5)
-    sounds = np.flatnonzero(np.abs(source).max(axis=1))
-    lead = np.zeros((round(sounds[0] / speed), 2))
-    return np.concatenate((lead, pcm[heard[0] : heard[-1] + 1]))
 
 
 # --- Parts -------------------------------------------------------------------

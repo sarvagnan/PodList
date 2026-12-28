@@ -1,11 +1,9 @@
 package app.podlist
 
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.podlist.data.PlaybackMetadata
 import app.podlist.domain.DefaultPlaylistId
 import app.podlist.domain.OneShotEvent
