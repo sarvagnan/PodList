@@ -184,6 +184,35 @@ pub fn core_fold_mentions(text: String) -> String {
     mentions::fold(&text)
 }
 
+#[derive(uniffi::Record)]
+pub struct CoreNoteTime {
+    pub start: i32,
+    pub end: i32,
+    pub seconds: i32,
+    pub title: Option<String>,
+}
+
+#[uniffi::export]
+pub fn core_note_times(text: String, duration: Option<f64>) -> Vec<CoreNoteTime> {
+    podlist_core::domain::show_notes::timestamps(&text, duration)
+        .into_iter()
+        .map(|m| CoreNoteTime {
+            start: m.start as i32,
+            end: m.end as i32,
+            seconds: m.seconds as i32,
+            title: m.title,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn core_matching_podcasts(query: String, titles: Vec<String>) -> Vec<i32> {
+    mentions::matching_podcasts(&query, &titles)
+        .into_iter()
+        .map(|n| n as i32)
+        .collect()
+}
+
 #[uniffi::export]
 pub fn core_plain_show_notes(html: String) -> String {
     plain_show_notes(&html)

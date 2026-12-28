@@ -13,6 +13,7 @@ import { Duration, Effect, Layer, Option, Queue, Schema, Semaphore, Subscription
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
+import { noteChapters } from "../lib/showNotes.ts"
 import { toPlayerChapter } from "../lib/chapters.ts"
 import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { hasEarlierTimelinePoint } from "../sync/positionReports.ts"
@@ -852,7 +853,12 @@ export const serverDataLayer = (options: {
         },
         playbackEpisode: (id) =>
           episode(id).pipe(
-            Effect.map((e) => ({ ...e, chapters: e.chapters.map(toPlayerChapter) })),
+            Effect.map((e) => ({
+              ...e,
+              chapters: e.chapters.length
+                ? e.chapters.map(toPlayerChapter)
+                : noteChapters(e.description, e.duration)
+            })),
             Effect.orElseSucceed(() => ({
               title: "",
               audioUrl: null,

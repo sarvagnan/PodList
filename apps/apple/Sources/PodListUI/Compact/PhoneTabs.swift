@@ -160,6 +160,39 @@ private struct PhonePlayerAccessory<Player: View>: ViewModifier {
     }
 }
 
+private struct PodcastFilter: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if enabled { content.searchable(text: $query, prompt: "Find a podcast") }
+        else { content }
+    }
+}
+
+struct PhonePodcastMatches: View {
+    let sections: [BrowseSection]
+    let query: String
+    let open: (String) -> Void
+
+    var body: some View {
+        let matches = sections.first { $0.kind == .subscriptions }?.items.matchingPodcasts(query) ?? []
+        if !matches.isEmpty {
+            ScrollView(.horizontal) {
+                LazyHStack {
+                    ForEach(matches) { item in
+                        Button {
+                            if case let .subscription(id) = item.destination { open(id) }
+                        } label: {
+                            Label(item.title, systemImage: "dot.radiowaves.left.and.right").frame(minHeight: 44)
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding(.horizontal)
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct PhoneTabContent: View {
     let app: ApplicationModel
     let tab: PhoneTab
@@ -176,6 +209,7 @@ private struct PhoneTabContent: View {
     @State private var summary = ""
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var podcastFilter = ""
     @State private var items: [BrowseItem] = []
     @State private var titles: [Destination: String] = [:]
     @FocusState private var searching: Bool
@@ -280,11 +314,12 @@ private struct PhoneTabContent: View {
     }
 
     private var sidebar: some View {
-        List {
+        let filtered = tab == .library ? items.matchingPodcasts(podcastFilter) : items
+        return List {
             if tab == .views, let editor = app.libraryEditing, editor.showGettingStarted {
                 PhoneIntroduction(editor: editor, subscribe: subscribe)
             }
-            ForEach(items) { item in
+            ForEach(filtered) { item in
                 Button {
                     trail.open(item.destination)
                 } label: {
@@ -309,9 +344,12 @@ private struct PhoneTabContent: View {
                 .accessibilityAddTraits(item.destination == trail.destination ? .isSelected : [])
             }
         }
+        .modifier(PodcastFilter(enabled: tab == .library, query: $podcastFilter))
         .navigationTitle(tab.rawValue)
         .overlay {
-            if items.isEmpty && !(tab == .views && app.libraryEditing?.showGettingStarted == true) {
+            if !items.isEmpty && filtered.isEmpty {
+                ContentUnavailableView.search(text: podcastFilter)
+            } else if items.isEmpty && !(tab == .views && app.libraryEditing?.showGettingStarted == true) {
                 ContentUnavailableView(tab == .library ? "No Podcasts" : "No \(tab.rawValue)", systemImage: tab.symbol)
             }
         }
@@ -344,10 +382,13 @@ private struct PhoneTabContent: View {
     private var search: some View {
         Group {
             if query.isEmpty {
-                ContentUnavailableView("Search Episodes", systemImage: "magnifyingglass",
-                    description: Text("Find episodes by title, podcast or show notes."))
+                ContentUnavailableView("Search Library", systemImage: "magnifyingglass",
+                    description: Text("Find podcasts by name and episodes by title, podcast or show notes."))
             } else {
-                rows(.search)
+                VStack(spacing: 0) {
+                    PhonePodcastMatches(sections: sections, query: query, open: showPodcast)
+                    rows(.search)
+                }
             }
         }
         .navigationTitle("Search")

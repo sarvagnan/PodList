@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.ParagraphStyle
@@ -16,6 +17,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.em
+import uniffi.podlist_core_ffi.coreNoteTimes
+
+/** Keep episode actions out of the shared HTML cache. Existing publisher links win. */
+@Composable
+internal fun timedNotes(notes: AnnotatedString, duration: Double?, seek: (Double) -> Unit): AnnotatedString {
+    val currentSeek = rememberUpdatedState(seek)
+    val color = MaterialTheme.colorScheme.primary
+    return remember(notes, duration, color) {
+        val links = TextLinkStyles(style = SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+        val result = AnnotatedString.Builder().apply { append(notes) }
+        for (mark in coreNoteTimes(notes.text, duration)) {
+            if (notes.getLinkAnnotations(mark.start, mark.end).isNotEmpty()) continue
+            result.addLink(LinkAnnotation.Clickable("seek:${mark.seconds}", links) {
+                currentSeek.value(mark.seconds.toDouble())
+            }, mark.start, mark.end)
+        }
+        result.toAnnotatedString()
+    }
+}
 
 private data class ShowNotesCacheKey(
     val html: String,

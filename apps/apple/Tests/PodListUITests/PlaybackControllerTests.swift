@@ -151,7 +151,9 @@ final class FakePlayerClock: Sendable {
         #expect(active.entries.dropFirst(first).map(\.episodeId) == ["b"])
         #if os(macOS)
         let library = LibraryModel(fixture: try await db.readCatalogueFixture(), deviceID: "test")
-        #expect(await PlaybackQueueSummary.prepare(library, loaded: player.queueTarget)?.countText == "1 after current")
+        let summary = await PlaybackQueueSummary.prepare(library, loaded: player.queueTarget)
+        #expect(summary?.currentID == (clear ? nil : "a"))
+        #expect(summary?.countText == (clear ? "1 episode" : "Episode 1 of 2"))
         #endif
         player.refresh(); await player.settle()
         #expect(player.display?.episodeID == "a")
@@ -169,6 +171,12 @@ final class FakePlayerClock: Sendable {
         #expect(finished.cursor == nil)
         let retained = PlaylistEntryLookup(finished)
         let next = PlaybackQueueTarget.firstUpcoming(in: finished, loaded: player.queueTarget, indexOf: retained.index(of:))
+        #expect(finished.entries.map(\.episodeId) == (clear ? [] : ["a", "b"]))
+        #if os(macOS)
+        let last = PlaybackQueueSummary(retained, loaded: player.queueTarget)
+        #expect(last.currentID == (clear ? nil : "b"))
+        #expect(last.countText == (clear ? "0 episodes" : "Episode 2 of 2"))
+        #endif
         #expect(finished.entries.dropFirst(next).isEmpty)
         await player.shutdown()
     }

@@ -512,6 +512,18 @@ describe("Playback", () => {
     )
   )
 
+  it.live("a show-note timestamp starts the chosen episode at that position", () =>
+    withDevice(() =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* eventually(now, (n) => n?.episodeId === "e2")
+        yield* playback.pick({ playlistId: "default", episodeId: "e1", seconds: 42 })
+        const playing = yield* eventually(now, (n) => n?.episodeId === "e1" && n.playing)
+        expect(playing?.position).toBe(42)
+      })
+    )
+  )
+
   it.live("Play from here makes the Playlist active, moves its Cursor and plays", () =>
     withDevice((fake) =>
       Effect.gen(function* () {

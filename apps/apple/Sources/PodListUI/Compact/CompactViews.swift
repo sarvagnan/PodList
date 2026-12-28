@@ -225,6 +225,9 @@ struct CompactIconLabel: LabelStyle {
 /// The large Now Playing: the sheet on iPhone and iPad, full screen on Apple TV.
 struct CompactNowPlaying: View {
     let playback: PlaybackController
+    #if os(tvOS)
+    @State private var showingChapters = false
+    #endif
     var artworkWidth: CGFloat = 320
     private var shownOnly: Bool { playback.playing?.shownOnly == true }
 
@@ -256,6 +259,20 @@ struct CompactNowPlaying: View {
             .labelStyle(.iconOnly)
             #endif
             .font(.largeTitle)
+            #if os(tvOS)
+            if !playback.chapterRows.isEmpty {
+                Button("Chapters") { showingChapters = true }
+                    .disabled(shownOnly)
+                    .sheet(isPresented: $showingChapters) {
+                        List(playback.chapterRows) { row in
+                            Button(row.title) {
+                                playback.seek(row.chapter.start)
+                                showingChapters = false
+                            }
+                        }
+                    }
+            }
+            #endif
             if let error = playback.error { Text(error).foregroundStyle(.red).font(.callout) }
         }
         .padding()

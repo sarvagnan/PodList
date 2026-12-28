@@ -1173,7 +1173,8 @@ final class PodListUITour: XCTestCase {
         try click(playerBar.buttons["Up Next"])
         try waitForNowPlayingToExpand()
         let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
-        let upNext = episodeRows(in: queue).firstMatch
+        // The current row has a Resume control. Choose a different entry.
+        let upNext = episodeRows(in: queue).containing(NSPredicate(format: "label BEGINSWITH %@", "Play from Here: ")).firstMatch
         try ready(upNext)
         // Artwork and Podcast metadata are also static text in the row.
         let playPrefix = "Play from Here: "
@@ -1542,23 +1543,25 @@ final class PodListUITour: XCTestCase {
         let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
         try ready(episodeRows(in: queue).firstMatch)
         let start = queueTitles(queue)
-        XCTAssertEqual(start.count, 4, "Up Next must list the four Entries after the one that plays")
-        guard start.count == 4 else { return }
+        XCTAssertEqual(start, page, "Up Next keeps the earlier, current and upcoming entries in playlist order")
+        guard start.count == 6 else { return }
+        try ready(nowPlayingSheet.buttons["nowPlaying.currentEpisode"])
         let undo = "Undo Move Entries"
+        let lastToNext = [start[0], start[1], start[5], start[2], start[3], start[4]]
 
         attach("start: \(start)", name: appearance + "--up-next-start.txt")
-        try dragRow(3, before: 0, in: queue)
-        try expect([start[3], start[0], start[1], start[2]], "Dropping the last Entry at the top") { [self] in queueTitles(queue) }
+        try dragRow(5, before: 2, in: queue)
+        try expect(lastToNext, "Dropping the last Entry just below the current episode") { [self] in queueTitles(queue) }
         attachWindow("up-next-last-to-top")
-        try dragRow(0, before: nil, in: queue)
-        try expect(start, "Dropping the first Entry below the last") { [self] in queueTitles(queue) }
-        try dragRow(1, before: 3, in: queue)
-        try expect([start[0], start[2], start[1], start[3]], "Dropping an Entry between two others") { [self] in queueTitles(queue) }
+        try dragRow(2, before: nil, in: queue)
+        try expect(start, "Dropping the first upcoming Entry below the last") { [self] in queueTitles(queue) }
+        try dragRow(3, before: 5, in: queue)
+        try expect([start[0], start[1], start[2], start[4], start[3], start[5]], "Dropping an Entry between two others") { [self] in queueTitles(queue) }
         attachWindow("up-next-between")
         try menuCommand("Edit", undo, waitForEnabled: true)
         try expect(start, undo) { [self] in queueTitles(queue) }
-        try dragRow(3, before: 0, in: queue)
-        try expect([start[3], start[0], start[1], start[2]], "Dropping at the top after Undo") { [self] in queueTitles(queue) }
+        try dragRow(5, before: 2, in: queue)
+        try expect(lastToNext, "Dropping after the current episode following Undo") { [self] in queueTitles(queue) }
 
         try click(nowPlayingClose)
         try waitForNowPlayingToClose()
@@ -1585,10 +1588,13 @@ final class PodListUITour: XCTestCase {
     }
 
     private func queueTitles(_ queue: XCUIElement) -> [String] {
-        let prefix = "Play from Here: "
+        let prefixes = ["Play from Here: ", "Pause: ", "Resume: "]
         guard let tree = try? queue.snapshot() else { return [] }
-        return descendants(tree).filter { $0.label.hasPrefix(prefix) }
-            .sorted { $0.frame.minY < $1.frame.minY }.map { String($0.label.dropFirst(prefix.count)) }
+        return descendants(tree).sorted { $0.frame.minY < $1.frame.minY }.compactMap { element in
+            guard element.elementType == .button,
+                  let prefix = prefixes.first(where: { element.label.hasPrefix($0) }) else { return nil }
+            return String(element.label.dropFirst(prefix.count))
+        }
     }
 
     /// Drops one row on the gap above another, or below the last row.

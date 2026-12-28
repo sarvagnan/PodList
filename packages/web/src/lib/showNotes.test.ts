@@ -1,10 +1,22 @@
 import { describe, expect, it } from "vitest"
-import { showNotes } from "./showNotes.ts"
+import { noteChapters, showNotes, timedNotes } from "./showNotes.ts"
 
 const showNotesText = (html: string) =>
   showNotes(html).map((parts) => parts.map((part) => part.text).join(""))
 
 describe("show notes", () => {
+  it("links times without replacing publisher links or treating prose as chapters", () => {
+    const html =
+      '<p>🎧 at 0:15 and <a href="https://example.com">0:20</a></p><p>00:30 First<br>01:30 Second<br>03:00 Beyond</p>'
+    const parts = timedNotes(html, 100).flat()
+    expect(parts.flatMap((p) => p.seconds ?? [])).toEqual([15, 30, 90])
+    expect(parts.find((p) => p.text === "0:20")?.href).toBe("https://example.com/")
+    expect(noteChapters(html, 100)).toEqual([
+      { start: 30, title: "First", artworkUrl: null },
+      { start: 90, title: "Second", artworkUrl: null }
+    ])
+  })
+
   it("keeps the text and paragraphs of feed HTML, and nothing else", () => {
     const html =
       '<p>First <b>part</b>.</p><p>Second<br>line <a href="https://x.test">link</a></p><img src=x onerror="alert(1)"><script>alert(2)</script>'

@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import PodListCore
 import PodListDomain
 
 package enum EpisodeListQuery: Equatable, Sendable {
@@ -485,8 +486,15 @@ package struct EpisodeStore: Sendable {
     package func detail(_ id: String, generation: UInt64 = 0) async throws -> EpisodeQueryResult<EpisodeDetail?> {
         try await tagged(generation) { db in
             try db.episodeRecords(where: "e.id = ?", params: [.text(id)]).first.map {
-                EpisodeDetail(episode: $0.episode, websiteURL: $0.website,
-                              chaptersURL: $0.chaptersURL)
+                // Presentation only. A later feed or audio lookup must still win.
+                var episode = $0.episode
+                if episode.chapters.isEmpty && episode.description.contains(":") {
+                    let text = corePlainShowNotes(html: episode.description)
+                    episode.chapters = coreNoteTimes(text: text, duration: episode.duration).compactMap { mark in
+                        mark.title.map { Chapter(start: Double(mark.seconds), title: $0, artwork: nil, url: nil) }
+                    }
+                }
+                return EpisodeDetail(episode: episode, websiteURL: $0.website, chaptersURL: $0.chaptersURL)
             }
         }
     }

@@ -589,6 +589,9 @@ public struct PodListWindow: SwiftUI.View {
                     LibrarySearchCreation(library: library, window: window, editor: editor, app: app,
                                           stored: stored)
                 }
+                PodcastMatches(query: window.search, subscriptions: library.subscriptions) {
+                    window.navigate(to: $0)
+                }
                 episodeDestination(library, stored: stored)
             }
         case nil:
@@ -1347,6 +1350,49 @@ private struct LibraryContextPersistence: ViewModifier {
     }
 
     @concurrent private static func encode(_ context: WindowContext) async -> Data? { context.encoded }
+}
+
+private struct PodcastMatches: SwiftUI.View {
+    let query: String
+    let subscriptions: [Subscription]
+    let open: (Destination) -> Void
+    @State private var matches: [BrowseItem] = []
+
+    private struct Input: Equatable {
+        let query: String
+        let subscriptions: [Subscription]
+    }
+
+    var body: some SwiftUI.View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !matches.isEmpty {
+                Text("Podcasts").macContentFont(.headline)
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(matches) { item in
+                            Button { open(item.destination) } label: {
+                                Label(item.title, systemImage: "dot.radiowaves.left.and.right")
+                                    .lineLimit(1).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }.frame(height: CGFloat(min(matches.count, 3)) * 34)
+                Divider()
+            }
+        }.padding(.horizontal)
+        .task(id: Input(query: query, subscriptions: subscriptions)) {
+            matches = []
+            guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let result = await Self.search(query, subscriptions)
+            if !Task.isCancelled { matches = result }
+        }
+    }
+
+    @concurrent private static func search(_ query: String, _ subscriptions: [Subscription]) async -> [BrowseItem] {
+        subscriptions.map { BrowseItem(destination: .subscription($0.id), title: $0.title, active: false) }
+            .matchingPodcasts(query)
+    }
 }
 
 private struct LibrarySearchCreation: SwiftUI.View {

@@ -1161,7 +1161,7 @@ impl Client {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Show notes"),
                         )
-                        .child(self.notes_body(&player.notes)),
+                        .child(self.notes_body(&player.notes, &player.id, player.duration)),
                 )
             });
         let queue = div()

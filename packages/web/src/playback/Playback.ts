@@ -103,6 +103,7 @@ export interface Press {
 }
 
 export interface Pick {
+  readonly seconds?: number
   readonly playlistId: string
   readonly episodeId: string
   /** What Play records for it, besides the Cursor. */
@@ -789,7 +790,10 @@ export class Playback extends Context.Service<
 
         /** Loads the Active Playlist's Cursor Entry unless it is already loaded. `over` goes on
          * from an Entry that ended, `play` also plays, and `state` leaves playing audio alone. */
-        const follow = (why: "state" | "play" | "over"): Effect.Effect<Effect.Effect<void>> =>
+        const follow = (
+          why: "state" | "play" | "over",
+          at?: number
+        ): Effect.Effect<Effect.Effect<void>> =>
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
             const ended = over
@@ -818,7 +822,9 @@ export class Playback extends Context.Service<
               // Another Device listened to this Entry since this one last reported: the
               // latest listen wins here too, so a paused player moves to it (ADR 0003).
               const remote = next.entry
-              if (
+              if (at !== undefined) {
+                yield* give({ _tag: "Seek", position: at })
+              } else if (
                 !status.playing &&
                 remote.positionAt > lastReportAt &&
                 Math.abs(remote.position - status.position) >= 1
@@ -831,12 +837,18 @@ export class Playback extends Context.Service<
             const play =
               why === "play" ||
               (why === "over" && ended?.play === true && ended.entry.episodeId !== entry.episodeId)
-            return yield* open(entry, next.entry.position, play)
+            return yield* open(entry, at ?? next.entry.position, play, undefined, at !== undefined)
           }).pipe(loading.withPermits(1))
 
         /** Loads an Entry. `exactly` is another Device's place, speed and sleep timer, or this
          * one's own from before; otherwise it starts as the settings say. */
-        const open = (entry: EntryRef, from: number, play: boolean, exactly?: Playing.Item) =>
+        const open = (
+          entry: EntryRef,
+          from: number,
+          play: boolean,
+          exactly?: Playing.Item,
+          explicitPosition = false
+        ) =>
           Effect.gen(function* () {
             const current = yield* SubscriptionRef.get(now)
             const before = stops
@@ -869,6 +881,7 @@ export class Playback extends Context.Service<
             const { info, settings } = found
             // Skip intro: an Episode started from (near) the beginning starts after it.
             const position =
+              !explicitPosition &&
               exactly === undefined &&
               settings.skipIntro > 0 &&
               from < settings.skipIntro &&
@@ -1092,11 +1105,15 @@ export class Playback extends Context.Service<
               if (!(yield* recordPick(pick))) return null
               const after = yield* SubscriptionRef.get(engine.state)
               yield* Deferred.succeed(done, { before, after })
-              yield* follow("play")
+              yield* follow("play", pick.seconds)
               return { before, after, started: Effect.void }
             }
             const { playlistId, episodeId } = pick
-            const sent = yield* itemOf({ playlistId, episodeId })
+            const base = yield* itemOf({ playlistId, episodeId })
+            const sent =
+              pick.seconds === undefined
+                ? base
+                : { ...base, position: pick.seconds as Playing.Item["position"] }
             dropPick()
             const mine = { ...pick, sent, done }
             picked = mine
@@ -1179,7 +1196,7 @@ export class Playback extends Context.Service<
                 const after = yield* SubscriptionRef.get(engine.state)
                 yield* Deferred.succeed(mine.done, { before: state, after })
                 // Nobody changed the place, so it starts as a pick here always does.
-                if (sameItem(mine.sent, item)) return yield* follow("play")
+                if (sameItem(mine.sent, item)) return yield* follow("play", mine.seconds)
               }
             }
             if (superseded !== null) yield* Deferred.succeed(superseded, null)

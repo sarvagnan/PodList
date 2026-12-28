@@ -15,6 +15,8 @@ struct PadSidebar: View {
     let editView: (String) -> Void
     let openInNewWindow: ((Destination) -> Void)?
 
+    @State private var showingPodcasts = false
+    @State private var filter = ""
     @State private var dropTarget: String?
 
     var body: some View {
@@ -27,13 +29,41 @@ struct PadSidebar: View {
             }
             ForEach(sections) { section in
                 Section(Self.title(section.kind)) {
-                    ForEach(section.items) { item in
-                        row(item, kind: section.kind)
+                    if section.kind == .subscriptions {
+                        Button { filter = ""; showingPodcasts = true } label: {
+                            Label("Podcasts", systemImage: "books.vertical")
+                        }.badge(section.items.count)
+                    } else {
+                        ForEach(section.items) { item in
+                            row(item, kind: section.kind)
+                        }
                     }
                     if section.items.isEmpty {
                         Text(Self.empty(section.kind)).font(.callout).foregroundStyle(.secondary)
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showingPodcasts) {
+            NavigationStack {
+                let items = sections.first { $0.kind == .subscriptions }?.items ?? []
+                let matches = items.matchingPodcasts(filter)
+                List(matches) { item in
+                    Button {
+                        showingPodcasts = false
+                        selection = item.destination
+                    } label: {
+                        HStack {
+                            Text(item.title)
+                            Spacer()
+                            if selection == item.destination { Image(systemName: "checkmark") }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).contextMenu { menu(item) }
+                }
+                .overlay { if matches.isEmpty { ContentUnavailableView.search(text: filter) } }
+                .navigationTitle("Podcasts")
+                .searchable(text: $filter, prompt: "Find a podcast")
+                .toolbar { Button("Done") { showingPodcasts = false } }
             }
         }
         .navigationTitle("PodList")

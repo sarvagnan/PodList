@@ -188,6 +188,7 @@ public final class PlaybackController {
     @ObservationIgnored private var queuedSequence = 0
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private var noteChapters: [Chapter] = []
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
     @ObservationIgnored private let looksUpChaptersItself: Bool
     @ObservationIgnored private var lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
@@ -1307,6 +1308,8 @@ public final class PlaybackController {
                 // Listening so far belongs to the Podcast it was for.
                 if let old = episode?.subscriptionId, old != fresh.subscriptionId { try await report() }
                 episode = fresh; subscription = current.subscription
+                if oldURL != fresh.audioUrl { noteChapters = [] }
+                if fresh.chapters.isEmpty { episode?.chapters = noteChapters }
                 let effective = PlaybackPolicy.settings(latest.settings, override: subscription?.playbackSettings ?? .init())
                 audio.configure(latest.audioSettings.resolve(fresh.subscriptionId, legacyBoost: effective.volumeBoost))
                 if effective != previousSettings {
@@ -1393,6 +1396,13 @@ public final class PlaybackController {
         unloadAudio()
         playlistID = playlist; episodeID = id
         episode = metadata?.episode
+        noteChapters = []
+        if episode?.chapters.isEmpty == true,
+           let detail = try? await db.episodeStore.detail(id).value,
+           detail.episode.audioUrl == episode?.audioUrl {
+            noteChapters = detail.episode.chapters
+            episode?.chapters = noteChapters
+        }
         subscription = metadata?.subscription
         settings = PlaybackPolicy.settings(global, override: subscription?.playbackSettings ?? .init())
         if let speed { settings.speed = speed }

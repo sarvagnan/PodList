@@ -18,6 +18,7 @@ struct PadEpisodes: View {
     let playlistPanel: (PhonePlaylistPanel) -> Void
     let editView: (String?, String?) -> Void
     let findEpisodes: () -> Void
+    let showPodcast: (String) -> Void
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
     @State private var summary = ""
@@ -66,10 +67,13 @@ struct PadEpisodes: View {
     private var search: some View {
         Group {
             if query.isEmpty {
-                ContentUnavailableView("Search Episodes", systemImage: "magnifyingglass",
-                    description: Text("Find episodes by title, podcast or show notes."))
+                ContentUnavailableView("Search Library", systemImage: "magnifyingglass",
+                    description: Text("Find podcasts by name and episodes by title, podcast or show notes."))
             } else {
-                rows(.search)
+                VStack(spacing: 0) {
+                    PhonePodcastMatches(sections: sections, query: query, open: showPodcast)
+                    rows(.search)
+                }
             }
         }
         .navigationTitle(PhoneTab.search.rawValue)

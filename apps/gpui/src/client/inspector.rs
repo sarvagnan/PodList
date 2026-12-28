@@ -327,7 +327,7 @@ impl Client {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Show notes"),
             )
-            .child(self.notes_body(self.shown_notes()));
+            .child(self.notes_body(self.shown_notes(), &r.id, r.duration));
         // Browsing: the Episode replaced the target Playlist; Close returns it.
         body.when(
             (list.is_empty() || !self.three_pane()) && self.opened,

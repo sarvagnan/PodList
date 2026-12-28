@@ -1133,6 +1133,9 @@ impl SessionActor {
             "cancelRange" => self.handle_cancel_range(&cmd.id, cmd.number as usize),
             "cover" => self.handle_cover(&cmd.id),
             // A Playlist row names its Playlist. Play anywhere else names none.
+            "playAt" if cmd.number.is_finite() && cmd.number >= 0.0 => {
+                self.start_play_at(&cmd.id, "", PlayOrder::PlayNow, true, Some(cmd.number))
+            }
             "play" if cmd.value.is_empty() => self.play_now(&cmd.id, ""),
             "play" => self.handle_play(&cmd.id, &cmd.value),
             // From a list: a Playlist's own row, or a row elsewhere when no Playlist is named.

@@ -2,6 +2,7 @@
 
 package app.podlist
 
+import app.podlist.data.noteChapters
 import app.podlist.data.DirectoryLayout
 import app.podlist.data.DirectoryPage
 import androidx.compose.foundation.background
@@ -996,7 +997,7 @@ internal fun ShareEpisodeAction(data: ScreenData) {
 
 @Composable
 internal fun EpisodeDetail(data: ScreenData, session: Session,
-    resolve: ((Row, (String) -> Unit) -> Unit)? = null, actionsEnabled: Boolean = true,
+    returnToPodcast: (() -> Unit)? = null, resolve: ((Row, (String) -> Unit) -> Unit)? = null, actionsEnabled: Boolean = true,
     actionBusy: Boolean = false, actionError: @Composable () -> Unit = {}) {
     val row = data.episodes.firstOrNull()
     if (row == null) { EmptyState(R.string.metadata_pending); return }
@@ -1009,13 +1010,33 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
     val active = entries.firstOrNull { it.first.id == data.state.activePlaylistId }
     val resume = active?.second?.position?.let { it > 0.0 } == true
     val chapterJson = row["chapters"] as? String
-    val chapters = remember(chapterJson) { chapterJson?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty() }
-    val notes = showNotes(row["description"] as? String ?: "")
+    val description = row["description"] as? String ?: ""
+    val length = (row["duration"] as? Number)?.toDouble()
+    val chapters = remember(chapterJson, description, length) {
+        chapterJson?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty()
+            .ifEmpty { noteChapters(description, length) }
+    }
+    fun jump(seconds: Double) {
+        if (!actionsEnabled) return
+        act { episode ->
+            if (model.playback.value?.metadata?.episodeId == episode) model.seek(seconds, episode)
+            else model.playNow(episode, seconds)
+            started()
+        }
+    }
+    val notes = timedNotes(showNotes(description), length, ::jump)
+    val subscription = (row["subscription_id"] as? String)?.takeIf { it in data.subscriptionsById }
+    val openPodcast = returnToPodcast ?: subscription?.let { { model.requestReveal(Reveal("subscription:$it")) } }
     val collapsingTitle = LocalCollapsingTitle.current
     LazyColumn(state = rememberBrowsingListState(), modifier = Modifier.fillMaxSize().titleViewport(collapsingTitle)) {
         item {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = androidx.compose.ui.Alignment.Start) {
-                ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, 112.dp, direct = resolve != null, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String)
+                val label = stringResource(R.string.open_episode_podcast, row["podcast"] as? String ?: "")
+                Box(if (openPodcast == null) Modifier else Modifier.keyboardOutline()
+                    .clickable(role = Role.Button, onClick = openPodcast).semantics { contentDescription = label }) {
+                    ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String,
+                        112.dp, direct = resolve != null, placeholderTitle = row["podcast"] as? String, subscriptionId = subscription)
+                }
             }
             EpisodeRow(row, data, session, showActions = false, showArtwork = false, detail = true, actionBusy = actionBusy, reserveBusySlot = resolve != null)
             Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1074,7 +1095,7 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
         itemsIndexed(chapters, key = { index, chapter -> "chapter:$index:${chapter.start}" },
             contentType = { _, _ -> "chapter" }) { _, chapter ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), content = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String) }, trailingContent = {
-                ContentTextButton(onClick = { model.playNow(id, chapter.start); started() }) { Text(stringResource(R.string.play)) }
+                ContentTextButton(onClick = { jump(chapter.start) }) { Text(stringResource(R.string.play)) }
             })
         }
 

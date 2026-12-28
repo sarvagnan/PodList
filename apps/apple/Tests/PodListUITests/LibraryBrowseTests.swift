@@ -23,6 +23,8 @@ import PodListDomain
     #expect(phone.map(\.title) == ["Views", "Playlists", "Subscriptions"])
     // By title, ignoring case, without unsubscribed podcasts.
     #expect(phone[2].items.map(\.title) == ["Science", "Talk", "universe"])
+    #expect(phone[2].items.matchingPodcasts("SCIÉ").map(\.destination) == [.subscription("s")])
+    #expect(phone[2].items.matchingPodcasts("Archive").isEmpty)
     #expect(phone[2].items.map(\.destination) == [.subscription("s"), .subscription("t"), .subscription("u")])
 }
 
@@ -36,6 +38,25 @@ import PodListDomain
         #expect(LibraryBrowse.query(destination, state: state, now: 5) == nil)
     }
 }
+
+#if os(macOS)
+@Test func upNextLocatesTheLoadedEpisodeEvenWhenTheCursorHasMoved() throws {
+    let state = fixtureState()
+    let playlist = try #require(state.playlists.first { $0.id == state.activePlaylistId })
+    let lookup = PlaylistEntryLookup(playlist)
+    let loaded = PlaybackQueueTarget(playlistID: playlist.id, episodeID: "b")
+    let summary = PlaybackQueueSummary(lookup, loaded: loaded)
+    #expect(summary.currentID == "b")
+    #expect(summary.countText == "Episode 1 of 3")
+    #expect(PlaybackQueueSummary(lookup, loaded: nil).compactCountText == "2 of 3")
+    for target in [PlaybackQueueTarget(playlistID: "other", episodeID: "a"),
+                   PlaybackQueueTarget(playlistID: playlist.id, episodeID: "removed")] {
+        let missing = PlaybackQueueSummary(lookup, loaded: target)
+        #expect(missing.currentID == nil)
+        #expect(missing.countText == "3 episodes")
+    }
+}
+#endif
 
 @MainActor
 @Test func playlistEpisodesKeepEntryOrderAndPlayInTheirPlaylist() async throws {
@@ -63,6 +84,24 @@ import PodListDomain
 
     await list.load(.trash, state: library.state, now: library.now, store: db.episodeStore)
     #expect(list.episodes.isEmpty && !list.loading)
+}
+
+@Test func notesSupplyChaptersWithoutOverwritingPublisherData() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.saveState(fixtureState())
+    var supplied = episode()
+    supplied.description = "<p>00:00 Intro<br/>1:05 Questions</p>"
+    var fallback = episode("b")
+    fallback.description = supplied.description
+    fallback.chapters = []
+    try await db.upsertLibrary(subscriptions: [subscription()], episodes: [supplied, fallback])
+    let a = try await db.episodeStore.detail("a").value
+    let b = try await db.episodeStore.detail("b").value
+    #expect(a?.episode.chapters == supplied.chapters)
+    #expect(b?.episode.chapters.map(\.title) == ["Intro", "Questions"])
+    #expect(b?.episode.chapters.map(\.start) == [0, 65])
+    let stored = try await db.readCatalogueFixture()
+    #expect(stored.episodes.first { $0.id == "b" }?.chapters.isEmpty == true)
 }
 
 @Test func episodeDetailsAreReadAsPlainTextWithTheirPodcast() async throws {

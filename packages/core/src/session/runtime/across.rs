@@ -692,6 +692,17 @@ impl SessionActor {
         order: PlayOrder,
         can_ask: bool,
     ) {
+        self.start_play_at(episode_id, playlist_id, order, can_ask, None);
+    }
+
+    pub(super) fn start_play_at(
+        &mut self,
+        episode_id: &str,
+        playlist_id: &str,
+        order: PlayOrder,
+        can_ask: bool,
+        position: Option<f64>,
+    ) {
         if episode_id.is_empty() {
             self.play_request = self.play_request.wrapping_add(1);
             return;
@@ -716,9 +727,15 @@ impl SessionActor {
             }
         };
         if is_shown {
+            if let Some(seconds) = position {
+                return self.press_place(seconds, can_ask);
+            }
             return self.toggle(can_ask);
         }
-        let item = self.item_for(episode_id, &playlist);
+        let mut item = self.item_for(episode_id, &playlist);
+        if let Some(seconds) = position {
+            item.position = seconds;
+        }
         self.across.pick = Some(Pick {
             episode_id: episode_id.to_owned(),
             playlist_id: playlist,

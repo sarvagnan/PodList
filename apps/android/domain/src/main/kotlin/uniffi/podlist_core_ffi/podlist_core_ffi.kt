@@ -1074,6 +1074,10 @@ internal open class UniffiVTableCallbackInterfaceCoreSyncListener(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is
 // rather `InterfaceTooLargeException`, caused by too many methods
@@ -1123,7 +1127,11 @@ fun uniffi_podlist_core_ffi_checksum_func_core_listening_stats_with_bounds_json(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_match_episodes_json(
 ): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_matching_podcasts(
+): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_minimum_protocol_version(
+): Short
+fun uniffi_podlist_core_ffi_checksum_func_core_note_times(
 ): Short
 fun uniffi_podlist_core_ffi_checksum_func_core_parse_duration(
 ): Short
@@ -1618,7 +1626,11 @@ fun uniffi_podlist_core_ffi_fn_func_core_listening_stats_with_bounds_json(`logJs
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_match_episodes_json(`incomingJson`: RustBuffer.ByValue,`storedJson`: RustBuffer.ByValue,`completeFeed`: Byte,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_matching_podcasts(`query`: RustBuffer.ByValue,`titles`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_minimum_protocol_version(`tag`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
+fun uniffi_podlist_core_ffi_fn_func_core_note_times(`text`: RustBuffer.ByValue,`duration`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
 fun uniffi_podlist_core_ffi_fn_func_core_parse_duration(`raw`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -1843,7 +1855,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_match_episodes_json() != 14638.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_matching_podcasts() != 42657.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_minimum_protocol_version() != 4545.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_podlist_core_ffi_checksum_func_core_note_times() != 63482.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_podlist_core_ffi_checksum_func_core_parse_duration() != 37965.toShort()) {
@@ -6681,6 +6699,46 @@ public object FfiConverterTypeCoreLoadRequest: FfiConverterRustBuffer<CoreLoadRe
             FfiConverterOptionalDouble.write(value.`duration`, buf)
             FfiConverterOptionalDouble.write(value.`playedThreshold`, buf)
             FfiConverterBoolean.write(value.`play`, buf)
+    }
+}
+
+
+
+data class CoreNoteTime (
+    var `start`: kotlin.Int,
+    var `end`: kotlin.Int,
+    var `seconds`: kotlin.Int,
+    var `title`: kotlin.String?
+) {
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCoreNoteTime: FfiConverterRustBuffer<CoreNoteTime> {
+    override fun read(buf: ByteBuffer): CoreNoteTime {
+        return CoreNoteTime(
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CoreNoteTime) = (
+            FfiConverterInt.allocationSize(value.`start`) +
+            FfiConverterInt.allocationSize(value.`end`) +
+            FfiConverterInt.allocationSize(value.`seconds`) +
+            FfiConverterOptionalString.allocationSize(value.`title`)
+    )
+
+    override fun write(value: CoreNoteTime, buf: ByteBuffer) {
+            FfiConverterInt.write(value.`start`, buf)
+            FfiConverterInt.write(value.`end`, buf)
+            FfiConverterInt.write(value.`seconds`, buf)
+            FfiConverterOptionalString.write(value.`title`, buf)
     }
 }
 
@@ -11929,6 +11987,34 @@ public object FfiConverterOptionalSequenceTypeCoreEdit: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceInt: FfiConverterRustBuffer<List<kotlin.Int>> {
+    override fun read(buf: ByteBuffer): List<kotlin.Int> {
+        val len = buf.getInt()
+        return List<kotlin.Int>(len) {
+            FfiConverterInt.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.Int>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterInt.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.Int>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterInt.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceDouble: FfiConverterRustBuffer<List<kotlin.Double>> {
     override fun read(buf: ByteBuffer): List<kotlin.Double> {
         val len = buf.getInt()
@@ -12087,6 +12173,34 @@ public object FfiConverterSequenceTypeCoreEpisodeRow: FfiConverterRustBuffer<Lis
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeCoreEpisodeRow.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeCoreNoteTime: FfiConverterRustBuffer<List<CoreNoteTime>> {
+    override fun read(buf: ByteBuffer): List<CoreNoteTime> {
+        val len = buf.getInt()
+        return List<CoreNoteTime>(len) {
+            FfiConverterTypeCoreNoteTime.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<CoreNoteTime>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeCoreNoteTime.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<CoreNoteTime>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeCoreNoteTime.write(it, buf)
         }
     }
 }
@@ -12408,11 +12522,29 @@ public object FfiConverterSequenceSequenceTypeCoreSqlValue: FfiConverterRustBuff
     )
     }
 
+ fun `coreMatchingPodcasts`(`query`: kotlin.String, `titles`: List<kotlin.String>): List<kotlin.Int> {
+            return FfiConverterSequenceInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_matching_podcasts(
+        FfiConverterString.lower(`query`),FfiConverterSequenceString.lower(`titles`),_status)
+}
+    )
+    }
+
  fun `coreMinimumProtocolVersion`(`tag`: kotlin.String): kotlin.Long? {
             return FfiConverterOptionalLong.lift(
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_minimum_protocol_version(
         FfiConverterString.lower(`tag`),_status)
+}
+    )
+    }
+
+ fun `coreNoteTimes`(`text`: kotlin.String, `duration`: kotlin.Double?): List<CoreNoteTime> {
+            return FfiConverterSequenceTypeCoreNoteTime.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_podlist_core_ffi_fn_func_core_note_times(
+        FfiConverterString.lower(`text`),FfiConverterOptionalDouble.lower(`duration`),_status)
 }
     )
     }

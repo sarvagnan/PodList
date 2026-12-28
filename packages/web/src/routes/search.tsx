@@ -3,7 +3,10 @@ import { createFileRoute, useRouter } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { ChevronRight, Search as SearchIcon, X } from "lucide-react"
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react"
-import { filterEpisodesAtom } from "../app/data.ts"
+import { Mentions } from "@podlist/domain"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
+import { PodcastLink } from "../components/episodes/PodcastLink.tsx"
+import { filterEpisodesAtom, subscriptionsAtom } from "../app/data.ts"
 import { useCanEdit } from "../app/hooks.ts"
 import { BulkBar } from "../components/episodes/BulkBar.tsx"
 import { DetailColumn } from "../components/episodes/DetailColumn.tsx"
@@ -214,6 +217,23 @@ function SearchPage() {
     return () => clearTimeout(timer)
   }, [words, q])
   const effectiveWords = words === "" || words === q ? words : debouncedWords
+  const subscriptions = usePagedItems(
+    AsyncResult.getOrElse(useAtomValue(subscriptionsAtom), () => [])
+  )
+  const { more, loading, error, loadMore } = subscriptions
+  useEffect(() => {
+    if (effectiveWords && more && !loading && !error) loadMore()
+  }, [effectiveWords, more, loading, error, loadMore])
+  const podcasts = useMemo(() => {
+    if (!words) return []
+    const titles = subscriptions.items.map((s) => s.title)
+    const indices = getCoreWasm()?.call<number[]>("matching_podcasts", { query: words, titles })
+    if (indices) return indices.map((i) => subscriptions.items[i]!)
+    const terms = Mentions.fold(words).split(/\s+/)
+    return subscriptions.items.filter((s) =>
+      terms.every((term) => Mentions.fold(s.title).includes(term))
+    )
+  }, [words, subscriptions.items])
   const resultWords = useDeferredValue(effectiveWords)
   const refinement = useMemo(
     () =>
@@ -402,6 +422,18 @@ function SearchPage() {
               />
             </div>
             {/* What is searched stays in view; the count joins it once there are words. */}
+            {podcasts.length > 0 && (
+              <section className="mt-3">
+                <h2 className="text-small font-semibold">Podcasts</h2>
+                <ul className="max-h-36 overflow-y-auto">
+                  {podcasts.map((s) => (
+                    <li key={s.id} className="py-2">
+                      <PodcastLink podcast={s.title} subscriptionId={s.id} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             <p id={`${id}-count`} className="mt-2 text-small text-muted-foreground">
               <span aria-live="polite">{active && ready ? `${count} · ` : ""}</span>
               Every word must appear in the title, the show notes or the podcast’s name.
@@ -438,7 +470,7 @@ function SearchPage() {
               Type words above, or narrow by Played, Podcasts, Length and more with Refine.
             </EmptyState>
           ) : ready && episodes.length === 0 ? (
-            <EmptyState title="Nothing matches">
+            <EmptyState title={podcasts.length ? "No matching Episodes" : "Nothing matches"}>
               Try fewer or different words{narrowed ? ", or set a condition back to Any" : ""}.
             </EmptyState>
           ) : (

@@ -400,7 +400,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).paneContent()) {
                 CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) {
-                    EpisodeDetail(detail, session, resolve = resolvePreview,
+                    EpisodeDetail(detail, session, returnToPodcast = { inspectingGuid = null }, resolve = resolvePreview,
                         actionsEnabled = !busy, actionBusy = resolvingGuid == inspected["guid"], actionError = {
                             episodeFailures[inspected["guid"]]?.let { (error, retry) ->
                                 EpisodeActionFailure(inspected["title"] as String, error, !busy, retry)

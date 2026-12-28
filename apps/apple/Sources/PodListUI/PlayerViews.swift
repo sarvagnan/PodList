@@ -319,7 +319,7 @@ private struct PlayerQueueControl: SwiftUI.View {
 
     var body: some SwiftUI.View {
         Button(action: open) {
-            PlayerPill(symbol: "music.note.list", value: queue?.compactCountText ?? "0 next", hovered: hovered)
+            PlayerPill(symbol: "music.note.list", value: queue?.compactCountText ?? "—", hovered: hovered)
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }

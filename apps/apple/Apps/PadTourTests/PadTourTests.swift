@@ -66,6 +66,20 @@ import XCTest
         super.tearDown()
     }
 
+    func testPodcastPickerKeepsSubscriptionsOutOfTheSidebar() {
+        launch("standalone")
+        XCTAssertFalse(sidebar("Science").exists)
+        XCTAssertFalse(sidebar("Design").exists)
+        button("Podcasts").tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), app.debugDescription)
+        field.tap()
+        field.typeText("sci")
+        button("Science").tap()
+        XCTAssertTrue(app.navigationBars["Science"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(row("The ice telescope").exists)
+    }
+
     /// Sidebar, list and details show together and keep the selection across rotation.
     func testSidebarListAndDetailsSideBySide() {
         launch("standalone")

@@ -13,7 +13,7 @@ export type EpisodeAction =
       readonly playlistId: string
       readonly placement: "next" | "last"
     }
-  | { readonly _tag: "PlayNow"; readonly episodeId: string }
+  | { readonly _tag: "PlayNow"; readonly episodeId: string; readonly seconds?: number }
   // From the Episode's row in that Playlist's own list.
   | { readonly _tag: "PlayEntry"; readonly episodeId: string; readonly playlistId: string }
   | { readonly _tag: "Star"; readonly episodeId: string; readonly starred: boolean }

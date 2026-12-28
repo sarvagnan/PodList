@@ -151,11 +151,11 @@ struct PhoneEpisodeDetails: View {
     }
 
     private func seek(_ position: Double) {
-        guard let playback = app.playback, playback.displayedEpisodeID == episode.id else {
-            message = "Start this Episode to jump to a time in it."
-            return
+        if let playback = app.playback, playback.displayedEpisodeID == episode.id {
+            playback.seek(position)
+        } else {
+            Task { await app.editing?.add([episode.id], placement: .now, at: position) }
         }
-        playback.seek(position)
     }
 }
 

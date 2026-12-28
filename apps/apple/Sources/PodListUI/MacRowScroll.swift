@@ -21,11 +21,17 @@ struct MacRowScroll: NSViewRepresentable {
     var selectAll: (() -> Void)?
     var menuAtRow: ((Int, IndexSet) -> EpisodeTableContextMenu.Presentation?)?
     var feedPullApp: ApplicationModel?
+    /// A one-shot reveal independent of selection and saved reading anchors.
+    struct Center: Equatable {
+        let id: String
+        let request: Int
+    }
+    var center: Center?
 
     func makeNSView(context: Context) -> Probe { Probe() }
     func updateNSView(_ view: Probe, context: Context) {
         if view.titles != titles { view.typing = RowTypeSelection() }
-        view.ids = ids; view.anchor = anchor
+        view.ids = ids; view.anchor = anchor; view.center = center
         view.titles = titles; view.selection = selection; view.select = select
         view.reselect = reselect; view.activate = activate
         view.directCount = countRows; view.directID = idAtRow; view.directIndex = indexOfRow
@@ -64,6 +70,8 @@ struct MacRowScroll: NSViewRepresentable {
         private var inputMonitor: Any?
         private weak var table: NSTableView?
         private var observation: NSObjectProtocol?
+        var center: Center?
+        private var centered: Center?
         private var applied: RowAnchor?
         private var scheduled = false
         private var restoring = false
@@ -111,6 +119,32 @@ struct MacRowScroll: NSViewRepresentable {
             }
             guard let found, found.window != nil, let scrollView = found.enclosingScrollView else { return }
             let clip = scrollView.contentView
+            if let center {
+                guard centered != center, found.numberOfRows == rowCount, clip.bounds.height > 0,
+                      let index = rowIndex(center.id) else { return }
+                // The height of a distant row is initially an estimate. Reveal it
+                // first, then center the measured row after AppKit has laid it out.
+                centered = center
+                found.scrollRowToVisible(index)
+                DispatchQueue.main.async { [weak self, weak found] in
+                    guard let self, self.window != nil, self.center == center, let found,
+                          found.numberOfRows == self.rowCount, let index = self.rowIndex(center.id),
+                          let scroll = found.enclosingScrollView else { return }
+                    let clip = scroll.contentView
+                    // As rows become visible their estimates can change again.
+                    // Correct those shifts now, never on a later user scroll.
+                    for _ in 0..<3 {
+                        found.layoutSubtreeIfNeeded()
+                        var bounds = clip.bounds
+                        bounds.origin.y = found.rect(ofRow: index).midY - bounds.height / 2
+                        let origin = clip.constrainBoundsRect(bounds).origin
+                        guard abs(clip.bounds.minY - origin.y) > 1 else { break }
+                        clip.scroll(to: origin)
+                        scroll.reflectScrolledClipView(clip)
+                    }
+                }
+                return
+            }
             if table !== found {
                 stopObserving(); table = found; applied = nil
                 inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in

@@ -35,6 +35,9 @@ export const episodeActionAtom = runtime.fn(
         // Recorded once it may play here.
         const picked = yield* playback.pick({
           playlistId: action._tag === "PlayEntry" ? action.playlistId : before.activePlaylistId,
+          ...(action._tag === "PlayNow" && action.seconds !== undefined
+            ? { seconds: action.seconds }
+            : {}),
           episodeId: action.episodeId,
           changes: (state) => {
             const { playPlacement, playlistPlay } = playChoices.now()

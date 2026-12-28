@@ -20,10 +20,13 @@ const matches: Record<string, ReadonlyArray<typeof rice>> = {
 
 vi.mock("../app/hooks.ts", () => ({ useCanEdit: () => true }))
 vi.mock("../app/data.ts", () => ({
+  subscriptionsAtom: "subscriptions",
   filterEpisodesAtom: (query: string) => query
 }))
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (query: string) => {
+    if (query === "subscriptions")
+      return AsyncResult.success([{ id: "daily", title: "Café Daily" }])
     if (query === "") return AsyncResult.success([])
     const { filter } = JSON.parse(query) as Pick<ViewData, "filter">
     return AsyncResult.success(matches[filter.text ?? ""] ?? [])
@@ -95,6 +98,13 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   vi.useRealTimers()
+})
+
+it("links directly to a matching show with no matching episodes", async () => {
+  await render("/search?q=cafe")
+  const link = host.querySelector('a[href="/library/daily"]')
+  expect(link?.textContent).toBe("Café Daily")
+  expect(host.textContent).not.toContain("Nothing matches")
 })
 
 it("restores the address on Back and clears the results before removing q", async () => {

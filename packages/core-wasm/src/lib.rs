@@ -328,6 +328,28 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
             let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
             serde_json::to_string(&parse_json_chapters(&req.raw)).map_err(|e| e.to_string())
         }
+        "note_times" => {
+            #[derive(Deserialize)]
+            struct Request {
+                text: String,
+                duration: Option<f64>,
+            }
+            let req: Request = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            Ok(json!(podlist_core::domain::show_notes::timestamps(
+                &req.text,
+                req.duration
+            ))
+            .to_string())
+        }
+        "matching_podcasts" => {
+            #[derive(Deserialize)]
+            struct Request {
+                query: String,
+                titles: Vec<String>,
+            }
+            let req: Request = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            Ok(json!(mentions::matching_podcasts(&req.query, &req.titles)).to_string())
+        }
         "plain_show_notes" => {
             #[derive(Deserialize)]
             struct Req {

@@ -1524,6 +1524,28 @@ impl Client {
                     .child(div().flex_1())
                     .child(tools),
             )
+            .when(lib.scope == "all" && !lib.query.is_empty(), |s| {
+                let shows: Vec<_> = lib.items.iter().filter(|i| i.scope == "podcast").collect();
+                let names: Vec<_> = shows.iter().map(|i| i.name.clone()).collect();
+                let matches = podlist_core::domain::mentions::matching_podcasts(&lib.query, &names);
+                s.when(!matches.is_empty(), |s| {
+                    s.child(
+                        line()
+                            .id("matching-podcasts")
+                            .overflow_x_scroll()
+                            .px_5()
+                            .pb_2()
+                            .gap_2()
+                            .children(matches.into_iter().map(|index| {
+                                let show = shows[index as usize];
+                                let key = show.key.clone();
+                                p.button_with(("search-podcast", index as usize), show.name.clone())
+                                    .flex_none()
+                                    .on_click(move |_, _, _| send("browse", "podcast", &key, 0.))
+                            })),
+                    )
+                })
+            })
             .children(self.feed_refresh_line())
             .children(tabs)
     }

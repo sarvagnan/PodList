@@ -203,7 +203,8 @@ struct EpisodeInspector: SwiftUI.View {
                         LabeledContent("Length", value: podcastPreview.durationText)
                     }.macContentFont(.subheadline).labeledContentStyle(InspectorLabeledContentStyle())
                     Divider()
-                    InspectorShowNotes(description: podcastPreview.notes)
+                    Text("Show Notes").macContentFont(.headline)
+                    Text(Presentation.plainShowNotes(podcastPreview.notes)).textSelection(.enabled)
                 }
                 .padding(.vertical, 20).padding(.horizontal, InspectorLayout.horizontalInset).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -390,7 +391,15 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 Divider()
             }
             InspectorShowNotes(description: row.episode?.description,
-                               font: deferDetails ? InspectorLayout.notesFont : .body)
+                               duration: row.episode?.duration, font: deferDetails ? InspectorLayout.notesFont : .body) { seconds in
+                if let player = app.playback, player.displayedEpisodeID == row.id {
+                    player.seek(seconds)
+                } else {
+                    EditOrigin.start(origin) {
+                        await EpisodePlaybackAction.chapter(seconds, episodeID: row.id, app: app, started: startedPlayback)
+                    }
+                }
+            }
         } else {
             Text("Episode details will appear when Library sync catches up.").foregroundStyle(MacReadableSecondaryStyle())
         }
@@ -500,42 +509,37 @@ struct InspectorArtwork: SwiftUI.View {
 private struct InspectorShowNotes: SwiftUI.View {
     /// Nil while the selected Episode's detail is still being read.
     let description: String?
+    let duration: Double?
     var font = InspectorLayout.notesFont
-    @State private var prepared: (description: String, notes: String)?
+    let seek: (Double) -> Void
+    private struct Input: Equatable { let text: String?; let duration: Double? }
+    @State private var prepared: (Input, PlaybackShowNotes.Document)?
 
     var body: some SwiftUI.View {
-        let resolvedNotes: String? = if let description {
-            if let prepared, prepared.description == description {
-                prepared.notes
-            } else {
-                Presentation.cachedPlainShowNotes(description)
-            }
-        } else {
-            nil
-        }
+        let input = Input(text: description, duration: duration)
         VStack(alignment: .leading, spacing: 8) {
             Text("Show Notes").macContentFont(.headline)
-            if let resolvedNotes {
-                Text(resolvedNotes.isEmpty ? "No show notes" : resolvedNotes)
-                    .macContentFont(font).lineSpacing(3)
-                    .textSelection(.enabled)
+            if let (key, document) = prepared, key == input {
+                if document.sections.isEmpty { Text("No show notes") }
+                ForEach(document.sections) { section in
+                    Text(section.text).macContentFont(font).lineSpacing(3).textSelection(.enabled)
+                }.environment(\.openURL, OpenURLAction { url in
+                    if let web = ShareLinks.web(url.absoluteString) { return .systemAction(web) }
+                    return document.activate(url, seek: seek, scroll: { _ in }, resource: { _ in }) ? .handled : .discarded
+                })
             } else {
                 InspectorPendingSection(label: "Preparing Show Notes")
             }
         }
-        .task(id: description) {
+        .task(id: input) {
             guard let description else { return }
-            if let cached = Presentation.cachedPlainShowNotes(description) {
-                if prepared?.description != description { prepared = (description, cached) }
-                return
-            }
-            let notes = await Self.prepare(description)
-            if !Task.isCancelled { prepared = (description, notes) }
+            let notes = await Self.prepare(description, duration)
+            if !Task.isCancelled { prepared = (input, notes) }
         }
     }
 
-    @concurrent private static func prepare(_ description: String) async -> String {
-        Presentation.plainShowNotes(description)
+    @concurrent private static func prepare(_ description: String, _ duration: Double?) async -> PlaybackShowNotes.Document {
+        PlaybackShowNotes.document(description, duration: duration)
     }
 }
 
