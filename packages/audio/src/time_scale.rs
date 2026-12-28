@@ -507,14 +507,23 @@ mod hybrid_tests {
 
     #[test]
     fn fast_joins_are_opt_in_and_block_independent() {
-        let input: Vec<_> = (0..48_000)
+        // Miri can exercise several joins at each speed in 200 ms of 8 kHz audio.
+        check_fast_joins(8_000, 1_600);
+        #[cfg(not(miri))]
+        check_fast_joins(48_000, 48_000);
+    }
+
+    fn check_fast_joins(rate: u32, frames: usize) {
+        let period = rate as f32 / 200.;
+        let input: Vec<_> = (0..frames)
             .flat_map(|i| {
-                let value = (i as f32 * 2. * PI / 240.).sin() * (0.5 + i as f32 / 120000.);
+                let value =
+                    (i as f32 * 2. * PI / period).sin() * (0.5 + i as f32 / (2.5 * frames as f32));
                 [value, value * 0.8]
             })
             .collect();
         let run = |speed, block, hybrid| {
-            let mut scaler = WsolaTimeScaler::new(48000, speed);
+            let mut scaler = WsolaTimeScaler::new(rate, speed);
             if hybrid {
                 scaler.set_experimental_hybrid(true);
             }
