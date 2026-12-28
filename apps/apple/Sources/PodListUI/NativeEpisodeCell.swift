@@ -395,7 +395,9 @@ private final class NativeTitleTextContainer: NSView {
         super.layout()
         let width = max(0, bounds.width)
         let linkY = max(0, bounds.height - Self.linkHeight)
-        let titleY = max(0, linkY - Self.titleHeight - 1)
+        // AppKit extends both accessibility frames one point into the gap.
+        let gap: CGFloat = usesPodcastButton ? 3 : 1
+        let titleY = max(0, linkY - Self.titleHeight - gap)
         titleLabel.frame = NSRect(x: 0, y: titleY, width: width, height: min(linkY, Self.titleHeight))
         let subY = linkY + (Self.linkHeight - Self.subtitleHeight) / 2
         let isRTL = userInterfaceLayoutDirection == .rightToLeft
