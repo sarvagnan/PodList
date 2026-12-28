@@ -1492,8 +1492,11 @@ struct LibraryToolbarSearch: SwiftUI.View {
                 }
             if !text.isEmpty {
                 Button {
+                    // The toolbar removes this button when the query clears.
+                    // Reclaim focus after AppKit updates its key-view loop.
+                    focused = false
                     text = ""
-                    focused = true
+                    DispatchQueue.main.async { focused = true }
                 } label: {
                     if compact {
                         Image(systemName: "xmark.circle.fill").frame(width: 20, height: 24)
