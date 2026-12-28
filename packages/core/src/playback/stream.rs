@@ -116,6 +116,35 @@ impl AudioInput {
 pub(super) struct Arrival(Arc<Loader>);
 
 impl Arrival {
+    pub fn index_key(&self) -> Option<super::seek_index::Key> {
+        self.0.index_key()
+    }
+
+    pub fn extend_index(&self, index: &mut super::seek_index::Index, target: u64) {
+        use std::time::{Duration, Instant};
+
+        // One budget for the entire seek, including waits between batches.
+        const SCAN: u64 = 8 * 1024 * 1024;
+        let deadline = Instant::now() + Duration::from_millis(150);
+        let Some(start) = index.missing_before(target) else {
+            return;
+        };
+        let first = start / CHUNK_SIZE;
+        while let Some(at) = index.missing_before(target) {
+            let chunk = at / CHUNK_SIZE;
+            if chunk - first >= SCAN / CHUNK_SIZE {
+                break;
+            }
+            let Some(bytes) = self.0.for_index(at, deadline) else {
+                break;
+            };
+            index.observe(chunk * CHUNK_SIZE, &bytes);
+            if index.missing_before(target) == Some(at) {
+                break;
+            }
+        }
+    }
+
     /// The rest is still on its way, and can't be asked for sooner.
     pub fn is_arriving(&self) -> bool {
         self.0.is_arriving()

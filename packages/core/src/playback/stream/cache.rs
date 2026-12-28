@@ -125,6 +125,10 @@ pub(super) struct Held {
 }
 
 impl StreamCache {
+    pub(super) fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
     /// Touches no disk until something is streamed, except to delete an earlier run's audio.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self::with_free_space(root, free_space)

@@ -249,3 +249,52 @@ fn reset_forgets_everything_already_played() {
         }
     }
 }
+
+#[test]
+fn both_modes_bound_lookahead_and_flush_to_exact_length() {
+    for rate in [8_000, 11_025, 48_000, 192_000] {
+        let input = source(rate, 1.003, 220.);
+        for hybrid in [false, true] {
+            for speed in [1.5, 2., 2.35, 2.5, 3.] {
+                let mut scaler = WsolaTimeScaler::new(rate, speed);
+                scaler.set_experimental_hybrid(hybrid);
+                let reserve = scaler.reserve_frames();
+                let (body, tail) = input.split_at(input.len() - reserve * 2);
+                let mut out = Vec::new();
+                for block in body.chunks(226) {
+                    scaler.process(block, &mut out);
+                    let held = scaler.buffered_frames();
+                    let what = format!("{rate} Hz {speed}x hybrid={hybrid} held={held}");
+                    assert!((held as f64) < ms(rate, 50.), "{what}");
+                    assert!(((held + reserve) as f64) <= ms(rate, 120.), "{what}");
+                }
+                scaler.finish(tail, &mut out);
+                assert_eq!(
+                    out.len() / 2,
+                    (input.len() as f64 / 2. / speed).round() as usize
+                );
+                assert_eq!(out.last(), input.last());
+            }
+        }
+    }
+}
+
+#[test]
+fn returning_to_normal_speed_waits_for_a_late_low_pitch_tail() {
+    let rate = 192_000;
+    let input: Vec<_> = (0..30_000)
+        .flat_map(|i| [(LEVEL * (2.0 * PI * i as f64 * 82. / rate as f64).sin()) as f32; 2])
+        .collect();
+    // Four hops leave the matched tail beyond the normal 1x search.
+    // Splitting the next packet must not truncate the crossfade.
+    let at = 4609 + 3 * 3072;
+    let changes = [(at, 1.), (at + 1279, 2.)];
+    let run = |blocks: &[usize]| {
+        let mut scaler = WsolaTimeScaler::new(rate, 1.5);
+        play(&mut scaler, &input, blocks, &changes).0
+    };
+    let whole = run(&[usize::MAX]);
+    let split = run(&[at, 1023, 256]);
+    assert_eq!(whole.len(), split.len());
+    assert!(whole == split);
+}

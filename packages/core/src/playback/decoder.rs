@@ -104,6 +104,8 @@ pub struct AudioDecoder {
     reserve: Vec<f32>,
     /// Output-rate frames in the scaler and `reserve` that no output played yet.
     scaling: Timeline,
+    /// Kept output-rate frames reached by the last scaler mark since seek.
+    scaled_through: f64,
     spans: Vec<SourceSpan>,
     resample_phase: f64,
     last_frame: [f32; 2],
@@ -129,7 +131,10 @@ impl AudioDecoder {
         if let Some(gain) = gain.as_mut().filter(|_| dsp_effects.normalize) {
             gain.want();
         }
-        let scaler = WsolaTimeScaler::new(output_rate, speed);
+        let mut scaler = WsolaTimeScaler::new(output_rate, speed);
+        scaler.set_experimental_hybrid(
+            std::env::var_os("PODLIST_EXPERIMENTAL_HYBRID_SPEECH").is_some_and(|s| s == "1"),
+        );
 
         Ok(Self {
             demuxer,
@@ -148,6 +153,7 @@ impl AudioDecoder {
             undecided: Timeline::default(),
             reserve: Vec::new(),
             scaling: Timeline::default(),
+            scaled_through: 0.,
             spans: Vec::new(),
             resample_phase: 0.0,
             last_frame: [0.0, 0.0],
@@ -259,6 +265,7 @@ impl AudioDecoder {
         self.undecided.reset(self.position_seconds);
         self.reserve.clear();
         self.scaling.reset(self.position_seconds);
+        self.scaled_through = 0.;
         self.spans.clear();
         Ok(self.position_seconds)
     }
@@ -396,50 +403,50 @@ impl AudioDecoder {
         }
 
         // Apply WSOLA pitch-preserving speed scaling to all but the reserve.
-        let before = out.len();
         self.reserve.append(&mut processed);
         let reserved = self.scaler.reserve_frames() * 2;
         let ready = self.reserve.len().saturating_sub(reserved);
         self.scaler.process(&self.reserve[..ready], out);
         self.reserve.drain(..ready);
 
-        let frames = ((out.len() - before) / 2) as f64;
-        // The clock never passes the audio that the scaler was given.
-        let given = self.scaling.frames() - (self.reserve.len() / 2) as f64;
-        let speed = self.scaler.speed();
-        let consumed = if (speed - 1.0).abs() < 1e-3 {
-            given
-        } else {
-            // The scaler keeps less than 50 ms of input between calls, so the
-            // clock cannot drift however it rounds its steps.
-            (frames * speed)
-                .max(given - self.output_rate as f64 * 0.05)
-                .min(given)
-        };
-        self.record_output(frames, consumed);
+        self.record_output(false);
     }
 
-    /// `frames` of output played `consumed` frames of the scaler's input.
-    fn record_output(&mut self, frames: f64, consumed: f64) {
-        if frames <= 0.0 {
-            return;
-        }
-        if consumed <= 0.0 {
-            let at = self.scaling.position();
-            self.spans.push(SourceSpan {
-                frames,
-                start: at,
-                end: at,
+    /// Follow each join back through the kept audio. A packet may span
+    /// several joins, each with its own local speed, and removed pauses.
+    fn record_output(&mut self, finishing: bool) {
+        let marks = self.scaler.marks();
+        let mut done = 0;
+        for (i, mark) in marks.iter().enumerate() {
+            let frames = (mark.output - done) as f64;
+            done = mark.output;
+            // Resampling can leave a fractional source frame at EOF.
+            let available = self.scaling.frames();
+            let consumed = if finishing && i + 1 == marks.len() {
+                available
+            } else {
+                (mark.input as f64 - self.scaled_through)
+                    .max(0.)
+                    .min(available)
+            };
+            self.scaled_through += consumed;
+            if consumed <= 0. {
+                let at = self.scaling.position();
+                self.spans.push(SourceSpan {
+                    frames,
+                    start: at,
+                    end: at,
+                });
+                continue;
+            }
+            let stretch = frames / consumed;
+            self.scaling.take(consumed, |span| {
+                self.spans.push(SourceSpan {
+                    frames: span.frames * stretch,
+                    ..span
+                });
             });
-            return;
         }
-        let stretch = frames / consumed;
-        self.scaling.take(consumed, |span| {
-            self.spans.push(SourceSpan {
-                frames: span.frames * stretch,
-                ..span
-            });
-        });
     }
 
     fn release_held(&mut self, out: &mut Vec<f32>) {
@@ -454,11 +461,9 @@ impl AudioDecoder {
     /// file, so the output ends on its last sample at its last source time.
     fn finish(&mut self, out: &mut Vec<f32>) {
         self.release_held(out);
-        let before = out.len();
         self.scaler.finish(&self.reserve, out);
         self.reserve.clear();
-        let frames = ((out.len() - before) / 2) as f64;
-        self.record_output(frames, self.scaling.frames());
+        self.record_output(true);
     }
 
     fn resample_stereo(&mut self, input: &[f32], in_rate: u32, out_rate: u32) -> Vec<f32> {

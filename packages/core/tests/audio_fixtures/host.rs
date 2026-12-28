@@ -156,6 +156,10 @@ fn respond(
 pub struct Dir(PathBuf);
 
 impl Dir {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
     pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("podlist-audio-{}", unique()));
         std::fs::create_dir_all(&dir).unwrap();

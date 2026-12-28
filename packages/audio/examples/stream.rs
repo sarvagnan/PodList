@@ -28,6 +28,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pcm: Vec<f32> = words.iter().map(|b| f32::from_le_bytes(*b)).collect();
 
     let mut renderer = Renderer::new(rate.parse()?, 2).ok_or("unsupported rate")?;
+    renderer.set_experimental_hybrid(
+        env::var_os("PODLIST_EXPERIMENTAL_HYBRID_SPEECH").is_some_and(|value| value == "1"),
+    );
     renderer.set_speed(speed.parse()?);
     renderer.set_trim(trim.parse()?);
     let mut out = Vec::new();

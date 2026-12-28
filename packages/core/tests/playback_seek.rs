@@ -37,8 +37,12 @@ fn fault(expected: &[f32], at: usize, heard: &[f32]) -> Option<(isize, usize)> {
 fn check(name: &str, decoder: &mut AudioDecoder, whole: &[f32], rate: u32, targets: &[f64]) {
     let ms = |samples: f64| samples * 1000.0 / f64::from(rate);
     for &target in targets {
+        let start = Instant::now();
         let landed = decoder.seek(target).unwrap();
-        let heard = Heard::of(decoder, COMPARED);
+        let mut heard = Heard::default();
+        while heard.samples.is_empty() && heard.take(decoder).unwrap() {}
+        let first_pcm = start.elapsed();
+        while heard.samples.len() < COMPARED && heard.take(decoder).unwrap() {}
         let at = (landed * f64::from(rate)).round() as usize;
         let off = (landed - target) * 1000.0;
         let result = fault(whole, at, &heard.samples);
@@ -48,6 +52,15 @@ fn check(name: &str, decoder: &mut AudioDecoder, whole: &[f32], rate: u32, targe
             "{name} to {target}: (shift, wrong samples)"
         );
         assert!(off.abs() <= ms(1.0), "{name} to {target}: {off} ms away");
+        if std::env::var_os("PODLIST_SEEK_TRACE").is_some_and(|s| s == "1") {
+            println!(
+                "podlist-reference {}",
+                serde_json::json!({
+                    "fixture": name, "target_s": target, "verified_first_pcm_ms": first_pcm.as_secs_f64() * 1e3,
+                    "compared_frames": heard.samples.len()
+                })
+            );
+        }
         // The clock runs on from there with every sample.
         for sample in [0, 1, 5_000, COMPARED - 1] {
             let time = landed + sample as f64 / f64::from(rate);
@@ -447,4 +460,35 @@ fn the_clock_does_not_jump_at_a_chapter_or_the_next_track() {
         "b",
         2.345,
     );
+}
+
+#[test]
+fn re_opened_downloads_play_the_same_pcm_as_uninterrupted_playback() {
+    use podlist_core::playback::AudioInput;
+    let dir = Dir::new();
+    for (name, bytes) in [
+        ("mpeg", repeated(untagged(MPEG1), 6)),
+        ("aac", repeated(ADTS, 6)),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let whole = Heard::of(&mut open(memory(&bytes), 44_100).unwrap(), usize::MAX);
+        for _ in 0..2 {
+            let mut decoder = open(
+                AudioInput::LocalFile {
+                    path: path.clone(),
+                    hint: None,
+                },
+                44_100,
+            )
+            .unwrap();
+            check(
+                name,
+                &mut decoder,
+                &whole.samples,
+                44_100,
+                &[23.5, 14.8, 1.5, 25.1],
+            );
+        }
+    }
 }

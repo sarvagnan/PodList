@@ -1,6 +1,7 @@
 //! Portable audio playback engine: Symphonia + `podlist-audio` DSP + WSOLA + `cpal`
 //! output + sleep timer + chapter tracking + OS media controls.
 
+mod seek_trace;
 mod worker;
 
 use super::decoder::DecoderError;
@@ -313,6 +314,7 @@ fn can_run_dry(loaded: Option<Loaded>) -> bool {
 }
 
 struct SharedAudioBuffer {
+    trace: seek_trace::Trace,
     samples: VecDeque<f32>,
     /// Source time of `samples`, so the Position is the audio being heard.
     timeline: Timeline,
@@ -329,11 +331,17 @@ struct SharedAudioBuffer {
 impl SharedAudioBuffer {
     /// Drop queued audio and continue from `position`.
     fn restart(&mut self, position: f64) {
+        self.trace.cancel();
         self.samples.clear();
         self.timeline.reset(position);
     }
 
     fn append(&mut self, samples: &[f32], spans: &[SourceSpan]) {
+        if !samples.is_empty()
+            && let Some(pending) = &mut self.trace.pending
+        {
+            pending.first_pcm.get_or_insert_with(Instant::now);
+        }
         self.samples.extend(samples);
         for &span in spans {
             self.timeline.push(span);
@@ -351,7 +359,7 @@ impl SharedAudioBuffer {
     }
 
     /// Fill one request of the output device.
-    fn render(&mut self, data: &mut [f32], channels: usize) {
+    fn render(&mut self, data: &mut [f32], channels: usize, rate: u32, predicted: Option<Instant>) {
         self.last_render = Instant::now();
         let wanted = data.len() / channels;
         // Asked for while paused too, so the size is known before playback.
@@ -360,7 +368,16 @@ impl SharedAudioBuffer {
             data.fill(0.0);
             return;
         }
+        let start = self.timeline.position();
         let ready = self.advance(wanted);
+        if ready > 0 {
+            self.trace.supplied(
+                start,
+                self.last_render,
+                "device",
+                predicted.map(|at| at.saturating_duration_since(self.last_render)),
+            );
+        }
         for (i, frame) in data.chunks_mut(channels).enumerate() {
             if i >= ready {
                 frame.fill(0.0);
@@ -376,6 +393,8 @@ impl SharedAudioBuffer {
                 *extra = 0.0;
             }
         }
+        self.trace
+            .rendered(&data[..ready * channels], channels, rate, predicted);
     }
 }
 
@@ -430,6 +449,7 @@ impl PlaybackEngine {
     /// order the worker takes the commands. An event carries the number of the
     /// last one taken, so a lower number means it was said before this command.
     pub fn send(&self, cmd: PlaybackCommand) -> u64 {
+        let sent_at = Instant::now();
         // Held while queueing: two handles must not swap number and place.
         let mut sent = self
             .line
@@ -437,7 +457,10 @@ impl PlaybackEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *sent += 1;
-        let _ = self.line.messages.send(Message::Command(*sent, cmd));
+        let _ = self
+            .line
+            .messages
+            .send(Message::Command(*sent, cmd, sent_at));
         *sent
     }
 }
@@ -467,6 +490,7 @@ impl OutputHandle {
             shared: Arc::new(Mutex::new(SharedAudioBuffer {
                 samples: VecDeque::with_capacity(48_000 * 4),
                 timeline: Timeline::default(),
+                trace: Default::default(),
                 stop_at: None,
                 request: 0,
                 playing: false,
@@ -495,12 +519,18 @@ impl OutputHandle {
         let stream = device
             .build_output_stream(
                 &config.into(),
-                move |data: &mut [f32], _| {
+                move |data: &mut [f32], info| {
+                    let callback = Instant::now();
                     let Ok(mut state) = buffer.lock() else {
                         data.fill(0.0);
                         return;
                     };
-                    state.render(data, channels);
+                    let at = info.timestamp();
+                    let predicted = at
+                        .playback
+                        .duration_since(&at.callback)
+                        .and_then(|d| callback.checked_add(d));
+                    state.render(data, channels, sample_rate, predicted);
                 },
                 move |error| {
                     errors.lock().unwrap_or_else(PoisonError::into_inner).error = Some(error);
@@ -516,7 +546,7 @@ impl OutputHandle {
 }
 
 enum Message {
-    Command(u64, PlaybackCommand),
+    Command(u64, PlaybackCommand, Instant),
     /// From the numbered worker, which may not be the current one any more.
     Worker(u64, Outcome),
     /// Every handle to the engine is gone.
@@ -577,6 +607,7 @@ struct PendingSeek {
     sent: bool,
     /// The listener saw where this goes.
     shown: bool,
+    trace: Option<seek_trace::Seek>,
     /// It goes back from another seek, which failed with this.
     failure: Option<String>,
 }
@@ -585,7 +616,8 @@ struct PendingSeek {
 struct Player {
     inbox: Receiver<Message>,
     /// Commands that came while a local load or seek was still under way.
-    held: VecDeque<(u64, PlaybackCommand)>,
+    held: VecDeque<(u64, PlaybackCommand, Instant)>,
+    trace_seeks: bool,
     /// For the workers.
     sender: Sender<Message>,
     events: async_channel::Sender<PlaybackEvent>,
@@ -643,6 +675,7 @@ impl Player {
         let now = Instant::now();
         Self {
             inbox,
+            trace_seeks: std::env::var_os("PODLIST_SEEK_TRACE").is_some_and(|s| s == "1"),
             held: VecDeque::new(),
             sender,
             events,
@@ -689,9 +722,8 @@ impl Player {
                 self.snapshot.position = position;
             }
             match message {
-                Some(Message::Command(number, command)) => {
-                    self.snapshot.command = number;
-                    if !self.obey(command) {
+                Some(Message::Command(number, command, sent)) => {
+                    if !self.accept(number, command, sent) {
                         self.media_controls.clear();
                         break;
                     }
@@ -706,21 +738,48 @@ impl Player {
             }
             self.pass();
         }
+        self.flush_seek_trace();
         self.leave_worker(true);
+    }
+
+    fn accept(&mut self, number: u64, command: PlaybackCommand, sent: Instant) -> bool {
+        let trace = self.trace_seeks
+            && self.playing
+            && matches!(
+                command,
+                PlaybackCommand::Seek(_)
+                    | PlaybackCommand::Skip(_)
+                    | PlaybackCommand::JumpChapter(_)
+            );
+        let received = Instant::now();
+        self.snapshot.command = number;
+        let keep_running = self.obey(command);
+        if trace
+            && let Some(seek) = &mut self.seek
+            && seek.asked >= received
+        {
+            seek.trace = Some(seek_trace::Seek {
+                command: number,
+                target: seek.target,
+                sent,
+                received,
+            });
+        }
+        keep_running
     }
 
     fn next_message(&mut self) -> Option<Message> {
         let settling = self.is_settling();
-        if !settling && let Some((number, command)) = self.held.pop_front() {
-            return Some(Message::Command(number, command));
+        if !settling && let Some((number, command, sent)) = self.held.pop_front() {
+            return Some(Message::Command(number, command, sent));
         }
         let message = match self.patience() {
             Some(limit) => self.inbox.recv_timeout(limit).ok(),
             None => self.inbox.recv().ok(),
         };
         match message {
-            Some(Message::Command(number, command)) if settling => {
-                self.held.push_back((number, command));
+            Some(Message::Command(number, command, sent)) if settling => {
+                self.held.push_back((number, command, sent));
                 None
             }
             message => message,
@@ -795,6 +854,14 @@ impl Player {
 
     /// Start or stop the output, as the listener or the end of something wants.
     fn set_playing(&mut self, playing: bool) {
+        if !playing {
+            // A paused interval invalidates the latency even if playback
+            // resumes before the worker reports its landing.
+            if let Some(seek) = &mut self.seek {
+                seek.trace = None;
+            }
+            self.output().trace.cancel();
+        }
         self.playing = playing;
         self.enable_output();
         (self.dry, self.stalled) = (None, false);
@@ -992,6 +1059,7 @@ impl Player {
         self.seek = Some(PendingSeek {
             target,
             before,
+            trace: None,
             asked: now,
             sent: false,
             shown: false,
@@ -1190,6 +1258,7 @@ impl Player {
 
     /// The worker is at `position` and decodes from there.
     fn landed(&mut self, position: f64) {
+        let trace = self.seek.as_ref().and_then(|s| s.trace);
         let failure = self.seek.take().and_then(|seek| seek.failure);
         if std::mem::take(&mut self.loading) {
             (self.dry, self.stalled) = (None, false);
@@ -1206,6 +1275,14 @@ impl Player {
             self.move_to(position);
         }
         self.lead.interrupt();
+        if let Some(request) = trace.filter(|_| failure.is_none() && self.playing) {
+            self.output().trace.pending = Some(seek_trace::PendingOutput {
+                request,
+                landed: Instant::now(),
+                approximate: self.snapshot.position_approximate,
+                first_pcm: None,
+            });
+        }
         self.enable_output();
         self.last_virtual_tick = Instant::now();
         match failure {
@@ -1336,8 +1413,25 @@ impl Player {
         (self.skip_outro > 0. && known).then_some(duration - self.skip_outro)
     }
 
+    fn flush_seek_trace(&self) {
+        if !self.trace_seeks {
+            return;
+        }
+        let (completed, signal) = {
+            let mut output = self.output();
+            (output.trace.completed.take(), output.trace.signal.take())
+        };
+        if let Some(measurement) = completed {
+            measurement.log();
+        }
+        if let Some(signal) = signal {
+            signal.log();
+        }
+    }
+
     /// Everything that time brings: the clock, sleep, the end and the next audio.
     fn pass(&mut self) {
+        self.flush_seek_trace();
         self.pursue_seek();
         let outro = self.outro();
         // Whichever comes first.
@@ -1359,7 +1453,11 @@ impl Player {
                 self.last_virtual_tick = Instant::now();
                 let consume = (elapsed.as_secs_f64() * self.output.sample_rate as f64) as usize;
                 let mut b = self.output();
+                let start = b.timeline.position();
                 let frames = b.advance(consume);
+                if frames > 0 {
+                    b.trace.supplied(start, Instant::now(), "virtual", None);
+                }
                 b.samples.drain(..frames * 2);
             }
         } else {
@@ -1542,6 +1640,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trace_waits_for_new_audio_and_distinguishes_silence_from_signal() {
+        let rig = Rig::new(Supply::Local, 48_000, 512, 1., 1.);
+        let mut b = rig.shared();
+        let sent = Instant::now();
+        let request = seek_trace::Seek {
+            sent,
+            received: sent,
+            target: 0.25,
+            command: 7,
+        };
+        let arm = || seek_trace::PendingOutput {
+            request,
+            landed: sent,
+            approximate: false,
+            first_pcm: None,
+        };
+        b.trace.pending = Some(arm());
+        b.restart(0.25);
+        assert!(b.trace.pending.is_none());
+        b.trace.pending = Some(arm());
+        let predicted = sent + Duration::from_millis(50);
+        let mut out = [1.; 96];
+        b.render(&mut out, 2, 48000, Some(predicted));
+        assert!(b.trace.completed.is_none() && out.iter().all(|s| *s == 0.));
+        let mut pcm = [0.; 192];
+        pcm[144] = 0.25;
+        b.append(
+            &pcm,
+            &[SourceSpan {
+                frames: 96.,
+                start: 0.25,
+                end: 0.252,
+            }],
+        );
+        b.render(&mut out, 2, 48000, Some(predicted));
+        assert!(b.trace.completed.take().is_some() && b.trace.signal.is_none());
+        b.render(
+            &mut out,
+            2,
+            48000,
+            Some(predicted + Duration::from_millis(1)),
+        );
+        assert_eq!(out[48], 0.25);
+        let Some(signal) = b.trace.signal.take() else {
+            panic!("no signal")
+        };
+        assert_eq!(signal.command, 7);
+        assert_eq!(
+            signal.predicted,
+            Some(predicted + Duration::from_micros(1500))
+        );
+    }
+
     /// The worker's refills against an output device, on a simulated clock.
     struct Rig {
         decoder: AudioDecoder,
@@ -1570,6 +1722,7 @@ mod tests {
                 shared: Mutex::new(SharedAudioBuffer {
                     samples: VecDeque::new(),
                     timeline: Timeline::default(),
+                    trace: Default::default(),
                     stop_at: None,
                     request: 0,
                     playing: true,
@@ -1601,7 +1754,7 @@ mod tests {
             while (self.requests * self.request) as f64 <= self.clock * self.rate as f64 {
                 self.requests += 1;
                 let before = self.shared().samples.len();
-                self.shared().render(&mut data, 2);
+                self.shared().render(&mut data, 2, self.rate, None);
                 let played = before - self.shared().samples.len();
                 assert!(data[played..].iter().all(|&s| s == 0.0));
                 self.heard.extend(&data[..played]);
@@ -1829,6 +1982,100 @@ mod tests {
             chapters: Vec::new(),
             autoplay: true,
         }
+    }
+
+    #[test]
+    fn seek_trace_excludes_pauses_before_the_worker_lands() {
+        for initially_playing in [true, false] {
+            let (sender, inbox) = channel();
+            let (events, _heard) = async_channel::unbounded();
+            let mut player = Player::new(inbox, sender, events, true, Arc::new(NoopMediaControls));
+            player.trace_seeks = true;
+            player.source = Some(Source {
+                input: speech(44100, 2.),
+                stream: None,
+                settings: ResolvedAudioSettings::default(),
+            });
+            player.set_playing(initially_playing);
+            player.accept(1, PlaybackCommand::Seek(1.), Instant::now());
+            assert_eq!(
+                player.seek.as_ref().is_some_and(|s| s.trace.is_some()),
+                initially_playing
+            );
+            if initially_playing {
+                player.accept(2, PlaybackCommand::Pause, Instant::now());
+            }
+            player.accept(3, PlaybackCommand::Play, Instant::now());
+            player.landed(1.);
+            assert!(player.playing && player.output().trace.pending.is_none());
+        }
+    }
+
+    /// Drive the real command queue, worker and mixer with a synthetic sink.
+    /// Validate every sample of the first callback against uninterrupted audio.
+    #[test]
+    fn sent_seek_reaches_the_correct_output_samples() -> Result<(), Box<dyn std::error::Error>> {
+        let (messages, inbox) = channel();
+        let (events, _heard) = async_channel::unbounded();
+        let engine = PlaybackEngine {
+            line: Arc::new(Line {
+                messages: messages.clone(),
+                sent: Mutex::default(),
+            }),
+        };
+        let (tx, rx) = channel();
+        let mut track = speech_track();
+        track.speed = 1.;
+        track.skip_outro = 0.;
+        let mut linear = AudioDecoder::open(track.input.clone(), 44100, 1., &track.audio_settings)?;
+        let mut expected = vec![];
+        let at = 44100 * 2;
+        while expected.len() < at + 512 && linear.decode_next_into(&mut expected)? {}
+        let thread = thread::spawn(move || {
+            let mut player =
+                Player::new(inbox, messages, events, true, Arc::new(NoopMediaControls));
+            player.trace_seeks = true;
+            player.output.sample_rate = 44100;
+            player.load(track);
+            // Use the device callback path without opening a physical stream.
+            player.output.device = Some(|| None);
+            let _ = tx.send(player.output.shared.clone());
+            player.run();
+        });
+        let buffer = rx.recv_timeout(Duration::from_secs(5))?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut requested = None;
+        let mut out = [0.; 512];
+        let mut verified = false;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_micros(5805));
+            let mut b = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+            if requested.is_none() && b.samples.len() >= out.len() {
+                requested = Some((Instant::now(), engine.send(PlaybackCommand::Seek(1.))));
+                continue;
+            }
+            let pending = b.trace.pending.as_ref().map(|p| p.request.command);
+            b.render(&mut out, 2, 44100, None);
+            if let Some((start, id)) = requested
+                && pending == Some(id)
+                && b.trace.completed.is_some()
+            {
+                let elapsed = start.elapsed();
+                assert_eq!(out[..], expected[at..at + out.len()]);
+                assert!(out.iter().any(|s| s.abs() >= 0.001));
+                println!(
+                    "podlist-reference {}",
+                    serde_json::json!({
+                        "route":"simulated_callback", "verified_output_ms": elapsed.as_secs_f64()*1000., "target_s":1., "compared_frames":256
+                    })
+                );
+                verified = true;
+                break;
+            }
+        }
+        engine.send(PlaybackCommand::Shutdown);
+        assert!(thread.join().is_ok() && verified);
+        Ok(())
     }
 
     #[test]

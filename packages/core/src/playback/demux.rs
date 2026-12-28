@@ -7,6 +7,7 @@
 use super::decoder::DecoderError;
 use super::frames::{self, Header, Kind, Run};
 use super::priming::{Recording, describes_first};
+use super::seek_index::{Index, Key};
 use super::seek_table::{Places, Tag};
 use super::stream::{Arrival, AudioInput};
 use super::trail::{Point, Trail};
@@ -45,16 +46,40 @@ const ANOTHER_FILE: f64 = 1.5;
 /// The end of a stream is counted when no more than this is left and all of it is here.
 const REST: u64 = 4 * 1024 * 1024;
 
+struct Reader {
+    media: Box<dyn MediaSource>,
+    position: u64,
+    index: Option<Index>,
+}
+
+impl Read for Reader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let n = self.media.read(bytes)?;
+        if let Some(index) = &mut self.index {
+            index.observe(self.position, &bytes[..n]);
+        }
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Reader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.position = self.media.seek(to)?;
+        Ok(self.position)
+    }
+}
+
 /// The bytes, for as many readers after each other as it takes.
 #[derive(Clone)]
 struct Source {
-    media: Arc<Mutex<Box<dyn MediaSource>>>,
+    media: Arc<Mutex<Reader>>,
     /// Without this Symphonia reads on from where it is, and never looks at the end.
     seekable: Arc<AtomicBool>,
 }
 
 impl Source {
-    fn media(&self) -> MutexGuard<'_, Box<dyn MediaSource>> {
+    fn media(&self) -> MutexGuard<'_, Reader> {
         self.media.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -97,7 +122,7 @@ impl MediaSource for Source {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.media().byte_len()
+        self.media().media.byte_len()
     }
 }
 
@@ -296,14 +321,29 @@ fn is_end(error: &SymphoniaError) -> bool {
 impl Demuxer {
     pub fn open(input: AudioInput) -> Result<Self, DecoderError> {
         let is_local = input.is_local();
-        let (media, arrival) = input.open_watched()?;
+        let (media, arrival, key) = match input {
+            AudioInput::LocalFile { path, .. } => {
+                let file = std::fs::File::open(&path)?;
+                let key = Key::local(&path, &file);
+                (Box::new(file) as Box<dyn MediaSource>, None, key)
+            }
+            input => {
+                let (media, arrival) = input.open_watched()?;
+                (media, arrival, None)
+            }
+        };
+        let media = Reader {
+            media,
+            position: 0,
+            index: None,
+        };
         let source = Source {
             media: Arc::new(Mutex::new(media)),
             seekable: Arc::new(AtomicBool::new(true)),
         };
         let shape = shape(&source)?;
         if let Shape::Bare(at, header) = shape
-            && let Some(demuxer) = Self::open_bare(&source, &arrival, is_local, at, header)?
+            && let Some(demuxer) = Self::open_bare(&source, &arrival, is_local, at, header, key)?
         {
             return Ok(demuxer);
         }
@@ -388,6 +428,7 @@ impl Demuxer {
         is_local: bool,
         at: u64,
         header: Header,
+        key: Option<Key>,
     ) -> Result<Option<Self>, DecoderError> {
         // Every seek is made here, and without it nothing is guessed from the length.
         source.set_seekable(false);
@@ -409,7 +450,15 @@ impl Demuxer {
             .filter(|_| header.kind == Kind::Mpeg);
         let arriving = arrival.as_ref().is_some_and(Arrival::is_arriving);
         let audio = source.byte_len().map(|n| n.saturating_sub(first));
-        let run = Run::of(&source.window(first, WINDOW)?);
+        let prefix = source.window(first, WINDOW)?;
+        let run = Run::of(&prefix);
+        if let Some(length) = audio
+            && let Some(key) = key.or_else(|| arrival.as_ref()?.index_key())
+            && let Some(mut index) = Index::open(key, first, length, header, &prefix)
+        {
+            index.observe(first, &prefix);
+            source.media().index = Some(index);
+        }
         let (delay, padding) = match (params.delay, params.padding) {
             (Some(delay), padding) => (u64::from(delay), padding.map(u64::from)),
             _ => (0, None),
@@ -460,6 +509,13 @@ impl Demuxer {
             audio.map(|audio| places.frame(audio as f64).round() as u64 * header.samples)
         });
         let mut unsure_length = tag.is_none();
+        if is_local
+            && unsure_length
+            && let Some(samples) = source.media().index.as_ref().and_then(Index::duration)
+        {
+            params.n_frames = Some(samples);
+            unsure_length = false;
+        }
         if is_local && unsure_length {
             let (end, _) = count(
                 source,
@@ -784,12 +840,63 @@ impl Demuxer {
         let Some(layout) = self.layout.as_mut() else {
             return Ok(seconds);
         };
-        if layout.trail.is_some() {
-            return self.seek_by_trail(seconds, true);
-        }
         let (samples, kind) = (layout.header.samples, layout.header.kind);
         let target = (seconds * f64::from(layout.header.rate)) as u64 + layout.delay;
         let frame = (target / samples).saturating_sub(layout.lead);
+        // A remote prefix is reusable only with a confirmed strong validator.
+        // Leave tagged files, unbuffered requests and end recovery alone.
+        if self.unsure_length
+            && let Some(trail) = &mut layout.trail
+            && frame as f64 <= trail.end()
+            // A previous guess can cover the same frame. Give a later
+            // request a chance to replace it with a verified position.
+            && (!trail.covers(frame) || trail.before(frame).1)
+            && let Some(arrival) = &self.arrival
+            && let Some(index) = self.source.media().index.as_mut()
+        {
+            arrival.extend_index(index, frame);
+            // Even a partial scan replaces the timing estimate for the
+            // prefix. Only the remaining bytes are still uncertain.
+            if let Some(point) = index.last_anchor().filter(|p| p.frame < frame) {
+                trail.note(point, false);
+                trail.estimate_from(point, 0.);
+            }
+        }
+        // Keep decoder preroll. Only walk forward from an independently counted
+        // anchor, never from the clock of an earlier approximate seek.
+        let anchor = self
+            .source
+            .media()
+            .index
+            .as_ref()
+            .and_then(|i| i.before(frame));
+        if let Some(from) = anchor {
+            let (now, _) = count(
+                &self.source,
+                &layout.header,
+                layout.first,
+                from,
+                frame,
+                |_| true,
+                |_| {},
+            )?;
+            if now.frame == frame
+                && is_frame(&self.source, &layout.header, layout.first + now.byte)?
+            {
+                self.format = read_frames(&self.source, kind, layout.first + now.byte)?;
+                (layout.base, layout.now) = (now.frame, now);
+                if let Some(trail) = &mut layout.trail {
+                    trail.follow(false);
+                    trail.note(now, false);
+                }
+                layout.tried = false;
+                self.reached = seconds;
+                return Ok(seconds);
+            }
+        }
+        if layout.trail.is_some() {
+            return self.seek_by_trail(seconds, true);
+        }
         if layout.count || frame < 2 * layout.lead {
             let at =
                 ((reached * f64::from(layout.header.rate)) as u64).saturating_add(layout.delay);
@@ -899,13 +1006,31 @@ impl Demuxer {
         }
 
         // Two frames and the reservoir before it, which is less than `lead` frames.
-        let before = trail.byte(frame.saturating_sub(2)) - RESERVOIR;
+        let lead_frame = frame.saturating_sub(2);
+        let mapped = trail.byte(lead_frame);
+        let projection = self
+            .source
+            .media()
+            .index
+            .as_ref()
+            .filter(|_| self.unsure_length && !trail.before(start).1)
+            .and_then(|index| index.project(lead_frame, mapped));
+        let before = projection.map_or(mapped, |(byte, _)| byte) - RESERVOIR;
         let from = first + (before as u64).max(1) - 1;
         let window = self.source.window(from, WINDOW)?;
         let (skip, _) = frames::find(&window, Some(&header)).ok_or_else(end_of_file)?;
         let at = from + skip as u64;
         self.format = read_frames(&self.source, header.kind, at)?;
-        layout.now = trail.land(at - first, frame.saturating_sub(1).max(1));
+        let byte = at - first;
+        let latest = frame.saturating_sub(1).max(1);
+        layout.now = if let Some((predicted, rate)) = projection {
+            // Invert the same rate used to choose the byte, including the
+            // reservoir and any bytes skipped to find a complete header.
+            let landed = lead_frame as f64 + (byte as f64 - predicted) / rate;
+            trail.land_at(byte, (landed.round() as u64).clamp(1, latest))
+        } else {
+            trail.land(byte, latest)
+        };
         layout.base = layout.now.frame;
         self.reached = seconds;
         Ok(seconds)

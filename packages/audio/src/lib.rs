@@ -2,6 +2,7 @@
 //! thread. The browser owns one instance per worklet and shares no audio memory.
 #![deny(unsafe_op_in_unsafe_fn, unused_must_use)]
 mod dsp;
+mod hybrid;
 mod render;
 mod render_ffi;
 mod time_scale;

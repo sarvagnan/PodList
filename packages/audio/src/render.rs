@@ -45,9 +45,9 @@ impl Renderer {
         if !(8_000..=192_000).contains(&rate) || !(1..=2).contains(&channels) {
             return None;
         }
-        let mut scaler = WsolaTimeScaler::new(rate as u32, 3.0);
-        // The scaler buffers less than one reserve besides the reserve itself,
-        // and the last factor leaves room for the overlap it plays on top.
+        let mut scaler = WsolaTimeScaler::new(rate as u32, 0.5);
+        // The largest reserve is at slow speeds. Allow room for the
+        // reserve, the scaler input and the overlap played on top.
         let scaling = scaler.reserve_frames() * 3;
         scaler.set_speed(1.0);
         let released = rate / 100 * 7 + SLICE;
@@ -84,6 +84,11 @@ impl Renderer {
     /// 0.5 to 3, for audio not yet processed. NaN counts as 1.
     pub fn set_speed(&mut self, speed: f64) {
         self.scaler.set_speed(speed);
+    }
+
+    /// Experimental pitch-aligned joins at 1.5× and above. Off by default.
+    pub fn set_experimental_hybrid(&mut self, enabled: bool) {
+        self.scaler.set_experimental_hybrid(enabled);
     }
 
     /// 1 to 3 as in [`PauseTrimmer::process`]. Anything else is off.
@@ -310,7 +315,13 @@ impl Clock {
             used += end - start;
             // Whole output frames, so a pause falls between two of them.
             let until = (frames as f64 * used / total).round() as usize;
-            let until = until.min(frames);
+            // Rounding a one-frame sliver to zero would count kept
+            // audio as a gap. Leave a frame on each side of the cut.
+            let until = if frames - done >= 2 && total - used > 1e-6 {
+                until.clamp(done + 1, frames - 1)
+            } else {
+                frames
+            };
             self.push(Piece {
                 frames: until - done,
                 start,

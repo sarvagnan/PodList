@@ -218,6 +218,22 @@ impl State {
 }
 
 impl Loader {
+    pub(super) fn index_key(&self) -> Option<super::super::seek_index::Key> {
+        let (cache, key) = self.cache.as_ref()?;
+        let state = self.state();
+        let id = state.identity.as_ref()?;
+        if state.unconfirmed.is_some() || id.total? != state.length {
+            return None;
+        }
+        super::super::seek_index::Key::remote(
+            cache.root(),
+            &key.url,
+            key.updated_at,
+            self.bearer.as_deref(),
+            id.validator.as_deref()?,
+        )
+    }
+
     pub fn new(request: StreamRequest) -> Arc<Self> {
         let held = request
             .cache
@@ -351,6 +367,45 @@ impl Loader {
                 .as_ref()
                 .zip(state.identity.as_ref())
                 .is_some_and(|((cache, key), identity)| cache.has(key, identity, index))
+    }
+
+    /// Let the ordinary read-ahead worker fill the next hole for an index.
+    /// Never make it a required read: a stall, version change or exhausted
+    /// budget must leave the reader free to jump straight to the estimate.
+    pub(super) fn for_index(&self, position: u64, deadline: Instant) -> Option<Bytes> {
+        let (cache, key) = self.cache.as_ref()?;
+        let index = position / CHUNK_SIZE;
+        let mut state = self.state();
+        loop {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            if state.closed
+                || state.unconfirmed.is_some()
+                || state.whole.is_some()
+                || position >= state.length
+                || state.needed.is_some()
+            {
+                return None;
+            }
+            if let Some(chunk) = state.window.get(&index) {
+                return Some(chunk.clone());
+            }
+            let identity = state.identity.as_ref()?;
+            if cache.has(key, identity, index) {
+                let identity = identity.clone();
+                drop(state);
+                return cache.read(key, &identity, index).map(Arc::new);
+            }
+            if cache.is_closed()
+                || state.paused.is_some()
+                || state.running.is_none()
+                || self.ahead == 0
+            {
+                return None;
+            }
+            state.position = position;
+            self.changed.notify_all();
+            state = self.wait(state, left);
+        }
     }
 
     /// Whether these bytes can be read without the host, as far as the file has them.

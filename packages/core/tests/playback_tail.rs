@@ -166,7 +166,7 @@ fn the_scaler_ends_on_the_last_frame_after_exactly_the_length_asked_for() {
 fn finishing_without_a_reserve_or_after_any_change_keeps_the_end_and_resets() {
     let input = stereo(&float(&speech(20_000)));
     let next = stereo(&float(&speech(9_000)));
-    for before in [0.5, 1.0, 1.5, 3.0] {
+    for before in [0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
         for after in [0.75, 1.0, 2.0, 3.0] {
             for frames in (6_000..9_000).step_by(431) {
                 let what = format!("{before}x then {after}x at {frames}");
@@ -174,12 +174,22 @@ fn finishing_without_a_reserve_or_after_any_change_keeps_the_end_and_resets() {
                 let mut out = Vec::new();
                 scaler.process(&input[..frames * 2], &mut out);
                 let played = out.len() / 2;
+                let buffered = scaler.buffered_frames();
+                assert!(buffered + scaler.reserve_frames() <= 5760, "{what}");
                 scaler.set_speed(after);
                 scaler.finish(&[], &mut out);
                 assert!(left(&out).iter().all(|s| s.abs() < 0.4), "{what}");
-                // At most what 50 ms of held input takes, and a search at 1x.
+                // Only the pending input is released, even after a speed
+                // change. At 1x a search can use up to 320 frames.
                 let added = (out.len() / 2 - played) as f64 * after;
-                assert!(added < 2_400.0, "{what}: added {added}");
+                assert!(added <= buffered as f64 + after, "{what}: added {added}");
+                if buffered >= 1_440 {
+                    let tolerance = if after == 1.0 { 320.0 } else { after };
+                    assert!(
+                        (added - buffered as f64).abs() <= tolerance,
+                        "{what}: added {added} for {buffered}"
+                    );
+                }
 
                 out.clear();
                 scaler.process(&next, &mut out);
@@ -269,14 +279,17 @@ fn changing_to_1x_near_the_end_keeps_the_rest_of_the_file() {
                     let out = out.rest(&mut dec);
                     out.assert_clock_reaches(frames as f64 / RATE as f64, &what);
                     let pcm = left(&out.pcm);
-                    // All that was left at 1x, but for one 6.7 ms search and
-                    // input that a fast step passed over before it arrived,
-                    // which the clock has not counted yet.
-                    let passed = (960.0 * speed - 2_241.0).max(0.0);
-                    let owed = frames as f64 - clock * RATE as f64;
-                    let short = owed - (pcm.len() - played) as f64;
-                    assert!((-1.0..=321.0 + passed).contains(&short), "{what}: {short}");
-                    let exact = ((owed - passed) as usize).saturating_sub(1_300).max(200);
+                    // The clock follows the last audible source sample.
+                    // The next hop starts at played * speed, which can
+                    // precede or follow it. Opposite channels cancel in
+                    // the alignment search so this fixture has zero shift.
+                    if played > 0 {
+                        let heard = (clock * RATE as f64).round() as usize;
+                        assert!((pcm[played - 1] - source[heard - 1]).abs() < 1e-5, "{what}");
+                    }
+                    let owed = frames - (played as f64 * speed).round() as usize;
+                    assert_eq!(pcm.len() - played, owed, "{what}");
+                    let exact = owed.saturating_sub(960).max(200);
                     assert_same_end(&pcm, &source, exact, &what);
                 }
                 assert!(packets > 3, "{speed}x only tried {packets}");
@@ -448,5 +461,66 @@ fn sleeping_at_a_chapter_inside_the_tail_keeps_what_follows() {
             assert!((position - 1.0).abs() < 1e-3, "{speed}x: {position}");
             assert!(!slept);
         }
+    }
+}
+
+#[test]
+fn desktop_spans_track_heard_frames_inside_packets() {
+    let mut bytes = b"RIFF".to_vec();
+    let data = 6 * RATE * 8;
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend([3u16, 2].map(u16::to_le_bytes).concat());
+    bytes.extend([RATE, RATE * 8].map(u32::to_le_bytes).concat());
+    bytes.extend([8u16, 32].map(u16::to_le_bytes).concat());
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    const RAMP: f32 = 1.0 / (1u32 << 26) as f32;
+    for i in 0..RATE * 6 {
+        let tone = 0.3 * (TAU * 220. * i as f64 / RATE as f64).sin();
+        bytes.extend((tone as f32).to_le_bytes());
+        bytes.extend((i as f32 * RAMP).to_le_bytes());
+    }
+    for (rate, speed, change) in [
+        (RATE, 2.5, false),
+        (RATE, 3., false),
+        (44_100, 2.5, true),
+        (8_000, 3., true),
+    ] {
+        let input = AudioInput::Memory {
+            bytes: bytes.clone(),
+            hint: Some("wav".into()),
+        };
+        let mut dec = AudioDecoder::open(input, rate, speed, &settings(TrimSilence::Off)).unwrap();
+        let mut output = Output::default();
+        if change {
+            for next in [1., 1.5, 2.5, 3.].into_iter().cycle().take(24) {
+                for _ in 0..3 {
+                    assert!(output.step(&mut dec));
+                }
+                dec.set_speed(next);
+            }
+        }
+        let output = output.rest(&mut dec);
+        output.assert_clock_reaches(6., "ramp");
+        let mut start = 0.0_f64;
+        let mut worst = 0.0_f64;
+        for span in output.spans {
+            for frame in start.ceil() as usize..(start + span.frames).ceil() as usize {
+                if frame > rate as usize / 50 && frame + rate as usize / 50 < output.pcm.len() / 2 {
+                    let source =
+                        span.start + (span.end - span.start) * (frame as f64 - start) / span.frames;
+                    let heard = f64::from(output.pcm[2 * frame + 1] / RAMP) / RATE as f64;
+                    worst = worst.max((source - heard).abs() * 1000.);
+                }
+            }
+            start += span.frames;
+        }
+        eprintln!("{rate} Hz {speed}x changes={change} maximum error {worst} ms");
+        assert!(
+            worst < 6.,
+            "{rate} Hz {speed}x changes={change}: {worst} ms"
+        );
     }
 }
