@@ -283,17 +283,11 @@ private struct LazyEpisodeMenuItems: SwiftUI.View {
     }
 }
 
-/// The visible and spoken action vocabulary is shared by the toolbar and menus.
 struct EpisodeActionLabels {
     let allStarred: Bool
     let allPlayed: Bool
-    let play = "Play Now"
-    let add = "Add to a Playlist"
-    let download = "Download"
-    let more = "More Episode Actions"
     var star: String { EpisodeSwipeLabel.star(allStarred).title }
     var played: String { EpisodeSwipeLabel.played(allPlayed).title }
-    var names: [String] { [play, add, download, star, played, more] }
 }
 
 struct EpisodeActionButtons: ToolbarContent {

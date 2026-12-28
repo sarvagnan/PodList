@@ -21,7 +21,6 @@ struct OPMLImportContent: SwiftUI.View {
                 }
                 if !inSheet { HStack {
                     Button("Import", action: startImport).keyboardShortcut(inSheet ? .defaultAction : nil).disabled(editor.importTotal == 0)
-                    if showsFileChooser { Button("Choose a Different File…", action: choose) }
                     Button("Cancel", action: cancelImport)
                 } }
             } else if !editor.busy && showsFileChooser { Button("Choose a File…", action: choose) }

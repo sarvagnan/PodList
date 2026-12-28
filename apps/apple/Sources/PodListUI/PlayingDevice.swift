@@ -273,7 +273,6 @@ public final class PlayingDevice {
         }
         next.at = clock.uptime()
         expected = next
-        reflect()
     }
 
     func choose(_ choice: CorePlayingChoice) {

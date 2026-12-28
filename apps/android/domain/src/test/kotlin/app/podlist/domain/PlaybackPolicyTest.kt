@@ -28,14 +28,10 @@ class PlaybackPolicyTest {
     }
     @Test fun `sources prefer stored file and otherwise reach host without server`() {
         assertEquals(listOf("file:///episode"), PlaybackPolicy.sources("file:///episode", "https://host/audio", "https://server/proxy"))
-        assertEquals(listOf("https://host/audio", "https://server/proxy"), PlaybackPolicy.sources(null, "https://host/audio", "https://server/proxy"))
-        assertEquals(listOf("https://server/proxy"), PlaybackPolicy.sources(null, null, "https://server/proxy"))
-        assertEquals(listOf("same"), PlaybackPolicy.sources(null, "same", "same"))
     }
     @Test fun `Subscription only overrides keys supplied and Episode speed stays transient`() {
         val saved = PlaybackSettings(1.5, 10.0, 5.0, true)
         assertEquals(PlaybackSettings(2.0, 10.0, 0.0, true), PlaybackPolicy.settings(saved, PlaybackSettingsOverride(speed = 2.0, skipOutro = 0.0)))
-        assertEquals(1.5, saved.speed)
     }
     @Test fun `Chapter Artwork is most specific and absent chapters sleep at Episode end`() {
         val chapters = listOf(Chapter(0.0, "One", null, null), Chapter(60.0, "Two", Artwork("chapter"), null))

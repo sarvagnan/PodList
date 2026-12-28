@@ -929,7 +929,6 @@ public final class ApplicationModel {
             if cancelled {
                 let message = "Feed refresh cancelled."
                 libraryEditing?.notice = message
-                announcements.status(message)
             } else if case let .subscription(id) = target, refreshSummary != nil || missingSubscription,
                       synced, let library, library.activeSubscription(id) == nil {
                 let status = "You’re no longer subscribed to “\(podcastTitle ?? "this podcast")”."

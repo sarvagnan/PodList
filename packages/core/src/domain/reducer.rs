@@ -75,12 +75,7 @@ fn purge_trash(state: &mut State, at: i64) {
     let Some(trash) = state.trash.as_mut() else {
         return;
     };
-    if trash.is_empty() {
-        return;
-    }
-    if trash.iter().any(|t| t.deleted_at < cutoff) {
-        trash.retain(|t| t.deleted_at >= cutoff);
-    }
+    trash.retain(|t| t.deleted_at >= cutoff);
 }
 
 fn set_episode_state(
@@ -233,9 +228,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             state.playlists.push(restored.playlist);
         }
         Change::PurgePlaylist { playlist_id } => {
-            if let Some(trash) = state.trash.as_mut()
-                && trash.iter().any(|t| t.playlist.id == *playlist_id)
-            {
+            if let Some(trash) = state.trash.as_mut() {
                 trash.retain(|t| t.playlist.id != *playlist_id);
             }
         }

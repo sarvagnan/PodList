@@ -98,7 +98,6 @@ export class Player extends Context.Service<
     readonly setRate: (rate: number) => Effect.Effect<void>
     /** Louder, evened-out speech (compressor and gain), for quiet or uneven podcasts. */
     readonly setEffects?: (next: Effects) => Effect.Effect<void>
-    readonly setVolumeBoost: (on: boolean) => Effect.Effect<void>
     /** Inside a click: lets the audio that is prepared next play later. */
     readonly arm?: Effect.Effect<void>
     /** Buffers a track beside the loaded one, without sound. `load` and `play` then use it. */
@@ -703,17 +702,6 @@ export class Player extends Context.Service<
             offer(PlayerEvent.Notice({ message: null }))
             yield* showInfo(next)
           })
-        const setVolumeBoost = (on: boolean) =>
-          Effect.gen(function* () {
-            if (!track || !!track.volumeBoost === on) return
-            if (stoppedAt !== null) {
-              prepare({ ...track, startAt: stoppedAt, volumeBoost: on })
-              return
-            }
-            const resume = wanted
-            yield* load({ ...track, startAt: position(), volumeBoost: on })
-            if (resume) yield* Effect.promise(restart)
-          })
 
         const setEffects = (effects: Effects) =>
           Effect.gen(function* () {
@@ -748,7 +736,6 @@ export class Player extends Context.Service<
           })
         return Player.of({
           setEffects,
-          setVolumeBoost,
           take: (command) =>
             Effect.sync(() => {
               // The end came before this command, but the element hasn't said so yet.

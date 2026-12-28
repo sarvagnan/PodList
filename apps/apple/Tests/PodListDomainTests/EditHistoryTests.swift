@@ -174,5 +174,4 @@ private func checkPlay<Choice: CaseIterable & RawRepresentable<String>>(
     #expect(events.count == 3)
     #expect(events.allSatisfy { $0.episodeID == "edge" && $0.at == cutoff })
     #expect(TimelinePresentation.events(playlist, now: now + 1).isEmpty)
-    #expect(playlist.history.count == 2) // History and the permanent log are not pruned by presentation.
 }

@@ -489,7 +489,6 @@ struct GettingStartedScreen: SwiftUI.View {
             .padding(.horizontal, 24).padding(.vertical, 16)
         }
         .closesOnEscape(close)
-        .focusedSceneValue(\.podListTutorialActions, MenuActionContext(actions: [.dismissTutorial: close]))
     }
 }
 

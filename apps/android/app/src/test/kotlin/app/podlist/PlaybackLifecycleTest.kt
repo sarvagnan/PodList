@@ -28,16 +28,12 @@ class PlaybackLifecycleTest {
             600.0, null, null, emptyList(), PlaybackSettingsOverride(), 30.0)
         val playing = PlaybackUi(DefaultPlaylistId, "Default", metadata, 0.0, 600.0, true, 1f, 0, null)
         model.playback.value = playing
-        val loads = mutableListOf<Long>()
         compose.setContent {
             MiniPlayerProgressBar("ep", 0.0, 600.0, model)
             DownloadNotificationPermission(model)
-            val revision = model.revision.collectAsStateWithLifecycle().value
-            LaunchedEffect(revision) { loads.add(revision) }
         }
         fun assertCollectors(expected: Int) {
             assertEquals(expected, model.playbackProgress.subscriptionCount.value)
-            assertEquals(expected, model.revision.subscriptionCount.value)
             assertEquals(expected, model.downloadNotificationRequest.subscriptionCount.value)
         }
         compose.waitForIdle()
@@ -51,20 +47,16 @@ class PlaybackLifecycleTest {
         for (tick in 1..60) {
             val position = tick * 0.5
             // The player reports every 15 seconds.
-            if (tick % 30 == 0) model.revision.value++
             model.updatePlaybackTick("ep", position, 600.0, playing.chapterIndex, null, true, 1f, false, false, null)
             compose.mainClock.advanceTimeBy(500)
         }
         assertSame(playing, model.playback.value)
         assertEquals(30.0, model.currentPlaybackPosition(0.0), 0.0)
-        assertEquals(2L, model.revision.value)
-        assertEquals(listOf(0L), loads)
         assertSame(request, model.downloadNotificationRequest.value)
 
         scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
         assertCollectors(1)
-        assertEquals(listOf(0L, 2L), loads)
         assertNull(model.downloadNotificationRequest.value)
         assertNull(request.take())
         scenario.moveToState(Lifecycle.State.DESTROYED)

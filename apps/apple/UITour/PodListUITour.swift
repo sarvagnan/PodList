@@ -3075,7 +3075,6 @@ final class PodListUITour: XCTestCase {
     private func assertUnplayedEpisode() throws {
         let played = episodeInspector.descendants(matching: .any).matching(identifier: "inspector.played").firstMatch
         try ready(played)
-        guard played.exists else { return }
         XCTAssertEqual(played.label, "Played")
         XCTAssertFalse(played.isSelected)
         XCTAssertEqual(String(describing: played.value ?? ""), "0")

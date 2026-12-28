@@ -12,10 +12,6 @@ const harness = vi.hoisted(() => ({
   undoneChanges: [] as Array<ReadonlyArray<unknown>>
 }))
 
-vi.mock("@tanstack/react-router", () => ({
-  useRouter: () => ({ state: { location: { href: "/views/default" } } })
-}))
-
 vi.mock("../../app/episodeActions.ts", async () => {
   const { Effect } = await import("effect")
   const { Atom } = await import("effect/reactivity")

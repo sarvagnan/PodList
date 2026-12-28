@@ -34,10 +34,6 @@ export const unsubscribeAtom = runtime.fn((subscriptionId: string) =>
   thenSync(Effect.flatMap(LibraryClient, (client) => client.unsubscribe(subscriptionId)))
 )
 
-export const importOpmlAtom = runtime.fn((opml: string) =>
-  thenSync(Effect.flatMap(LibraryClient, (client) => client.importOpml(opml)))
-)
-
 // Kept alive while navigating away from Settings. Uses the ordinary Subscribe path.
 export const opmlCommandAtom = runtime
   .fn(

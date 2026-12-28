@@ -1353,29 +1353,6 @@ export function buildPlayingDeviceVectors() {
     )
   )
   add(
-    "Play, then Pause before the server answered",
-    ...connected(status(1, null)),
-    press(0, pick(item()), {
-      effects: [start(item(), true)],
-      requests: [take(1, item(), { pressed: 0 })]
-    }),
-    player(100, item(), true),
-    press(300, pause, { effects: [{ _tag: "Do", button: pause }] }),
-    player(350, item("e", 100.2), false),
-    answered(
-      600,
-      1,
-      {
-        _tag: "Taken",
-        takeover: 5,
-        item: item(),
-        exact: true,
-        status: status(2, here({ takeover: 5 }))
-      },
-      { requests: [announce(2, { takeover: 5, item: item("e", 100.2), playing: false })] }
-    )
-  )
-  add(
     "Play, then Pause, and the answer is lost: the server may think it plays",
     ...connected(status(1, null)),
     press(0, pick(item()), {

@@ -13,7 +13,6 @@ import androidx.compose.runtime.Immutable
 import androidx.core.net.toUri
 import androidx.media3.common.*
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory

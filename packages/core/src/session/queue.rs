@@ -164,7 +164,6 @@ pub fn queue_fingerprint(state: &State, playlist: &Playlist, playing: Option<&st
     playlist.id.hash(&mut h);
     playlist.name.hash(&mut h);
     playlist.cursor.hash(&mut h);
-    (playlist.id == state.active_playlist_id).hash(&mut h);
     for p in &state.playlists {
         p.id.hash(&mut h);
         p.name.hash(&mut h);

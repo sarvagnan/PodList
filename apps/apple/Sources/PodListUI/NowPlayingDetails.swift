@@ -626,7 +626,6 @@ enum PlaybackShowNotes {
                    (base[i &+ 1] | 0x20) == 0x77,
                    (base[i &+ 2] | 0x20) == 0x77,
                    base[i &+ 3] == 0x2E,
-                   matches.last.map({ $0.1 <= i }) ?? true,
                    isBareWWWBoundaryBefore(base, byteIndex: i) {
                     let end = scanURLBounds(base, count: n, urlStart: i, scanFrom: i &+ 4)
                     if end > i &+ 4 {
@@ -761,7 +760,6 @@ enum PlaybackShowNotes {
             var cursor = utf8.startIndex
             var cursorOffset = 0
             for (startByte, endByte, url) in matches {
-                guard startByte >= cursorOffset else { continue }
                 let matchStart = utf8.index(cursor, offsetBy: startByte &- cursorOffset)
                 let matchEnd = utf8.index(matchStart, offsetBy: endByte &- startByte)
                 if matchStart > cursor {

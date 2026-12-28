@@ -600,7 +600,6 @@ private struct NowPlayingSheet: SwiftUI.View {
         })
         .focusedSceneValue(\.podListPlayerActions, MenuActionContext(actions: [
             .backToNowPlaying: presentation.isOpen && presentation.tab == .details ? { presentation.open(.chapters) } : nil,
-            .retryPlayback: controller.error != nil ? controller.play : nil
         ].compactMapValues { $0 }))
     }
 }

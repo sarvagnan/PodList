@@ -467,7 +467,6 @@ export class Playback extends Context.Service<
                 audible = false
                 yield* player.load({ ...loaded.track, startAt: effect.position })
                 yield* player.setRate(effect.speed)
-                yield* player.setVolumeBoost(loaded.track.volumeBoost === true)
                 return effect.play ? yield* start : Effect.void
               }
               case "Play":

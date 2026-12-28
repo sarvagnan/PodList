@@ -141,7 +141,6 @@ internal final class FeedXML {
                     let nextLT = Self.findByte(base, from: p, count: count, byte: 60) ?? count
                     p = nextLT
                     if pending.isEmpty {
-                        // Trim leading/trailing ASCII whitespace before allocating pending text.
                         var s = start
                         while s < p && Self.whitespace(base[s]) { s += 1 }
                         if s < p {

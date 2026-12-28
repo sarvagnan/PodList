@@ -883,7 +883,6 @@ fn edits_and_bulk_edits_during_the_import_reach_the_server_between_pages() {
     let (origin, server) = serve(2_000);
     let mut s = Session::connect(&origin);
     s.list("server list", |l| l.total == 2_000);
-    // An edit by position is refused once the list has changed under it.
     s.settled(&server);
     let selection = json!({ "generation": s.library.generation, "ranges": [[1_000, 1_300]] });
     s.send("batch", "star", &selection.to_string(), 0.0);

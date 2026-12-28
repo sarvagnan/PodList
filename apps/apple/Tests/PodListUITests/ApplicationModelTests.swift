@@ -27,7 +27,6 @@ private actor FakeTransport: SyncTransport {
     var paths: [String] = []
     private var podcastRefreshFails = false
     private var otherPodcastRefreshFails = false
-    /// When set, the server answers that both podcasts weren't due (protocol v8 NotDue).
     private var notDueAt: [String: Int64] = [:]
     private var unfollowed = false
     func unfollowScience() { unfollowed = true }

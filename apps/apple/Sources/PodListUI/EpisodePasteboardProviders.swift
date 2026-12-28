@@ -131,9 +131,6 @@ final class EpisodePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
                                   source: source, sourcePlaylistID: playlistID).item()
     }
 
-    static func dragProvider(_ source: StoredEpisodeDrag) -> EpisodePasteboardProvider {
-        EpisodePasteboardProvider(id: source.id, summary: source.summary, lookup: source.lookup, drag: true, source: source)
-    }
 
     private func item() -> NSPasteboardItem {
         let item = NSPasteboardItem()

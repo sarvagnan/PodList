@@ -380,7 +380,6 @@ class DeviceLibrary(
             when {
                 result != null -> future.complete(result)
                 failure != null -> future.completeExceptionally(failure)
-                else -> future.cancel(false)
             }
         }
     }
@@ -659,9 +658,6 @@ class DeviceLibrary(
             if (existing != null) {
                 if (existing.guid != e.guid) byGuid.remove(existing.guid)
                 existing.guid = e.guid
-                existing.audioUrl = e.audioUrl
-                existing.title = e.title
-                existing.published = e.published
                 existing.duration = e.duration
                 existing.chaptersUrl = e.chaptersUrl
                 existing.audioUpdatedAt = nextAudioUpdatedAt

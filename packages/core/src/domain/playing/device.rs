@@ -327,7 +327,6 @@ struct Move {
 #[derive(Debug, Clone, PartialEq)]
 struct Source {
     device_id: String,
-    name: String,
     press: i64,
 }
 
@@ -1124,7 +1123,6 @@ impl PlayingRules {
 
     /// Nothing plays elsewhere, or it can't be known: start at once.
     fn start(&mut self, at: i64, item: PlayingItem, picked: bool, exact: bool) {
-        self.abandon();
         let item = if exact {
             item
         } else if let Some(position) = self.heard_here(at, &item) {
@@ -1180,7 +1178,6 @@ impl PlayingRules {
             .map(|d| (self.there(at, d), d.item.clone()));
         let from = device.map(|d| Source {
             device_id: d.id.clone(),
-            name: d.name.clone(),
             press: d.press,
         });
         let continues = same.is_some();

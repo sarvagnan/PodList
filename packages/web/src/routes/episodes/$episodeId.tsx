@@ -61,7 +61,6 @@ function EpisodeScreen() {
         </a>
       </header>
       <div>
-        {/* Its title is the screen's heading (h1). */}
         <EpisodeDetail episodeId={episodeId} heading="h1" />
       </div>
     </>

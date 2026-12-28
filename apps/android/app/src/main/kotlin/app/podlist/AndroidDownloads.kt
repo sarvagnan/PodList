@@ -24,9 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.DataSpec
-import java.security.MessageDigest
 
 internal enum class DownloadPhase { Queued, Transferring, Stored, Failed }
 @Immutable
@@ -252,7 +250,6 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                                 setForegroundAsync(foreground(0, total)).get()
                                 var received = 0L
                                 var lastProgress = 0L
-                                run {
                                     val buffer = ByteArray(32 * 1024)
                                     while (true) {
                                         if (isStopped || !transferContext.isActive) throw AudioTransferCancelled()
@@ -267,7 +264,6 @@ class AudioDownloadWorker(context: Context, params: WorkerParameters) : Coroutin
                                             lastProgress = now
                                         }
                                     }
-                                }
                                 if (total >= 0 && total != received) throw IOException("Incomplete audio")
                                 setProgressAsync(workDataOf("received" to received, "total" to total))
                                 setForegroundAsync(foreground(received, total)).get()

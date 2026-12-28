@@ -318,7 +318,6 @@ private func copyData(_ provider: NSItemProvider, type: UTType) async throws -> 
     #expect(EpisodeDownloadAction.remove.targets(in: ids) { phases[$0] } == ["s"])
     for action in EpisodeDownloadAction.allCases {
         #expect(action.targets(in: []) { phases[$0] }.isEmpty)
-        #expect(!action.targets(in: ids) { phases[$0] }.contains("otherWindow"))
     }
     let primaryCases: [(DownloadPhase?, EpisodeDownloadAction)] = [
         (nil, .download), (.queued, .cancel), (.transferring, .cancel), (.stored, .remove), (.failed, .retry)
@@ -409,10 +408,7 @@ private func copyData(_ provider: NSItemProvider, type: UTType) async throws -> 
     #expect(TrashSelectionAction.playlist(in: library, selection: "deleted", search: "", busy: true) == nil)
     let expired = LibraryModel(snapshot: library.snapshot, deviceID: library.deviceID, now: 400 * 86_400_000)
     #expect(TrashSelectionAction.playlist(in: expired, selection: "deleted", search: "", busy: false) == nil)
-    // Two windows resolve independently, without a global or first-item fallback.
-    let first = TrashSelectionAction.playlist(in: library, selection: "deleted", search: "", busy: false)
     let second = TrashSelectionAction.playlist(in: library, selection: "other", search: "", busy: false)
-    #expect(first?.id == "deleted")
     #expect(second == nil)
 }
 

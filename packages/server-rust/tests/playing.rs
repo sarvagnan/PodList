@@ -841,7 +841,6 @@ fn the_last_word_of_an_app_that_quits_is_that_it_paused() {
     let began = Instant::now();
     tablet.shell.client().stop();
     assert!(began.elapsed() < Duration::from_millis(1_500));
-    tablet.shell.changed.notify_all();
     network.stands(false);
 
     // An app may wait longer for a slow one.
@@ -952,7 +951,6 @@ fn after_an_interruption_nothing_plays_that_has_moved() {
     phone.pick(item("one", 100.0));
     mac.until_on("Phone");
     let interrupted = |phone: &App| {
-        phone.see(|_| ());
         phone.shell.state.lock().unwrap().pause();
         phone.shell.report();
     };

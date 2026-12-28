@@ -37,16 +37,6 @@ public enum FeedParser {
         return try handler.feed()
     }
 
-    private static func trimWhitespace(_ s: Substring) -> Substring {
-        var start = s.startIndex
-        var end = s.endIndex
-        while start < end, s[start].isWhitespace { start = s.index(after: start) }
-        while end > start {
-            let prev = s.index(before: end)
-            if s[prev].isWhitespace { end = prev } else { break }
-        }
-        return s[start..<end]
-    }
 
     // MARK: - Fast Zero-Allocation ASCII Date Parser
 

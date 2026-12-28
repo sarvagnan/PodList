@@ -352,8 +352,5 @@ extension SwiftUI.View {
             set: { selection.wrappedValue = $0.first }), anchor: anchor, activate: activate)
     }
 
-    func restoringRows(_ ids: [String?], anchor: Binding<RowAnchor?>) -> some SwiftUI.View {
-        background(MacRowScroll(ids: ids, anchor: anchor))
-    }
 }
 #endif

@@ -14,7 +14,6 @@ private final class LibraryServer: @unchecked Sendable {
     private var pagesAsked: [Int] = []
 
     var origin: String { "http://127.0.0.1:\(port)" }
-    var searches: [String?] { state.withLock { reads.map(\.text) } }
     /// Where each catalogue page was asked for.
     var pages: [Int] { state.withLock { pagesAsked } }
     var credentials: Set<String?> { state.withLock { Set(reads.map(\.authorization)) } }

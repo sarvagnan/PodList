@@ -116,7 +116,6 @@ test("a click on a row puts focus in it, and the arrows carry the open Episode",
   await page.keyboard.press("ArrowDown")
   await expect(page.locator('[data-row="2"] [data-cell="title"]')).toBeFocused()
   await expect.poll(() => new URL(page.url()).searchParams.get("episode")).not.toBe(first)
-  // The row menu offers Copy Link, not a second tab (PodList runs in one tab at a time).
   await page.mouse.click((box?.x ?? 0) + (box?.width ?? 0) * 0.55, (box?.y ?? 0) + 8, {
     button: "right"
   })

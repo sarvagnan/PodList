@@ -148,7 +148,6 @@ internal fun AppModel.revealChanges(changes: List<Change>) {
         is Change.DeletePlaylist -> Reveal("playlists-root")
         is Change.RenamePlaylist -> Reveal("playlist-settings:${change.playlistId}")
         is Change.RestorePlaylist -> Reveal("playlist:${change.playlistId}")
-        is Change.AddEntry -> Reveal("playlist:${change.playlistId}", change.episodeId)
         is Change.MoveEntry -> Reveal("playlist:${change.playlistId}", change.episodeId)
         is Change.MarkPlayed -> Reveal("episode:${change.episodeId}")
         is Change.MarkUnplayed -> Reveal("episode:${change.episodeId}")

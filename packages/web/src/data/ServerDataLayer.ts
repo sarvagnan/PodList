@@ -208,7 +208,6 @@ export const serverDataLayer = (options: {
           })
       }
       const takeReservedBatch = (count: number): Array<number> | null => {
-        if (count <= 0) return []
         if (remainingReserved() < count) return null
         const sequences: Array<number> = []
         while (sequences.length < count && reservedRanges.length > 0) {
@@ -223,7 +222,6 @@ export const serverDataLayer = (options: {
       }
       const allocateBatch = (count: number): Effect.Effect<Array<number>, Offline> =>
         Effect.gen(function* () {
-          if (count <= 0) return []
           const immediate = takeReservedBatch(count)
           if (immediate !== null) return immediate
           // Drain any in-flight background refill first so sequences stay strictly monotonic.

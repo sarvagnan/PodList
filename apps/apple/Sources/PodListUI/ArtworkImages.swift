@@ -283,7 +283,6 @@ import UniformTypeIdentifiers
                 }
             }
             if encoded.count == sizes.count { await store(encoded, for: url) } else {
-                encoded = [:]
                 decodedRequested = nil
                 if let directory { Self.markFailed(directory, image: url) }
             }

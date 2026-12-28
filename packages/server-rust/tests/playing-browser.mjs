@@ -214,7 +214,6 @@ const device = async (name, options) => {
           return ""
         }
       })
-  // Without `kind` the server sets a cookie, as for its own page.
   await page.goto(origin)
   await page.fill("#code", code)
   await page.fill("#name", name)
@@ -730,7 +729,6 @@ scenario("refused", async () => {
   await plays(mac.page)
   await button(mac.page, "Pause").click()
   await silent(mac.page)
-  await shows(phone.page, "Playing on Mac browser").catch(() => {})
   const pixel = await peer()
   try {
     await button(mac.page, "Play").click()

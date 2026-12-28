@@ -128,7 +128,6 @@ interface Operation {
   readonly change: {
     readonly _tag: string
     readonly episodeId?: string
-    readonly position?: number
     readonly listening?: ReadonlyArray<{ readonly seconds: number }>
     readonly amounts?: ReadonlyArray<{ readonly seconds: number }>
   }
@@ -142,8 +141,6 @@ export interface RigOptions {
 }
 
 export interface Rig {
-  /** This rig's copy of the built app. */
-  readonly root: string
   readonly host: Awaited<ReturnType<typeof startHost>>
   readonly base: string
   readonly episodes: ReadonlyArray<string>
@@ -229,7 +226,6 @@ export const startRig = async (build: string, options: RigOptions = {}): Promise
     throw error
   })
   return {
-    root,
     host,
     base: demo.base,
     episodes,
@@ -266,13 +262,10 @@ export const startRig = async (build: string, options: RigOptions = {}): Promise
 interface Heard {
   /** The one element with audio, or null while the player has let go of it. */
   readonly at: number | null
-  readonly paused: boolean
   /** Elements that would sound now: never more than one. */
   readonly sounding: number
-  readonly opened: number
   /** Seconds the audio really moved, whichever element played it. */
   readonly moved: number
-  readonly rate: number
 }
 
 declare global {
@@ -314,11 +307,8 @@ export const heard = (page: Page): Promise<Heard> =>
     const element = open.at(-1)
     return {
       at: element ? element.currentTime : null,
-      paused: element?.paused ?? true,
       sounding: watch.most,
-      opened: watch.elements.length,
-      moved: watch.moved,
-      rate: element?.playbackRate ?? 0
+      moved: watch.moved
     }
   })
 

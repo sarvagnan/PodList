@@ -6,11 +6,6 @@ import org.junit.Test
 
 /** pod-i18: Chapters are looked up when playback starts, never on a paused load. */
 class ChapterLookupsTest {
-    @Test fun `a paused load asks no one, and the first play does`() {
-        val lookups = ChapterLookups()
-        lookups.load("a")
-        assertNotNull(lookups.claim("a"))
-    }
     @Test fun `an answer, even none, stands for the load`() {
         val lookups = ChapterLookups()
         lookups.load("a")

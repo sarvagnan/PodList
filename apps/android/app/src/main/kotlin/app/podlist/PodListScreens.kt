@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
@@ -354,7 +353,6 @@ private fun DestinationStack(
                             route == "trash" -> stringResource(R.string.trash)
                             route.startsWith("view:") -> loaded?.viewsById?.get(route.substringAfter(':'))?.name.orEmpty()
                             route.startsWith("playlist:") -> loaded?.playlistsById?.get(route.substringAfter(':'))?.name.orEmpty()
-                            route.startsWith("subscription:") -> loaded?.subscriptionsById?.get(route.substringAfter(':'))?.get("title") as? String ?: ""
                             else -> loaded?.episodes?.firstOrNull()?.get("title") as? String ?: stringResource(R.string.episode)
                         }
                         if (route.startsWith("podcast:") || route.startsWith("subscription:")) {

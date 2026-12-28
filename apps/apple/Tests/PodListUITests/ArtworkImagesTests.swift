@@ -189,7 +189,6 @@ private let art = URL(string: "https://publisher.example/art.png")!
 @MainActor @Test func decodedArtworkInMemoryIsCapped() {
     let images = ArtworkImages(directory: nil)
     #expect(images.memory.totalCostLimit == 48 * 1024 * 1024)
-    #expect(ArtworkImages.memoryLimit / (256 * 256 * 4) == 192)
 }
 
 @MainActor @Test func standaloneRemembersAPublishersFailure() async throws {

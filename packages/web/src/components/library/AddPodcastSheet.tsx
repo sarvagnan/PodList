@@ -322,7 +322,6 @@ function AddressTab({
         }}
         className="mt-1.5 min-h-11 w-full rounded-lg border border-field bg-card px-3 py-2 text-row aria-invalid:border-destructive"
       />
-      {/* Says at once what's wrong with an address, as it's typed (WDATA-03). */}
       <p
         id={`${id}-help`}
         className={`mt-1.5 text-small ${error ? "text-destructive" : "text-muted-foreground"}`}

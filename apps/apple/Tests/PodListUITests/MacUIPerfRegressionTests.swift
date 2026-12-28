@@ -25,12 +25,10 @@ import Testing
     // 2025-01-15T05:30:00Z (EST, UTC-5 -> 2025-01-15 00:30 local!)
     let jan15_0530ZMs: Int64 = 1_736_919_000_000
 
-    var expectedShort = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: ny)
-    expectedShort.timeZone = ny
+    let expectedShort = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: ny)
     var expectedPublished = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(locale)
     expectedPublished.timeZone = ny
-    var expectedTimeline = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: ny)
-    expectedTimeline.timeZone = ny
+    let expectedTimeline = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: ny)
 
     // Prime the cache in EDT (June 1, 2025) first — this previously poisoned the offset window across winter!
     _ = cache.shortDate(june1Ms)

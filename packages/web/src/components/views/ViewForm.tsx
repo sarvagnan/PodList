@@ -78,7 +78,6 @@ export function ViewForm({
   const state = useAppState()
   const save = (next: ViewData) => {
     const before = viewData(view)
-    if (JSON.stringify(before) === JSON.stringify(next)) return
     const message = `Edited “${next.name}”`
     const step = { message, undo: [saveViewChange(before)] }
     void record(saveViewChange(next))

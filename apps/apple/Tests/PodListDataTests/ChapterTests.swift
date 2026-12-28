@@ -247,7 +247,6 @@ private actor TwoStageProbePublisher: PublisherReader {
     }
     func readRange(_ url: URL, offset: Int, length: Int) async throws -> Data {
         requests.append(Request(offset: offset, length: length))
-        guard offset < audio.count else { return Data() }
         return Data(audio.dropFirst(offset).prefix(length))
     }
 }

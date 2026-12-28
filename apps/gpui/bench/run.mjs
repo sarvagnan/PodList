@@ -87,11 +87,9 @@ async function launch(name, demo, mode = "full", iteration = 0) {
   const env = {
     ...process.env,
     PODLIST_UI_DATA_DIRECTORY: profile,
-    PODLIST_USER_DATA: profile,
     PODLIST_MODE: mode,
     GPUI_CHECK: mode,
-    PODLIST_URL: demo.base,
-    PODLIST_HIDDEN_WINDOW: "1"
+    PODLIST_URL: demo.base
   }
   const binary = join(output, name + ".app/Contents/MacOS", name)
   const data = {

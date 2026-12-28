@@ -121,7 +121,6 @@ private struct DiscoveryActionsKey: FocusedValueKey { typealias Value = MenuActi
 private struct SearchViewActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct RecoveryActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct SettingsActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
-private struct TutorialActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct PlayerActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct SelectedDropRetryKey: FocusedValueKey { typealias Value = () -> Void }
 private struct DailyTableKey: FocusedValueKey { typealias Value = Binding<Bool> }
@@ -133,7 +132,6 @@ extension FocusedValues {
     var podListSearchViewActions: MenuActionContext? { get { self[SearchViewActionsKey.self] } set { self[SearchViewActionsKey.self] = newValue } }
     var podListRecoveryActions: MenuActionContext? { get { self[RecoveryActionsKey.self] } set { self[RecoveryActionsKey.self] = newValue } }
     var podListSettingsActions: MenuActionContext? { get { self[SettingsActionsKey.self] } set { self[SettingsActionsKey.self] = newValue } }
-    var podListTutorialActions: MenuActionContext? { get { self[TutorialActionsKey.self] } set { self[TutorialActionsKey.self] = newValue } }
     var podListPlayerActions: MenuActionContext? { get { self[PlayerActionsKey.self] } set { self[PlayerActionsKey.self] = newValue } }
     var podListSelectedDropRetry: (() -> Void)? { get { self[SelectedDropRetryKey.self] } set { self[SelectedDropRetryKey.self] = newValue } }
     var podListDailyTable: Binding<Bool>? { get { self[DailyTableKey.self] } set { self[DailyTableKey.self] = newValue } }
@@ -261,7 +259,6 @@ public struct AdditionalMenuCommands: Commands {
     @Bindable var app: ApplicationModel
     @FocusedValue(\.podListDailyTable) private var dailyTable
     @FocusedValue(\.podListPodcast) private var podcast
-    @Environment(\.openWindow) private var openWindow
     public init(app: ApplicationModel) { self.app = app }
     public var body: some Commands {
         // The Settings scene's own Settings… item follows anything placed in .appSettings

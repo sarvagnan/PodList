@@ -112,10 +112,7 @@ const decodeEntities = (text: string): string => {
   return text.replace(entityPattern, (match, dec, hex, named) => {
     if (dec !== undefined) return codePointToChar(Number.parseInt(dec, 10))
     if (hex !== undefined) return codePointToChar(Number.parseInt(hex, 16))
-    if (named !== undefined) {
-      return Object.hasOwn(namedEntities, named) ? namedEntities[named]! : decodeRareEntity(match)
-    }
-    return match
+    return Object.hasOwn(namedEntities, named) ? namedEntities[named]! : decodeRareEntity(match)
   })
 }
 
@@ -328,15 +325,12 @@ const normalizeParagraphs = (
 }
 
 const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> => {
-  if (!html) return emptyNotes
-
   const paragraphs: Array<Array<{ text: string; href: string | null }>> = [[]]
   let currentParts = paragraphs[0]!
   let buffer = ""
   let bufferHref: string | null = null
 
   const pushSegment = (raw: string, href: string | null) => {
-    if (!raw) return
     if (raw.includes("\n")) {
       const pieces = raw.split(/\n[ \t\r\f\v\n]*\n/)
       for (let i = 0; i < pieces.length; i++) {

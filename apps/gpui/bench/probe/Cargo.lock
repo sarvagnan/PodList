@@ -411,7 +411,6 @@ name = "podlist-bench-probe"
 version = "0.0.0"
 dependencies = [
  "podlist-core",
- "rusqlite",
 ]
 
 [[package]]

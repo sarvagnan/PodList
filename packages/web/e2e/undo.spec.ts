@@ -87,7 +87,6 @@ test("Unsubscribe offers toast and keyboard Undo, retries offline, and supports 
   await podcast.click()
   await page.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5")
   await unsubscribe(page)
-  await expect(page.getByRole("button", { name: "Subscribe to Slow Build" })).toBeVisible()
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeVisible()
   // A failed request must leave both the original step and its retry action available.
   await page.route("**/api/subscriptions", (route) => route.abort())

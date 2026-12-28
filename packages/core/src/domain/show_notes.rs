@@ -32,7 +32,6 @@ pub fn plain_show_notes(html: &str) -> String {
             }
         } else if ch == '<' {
             in_tag = true;
-            tag_buf.clear();
         } else {
             text.push(ch);
         }

@@ -216,15 +216,13 @@ export class SyncStore extends Context.Service<
           const allowCache = yield* isTopLevelTransaction
           return yield* Effect.gen(function* () {
             const seenIds = new Set<string>()
-            if (operations.length > 0) {
-              const ids = operations.map((o) => o.id)
-              for (let offset = 0; offset < ids.length; offset += 500) {
-                const chunk = ids.slice(offset, offset + 500)
-                const rows = yield* sql<{
-                  id: string
-                }>`SELECT id FROM operation_log WHERE ${sql.in("id", chunk)}`
-                for (let i = 0; i < rows.length; i++) seenIds.add(rows[i]!.id)
-              }
+            const ids = operations.map((o) => o.id)
+            for (let offset = 0; offset < ids.length; offset += 500) {
+              const chunk = ids.slice(offset, offset + 500)
+              const rows = yield* sql<{
+                id: string
+              }>`SELECT id FROM operation_log WHERE ${sql.in("id", chunk)}`
+              for (let i = 0; i < rows.length; i++) seenIds.add(rows[i]!.id)
             }
             const unique: Array<Operation.Operation> = []
             for (let i = 0; i < operations.length; i++) {

@@ -307,7 +307,6 @@ pub fn run(window: Task<Result<WindowHandle<Client>>>, cx: &mut App) {
             })
             .await;
             h.update(cx, |c, _, cx| {
-                c.keys.clear();
                 c.select(1, cx);
             })
             .unwrap();

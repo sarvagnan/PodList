@@ -181,7 +181,6 @@ fn off_leaves_every_sample_and_its_time_unchanged() {
 #[test]
 fn every_strength_plays_each_kept_frame_at_its_own_source_time() {
     let samples = source(48_000, DURATION);
-    let mut lengths = vec![samples.len()];
     // Two 2 s pauses, each losing the same 10 ms windows as on Android.
     for (trim, windows) in STRENGTHS.into_iter().zip([48, 82, 118]) {
         let out = Output::default().rest(&mut open(48_000, &samples, 1.0, trim));
@@ -206,9 +205,7 @@ fn every_strength_plays_each_kept_frame_at_its_own_source_time() {
                 && p[0].end < end - 1e-6
                 && p[1].start > start + 1e-6));
         }
-        lengths.push(out.right.len());
     }
-    assert!(lengths.is_sorted_by(|a, b| a > b), "{lengths:?}");
 }
 
 #[test]

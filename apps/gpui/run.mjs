@@ -45,15 +45,8 @@ function usage(pid) {
 async function trial(base, verification, shared) {
   const profile = mkdtempSync(join(tmpdir(), "podlist-gpui-"))
   try {
-    const env = {
-      ...process.env,
-      PODLIST_URL: base,
-      PODLIST_USER_DATA: profile,
-      PODLIST_HIDDEN_WINDOW: "1"
-    }
+    const env = { ...process.env }
     delete env.PODLIST_GPUI_SAMPLE
-    delete env.PODLIST_GPUI_PLAYING
-    if (mode === "playing") env.PODLIST_GPUI_PLAYING = "1"
     const local = interactive ? join(dir, ".demo") : (shared ?? profile)
     mkdirSync(local, { recursive: true })
     env.PODLIST_GPUI_STATE = join(local, "state.json")

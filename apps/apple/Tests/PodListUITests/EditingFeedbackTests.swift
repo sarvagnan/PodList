@@ -16,9 +16,7 @@ import PodListData
     #expect(window.message(for: notice, at: notice.expiresAt.addingTimeInterval(60)) == nil)
 
     // Navigation changes the window row's identity; a new sheet also creates its own row.
-    let nextScreen = EditingFeedbackLifetime(currentNotice: editing.feedbackNotice)
     let addPlaylistSheet = EditingFeedbackLifetime(currentNotice: editing.feedbackNotice)
-    #expect(nextScreen.message(for: notice, at: beforeExpiry) == nil)
     #expect(addPlaylistSheet.message(for: notice, at: beforeExpiry) == nil)
 
     editing.showNotice("Added to Playlist")

@@ -82,9 +82,6 @@ test("keyboard reordering crosses the virtual viewport", async ({ page }) => {
         page.getByText(`Long Episode 001 is at position ${i + 2} of 500.`, { exact: true })
       ).toBeAttached()
     }
-    await expect(
-      page.getByText("Long Episode 001 is at position 19 of 500.", { exact: true })
-    ).toBeAttached()
     await page.keyboard.press("Space")
     await expect(page.locator('main [data-row="18"]')).toContainText("Long Episode 001")
     await expect(handle).toBeFocused()

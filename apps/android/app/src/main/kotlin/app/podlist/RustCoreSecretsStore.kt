@@ -68,8 +68,6 @@ internal class RustCoreSecretsStore(context: Context) : CoreSecretsStore {
             if (!saved) {
                 throw IllegalStateException("SharedPreferences commit returned false")
             }
-        } catch (error: CoreFfiException) {
-            throw error
         } catch (error: Exception) {
             throw CoreFfiException.Message("Android Keystore write failed: ${error.message}")
         }

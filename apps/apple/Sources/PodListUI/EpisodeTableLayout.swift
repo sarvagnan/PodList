@@ -9,9 +9,6 @@ struct EpisodeTableLayout {
         let ideal: CGFloat
         let maximum: CGFloat
 
-        fileprivate func allowingExtraWidth(_ extra: CGFloat) -> Self {
-            Self(minimum: minimum, ideal: ideal, maximum: min(maximum, ideal + max(0, extra)))
-        }
     }
 
     static let minimumTitleWidth: CGFloat = 200

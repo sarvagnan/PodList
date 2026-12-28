@@ -92,11 +92,9 @@ async function trial(build) {
         ...process.env,
         PODLIST_MODE: "scale",
         GPUI_CHECK: "scale",
-        PODLIST_HIDDEN_WINDOW: "1",
         PODLIST_URL: base,
         PODLIST_SCALE: n,
-        PODLIST_UI_DATA_DIRECTORY: dir,
-        PODLIST_USER_DATA: dir
+        PODLIST_UI_DATA_DIRECTORY: dir
       },
       timeout: 180000,
       killSignal: "SIGKILL"

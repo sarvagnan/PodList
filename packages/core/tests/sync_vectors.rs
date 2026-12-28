@@ -574,8 +574,6 @@ fn edits_from_two_connections_never_overwrite_each_other() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("library.sqlite");
     drop(LocalDatabase::open(&path).unwrap());
-    // The session records an edit while the sync thread merges State. Each reads the
-    // whole State before writing it back.
     let threads: Vec<_> = ["a", "b"]
         .into_iter()
         .map(|name| {

@@ -549,10 +549,6 @@ public enum Presentation {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0B || byte == 0x0C
     }
 
-    @inline(__always)
-    private static func lowerASCII(_ byte: UInt8) -> UInt8 {
-        (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
-    }
 
     private static func fastTrim(_ input: String) -> String {
         let utf8 = input.utf8
@@ -1186,7 +1182,6 @@ public final class LibraryModel: Sendable {
     private let projection: LibraryValue<SnapshotCache>
     private var cache: SnapshotCache { projection.value }
     private let positions: Mutex<[String: EpisodePosition]>
-    private let statsVersion = LibraryValue(0)
     private let badgeObservations = EpisodeBadgeObservations()
     #if DEBUG
     var episodeBadgeObservationCount: Int { badgeObservations.count }
@@ -1228,9 +1223,6 @@ public final class LibraryModel: Sendable {
                 position.set(position.memberships.unobserved.merging(writes) { _, next in next })
             }
             publishBadgeObservations(snapshot.state.episodeStates)
-            if before.state.listeningLog != snapshot.state.listeningLog {
-                statsVersion.set(statsVersion.unobserved &+ 1)
-            }
             return false
         }
 
@@ -1320,9 +1312,6 @@ public final class LibraryModel: Sendable {
         for id in patch.episodes {
             badgeObservations.existing(id)?.facts.set(patch.state.episodeStates[id])
         }
-        if patch.settings.contains("listeningLog") || !patch.episodes.isEmpty {
-            statsVersion.set(statsVersion.unobserved &+ 1)
-        }
         if structure {
             let snapshot = current.withLock { $0 }
             projection.set(SnapshotCache(snapshot, deviceID: deviceID, now: Int64(Date().timeIntervalSince1970 * 1000)))
@@ -1400,7 +1389,6 @@ public final class LibraryModel: Sendable {
     func trash(search: String) -> [TrashedPlaylist] {
         search.isEmpty ? trash : trash.filter { $0.playlist.name.localizedStandardContains(search) }
     }
-    var listeningStatsRevision: Int { statsVersion.value }
 
     var sidebarOutline: [SidebarSection] { cache.sidebarOutline }
     var sidebarCountRequests: [EpisodeCountRequest] { cache.sidebarCountRequests }

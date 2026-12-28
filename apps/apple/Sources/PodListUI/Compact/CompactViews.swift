@@ -220,35 +220,6 @@ struct CompactIconLabel: LabelStyle {
     }
 }
 
-/// The bar above the bottom edge on iPhone and iPad: artwork, title, position and Play/Pause.
-struct CompactMiniPlayer: View {
-    let playback: PlaybackController
-    let open: () -> Void
-
-    var body: some View {
-        if let metadata = playback.metadata {
-            HStack(spacing: 12) {
-                Button(action: open) {
-                    HStack(spacing: 12) {
-                        CompactArtwork(url: metadata.artwork, size: .standard).frame(width: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(metadata.title).lineLimit(1)
-                            Text(playback.positionText.elapsed).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Now Playing, \(metadata.title)")
-                CompactPlayPause(playback: playback).labelStyle(CompactIconLabel()).font(.title2)
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .background(.bar)
-        }
-    }
-}
 #endif
 
 /// The large Now Playing: the sheet on iPhone and iPad, full screen on Apple TV.

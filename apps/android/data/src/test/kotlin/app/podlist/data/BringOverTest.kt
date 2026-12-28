@@ -22,16 +22,13 @@ class BringOverTest {
         val operations = mutableListOf<Operation>()
         val calls = mutableListOf<String>()
         val failedFeeds = mutableSetOf<String>()
-        val failedRefreshes = mutableSetOf<String>()
         var losePush = false
         var loseSubscribe = false
-        var failPull = false
         var failLibraryPage = false
         var libraryCursor = 10L
         var pagedLibrary = false
         var offerEpisode = true
         var metadataEndpoint = false
-        var loseMetadata = false
         var metadataFailure: Int? = null
         val metadataRequests = mutableListOf<JsonObject>()
         override fun request(method: String, path: String, body: String?): String {
@@ -59,7 +56,6 @@ class BringOverTest {
                         )
                     }
                     libraryCursor++
-                    if (loseMetadata) { loseMetadata = false; throw IOException("lost metadata response") }
                     ""
                 }
                 path == "/api/subscriptions" -> {
@@ -76,7 +72,6 @@ class BringOverTest {
                     ProtocolJson.encodeToString(s)
                 }
                 path.endsWith("/refresh") && path.startsWith("/api/subscriptions/") -> {
-                    if (path.removePrefix("/api/subscriptions/").removeSuffix("/refresh") in failedRefreshes) throw IOException("feed refresh failed")
                     """{"_tag":"NotModified"}"""
                 }
                 path == "/api/sync/push" -> {
@@ -96,7 +91,6 @@ class BringOverTest {
                     """{"cursor":${operations.size},"accepted":$accepted}"""
                 }
                 path.startsWith("/api/sync/pull?") -> {
-                    if (failPull) throw IOException("pull unavailable")
                     val since = path.substringAfter("since=").toInt()
                     ProtocolJson.encodeToString(PullPage(operations.size.toLong(), if (since == 0) state else null, if (since == 0) emptyList() else operations.drop(since)))
                 }

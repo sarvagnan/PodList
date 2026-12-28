@@ -315,7 +315,6 @@ struct SessionActor {
     player: Player,
     active_track_loaded: bool,
     session: Option<PlaybackSession>,
-    last_playback: Option<LastPlayback>,
     /// Sync finished the loaded Entry. Report only listening until local audio pauses.
     played_elsewhere: bool,
     last_reported_position: f64,
@@ -420,7 +419,6 @@ impl SessionActor {
             },
             active_track_loaded: false,
             session: None,
-            last_playback: None,
             played_elsewhere: false,
             last_reported_position: 0.0,
             streams: stream_cache::Streams::default(),
@@ -793,7 +791,6 @@ impl SessionActor {
         self.close_streams();
         self.context.clear();
         self.session = None;
-        self.last_playback = None;
         self.played_elsewhere = false;
         self.gains = None;
         self.download_status.clear();
@@ -933,18 +930,16 @@ impl SessionActor {
         }
         self.player = Player {
             id: last.episode_id.clone(),
-            key: last.playlist_id.clone(),
+            key: last.playlist_id,
             speed: last.speed.clamp(0.5, 3.0),
             position: last.position.max(0.0),
             ..Default::default()
         };
         self.last_reported_position = last.position.max(0.0);
         self.active_track_loaded = false;
-        let id = last.episode_id.clone();
-        self.last_playback = Some(last);
         match detail {
             Some(detail) => self.describe_player(detail),
-            None => self.describe_player_from_server(id),
+            None => self.describe_player_from_server(last.episode_id),
         }
     }
 
@@ -2622,7 +2617,6 @@ impl SessionActor {
         self.playback.send(PlaybackCommand::Stop);
         self.active_track_loaded = false;
         self.session = None;
-        self.last_playback = None;
         self.played_elsewhere = false;
         self.player = Player {
             speed: self.player.speed,
@@ -2634,9 +2628,6 @@ impl SessionActor {
     }
 
     fn handle_skip(&mut self, delta: f64) {
-        if !self.active_track_loaded {
-            return;
-        }
         let target = (self.player.position + delta).max(0.0);
         self.handle_seek(target);
     }
@@ -2791,7 +2782,6 @@ impl SessionActor {
                 self.player.remaining_approximate = snap.remaining_approximate;
                 self.player.speed = snap.speed;
                 self.show_sleep(snap.sleep);
-                self.player.sleep = snap.sleep_active;
                 let failed = self.player.error.is_empty() && !snap.error.is_empty();
                 self.player.error = snap.error;
 

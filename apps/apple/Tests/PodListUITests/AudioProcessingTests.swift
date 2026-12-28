@@ -116,9 +116,7 @@ func recordingsMatchWebWorkletThroughAppleTap() async throws {
     #expect(reader.status == .completed)
     return samples
 }
-#endif
 
-#if os(macOS)
 @Test func contextReplayConsumesOnePauseAndRespectsChapters() {
     var replay = ContextReplay()
     replay.remember(time: 1, position: 35)
@@ -138,9 +136,7 @@ func recordingsMatchWebWorkletThroughAppleTap() async throws {
     #expect(timeline.rate(at: 8, preferred: 1.25) == 1.25)
     #expect(timeline.boundaries == [7.92])
 }
-#endif
 
-#if os(macOS)
 // Opt-in because the native transport needs an output device even when muted.
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["PODLIST_TEST_TRANSPORT"] == "1"))
 func localPlaybackShortensSilenceAndRestoresSpeechRate() async throws {
@@ -183,9 +179,7 @@ func localPlaybackShortensSilenceAndRestoresSpeechRate() async throws {
     #expect(speech > 5)
     #expect(audio.position >= 3.9)
 }
-#endif
 
-#if os(macOS)
 @Test func rejectsShortAliasedOrMisalignedAudioBuffers() {
     let list = AudioBufferList.allocate(maximumBuffers: 2)
     defer { list.unsafeMutablePointer.deallocate() }

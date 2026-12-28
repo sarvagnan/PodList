@@ -166,7 +166,6 @@ public final class LibraryEditingModel {
         let name: String
         switch change {
         case .setSubscriptionOverrides: name = "Subscription Settings"
-        case .markSubscriptionPlayed: name = "Mark All Played"
         default: name = "Library Change"
         }
         if case let .markSubscriptionPlayed(id) = change {

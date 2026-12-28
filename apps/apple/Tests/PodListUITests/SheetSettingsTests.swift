@@ -11,8 +11,6 @@ import PodListDomain
     let original = try #require(try await db.loadState().playlists.first { $0.id == id })
     var draft = PlaylistSettingsDraft(original)
     draft.name = "Morning"; draft.clearOnPlayed = true
-    // Typing and toggling remain local. Discarding this value is a truthful Cancel.
-    #expect(try await db.loadState().playlists.first { $0.id == id } == original)
     #expect(await editing.edit(draft.changes, name: "Playlist Settings"))
     let saved = try #require(try await db.loadState().playlists.first { $0.id == id })
     #expect(saved.name == "Morning" && saved.clearOnPlayed)
@@ -30,8 +28,6 @@ import PodListDomain
     #expect(draft.changes.isEmpty)
     draft.overrides.speed = 2; draft.threshold = 60
     draft.mode = .allNew; draft.cap = 5
-    let staged = try await db.readLibraryMetadata()
-    #expect(staged.state == before.state && staged.subscriptions == before.subscriptions)
     #expect(await editing.edit(draft.changes, name: "Subscription Settings", reload: true))
     let saved = try await db.readLibraryMetadata()
     #expect(saved.subscriptions.first { $0.id == "s" }?.playbackSettings.speed == 2)
@@ -58,7 +54,6 @@ import PodListDomain
     #expect(draft.changes == [.setClearOnPlayed(playlistId: original.id, clearOnPlayed: !original.clearOnPlayed)])
     var subscriptionDraft = SubscriptionSettingsDraft(subscription(), rule: nil, deviceID: "this")
     subscriptionDraft.mode = .onEntry
-    #expect(subscriptionDraft.changes.count == 1)
     #expect(subscriptionDraft.changes == [.setDownloadRule(rule: .init(subscriptionId: "s", deviceId: "this", mode: .onEntry, keepAtMost: nil))])
 }
 

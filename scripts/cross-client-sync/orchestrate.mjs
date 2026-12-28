@@ -529,8 +529,6 @@ try {
     const { cursor: before, snapshot: initial } = await pull()
     await macOffline(true)
     writeFileSync(androidOffline, "")
-    // The gate files reach the guest through the shared folder, which can lag; wait
-    // until each relay actually refuses rather than probing once.
     await until(
       "Mac relay offline",
       async () => {
@@ -605,7 +603,6 @@ try {
     const androidSeconds = verifyListening(initial, androidState, androidChanges)
 
     await macOffline(false)
-    // The gate file's removal also reaches the guest through the lagging shared folder.
     await until(
       "Mac relay back online",
       async () => {

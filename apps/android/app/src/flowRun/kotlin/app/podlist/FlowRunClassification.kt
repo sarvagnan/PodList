@@ -2,7 +2,6 @@ package app.podlist
 
 import kotlin.math.abs
 
-/** Pure evidence policy, shared by instrumentation and the JVM evidence replay. */
 internal object FlowRunClassification {
     enum class Phase { INPUT, WORKING, SETTLED }
     enum class Intent { NAVIGATE, EDIT, SCROLL, KEYBOARD, SUBMIT, CONTROL, NONE }
@@ -106,12 +105,6 @@ internal object FlowRunClassification {
     }
 
     class Audit {
-        private val states = mutableListOf<State>()
-        fun probeEvidence(): String {
-            val before = states.firstOrNull { it.step == "typing-pending" }
-            val after = states.firstOrNull { it.step == "subscribe-completion" && it.appearance == before?.appearance }
-            return if (before != null && after != null) Result("FLOW-03", "pass", "probe", before, after).evidence() else "measurements.csv: no complete pending probe"
-        }
         val raw = mutableListOf<Result>()
         val comparisons = mutableListOf<Result>()
         private var previous: State? = null
@@ -119,7 +112,6 @@ internal object FlowRunClassification {
         private var working: State? = null
         fun add(now: State) {
             val now = withRoleSlots(now)
-            states += now
             fun compatible(s: State?) = s?.takeIf { it.flow == now.flow && it.appearance == now.appearance }
             val old = compatible(previous)
             if (old != null && (now.ageMs == null || now.ageMs > 500)) candidates(old, now, raw = true).forEach { (check, element) -> raw += classify(check, old, now, element, raw = true) }
@@ -155,17 +147,5 @@ internal object FlowRunClassification {
             appendLine("\n## Unresolved comparisons")
             comparisons.filter { it.verdict == "N/O" }.forEach { appendLine("- ${it.line()}") }
         }
-    }
-    fun responseVerdict(upper: Double?, lower: Double?, count: Int): String = when {
-        count < 5 || upper == null || lower == null -> "N/O: fewer than five resolved response intervals"
-        upper <= 200 -> "pass"
-        lower > 200 -> "fail"
-        else -> "N/O: frame interval straddles 200 ms"
-    }
-    fun footVerdict(debuggable: Boolean, emulator: Boolean, frames: Int, late: Int): String = when {
-        debuggable || emulator -> "N/O: ${if (debuggable) "debug build" else "non-debuggable build"} on ${if (emulator) "emulator" else "physical device"}; not audience hardware"
-        frames == 0 -> "N/O: no frame samples"
-        late > 0 -> "fail"
-        else -> "pass"
     }
 }

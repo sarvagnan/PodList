@@ -732,14 +732,11 @@ func staleUpNextPlayDoesNotChangePlayback(playlistSwitched: Bool) async throws {
 
 #if os(macOS)
 @MainActor @Test(arguments: [Placement.next, .last])
-func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) async throws {
+func nowPlayingAddPreservesTheCurrentEpisode(placement: Placement) async throws {
     let (db, player, _, _) = try await playbackFixture()
     let editor = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString), player: { player })
-    let presentation = WindowModel().nowPlaying
-    presentation.open(.details)
     #expect(await editor.add(["a"], to: defaultPlaylistId, placement: placement, preserveActiveCursor: true) == defaultPlaylistId)
     #expect(player.display?.episodeID == "a")
-    #expect(presentation.isOpen && presentation.tab == .details)
     #expect(try await db.loadState().playlists[0].cursor == "a")
     await player.shutdown()
 }
@@ -847,19 +844,15 @@ func nowPlayingAddPreservesTheCurrentEpisodeAndDetails(placement: Placement) asy
     // Idle / paused without sleep timer: no 500ms timer running.
     #expect(!player.isClockTimerActive)
 
-    // Playing starts the clock timer.
     player.play(); await player.settle()
     #expect(player.wantsPlayback && player.isClockTimerActive)
 
-    // Pausing stops the clock timer.
     player.pause(); await player.settle()
     #expect(!player.wantsPlayback && !player.isClockTimerActive)
 
-    // Timed sleep timer while paused starts the clock timer.
     player.sleepAfter(minutes: 5); await player.settle()
     #expect(!player.wantsPlayback && player.isClockTimerActive)
 
-    // Clearing sleep timer while paused stops the clock timer again.
     player.setSleep(nil); await player.settle()
     #expect(!player.isClockTimerActive)
 

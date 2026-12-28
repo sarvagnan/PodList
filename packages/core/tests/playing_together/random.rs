@@ -61,7 +61,6 @@ fn story(seed: u64) -> Option<String> {
             }
             23 => {
                 world.output_lost(i);
-                person = world.now;
                 world.run(dice.of(&[20, 400]));
                 world.devs[i].no_output = false;
             }

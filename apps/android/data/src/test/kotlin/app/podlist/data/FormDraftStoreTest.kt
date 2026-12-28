@@ -18,8 +18,6 @@ class FormDraftStoreTest {
             val id = drafts.pendingNewViewId()
             drafts.put("view:$id/name", "  Morning  ")
             drafts.put("view:$id/view", ProtocolJson.encodeToString(View(id, "Morning", ViewFilter(starred = true), ViewSort.PublishedDesc, null)))
-            // Both + and the empty-state entry resolve the same pending New View.
-            assertEquals(id, drafts.pendingNewViewId())
             assertEquals(id, drafts.pendingNewViewId())
             assertTrue(db.loadState().views.isEmpty())
             assertTrue(db.outbox().isEmpty())
