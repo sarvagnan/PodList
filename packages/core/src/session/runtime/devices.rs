@@ -24,6 +24,7 @@ const MAX_QR_BYTES: usize = 512 * 1024;
 #[derive(Default)]
 pub(super) struct DevicesView {
     snapshot: DevicesSnapshot,
+    generation: u64,
 }
 
 /// The server's `status` answer.
@@ -102,8 +103,8 @@ fn millis<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
 /// What a finished request changes in the window.
 enum Outcome {
     Status(Status),
-    Invite(RawInvite, Status),
-    Recovery(String, Status),
+    Invite(DeviceInvite, Result<Status, SyncError>),
+    Recovery(String, Result<Status, SyncError>),
     LoggedOut,
 }
 
@@ -166,12 +167,12 @@ pub(super) fn qr_png(data_url: &str) -> String {
     BASE64_STANDARD.encode(out)
 }
 
-fn post(transport: &HttpTransport, body: Value) -> Result<String, SyncError> {
+fn post(transport: &HttpTransport, body: &Value) -> Result<String, SyncError> {
     transport.request("POST", "/api/access", Some(&body.to_string()))
 }
 
 fn status(transport: &HttpTransport) -> Result<Status, SyncError> {
-    let text = post(transport, json!({ "action": "status" }))?;
+    let text = post(transport, &json!({ "action": "status" }))?;
     serde_json::from_str(&text).map_err(SyncError::Json)
 }
 
@@ -183,11 +184,7 @@ impl SessionActor {
                 self.devices.snapshot.error.clear();
                 self.devices_request("status", json!({}));
             }
-            "close" => {
-                // The link and recovery code are shown once.
-                self.devices = DevicesView::default();
-                self.emit_devices();
-            }
+            "close" => self.reset_devices(),
             "refresh" if self.devices.snapshot.open && !self.devices.snapshot.busy => {
                 self.devices_request("status", json!({}));
             }
@@ -224,7 +221,9 @@ impl SessionActor {
 
     pub(super) fn reset_devices(&mut self) {
         let was_open = self.devices.snapshot.open;
-        self.devices = DevicesView::default();
+        // Invalidate replies even if the window reopens on the same server.
+        self.devices.generation = self.devices.generation.wrapping_add(1);
+        self.devices.snapshot = DevicesSnapshot::default();
         if was_open {
             self.emit_devices();
         }
@@ -257,31 +256,44 @@ impl SessionActor {
         if let Some(map) = body.as_object_mut() {
             map.insert("action".into(), json!(action));
         }
+        let generation = self.devices.generation;
         self.spawn_task(
             "podlist-devices",
             move || -> Result<Outcome, SyncError> {
                 if action == "status" {
                     return status(&transport).map(Outcome::Status);
                 }
-                let text = post(&transport, body)?;
+                let text = post(&transport, &body)?;
                 match action {
                     "logout" => Ok(Outcome::LoggedOut),
                     "invite" => {
                         let invite: RawInvite = serde_json::from_str(&text)?;
-                        Ok(Outcome::Invite(invite, status(&transport)?))
+                        let link = DeviceInvite {
+                            qr_png: qr_png(&invite.qr),
+                            id: invite.id,
+                            code: invite.code,
+                            link: invite.link,
+                            admin: body["admin"] == true,
+                            expires: invite.expires,
+                        };
+                        Ok(Outcome::Invite(link, status(&transport)))
                     }
                     "recovery" => {
                         let recovery: RawRecovery = serde_json::from_str(&text)?;
-                        Ok(Outcome::Recovery(recovery.code, status(&transport)?))
+                        Ok(Outcome::Recovery(recovery.code, status(&transport)))
                     }
                     _ => status(&transport).map(Outcome::Status),
                 }
             },
-            move |actor, result| actor.devices_done(action, result),
+            move |actor, result| actor.devices_done(generation, action, result),
         );
     }
 
-    fn devices_done(&mut self, action: &str, result: Result<Outcome, SyncError>) {
+    fn devices_done(&mut self, generation: u64, action: &str, result: Result<Outcome, SyncError>) {
+        // Removing this computer takes effect even after the window closes.
+        if generation != self.devices.generation && !matches!(result, Ok(Outcome::LoggedOut)) {
+            return;
+        }
         let view = &mut self.devices.snapshot;
         view.busy = false;
         let status = match result {
@@ -291,31 +303,24 @@ impl SessionActor {
                 return;
             }
             Ok(Outcome::LoggedOut) => {
-                // The server forgot this computer: drop its credential and return to Welcome.
-                self.devices = DevicesView::default();
-                self.emit_devices();
                 self.handle_command(Command::new("disconnect", "", "", 0.));
                 self.emit_notice("This computer was removed from the server.".into());
                 return;
             }
             Ok(Outcome::Invite(invite, status)) => {
-                view.invite = Some(DeviceInvite {
-                    qr_png: qr_png(&invite.qr),
-                    id: invite.id,
-                    code: invite.code,
-                    link: invite.link,
-                    admin: false,
-                    expires: invite.expires,
-                });
+                view.invite = Some(invite);
                 status
             }
             Ok(Outcome::Recovery(code, status)) => {
                 view.recovery_code = code;
                 status
             }
-            Ok(Outcome::Status(status)) => status,
+            Ok(Outcome::Status(status)) => Ok(status),
         };
-        self.apply_devices_status(status);
+        match status {
+            Ok(status) => self.apply_devices_status(status),
+            Err(_) => view.error = "Code created, but the Devices list could not refresh.".into(),
+        }
         self.emit_devices();
     }
 
@@ -387,6 +392,51 @@ impl SessionActor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_ignores_old_codes_but_honors_a_completed_logout() {
+        let dir = std::env::temp_dir().join(format!("devices-{}", uuid::Uuid::new_v4()));
+        let config = crate::session::SessionConfig {
+            data_dir: Some(dir.clone()),
+            muted: true,
+            use_memory_secrets: true,
+            ..Default::default()
+        };
+        let (events, received) = async_channel::unbounded();
+        let mut actor = SessionActor::new(
+            config,
+            async_channel::unbounded().0,
+            events,
+            async_channel::bounded(1).0,
+            None,
+        );
+        actor.devices.snapshot.open = true;
+        actor.devices.snapshot.busy = true;
+        let old = actor.devices.generation;
+        actor.handle_devices("close", "", 0.);
+        assert!(matches!(received.try_recv(), Ok(Event::Devices(d)) if !d.open));
+
+        actor.devices.snapshot.open = true;
+        actor.devices.snapshot.busy = true;
+        actor.devices_done(
+            old,
+            "recovery",
+            Ok(Outcome::Recovery(
+                "private".into(),
+                Err(SyncError::HttpStatus(503)),
+            )),
+        );
+        assert!(actor.devices.snapshot.recovery_code.is_empty());
+        assert!(actor.devices.snapshot.busy);
+        assert!(received.is_empty());
+
+        let epoch = actor.profile_epoch;
+        actor.devices_done(old, "logout", Ok(Outcome::LoggedOut));
+        assert_ne!(actor.profile_epoch, epoch);
+        assert!(!actor.devices.snapshot.open);
+        actor.handle_quit();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn status_accepts_sqlite_flags_and_missing_admin_fields() {

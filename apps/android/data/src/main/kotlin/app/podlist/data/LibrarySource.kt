@@ -598,6 +598,8 @@ class DeviceLibrary(
         }
 
         val sha256 = MessageDigest.getInstance("SHA-256")
+        // A renamed Episode keeps the ID derived from its former guid.
+        val usedIds = existingEpisodes.mapTo(HashSet()) { it.id }
         for (e in feed.episodes) {
             var existing = byGuid[e.guid]
             if (existing == null) {
@@ -624,7 +626,10 @@ class DeviceLibrary(
                 existing = if (ambiguous) null else match
             }
 
-            val episodeId = existing?.id ?: ("ep_" + sha256Hex24(sha256, "$id\n${e.guid}"))
+            val episodeId = existing?.id ?: run {
+                val candidate = "ep_" + sha256Hex24(sha256, "$id\n${e.guid}")
+                if (usedIds.add(candidate)) candidate else "ep_${UUID.randomUUID()}"
+            }
             val replaced = existing?.duration?.let { old -> e.duration?.let { kotlin.math.abs(old - it) > 30 } } == true
             val resetChapters = replaced || existing?.chaptersUrl != e.chaptersUrl
             val nextAudioUpdatedAt = if (replaced) now() else existing?.audioUpdatedAt

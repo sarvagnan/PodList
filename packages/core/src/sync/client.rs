@@ -433,15 +433,27 @@ impl<T: SyncTransport> SyncClient<T> {
 
     /// Merge a pull with whatever the outbox holds now. Edits recorded while the
     /// request was in flight are replayed on top, in the same transaction. `first` is for
-    /// the first merge of a client that sent none of them.
+    /// the first merge of a client that sent none of them. Return a new base cursor if
+    /// another sync committed during the request and we need to pull again.
     fn commit_pull(
         db: &mut LocalDatabase,
+        since: i64,
         page: &PullPage,
         sent: &[Operation],
         first: bool,
-    ) -> Result<(), SyncError> {
+    ) -> Result<Option<i64>, SyncError> {
         db.atomically(|db| {
-            let next = Self::load_replica(db)?.commit(ReplicaEvent::Pull {
+            // Even a cursor of zero means the first merge already saved its Undo.
+            if first && first_merge::merged(db)? {
+                return Ok(None);
+            }
+            let replica = Self::load_replica(db)?;
+            if replica.user != since {
+                // An overlapping delta could repeat Listening events. Keep the outbox
+                // intact until a pull based on the current confirmed State succeeds.
+                return Ok(Some(replica.user));
+            }
+            let next = replica.commit(ReplicaEvent::Pull {
                 cursor: page.cursor,
                 snapshot: page.snapshot.as_ref(),
                 operations: &page.operations,
@@ -455,7 +467,7 @@ impl<T: SyncTransport> SyncClient<T> {
                 first_merge::keep_undo(db, &next.confirmed, &next.outbox)?;
                 db.drop_provisional()?;
             }
-            Ok(())
+            Ok(None)
         })
     }
 
@@ -613,10 +625,20 @@ impl<T: SyncTransport> SyncClient<T> {
         sent: &[Operation],
         first: bool,
     ) -> Result<(), SyncError> {
-        let since = db
+        let mut since = db
             .get_meta("userCursor")?
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
+        loop {
+            let page = self.fetch_pull(since)?;
+            match Self::commit_pull(db, since, &page, sent, first)? {
+                Some(cursor) => since = cursor,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    fn fetch_pull(&self, since: i64) -> Result<PullPage, SyncError> {
         let text = self
             .transport
             .request("GET", &format!("/api/sync/pull?since={since}"), None)?;
@@ -642,7 +664,7 @@ impl<T: SyncTransport> SyncClient<T> {
             ));
         }
 
-        Self::commit_pull(db, &page, sent, first)
+        Ok(page)
     }
 
     pub fn sync_library(&self, db: &mut LocalDatabase) -> Result<(), SyncError> {
@@ -819,7 +841,7 @@ impl<T: SyncTransport> SyncClient<T> {
 
     /// Sends the edits made here and gets those made elsewhere. False if there were none.
     fn exchange_state(&self, db: &Mutex<LocalDatabase>) -> Result<bool, SyncError> {
-        let (sent, since) = {
+        let (sent, mut since) = {
             let guard = db
                 .lock()
                 .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
@@ -863,41 +885,19 @@ impl<T: SyncTransport> SyncClient<T> {
 
         self.push(&sent)?;
 
-        let text = self
-            .transport
-            .request("GET", &format!("/api/sync/pull?since={since}"), None)?;
-        let page: PullPage = match serde_json::from_str(&text) {
-            Ok(p) => p,
-            Err(err) => {
-                if let Ok(raw) = serde_json::from_str::<Value>(&text)
-                    && let Some(ops) = raw.get("operations").and_then(Value::as_array)
-                    && !unknown_operations(ops).is_empty()
-                {
-                    return Err(SyncError::Compatibility(SyncCompatibilityFailure {
-                        tag: "UpdateRequired".into(),
-                        minimum_protocol_version: Some(PROTOCOL_VERSION + 1),
-                        server_protocol_version: None,
-                    }));
-                }
-                return Err(SyncError::Json(err));
+        loop {
+            let page = self.fetch_pull(since)?;
+            // Saving writes the whole State again. The first answer is always saved, as lists rely on it.
+            let nothing = sent.is_empty() && page.operations.is_empty() && page.snapshot.is_none();
+            if nothing && page.cursor == since && since > 0 {
+                return Ok(false);
             }
-        };
-        if page.cursor < since {
-            return Err(SyncError::InvalidResponse(
-                "State cursor moved backwards".into(),
-            ));
+            let mut guard = lock(db)?;
+            match Self::commit_pull(&mut guard, since, &page, &sent, false)? {
+                Some(cursor) => since = cursor,
+                None => return Ok(true),
+            }
         }
-
-        // Saving writes the whole State again. The first answer is always saved, as lists rely on it.
-        let nothing = sent.is_empty() && page.operations.is_empty() && page.snapshot.is_none();
-        if nothing && page.cursor == since && since > 0 {
-            return Ok(false);
-        }
-        let mut guard = db
-            .lock()
-            .map_err(|_| SyncError::InvalidResponse("Database mutex poisoned".into()))?;
-        Self::commit_pull(&mut guard, &page, &sent, false)?;
-        Ok(true)
     }
 
     pub fn sync_library_with_db_mutex(&self, db: &Mutex<LocalDatabase>) -> Result<(), SyncError> {
@@ -1316,6 +1316,75 @@ mod push_tests {
         SyncClient::<Server>::record_edits(&mut db, "phone", ids.map(star).collect(), 1, false)
             .unwrap();
         db
+    }
+
+    #[test]
+    fn late_snapshot_retries_from_the_concurrent_commit_without_sending_new_edits() {
+        struct Late(Mutex<LocalDatabase>);
+
+        impl SyncTransport for Late {
+            fn request(&self, _: &str, path: &str, _: Option<&str>) -> Result<String, SyncError> {
+                match path {
+                    "/api/sync/pull?since=0" => {
+                        let mut other = lock(&self.0)?;
+                        assert!(!first_merge::merged(&other)?);
+                        SyncClient::new(Server::default()).sync_state(&mut other)?;
+                        let star = Change::SetStar {
+                            episode_id: "pending".into(),
+                            starred: true,
+                        };
+                        SyncClient::<Server>::record_edit(&mut other, "phone", star, 1, false)?;
+                        let mut stale = State::default();
+                        stale.playback_settings.speed = 1.5;
+                        Ok(json!({"cursor": 0, "snapshot": stale, "operations": []}).to_string())
+                    }
+                    "/api/sync/pull?since=1" => {
+                        let ops = library(["remote".into()].into_iter()).load_outbox()?;
+                        Ok(json!({"cursor": 2, "snapshot": null, "operations": ops}).to_string())
+                    }
+                    _ => panic!("unexpected request {path}"),
+                }
+            }
+        }
+
+        for shared in [false, true] {
+            let dir = std::env::temp_dir().join(format!("podlist-late-{}", Uuid::new_v4()));
+            let db = LocalDatabase::open(dir.join("library.db")).unwrap();
+            let client = SyncClient::new(Late(Mutex::new(db.reopen().unwrap().unwrap())));
+            let db = Mutex::new(db);
+            match shared {
+                true => client.sync_state_with_db_mutex(&db),
+                false => client.sync_state(&mut db.lock().unwrap()),
+            }
+            .unwrap();
+            let replica = SyncClient::<Server>::load_replica(&db.lock().unwrap()).unwrap();
+            assert_eq!(replica.user, 2);
+            assert_eq!(replica.confirmed.playback_settings.speed, 1.0);
+            assert!(replica.confirmed.episode_states["remote"].starred);
+            assert!(!replica.confirmed.episode_states.contains_key("pending"));
+            assert!(replica.local.episode_states["pending"].starred);
+            assert_eq!(replica.outbox.len(), 1);
+            drop(client);
+            drop(db);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn late_first_merge_does_not_recreate_undo_at_cursor_zero() {
+        let mut db = library(["waiting".into()].into_iter());
+        let page = PullPage {
+            cursor: 0,
+            snapshot: Some(State::default()),
+            operations: Vec::new(),
+        };
+        let merge = |db: &mut LocalDatabase| {
+            SyncClient::<Server>::commit_pull(db, 0, &page, &[], true).unwrap()
+        };
+        assert_eq!(merge(&mut db), None);
+        assert_eq!(first_merge::take_undo(&db).len(), 1);
+        assert_eq!(merge(&mut db), None);
+        assert!(first_merge::take_undo(&db).is_empty());
     }
 
     #[test]

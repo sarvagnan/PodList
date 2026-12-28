@@ -179,6 +179,71 @@ impl Held {
 }
 
 #[test]
+fn a_failed_profile_switch_keeps_the_pending_edits_with_their_server() {
+    let mut h = Held::new(None);
+    let actor = &mut h.actor;
+    let first = ServerAddress::parse("https://first.example", false).unwrap();
+    actor.open_profile_storage(Some(first.clone())).unwrap();
+    let pending = SyncClient::<HttpTransport>::record_edit(
+        actor.db.as_mut().unwrap(),
+        "device",
+        Change::SetStar {
+            episode_id: "episode".into(),
+            starred: true,
+        },
+        1,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    let path = actor.db_path.clone();
+    let profile = fs::read(actor.profile_path()).unwrap();
+    let epoch = actor.profile_epoch;
+
+    // Fail after the second database has already opened.
+    let next = ServerAddress::parse("https://next.example", false).unwrap();
+    let hash = format!("{:x}", Sha256::digest(next.origin().as_bytes()));
+    let base = h.dir.join(format!("server-{}", &hash[..16]));
+    fs::create_dir_all(&base).unwrap();
+    fs::write(base.join("downloads"), b"occupied").unwrap();
+    let (tx, events) = async_channel::unbounded();
+    actor.events = tx;
+    actor.handle_connect(next.origin());
+
+    let mut sent = std::iter::from_fn(|| events.try_recv().ok());
+    assert!(sent.any(|event| matches!(
+        event,
+        Event::Error { message } if message.contains("Could not open synced Library")
+    )));
+    assert_eq!(actor.server, Some(first));
+    assert_eq!(actor.db_path, path);
+    assert_eq!(actor.db.as_ref().unwrap().load_outbox().unwrap(), [pending]);
+    assert_eq!(actor.profile_epoch, epoch);
+    assert_eq!(fs::read(actor.profile_path()).unwrap(), profile);
+}
+
+#[test]
+fn disconnect_still_closes_the_server_when_standalone_cannot_open() {
+    let mut h = Held::new(None);
+    let actor = &mut h.actor;
+    // Windows can keep the original downloads directory open after switching.
+    actor.data_dir = h.dir.join("fresh");
+    let server = ServerAddress::parse("https://first.example", false).unwrap();
+    actor.open_profile_storage(Some(server.clone())).unwrap();
+    let standalone = actor.data_dir.join("standalone");
+    fs::create_dir(&standalone).unwrap();
+    fs::write(standalone.join("downloads"), b"occupied").unwrap();
+
+    actor.open_standalone();
+    assert_eq!(actor.server, Some(server));
+    actor.handle_command(Command::new("disconnect", "standalone", "", 0.0));
+    assert_eq!(actor.profile.mode, ProfileMode::Unconfigured);
+    assert!(actor.server.is_none());
+    assert!(actor.db.is_none() && actor.db_path.is_none());
+    assert!(actor.artwork.is_none() && actor.downloads.is_none());
+}
+
+#[test]
 fn batch_removal_restores_order_cursor_and_progress_on_each_undo() {
     let mut h = Held::new(None);
     let actor = &mut h.actor;

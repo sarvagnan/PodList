@@ -19,6 +19,7 @@ import { Subscriptions } from "../src/Subscriptions.ts"
 import { defaultPlaybackSettings, SyncStore } from "../src/SyncStore.ts"
 
 const createServer = (options?: {
+  readonly sync?: typeof SyncStore.layer
   readonly now?: () => number
   readonly database?: string
   readonly seed?: boolean
@@ -156,7 +157,7 @@ const createServer = (options?: {
     options?.now === undefined ? Layer.empty : Layer.succeed(ReadTime, options.now)
 
   const services = Layer.mergeAll(
-    SyncStore.layer,
+    options?.sync ?? SyncStore.layer,
     Poller.layer,
     Subscriptions.layer,
     Catalogue.layer,
@@ -415,6 +416,50 @@ describe("ConditionalGet API middleware", () => {
       ])
     } finally {
       await server.dispose()
+    }
+  })
+
+  it("does not tag a pull with a push committed after its snapshot", async () => {
+    const op = Schema.decodeUnknownSync(Operation.Operation)({
+      id: "late-star",
+      deviceId: "dev-1",
+      sequence: 1,
+      recordedAt: 1_700_000_001_000,
+      change: { _tag: "SetStar", episodeId: "ep-1", starred: true }
+    })
+    const sync = Layer.effect(
+      SyncStore,
+      Effect.gen(function* () {
+        const store = yield* SyncStore
+        return SyncStore.of({
+          ...store,
+          pull: (since, version) =>
+            store
+              .pull(since, version)
+              .pipe(
+                Effect.tap(({ cursor }) =>
+                  cursor === 0 ? Effect.asVoid(store.push([op])) : Effect.void
+                )
+              )
+        })
+      })
+    ).pipe(Layer.provide(SyncStore.layer))
+
+    const path = "/api/sync/pull?since=0"
+    for (const headers of [{}, { "if-none-match": '"old"' }] as const) {
+      const server = createServer({ sync })
+      try {
+        const first = await server.request(path, { headers })
+        expect(await first.json()).toMatchObject({ cursor: 0 })
+        const etag = first.headers.get("etag")
+        expect(etag).toBeTruthy()
+        const next = await server.request(path, { headers: { "if-none-match": etag! } })
+        expect(next.status).toBe(200)
+        expect(await next.json()).toMatchObject({ cursor: 1 })
+        expect(next.headers.get("etag")).not.toBe(etag)
+      } finally {
+        await server.dispose()
+      }
     }
   })
 

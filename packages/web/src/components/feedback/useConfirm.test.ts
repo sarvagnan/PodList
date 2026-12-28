@@ -31,7 +31,7 @@ vi.mock("../../app/episodeActions.ts", async () => {
   return { undoStackAtom, redoStackAtom, undoAtom }
 })
 
-import { undoStackAtom } from "../../app/episodeActions.ts"
+import { redoStackAtom, undoStackAtom } from "../../app/episodeActions.ts"
 import { confirmToastTimeout, useConfirm, useUndoRedo } from "./useConfirm.ts"
 
 const sampleChange = Schema.decodeUnknownSync(Operation.Change)({
@@ -157,4 +157,16 @@ it("suppresses toast when toast: false is passed while still recording undo for 
   expect(registry.get(undoStackAtom)).toHaveLength(0)
   const undone = latestToasts.find((t) => t.transitionStatus !== "ending")
   expect(undone?.description).toBe("Undone: Moved “Beta”")
+})
+
+it("leaves a cancelled Redo available without announcing success", async () => {
+  const step = { message: "Rewound Queue", undo: [sampleChange] }
+  await act(async () => {
+    confirmFn(step, async () => null)
+    await undoRedoFn()
+    await undoRedoFn(undefined, true)
+  })
+  expect(registry.get(redoStackAtom)).toHaveLength(1)
+  expect(registry.get(undoStackAtom)).toHaveLength(0)
+  expect(latestToasts.some((t) => t.description === "Redone: Rewound Queue")).toBe(false)
 })

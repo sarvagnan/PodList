@@ -1,4 +1,4 @@
-import { createHash, hash } from "node:crypto"
+import { createHash, hash, randomUUID } from "node:crypto"
 import { EpisodeIdentity, Mentions } from "@podlist/domain"
 import { feedSizeLimit } from "@podlist/feeds"
 import { conditionalFeedHeaders } from "@podlist/feeds/polling"
@@ -217,7 +217,7 @@ export interface RefreshOptions {
   readonly useCache?: boolean
 }
 
-/** A stable Episode id: the same feed item always maps to the same id. */
+/** Preferred initial id. An Episode keeps its id even if its GUID changes. */
 export const episodeId = (subscriptionId: string, guid: string) =>
   `ep_${createHash("sha256").update(`${subscriptionId}\n${guid}`).digest("hex").slice(0, 24)}`
 
@@ -408,10 +408,26 @@ export class Library extends Context.Service<
           }
 
           const unmatched = feed.episodes.filter((e) => !byGuid.has(e.guid))
+          const newIds = new Map<string, string>()
           let fallbackCandidatesFor:
             | ((episode: EpisodeIdentity.EpisodeIdentity) => Iterable<MutableFallbackEpisode>)
             | undefined
           if (unmatched.length > 0) {
+            // An old GUID can return while its id still belongs to a renamed Episode,
+            // even one no longer in the feed. Check the primary keys in batches.
+            for (let offset = 0; offset < unmatched.length; offset += 500) {
+              const candidates = unmatched.slice(offset, offset + 500).map(({ guid }) => ({
+                guid,
+                id: episodeId(subscriptionId, guid)
+              }))
+              const ids = candidates.map((candidate) => candidate.id)
+              const rows = yield* sql<{ id: string }>`
+                SELECT id FROM episode WHERE ${sql.in("id", ids)}`
+              const occupied = new Set(rows.map((row) => row.id))
+              for (const { guid, id } of candidates) {
+                newIds.set(guid, occupied.has(id) ? `ep_${randomUUID()}` : id)
+              }
+            }
             const fallbackById = new Map<string, MutableFallbackEpisode>()
             const audioUrls = [...new Set(unmatched.map((e) => e.audioUrl))]
             for (let offset = 0; offset < audioUrls.length; offset += 500) {
@@ -493,7 +509,7 @@ export class Library extends Context.Service<
             }
             if (existing === undefined) {
               added++
-              const id = episodeId(subscriptionId, e.guid)
+              const id = newIds.get(e.guid)!
               inserts.push({
                 id,
                 subscription_id: subscriptionId,

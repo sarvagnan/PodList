@@ -50,6 +50,7 @@ struct Server {
     hits: HashMap<String, usize>,
     /// Bring Over catalogue requests after this many fail with 503.
     fail_after: Option<usize>,
+    fail_status: bool,
     unauthorized: usize,
     next: usize,
 }
@@ -86,6 +87,7 @@ impl Server {
         let action = body["action"].as_str().unwrap_or("");
         let id = body["id"].as_str().unwrap_or("").to_string();
         match action {
+            "status" if self.fail_status => return (503, json!({})),
             "status" => return (200, self.status(me.as_ref())),
             "pair" => {
                 let code = body["code"].as_str().unwrap_or("");
@@ -457,6 +459,46 @@ fn pairing_link(origin: &str, code: &str) -> String {
 fn library_dir(dir: &Path, origin: &str) -> PathBuf {
     let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
     dir.join(format!("server-{}", &hash[..16]))
+}
+
+#[test]
+fn one_time_codes_survive_a_failed_devices_refresh() {
+    let server = Arc::new(Mutex::new(Server {
+        codes: vec!["PAIR-0001".into()],
+        ..Default::default()
+    }));
+    let origin = serve(server.clone());
+    let dir = temp_dir("devices-refresh");
+    let mut s = Session::open(&dir);
+    s.send("start", "", "", 0.0);
+    s.send("connect", "", &pairing_link(&origin, "PAIR-0001"), 0.0);
+    s.wait(
+        "connected library",
+        |e| matches!(e, Event::Library(l) if l.source.contains("127.0.0.1") && !l.busy),
+    );
+    s.send("devices", "open", "", 0.0);
+    s.devices("device list", |d| d.device.is_some());
+    server.lock().unwrap().fail_status = true;
+
+    s.send("devices", "invite", "", 1.0);
+    let d = s.devices("invite", |_| true);
+    assert!(d.error.contains("refresh"));
+    let invite = d.invite.unwrap();
+    assert!(invite.admin);
+    assert_eq!(invite.code, "ABCD-EFGH");
+    s.send("devices", "recovery", "", 0.0);
+    let d = s.devices("recovery", |_| true);
+    assert!(d.error.contains("refresh"));
+    assert_eq!(d.recovery_code, "RECO-VERY-CODE");
+
+    server.lock().unwrap().fail_status = false;
+    s.send("devices", "refresh", "", 0.0);
+    let d = s.devices("refreshed list", |_| true);
+    assert!(d.error.is_empty());
+    assert_eq!(d.invite, Some(invite));
+    assert_eq!(d.recovery_code, "RECO-VERY-CODE");
+    s.quit();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

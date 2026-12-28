@@ -24,6 +24,15 @@ MOCK
 cat >/tmp/mock/sudo <<'MOCK'
 #!/bin/bash
 set -eu
+stop() {
+  kill -TERM "$(cat /tmp/pid)"
+  unlink /tmp/pid
+  sleep 0.5
+}
+case "$*" in
+  "-n -l systemctl stop podlist") [[ ! -e /tmp/deny-stop ]]; exit ;;
+  "-n systemctl stop podlist") [[ ! -e /tmp/deny-stop ]]; stop; exit ;;
+esac
 [[ "$*" == "-n systemctl restart podlist" ]]
 cd /opt/podlist/current
 source release.env
@@ -32,10 +41,7 @@ if [[ -e /tmp/fail-once ]]; then
   unlink /tmp/fail-once
   exit 1
 fi
-if [[ -f /tmp/pid ]]; then
-  kill -TERM "$(cat /tmp/pid)" || true
-  sleep 0.5
-fi
+if [[ -f /tmp/pid ]]; then stop; fi
 export PODLIST_RELEASE DATABASE_PATH=/tmp/synthetic.db WEB_ROOT=$PWD/packages/web/dist
 bin/podlist-server 9>&- </dev/null >/tmp/server.log 2>&1 &
 echo $! >/tmp/pid
@@ -58,11 +64,27 @@ for n in {1..6}; do mkdir "$app/releases/10000000000$n"; done
 touch -d 2020-01-01 "$app/releases/285e263207bc" "$app/releases/100000000001"
 a=aaaaaaaaaaaa b=bbbbbbbbbbbb
 reject node "$a" prepare
+touch /tmp/deny-stop
+reject rust "$a" prepare
+unlink /tmp/deny-stop
 prepare "$a"
 [[ ! -x $incoming/bin/podlist-server ]]
 reject rust "$a" "$incoming" "${digest//[0-9a-f]/0}" "$previous" "$protocol"
 [[ ! -e /tmp/restarts ]]
+# A rejected first release must stop serving before the same commit can be retried.
+echo broken >"$incoming/packages/server/devices/index.html"
+reject rust "$a" "$incoming" "$digest" "$previous" "$protocol"
+[[ $(cat /tmp/restarts) == "$a" && ! -f /tmp/pid && ! -L $app/current && -d $incoming ]]
+if curl -fs --max-time 2 http://127.0.0.1:8787/api/health; then
+  echo "Rejected first release is still serving" >&2
+  exit 1
+fi
+cp /fixture/packages/server/devices/index.html "$incoming/packages/server/devices/index.html"
+touch /tmp/deny-stop
+reject rust "$a" "$incoming" "$digest" "$previous" "$protocol"
+unlink /tmp/deny-stop
 remote rust "$a" "$incoming" "$digest" "$previous" "$protocol"
+touch /tmp/deny-stop
 [[ -x $app/current/bin/podlist-server && -d $app/releases/285e263207bc && ! -d $app/releases/100000000001 ]]
 reject rust "$a" prepare
 prepare "$b"
@@ -70,7 +92,7 @@ reject rust "$b" "$incoming" "$digest" none "$protocol"
 echo broken >"$incoming/packages/server/devices/index.html"
 reject rust "$b" "$incoming" "$digest" "$previous" "$protocol"
 [[ $(readlink "$app/current") == "$app/releases/$a" ]]
-[[ $(cat /tmp/restarts) == "$(printf '%s\n' "$a" "$b" "$a")" ]]
+[[ $(cat /tmp/restarts) == "$(printf '%s\n' "$a" "$a" "$b" "$a")" ]]
 curl -fsS http://127.0.0.1:8787/api/health | grep -q "$a"
 # A server that speaks another protocol than the release should goes back.
 prepare "$b"

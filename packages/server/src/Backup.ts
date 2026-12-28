@@ -13,13 +13,16 @@ export const BackupConfig = Config.all({
 
 export const backupOnce = (directory: string, keep: number) =>
   Effect.gen(function* () {
+    if (!Number.isSafeInteger(keep) || keep < 1) {
+      return yield* Effect.fail(new RangeError("BACKUP_KEEP must be a positive integer"))
+    }
     const sql = yield* SqlClient.SqlClient
     mkdirSync(directory, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, "-")
     const file = join(directory, `podlist-${stamp}.db`)
     yield* sql`VACUUM INTO ${file}`
     const copies = readdirSync(directory)
-      .filter((f) => /^podlist-.*\.db$/.test(f))
+      .filter((f) => /^podlist-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.db$/.test(f))
       .sort()
     for (const old of copies.slice(0, Math.max(0, copies.length - keep))) {
       rmSync(join(directory, old))

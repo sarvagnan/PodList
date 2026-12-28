@@ -322,7 +322,8 @@ struct SharedAudioBuffer {
     /// The most frames the output device asked for at once.
     request: usize,
     playing: bool,
-    muted: bool,
+    last_render: Instant,
+    error: Option<cpal::StreamError>,
 }
 
 impl SharedAudioBuffer {
@@ -351,6 +352,7 @@ impl SharedAudioBuffer {
 
     /// Fill one request of the output device.
     fn render(&mut self, data: &mut [f32], channels: usize) {
+        self.last_render = Instant::now();
         let wanted = data.len() / channels;
         // Asked for while paused too, so the size is known before playback.
         self.request = self.request.max(wanted);
@@ -366,10 +368,9 @@ impl SharedAudioBuffer {
             }
             let l = self.samples.pop_front().unwrap_or(0.0);
             let r = self.samples.pop_front().unwrap_or(l);
-            let gain = if self.muted { 0.0 } else { 1.0 };
-            frame[0] = l * gain;
+            frame[0] = l;
             if channels > 1 {
-                frame[1] = r * gain;
+                frame[1] = r;
             }
             for extra in frame.iter_mut().skip(2) {
                 *extra = 0.0;
@@ -441,73 +442,76 @@ impl PlaybackEngine {
     }
 }
 
+/// Some devices stop requesting audio on disconnect without reporting an error.
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
+
 struct OutputHandle {
-    _stream: Option<cpal::Stream>,
+    /// Only an explicitly muted engine uses the virtual clock. Resolve the
+    /// default device again on retry, since the listener may have replaced it.
+    device: Option<fn() -> Option<cpal::Device>>,
+    stream: Option<cpal::Stream>,
     sample_rate: u32,
     shared: Arc<Mutex<SharedAudioBuffer>>,
 }
 
-fn open_output(muted: bool) -> OutputHandle {
-    let shared = Arc::new(Mutex::new(SharedAudioBuffer {
-        samples: VecDeque::with_capacity(48_000 * 4),
-        timeline: Timeline::default(),
-        stop_at: None,
-        request: 0,
-        playing: false,
-        muted,
-    }));
-
-    if muted {
-        return OutputHandle {
-            _stream: None,
-            sample_rate: 48_000,
-            shared,
-        };
-    }
-
-    let host = cpal::default_host();
-    let Some(device) = host.default_output_device() else {
-        return OutputHandle {
-            _stream: None,
-            sample_rate: 48_000,
-            shared,
-        };
-    };
-    let Ok(default_cfg) = device.default_output_config() else {
-        return OutputHandle {
-            _stream: None,
-            sample_rate: 48_000,
-            shared,
-        };
-    };
-    let sample_rate = default_cfg.sample_rate().0;
-    let channels = default_cfg.channels().max(1) as usize;
-    let config: cpal::StreamConfig = default_cfg.into();
-    let buf_ref = shared.clone();
-
-    let stream = device
-        .build_output_stream(
-            &config,
-            move |data: &mut [f32], _| {
-                let Ok(mut state) = buf_ref.lock() else {
-                    data.fill(0.0);
-                    return;
-                };
-                state.render(data, channels);
+impl OutputHandle {
+    fn new(muted: bool) -> Self {
+        Self {
+            device: if muted {
+                None
+            } else {
+                Some(|| cpal::default_host().default_output_device())
             },
-            |_err| {},
-            None,
-        )
-        .ok();
-
-    if let Some(ref s) = stream {
-        let _ = s.play();
+            stream: None,
+            sample_rate: 48_000,
+            shared: Arc::new(Mutex::new(SharedAudioBuffer {
+                samples: VecDeque::with_capacity(48_000 * 4),
+                timeline: Timeline::default(),
+                stop_at: None,
+                request: 0,
+                playing: false,
+                last_render: Instant::now(),
+                error: None,
+            })),
+        }
     }
 
-    OutputHandle {
-        _stream: stream,
-        sample_rate,
-        shared,
+    fn start(&mut self) -> Result<(), String> {
+        let Some(device) = self.device.filter(|_| self.stream.is_none()) else {
+            return Ok(());
+        };
+        let device = device().ok_or("No audio output device available")?;
+        let config = device.default_output_config().map_err(|e| e.to_string())?;
+        let channels = config.channels().max(1) as usize;
+        let sample_rate = config.sample_rate().0;
+        {
+            let mut buffer = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            buffer.request = 0;
+            buffer.error = None;
+            buffer.last_render = Instant::now();
+        }
+        let buffer = self.shared.clone();
+        let errors = self.shared.clone();
+        let stream = device
+            .build_output_stream(
+                &config.into(),
+                move |data: &mut [f32], _| {
+                    let Ok(mut state) = buffer.lock() else {
+                        data.fill(0.0);
+                        return;
+                    };
+                    state.render(data, channels);
+                },
+                move |error| {
+                    errors.lock().unwrap_or_else(PoisonError::into_inner).error = Some(error);
+                },
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        self.sample_rate = sample_rate;
+        self.stream = Some(stream);
+        Ok(())
     }
 }
 
@@ -643,7 +647,7 @@ impl Player {
             sender,
             events,
             media_controls,
-            output: open_output(muted),
+            output: OutputHandle::new(muted),
             source: None,
             worker: None,
             last_worker: 0,
@@ -792,9 +796,15 @@ impl Player {
     /// Start or stop the output, as the listener or the end of something wants.
     fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
-        self.output().playing = playing && !self.loading;
+        self.enable_output();
         (self.dry, self.stalled) = (None, false);
         self.last_virtual_tick = Instant::now();
+    }
+
+    fn enable_output(&self) {
+        let mut output = self.output();
+        output.playing = self.playing && !self.loading;
+        output.last_render = Instant::now();
     }
 
     /// Carry out a command. False for the last one.
@@ -1045,6 +1055,9 @@ impl Player {
         let Some(source) = &self.source else {
             return;
         };
+        if let Err(error) = self.output.start() {
+            return self.fail(format!("Could not start audio output: {error}"));
+        }
         self.last_worker += 1;
         let reader = source
             .stream
@@ -1193,7 +1206,7 @@ impl Player {
             self.move_to(position);
         }
         self.lead.interrupt();
-        self.output().playing = self.playing;
+        self.enable_output();
         self.last_virtual_tick = Instant::now();
         match failure {
             Some(error) => self.complain(error),
@@ -1339,7 +1352,7 @@ impl Player {
             return self.fall_asleep();
         }
 
-        if self.output._stream.is_none() {
+        if self.output.device.is_none() {
             // Headless / muted virtual clock: drain decoded frames at real-time pace.
             let elapsed = self.last_virtual_tick.elapsed();
             if elapsed >= Duration::from_millis(20) {
@@ -1348,6 +1361,21 @@ impl Player {
                 let mut b = self.output();
                 let frames = b.advance(consume);
                 b.samples.drain(..frames * 2);
+            }
+        } else {
+            let failure = {
+                let mut output = self.output();
+                match output.error.take() {
+                    Some(error) => Some(format!("Audio output failed: {error}")),
+                    None if output.last_render.elapsed() >= OUTPUT_TIMEOUT => {
+                        Some("Audio output stopped responding".into())
+                    }
+                    None => None,
+                }
+            };
+            if let Some(error) = failure {
+                self.output.stream = None;
+                return self.fail(error);
             }
         }
 
@@ -1545,7 +1573,8 @@ mod tests {
                     stop_at: None,
                     request: 0,
                     playing: true,
-                    muted: false,
+                    last_render: Instant::now(),
+                    error: None,
                 }),
                 lead: Lead::new(supply),
                 rate,
@@ -1784,13 +1813,8 @@ mod tests {
         }
     }
 
-    /// After a slow moment more is queued, which may reach far into the outro.
-    #[test]
-    fn the_outro_is_not_heard_however_much_is_queued() {
-        let (sender, inbox) = channel();
-        let (events, heard) = async_channel::unbounded();
-        let mut player = Player::new(inbox, sender, events, true, Arc::new(NoopMediaControls));
-        player.load(AudioTrack {
+    fn speech_track() -> AudioTrack {
+        AudioTrack {
             episode_id: "a".into(),
             playlist_id: String::new(),
             title: String::new(),
@@ -1804,7 +1828,69 @@ mod tests {
             audio_settings: ResolvedAudioSettings::default(),
             chapters: Vec::new(),
             autoplay: true,
-        });
+        }
+    }
+
+    #[test]
+    fn a_missing_device_fails_the_load_without_starting_virtual_playback() {
+        let (sender, inbox) = channel();
+        let (events, heard) = async_channel::unbounded();
+        let mut player = Player::new(inbox, sender, events, false, Arc::new(NoopMediaControls));
+        player.output.device = Some(|| None);
+        player.load(speech_track());
+        player.pass();
+        assert_eq!(player.last_worker, 0);
+        assert!(matches!(heard.try_recv(), Ok(PlaybackEvent::Snapshot(s)) if s.buffering));
+        assert!(matches!(heard.try_recv(), Ok(PlaybackEvent::Snapshot(s))
+            if !s.playing && !s.buffering && s.error.contains("No audio output device")));
+        assert!(heard.is_empty());
+    }
+
+    #[test]
+    fn a_disconnected_device_stops_at_the_last_heard_position_even_with_audio_queued() {
+        for reported in [true, false] {
+            let (sender, inbox) = channel();
+            let (events, heard) = async_channel::unbounded();
+            let mut player = Player::new(inbox, sender, events, false, Arc::new(NoopMediaControls));
+            player.output.device = Some(|| None);
+            player.set_playing(true);
+            player.restart(1.0);
+            player.ended = true;
+            {
+                let mut output = player.output();
+                output.append(
+                    &[0.1; 96],
+                    &[SourceSpan {
+                        frames: 48.0,
+                        start: 1.0,
+                        end: 1.001,
+                    }],
+                );
+                if reported {
+                    output.error = Some(cpal::StreamError::DeviceNotAvailable);
+                } else {
+                    output.last_render -= OUTPUT_TIMEOUT;
+                }
+            }
+            player.last_virtual_tick -= Duration::from_secs(1);
+            player.pass();
+            assert!(!player.playing);
+            assert_eq!(player.output().samples.len(), 96);
+            assert!(matches!(heard.try_recv(), Ok(PlaybackEvent::Snapshot(s))
+                if !s.playing && s.position == 1.0));
+            assert!(matches!(heard.try_recv(), Ok(PlaybackEvent::Snapshot(s))
+                if !s.playing && !s.buffering && s.error.contains("Audio output")));
+            assert!(heard.is_empty());
+        }
+    }
+
+    /// After a slow moment more is queued, which may reach far into the outro.
+    #[test]
+    fn the_outro_is_not_heard_however_much_is_queued() {
+        let (sender, inbox) = channel();
+        let (events, heard) = async_channel::unbounded();
+        let mut player = Player::new(inbox, sender, events, true, Arc::new(NoopMediaControls));
+        player.load(speech_track());
         player.lead.slowest = MOST_AHEAD;
         player.lead.slowest_at = Some(Instant::now());
         player.closed = true;

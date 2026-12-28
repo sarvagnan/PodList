@@ -58,10 +58,12 @@ class MilestoneFourTest {
         before = StateRules.apply(before, Change.SetCursor("default", "b"), 300)
         before = StateRules.apply(before, Change.ReportPosition("default", "b", 25.0, 400), 400)
         val after = Rewind.apply(before, "default", 100, 500)
-        val undone = TimelinePresentation.undo(before, after, "default", 600).fold(after) { state, change -> StateRules.apply(state, change, 600) }
+        val undo = RewindUndo(before, after, Change.Rewind("default", 100))
+        val undone = undo.edits(after, 600).fold(after) { state, (change, time) -> StateRules.apply(state, change, time) }
         assertEquals(before.playlists.first().entries.map { it.episodeId to it.position }, undone.playlists.first().entries.map { it.episodeId to it.position })
         assertEquals("b", undone.playlists.first().cursor)
-        assertEquals(before.episodeStates["a"]?.played?.source, undone.episodeStates["a"]?.played?.source)
+        assertEquals(before.episodeStates["a"]?.played, undone.episodeStates["a"]?.played)
+        assertEquals(before.playlists.first().history, undone.playlists.first().history)
         assertEquals(before.listeningLog, undone.listeningLog)
     }
     @Test fun `no Rewind before the first recorded moment`() {

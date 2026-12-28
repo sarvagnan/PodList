@@ -30,6 +30,8 @@ preflight() {
     previous=${previous##*/}
   elif [[ -e $app/current ]]; then
     fail "current must be a symlink"
+  else
+    sudo -n -l systemctl stop podlist >/dev/null || fail "First deployment requires permission to stop podlist on rollback"
   fi
   [[ ! -e $release && ! -L $release ]] || fail "Release $commit already exists. Refusing to overwrite it."
 }
@@ -65,7 +67,8 @@ rollback() {
   trap - EXIT HUP INT TERM
   if [[ $(readlink "$app/current" || true) == "$release" ]]; then
     if [[ $previous == none ]]; then
-      echo "First deployment failed. No prior release to restart." >&2
+      echo "First deployment failed. Stopping podlist." >&2
+      sudo -n systemctl stop podlist || fail "Could not stop rejected release $commit. Inspect podlist.service immediately."
       unlink "$app/current"
     else
       echo "Rolling back to $previous" >&2

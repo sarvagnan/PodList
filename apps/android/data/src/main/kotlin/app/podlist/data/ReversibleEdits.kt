@@ -69,7 +69,35 @@ fun LocalDatabase.reversibleEdit(changes: List<Change>, at: Long): List<Change> 
         // that snapshot must choose a free name again rather than replay an old suffix over a new owner.
         val deletedLater = change is Change.RenamePlaylist && changes.drop(index + 1).any { it is Change.DeletePlaylist && it.playlistId == change.playlistId }
         if (!deletedLater) inverse = EditUndo.inverse(before, change, at + 1, subscription) + inverse
-        record(if (change is Change.ReportPosition) change.copy(listenedAt = at) else change, at)
+        when (change) {
+            is Change.ReportPosition -> record(change.copy(listenedAt = at), at)
+            is Change.MarkPlayed -> {
+                // Another Device may have queued this Episode since the inverse was captured.
+                val source = change.source as? PlayedSource.Playback
+                if (change.restoreAt != null) for (playlist in before.playlists) {
+                    if (!playlist.clearOnPlayed && playlist.id != source?.playlistId) continue
+                    if (playlist.entries.none { it.episodeId == change.episodeId }) continue
+                    check(playlist.id != source?.playlistId)
+                    check(changes.subList(index + 1, changes.size).any {
+                        it is Change.AddEntry && it.playlistId == playlist.id && it.episodeId == change.episodeId
+                    })
+                }
+                record(change.copy(restoreAt = null), change.restoreAt ?: at)
+            }
+            else -> record(change, at)
+        }
     }
     inverse
+}
+
+fun LocalDatabase.reversibleRewind(change: Change.Rewind, at: Long): RewindUndo? = transaction {
+    val before = loadState()
+    val playlist = before.playlists.find { it.id == change.playlistId } ?: return@transaction null
+    if (TimelineRules.pointAt(playlist, change.to) == null) return@transaction null
+    record(change, at)
+    RewindUndo(before, loadState(), change)
+}
+
+fun LocalDatabase.undoRewind(undo: RewindUndo, at: Long) = transaction {
+    for ((change, time) in undo.edits(loadState(), at)) record(change, time)
 }

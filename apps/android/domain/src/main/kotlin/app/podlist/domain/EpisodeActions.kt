@@ -27,14 +27,21 @@ object EpisodeActions {
 
     /** Restore affected facts and Entries, without replacing later edits or the Listening log. */
     fun undoPlayed(before: State, ids: List<String>, at: Long): List<Change> = buildList {
-        ids.forEach { id -> add(before.episodeStates[id]?.played?.let { Change.MarkPlayed(id, it.source) } ?: Change.MarkUnplayed(id)) }
+        for (id in ids) {
+            val played = before.episodeStates[id]?.played
+            val source = played?.source as? PlayedSource.Playback
+            // A playback mark with an Entry in its source would append another finish.
+            if (source != null && before.playlists.any { it.id == source.playlistId && it.entries.any { e -> e.episodeId == id } })
+                add(Change.RemoveEntry(source.playlistId, id))
+            add(if (played == null) Change.MarkUnplayed(id) else Change.MarkPlayed(id, played.source, played.at))
+        }
         before.playlists.forEach { playlist ->
             playlist.entries.forEachIndexed { index, entry -> if (entry.episodeId in ids) {
                 add(Change.AddEntry(playlist.id, entry.episodeId, Placement.Last))
                 add(Change.MoveEntry(playlist.id, entry.episodeId, playlist.entries.getOrNull(index - 1)?.episodeId))
                 add(Change.ReportPosition(playlist.id, entry.episodeId, entry.position, at))
             } }
-            if (playlist.cursor in ids) add(Change.SetCursor(playlist.id, playlist.cursor))
+            if (playlist.cursor in ids || playlist.cursor == null && playlist.entries.any { it.episodeId in ids }) add(Change.SetCursor(playlist.id, playlist.cursor))
         }
     }
 }

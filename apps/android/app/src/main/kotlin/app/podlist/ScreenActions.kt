@@ -2,6 +2,8 @@ package app.podlist
 
 import androidx.lifecycle.viewModelScope
 import app.podlist.data.reopenGettingStarted
+import app.podlist.data.reversibleRewind
+import app.podlist.data.undoRewind
 import app.podlist.data.reversibleNamedView
 import app.podlist.data.reversibleNamedPlaylist
 import app.podlist.domain.*
@@ -36,17 +38,23 @@ internal fun AppModel.rewind(playlistId: String, to: Long) {
     rewindPlayback(playlistId) {
         editLock.withLock {
             if (session.value !== current) return@withLock
-            val (inverse, name) = withContext(Dispatchers.IO) { current.db.transaction {
-                val before = loadState()
-                val at = System.currentTimeMillis()
-                record(Change.Rewind(playlistId, to), at)
-                val after = loadState()
-                TimelinePresentation.undo(before, after, playlistId, at + 1) to after.playlists.find { it.id == playlistId }?.name.orEmpty()
-            } }
-            recordHistory(current, AppMessage(R.string.rewound, formatArgs = listOf(name)), changesStep(current, inverse, playlistId))
+            val undo = withContext(Dispatchers.IO) {
+                current.db.reversibleRewind(Change.Rewind(playlistId, to), System.currentTimeMillis())
+            } ?: return@withLock
+            recordHistory(current, AppMessage(R.string.rewound, formatArgs = listOf(undo.name)), rewindStep(current, undo))
         }
     }
 }
+
+// Redo the Rewind itself. Reversing its individual restoration edits cannot remove History.
+private fun rewindStep(current: Session, undo: RewindUndo): ReversibleEdit =
+    ReversibleEdit(playbackPlaylist = undo.change.playlistId) {
+        withContext(Dispatchers.IO) { current.db.undoRewind(undo, System.currentTimeMillis()) }
+        ReversibleEdit(playbackPlaylist = undo.change.playlistId, rewind = true) {
+            val next = withContext(Dispatchers.IO) { current.db.reversibleRewind(undo.change, System.currentTimeMillis()) }
+            rewindStep(current, checkNotNull(next))
+        }
+    }
 
 internal fun AppModel.renamePlaylist(id: String, name: String, finished: (Names.Problem?, Boolean) -> Unit) {
     val current = session.value ?: return

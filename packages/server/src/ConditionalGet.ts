@@ -110,9 +110,7 @@ const safeDecode = (segment: string): string | undefined => {
 }
 
 type RouteSpec =
-  | { readonly kind: "episode"; readonly id: string; readonly cacheControl: string }
-  | { readonly kind: "chapters"; readonly id: string; readonly cacheControl: string }
-  | { readonly kind: "viewCounts"; readonly cacheControl: string }
+  | { readonly kind: "body"; readonly cacheControl: string }
   | {
       readonly kind: "view"
       readonly id: string
@@ -166,24 +164,16 @@ const classifyRoute = (pathname: string): RouteSpec | undefined => {
     return { kind: "reads", cacheControl: "private, no-cache" }
   }
   if (pathname === "/api/reads/views/counts") {
-    return { kind: "viewCounts", cacheControl: "private, no-cache" }
+    return { kind: "body", cacheControl: "private, no-cache" }
   }
   if (pathname === "/api/reads/subscriptions" || statsPattern.test(pathname)) {
     return { kind: "pagedReads", cacheControl: "private, no-cache" }
   }
 
-  const episodeMatch = episodePattern.exec(pathname)
-  if (episodeMatch?.[1] !== undefined) {
-    const id = safeDecode(episodeMatch[1])
-    if (id !== undefined) return { kind: "episode", id, cacheControl: "private, no-cache" }
-  }
-
-  const chaptersMatch = chaptersPattern.exec(pathname)
-  if (chaptersMatch?.[1] !== undefined) {
-    const id = safeDecode(chaptersMatch[1])
-    if (id !== undefined) {
-      return { kind: "chapters", id, cacheControl: "private, no-cache" }
-    }
+  // Filling the chapters cache changes both responses without advancing a cursor.
+  const episode = episodePattern.exec(pathname) ?? chaptersPattern.exec(pathname)
+  if (episode?.[1] !== undefined && safeDecode(episode[1]) !== undefined) {
+    return { kind: "body", cacheControl: "private, no-cache" }
   }
 
   const subscriptionMatch = subscriptionPattern.exec(pathname)
@@ -293,7 +283,6 @@ const makeConditionalGet = Effect.gen(function* () {
   ): Effect.Effect<{
     readonly etag: string | undefined
     readonly stamp?: RevisionStamp
-    readonly hashResponse?: boolean
   }> => {
     const urlKey = `${url.pathname}${url.search}`
     const pv = String(protocolVersion)
@@ -303,44 +292,8 @@ const makeConditionalGet = Effect.gen(function* () {
       case "openapi":
         return Effect.succeed({ etag: openApiEtag })
       case "directorySearch":
-      case "viewCounts":
-        return Effect.succeed({ etag: undefined, hashResponse: true })
-      case "chapters":
-        return sql<{ chapters_fetched_at: number | null; chapters: string }>`
-          SELECT chapters_fetched_at, chapters FROM episode WHERE id = ${spec.id}`.pipe(
-          Effect.map(([row]) => ({
-            etag:
-              row === undefined || row.chapters_fetched_at === null
-                ? undefined
-                : weakHash([
-                    "chapters",
-                    spec.id,
-                    String(row.chapters_fetched_at),
-                    row.chapters,
-                    serverVersion
-                  ])
-          })),
-          Effect.orDie
-        )
-      case "episode":
-        return Effect.gen(function* () {
-          const [row] = yield* sql<{ chapters_fetched_at: number | null; chapters: string }>`
-            SELECT e.chapters_fetched_at, e.chapters
-            FROM episode e JOIN subscription s ON s.id = e.subscription_id
-            WHERE e.id = ${spec.id}`.pipe(Effect.orDie)
-          if (row === undefined) return { etag: undefined }
-          const { real } = yield* getCursors
-          return {
-            etag: weakHash([
-              "episode",
-              spec.id,
-              String(real.library),
-              String(row.chapters_fetched_at ?? ""),
-              row.chapters,
-              serverVersion
-            ])
-          }
-        })
+      case "body":
+        return Effect.succeed({ etag: undefined })
       case "subscription":
         return Effect.gen(function* () {
           const [row] = yield* sql<{ found: number }>`
@@ -367,7 +320,7 @@ const makeConditionalGet = Effect.gen(function* () {
             SELECT doc FROM view WHERE id = ${spec.id}`.pipe(Effect.orDie)
           if (row === undefined) return { etag: undefined }
           // LastDays can change without a cursor advancing. Validate the actual response.
-          if (row.doc.includes('"LastDays"')) return { etag: undefined, hashResponse: true }
+          if (row.doc.includes('"LastDays"')) return { etag: undefined }
           const stamp = yield* readStamp
           return {
             etag: weakHash([
@@ -443,23 +396,16 @@ const makeConditionalGet = Effect.gen(function* () {
       const protocolVersion = Protocol.readerVersion(request.headers[Protocol.versionHeader])
       const vary = "vary" in spec ? spec.vary : undefined
 
-      // Only pre-short-circuit when the client sent specific ETag(s) (never `*`)
-      // and no continuation token (which must be validated by Reads).
-      let preEtag: string | undefined
-      let preStamp: RevisionStamp | undefined
-      let hashResponse = false
+      const pre = yield* computeEtag(spec, url, protocolVersion)
+      // Wildcards require a successful response and Reads must validate continuations.
       if (
+        pre.etag !== undefined &&
         ifNoneMatch !== undefined &&
         !parseIfNoneMatch(ifNoneMatch).wildcard &&
-        !url.searchParams.has("continuation")
+        !url.searchParams.has("continuation") &&
+        matchesIfNoneMatch(ifNoneMatch, pre.etag)
       ) {
-        const pre = yield* computeEtag(spec, url, protocolVersion)
-        preEtag = pre.etag
-        preStamp = pre.stamp
-        hashResponse = pre.hashResponse === true
-        if (preEtag !== undefined && matchesIfNoneMatch(ifNoneMatch, preEtag)) {
-          return notModified(preEtag, spec.cacheControl, vary)
-        }
+        return notModified(pre.etag, spec.cacheControl, vary)
       }
 
       const response = yield* httpEffect
@@ -482,14 +428,10 @@ const makeConditionalGet = Effect.gen(function* () {
           etag = `W/"dir-${bodyHash}"`
         }
       } else {
-        // Reuse preEtag only if the post-response cursor/revision still matches the pre-read stamp.
-        let canReusePreEtag = false
-        if (preEtag !== undefined && preStamp !== undefined) {
-          const postStamp = yield* readStamp
-          canReusePreEtag = sameStamp(preStamp, postStamp)
-        }
-        if (!hashResponse) {
-          etag = canReusePreEtag ? preEtag : (yield* computeEtag(spec, url, protocolVersion)).etag
+        // A commit after the handler read its snapshot belongs to the next response.
+        // Only stamp a body with a revision that stayed stable across the handler.
+        if (pre.stamp !== undefined && sameStamp(pre.stamp, yield* readStamp)) {
+          etag = pre.etag
         }
         if (etag === undefined) {
           const bodyHash = hashBody(response.body)

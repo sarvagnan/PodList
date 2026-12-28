@@ -145,4 +145,19 @@ class PauseTrimmerTest {
         trim.process(ByteBuffer.wrap(input, 100004, input.size-100004), output, TrimSilence.Off)
         assertArrayEquals(input, output.array())
     }
+
+    @Test fun reEnablingAfterAPartialWindowPreservesAudioAndSourceTime() {
+        val input = fixture(rate / 5)
+        val output = ByteBuffer.allocate(input.size)
+        val trim = PauseTrimmer(rate, 2)
+        val packet = 1024 * 4
+        val pause = rate / 2 * 4
+        trim.process(ByteBuffer.wrap(input, 0, packet), output, TrimSilence.Gentle)
+        trim.process(ByteBuffer.wrap(input, packet, pause - packet), output, TrimSilence.Off)
+        trim.process(ByteBuffer.wrap(input, pause, input.size - pause), output, TrimSilence.Gentle, detect = true)
+        trim.drain(output)
+
+        assertArrayEquals(input, output.array())
+        assertEquals(.7 - .08, trim.boundaries.single(), 1.0 / rate)
+    }
 }

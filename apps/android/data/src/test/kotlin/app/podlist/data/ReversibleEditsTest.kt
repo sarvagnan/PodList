@@ -6,6 +6,105 @@ import kotlin.test.*
 import kotlin.coroutines.*
 
 class ReversibleEditsTest {
+    @Test fun `Undo Rewind preserves requeues original successors and marks even on another clearing Playlist`() {
+        LocalDatabase(":memory:").use { db ->
+            val initial = db.ensureState()
+            val id = initial.activePlaylistId
+            db.recordAll(listOf(Change.AddEntry(id, "a", Placement.Last), Change.AddEntry(id, "b", Placement.Last),
+                Change.CreatePlaylist("other", "Other", true), Change.ReportPosition(id, "a", 10.0, 100)), 100)
+            db.record(Change.MarkPlayed("a", PlayedSource.Playback(id)), 200)
+            db.recordAll(listOf(Change.AddEntry(id, "a", Placement.Last), Change.AddEntry("other", "a", Placement.Last),
+                Change.ReportPosition("other", "a", 30.0, 300)), 300)
+            val before = db.loadState()
+            val undo = assertNotNull(db.reversibleRewind(Change.Rewind(id, 100), 400))
+            db.record(Change.SetStar("a", true), 450)
+            db.undoRewind(undo, 86_400_000)
+            val restored = db.loadState()
+            assertTrue(restored.episodeStates.getValue("a").starred)
+            assertEquals(Played(200, PlayedSource.Playback(id)), restored.episodeStates.getValue("a").played)
+            assertEquals("b", restored.playlists.first().history.single().followingId())
+            for ((was, now) in before.playlists.zip(restored.playlists)) {
+                assertEquals(was.history, now.history)
+                assertEquals(was.cursor, now.cursor)
+                assertEquals(was.entries.map { it.episodeId to it.position }, now.entries.map { it.episodeId to it.position })
+            }
+            assertEquals(restored, StateRules.replay(initial, db.outbox()).state)
+        }
+    }
+
+    @Test fun `Undo Rewind keeps newer progress on an untouched Entry`() {
+        LocalDatabase(":memory:").use { db ->
+            val id = db.ensureState().activePlaylistId
+            db.recordAll(listOf(Change.AddEntry(id, "a", Placement.Last), Change.AddEntry(id, "b", Placement.Last)), 1)
+            db.record(Change.ReportPosition(id, "a", 5.0, 2), 2)
+            db.record(Change.ReportPosition(id, "a", 20.0, 3), 3)
+            val undo = assertNotNull(db.reversibleRewind(Change.Rewind(id, 2), 4))
+            assertEquals(5.0, db.loadState().playlists.single().entries.first().position)
+            db.record(Change.ReportPosition(id, "b", 40.0, 5), 5)
+            db.undoRewind(undo, 6)
+            assertEquals(listOf(20.0, 40.0), db.loadState().playlists.single().entries.map { it.position })
+        }
+    }
+
+    @Test fun `Undo Rewind refuses a later finish before writing anything`() {
+        LocalDatabase(":memory:").use { db ->
+            val id = db.ensureState().activePlaylistId
+            db.record(Change.AddEntry(id, "a", Placement.Last), 1)
+            db.record(Change.ReportPosition(id, "a", 5.0, 2), 2)
+            val finish = Change.MarkPlayed("a", PlayedSource.Playback(id))
+            db.record(finish, 3)
+            val undo = assertNotNull(db.reversibleRewind(Change.Rewind(id, 2), 4))
+            db.record(finish, 5)
+            val current = db.loadState()
+            val pending = db.outbox()
+            assertFailsWith<IllegalStateException> { db.undoRewind(undo, 6) }
+            assertEquals(current, db.loadState())
+            assertEquals(pending, db.outbox())
+        }
+    }
+
+    @Test fun `Undo Unplayed cannot clear a later addition to another Playlist`() {
+        LocalDatabase(":memory:").use { db ->
+            val id = db.ensureState().activePlaylistId
+            db.recordAll(listOf(Change.SetClearOnPlayed(id, false), Change.AddEntry(id, "a", Placement.Last),
+                Change.CreatePlaylist("other", "Other", true)), 1)
+            db.record(Change.MarkPlayed("a", PlayedSource.Playback(id)), 2)
+            val undo = db.reversibleEdit(listOf(Change.MarkUnplayed("a")), 3)
+            db.record(Change.AddEntry("other", "a", Placement.Last), 4)
+            val current = db.loadState()
+            val pending = db.outbox()
+            assertFailsWith<IllegalStateException> { db.reversibleEdit(undo, 5) }
+            assertEquals(current, db.loadState())
+            assertEquals(pending, db.outbox())
+        }
+    }
+
+    @Test fun `Undo Unplayed restores an existing finish once with its original time across Redo`() {
+        LocalDatabase(":memory:").use { db ->
+            val initial = db.ensureState()
+            val id = initial.activePlaylistId
+            db.record(Change.SetClearOnPlayed(id, false), 1)
+            db.record(Change.AddEntry(id, "a", Placement.Last), 2)
+            db.record(Change.MarkPlayed("a", PlayedSource.Playback(id)), 3)
+            val before = db.loadState()
+            val undo = db.reversibleEdit(listOf(Change.MarkUnplayed("a")), 4)
+            val redo = db.reversibleEdit(undo, 5)
+            fun verify() {
+                val now = db.loadState()
+                assertEquals(before.episodeStates, now.episodeStates)
+                assertEquals(before.playlists.single().history, now.playlists.single().history)
+                assertNull(now.playlists.single().cursor)
+                assertEquals(listOf("a"), now.playlists.single().entries.map { it.episodeId })
+                assertEquals(now, StateRules.replay(initial, db.outbox()).state)
+            }
+            verify()
+            val again = db.reversibleEdit(redo, 6)
+            assertNull(db.loadState().episodeStates["a"]?.played)
+            db.reversibleEdit(again, 7)
+            verify()
+        }
+    }
+
     @Test fun `speed edits preserve pending overrides and the latest tap wins`() {
         LocalDatabase(":memory:").use { db ->
             db.ensureState()

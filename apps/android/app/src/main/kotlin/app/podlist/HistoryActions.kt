@@ -9,7 +9,7 @@ import app.podlist.data.reversibleEdit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 
-internal class ReversibleEdit(val viewId: String? = null, val playbackPlaylist: String? = null, val reloadActive: Boolean = false, val subscriptionTargets: Map<String, Boolean> = emptyMap(), val apply: suspend () -> ReversibleEdit) {
+internal class ReversibleEdit(val viewId: String? = null, val playbackPlaylist: String? = null, val reloadActive: Boolean = false, val rewind: Boolean = false, val subscriptionTargets: Map<String, Boolean> = emptyMap(), val apply: suspend () -> ReversibleEdit) {
     var description: AppMessage? = null
     var feedback: AppMessage? = null
 }
@@ -118,6 +118,7 @@ private fun AppModel.traverseHistory(redo: Boolean) {
         }
     }
     if (expected.playbackPlaylist == null) viewModelScope.launch { action() }
+    else if (expected.rewind) rewindPlayback(expected.playbackPlaylist, action)
     else playbackEdit(if (expected.reloadActive) null else expected.playbackPlaylist, action)
 }
 

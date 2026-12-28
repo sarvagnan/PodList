@@ -155,16 +155,18 @@ The iPhone uses [four tabs](../../docs/design/iphone.md). The iPad, Apple TV and
 interfaces still have separate parity and verification work. The Xcode project packages the
 apps, the phone simulator test host, the Share extension and the widget bundle.
 Regenerate `Apps/PodListApps.xcodeproj` with
-`xcodegen generate` in `Apps/` after changing it. The iOS apps link the Rust core's iOS
-static library, which `swift build` doesn't make: build it first with
-`sh ../../scripts/core/build-ios.sh` (simulator and device, into `.build/core/<SDK>`; two jobs by
-default). Simulator builds are arm64 only. `scripts/iphone-tour.sh` runs it itself, and runs the
-iPad tour with `PODLIST_TOUR=pad`. The Apple TV app doesn't link yet: there is no tvOS build of
-the Rust core. With the module-cache environment above:
+`xcodegen generate` in `Apps/` after changing it. Build the Rust static library for each
+SDK before linking the app. The script writes to `.build/core/<SDK>` and uses two jobs by
+default. Without arguments it builds both iOS archives. For physical devices use
+`iphoneos` or `appletvos`. Simulator builds are arm64 only. `scripts/iphone-tour.sh`
+builds its archive automatically and runs the iPad tour with `PODLIST_TOUR=pad`.
+With the module-cache environment above:
 
 ```sh
+sh ../../scripts/core/build-ios.sh iphonesimulator
 xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListPhone \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/xcode-apps CODE_SIGNING_ALLOWED=NO
+sh ../../scripts/core/build-ios.sh appletvsimulator
 xcodebuild build -project Apps/PodListApps.xcodeproj -scheme PodListTV \
   -destination 'generic/platform=tvOS Simulator' -derivedDataPath .build/xcode-apps CODE_SIGNING_ALLOWED=NO
 ```
@@ -313,7 +315,7 @@ without putting them in the server outbox.
 
 ### The shared engine
 
-The Mac, iPhone and iPad apps open their Library with the shared engine. Apple TV opens Swift's own, because the Rust core has no tvOS build. To go back to Swift's engine on Mac, quit PodList, then turn it off for one launch or for good:
+The Mac, iPhone and iPad apps open their Library with the shared engine. Apple TV uses Swift's Library by default and links the Rust core for shared features such as pairing. To go back to Swift's engine on Mac, quit PodList, then turn it off for one launch or for good:
 
 ```sh
 open -n /path/to/PodList.app --args -useSharedLibrary NO

@@ -40,7 +40,11 @@ internal class PauseTrimmer(val rate: Int, val channels: Int, private val offset
     }
 
     fun drain(out: ByteBuffer) {
+        // Only complete windows have advanced source time. The next window must
+        // start aligned so its samples stay contiguous even after wrapping.
+        consumed += (pending % block) / (2 * channels)
         emit(out, pending)
+        head = 0
         detector[1] = 0.0
     }
 

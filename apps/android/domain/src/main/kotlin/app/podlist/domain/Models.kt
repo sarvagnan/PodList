@@ -103,7 +103,11 @@ typealias ListeningLog = Map<String, Map<String, Double>>
     @Serializable @SerialName("SetCursor") data class SetCursor(val playlistId: String, val episodeId: String?) : Change
     @Serializable @SerialName("ReportPosition") data class ReportPosition(val playlistId: String, val episodeId: String, val position: Double, val listenedAt: Long, val listening: List<ListeningAmount>? = null) : Change
     @Serializable @SerialName("RecordListening") data class RecordListening(val amounts: List<ListeningAmount>) : Change
-    @Serializable @SerialName("MarkPlayed") data class MarkPlayed(val episodeId: String, val source: PlayedSource) : Change
+    @Serializable @SerialName("MarkPlayed") data class MarkPlayed(
+        val episodeId: String, val source: PlayedSource,
+        // Local undo metadata. Only Operation.recordedAt carries the time over sync.
+        @kotlinx.serialization.Transient val restoreAt: Long? = null
+    ) : Change
     @Serializable @SerialName("MarkUnplayed") data class MarkUnplayed(val episodeId: String) : Change
     @Serializable @SerialName("MarkSubscriptionPlayed") data class MarkSubscriptionPlayed(val subscriptionId: String) : Change
     @Serializable @SerialName("SetStar") data class SetStar(val episodeId: String, val starred: Boolean) : Change

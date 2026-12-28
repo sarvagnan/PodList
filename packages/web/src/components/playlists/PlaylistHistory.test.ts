@@ -1,21 +1,32 @@
-import { Playlist } from "@podlist/domain"
+import { PlaybackSettings, Playlist, State, Units } from "@podlist/domain"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { createElement } from "react"
+import { act, createElement } from "react"
+import { createRoot } from "react-dom/client"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, expect, it, vi } from "vitest"
+import type { useConfirm } from "../feedback/useConfirm.ts"
 import { PlaylistHistory, PlaylistTimeline } from "./PlaylistHistory.tsx"
+
+const { stopElsewhere, record, confirm } = vi.hoisted(() => ({
+  stopElsewhere: vi.fn<(id: string) => Promise<State.State | null>>(),
+  record: vi.fn(),
+  confirm: vi.fn<ReturnType<typeof useConfirm>>()
+}))
 
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => AsyncResult.success(new Map([["a", { title: "Episode A" }]])),
-  useAtomSet: () => vi.fn()
+  useAtomSet: (atom: unknown) => atom
 }))
 vi.mock("@tanstack/react-router", () => ({ Link: () => null }))
 vi.mock("../../app/data.ts", () => ({ entryEpisodesAtom: null }))
-vi.mock("../../app/hooks.ts", () => ({ useAppState: () => ({}) }))
-vi.mock("../../app/runtime.ts", () => ({ beforeRewindAtom: null, recordAtom: null }))
-vi.mock("../feedback/useConfirm.ts", () => ({ useConfirm: () => vi.fn() }))
-vi.mock("../feedback/ConfirmDialog.tsx", () => ({ ConfirmDialog: () => null }))
+vi.mock("../../app/hooks.ts", () => ({ useAppState: () => stateAt(30) }))
+vi.mock("../../app/runtime.ts", () => ({ beforeRewindAtom: stopElsewhere, recordAtom: record }))
+vi.mock("../feedback/useConfirm.ts", () => ({ useConfirm: () => confirm }))
+vi.mock("../feedback/ConfirmDialog.tsx", () => ({
+  ConfirmDialog: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
+    open ? createElement("button", { onClick: onConfirm, id: "confirm" }) : null
+}))
 
 const local = (day: number, hour = 0, minute = 0) => new Date(2026, 2, day, hour, minute).getTime()
 const playlist = Schema.decodeUnknownSync(Playlist.Playlist)({
@@ -33,9 +44,55 @@ const playlist = Schema.decodeUnknownSync(Playlist.Playlist)({
   ]
 })
 
+const stateAt = (position: number) => {
+  const defaults = new PlaybackSettings.PlaybackSettings({
+    speed: 1,
+    skipIntro: Units.Seconds.make(0),
+    skipOutro: Units.Seconds.make(0),
+    volumeBoost: false
+  })
+  const current = Schema.decodeUnknownSync(Playlist.Playlist)({
+    ...playlist,
+    cursor: "a",
+    entries: [{ episodeId: "a", position, positionAt: local(9, 1) }]
+  })
+  return State.cloneState(State.initial(defaults), { playlists: [current] })
+}
+
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+it("Redo waits for the other Device again and undoes to its last reported position", async () => {
+  stopElsewhere.mockResolvedValueOnce(stateAt(30)).mockResolvedValueOnce(null)
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(PlaylistTimeline, { playlist })))
+    await act(async () => host.querySelector("button")!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>("#confirm")!.click())
+    const [step, redo] = confirm.mock.calls[0]!
+    expect(step.undo[0]).toMatchObject({ _tag: "ReportPosition", position: 30 })
+    expect(await redo()).toBeNull()
+    expect(record).toHaveBeenCalledTimes(1)
+
+    const peer = Promise.withResolvers<State.State>()
+    stopElsewhere.mockReturnValueOnce(peer.promise)
+    const pending = redo()
+    expect(stopElsewhere).toHaveBeenLastCalledWith("default")
+    expect(record).toHaveBeenCalledTimes(1)
+    peer.resolve(stateAt(75))
+    expect((await pending)?.undo[0]).toMatchObject({ _tag: "ReportPosition", position: 75 })
+    expect(record).toHaveBeenCalledTimes(2)
+    expect(record).toHaveBeenLastCalledWith({
+      _tag: "Rewind",
+      playlistId: "default",
+      to: local(9, 0, 1)
+    })
+  } finally {
+    await act(async () => root.unmount())
+  }
 })
 
 it("uses the local rewind moment for headings, visible clocks and button names", () => {

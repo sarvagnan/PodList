@@ -9585,6 +9585,30 @@ fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceTypeCoreEdit: FfiConverterRustBuffer {
+    typealias SwiftType = [CoreEdit]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeCoreEdit.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeCoreEdit.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceDouble: FfiConverterRustBuffer {
     typealias SwiftType = [Double]
 
@@ -10185,6 +10209,20 @@ public func coreSettlePlayChoicesJson(sharedJson: String?, ownJson: String)throw
     )
 })
 }
+/**
+ * Plan an exact Rewind undo for hosts that own their write transaction.
+ * Absent if the original finishes or queue cannot be reconstructed.
+ */
+public func coreUndoRewind(beforeJson: String, afterJson: String, playlistId: String, at: Int64)throws  -> [CoreEdit]?  {
+    return try  FfiConverterOptionSequenceTypeCoreEdit.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
+    uniffi_podlist_core_ffi_fn_func_core_undo_rewind(
+        FfiConverterString.lower(beforeJson),
+        FfiConverterString.lower(afterJson),
+        FfiConverterString.lower(playlistId),
+        FfiConverterInt64.lower(at),$0
+    )
+})
+}
 public func coreUnknownOperationsJson(operationsJson: String)throws  -> [String]  {
     return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeCoreFfiError_lift) {
     uniffi_podlist_core_ffi_fn_func_core_unknown_operations_json(
@@ -10335,6 +10373,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_settle_play_choices_json() != 12354) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_undo_rewind() != 59316) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_unknown_operations_json() != 56484) {

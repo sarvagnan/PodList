@@ -143,8 +143,8 @@ export const undoAtom = runtime.fn(
 /** One step that can be taken back: what it said, and the operations that undo it. */
 export interface Undoable extends Outcome {
   readonly id: number
-  /** Does the step again, for Redo; answers with the new way to take it back. */
-  readonly again: () => Promise<Outcome>
+  /** Redo produces a fresh inverse. A cancelled step stays available for another attempt. */
+  readonly again: () => Promise<Outcome | null>
 }
 
 /**
