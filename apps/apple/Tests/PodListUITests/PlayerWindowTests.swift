@@ -12,12 +12,14 @@ import PodListDomain
     var state = State.initial()
     var row = episode(title: "The long life of a shipping container")
     row.chapters = []
-    state.playlists[0].entries = [Entry(episodeId: row.id, position: 0, positionAt: 0)]
+    var rows = (0..<81).map { episode("entry-\($0)", title: "Episode \($0)") }
+    rows[40] = row
+    state.playlists[0].entries = rows.map { Entry(episodeId: $0.id, position: 0, positionAt: 0) }
     state.playlists[0].cursor = row.id
     var sub = subscription(title: "Market Hours")
     sub.artwork = nil
     try await db.saveState(state)
-    try await db.upsertLibrary(subscriptions: [sub], episodes: [row])
+    try await db.upsertLibrary(subscriptions: [sub], episodes: rows)
     let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db })
     await app.start()
     await app.startStandalone()
@@ -49,9 +51,9 @@ import PodListDomain
         }
         return marker.map { $0.convert($0.bounds, to: nil) }
     }
-    func settle(_ condition: () -> Bool) async throws {
+    func settle(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let reached = try await waitForMainActor(budget: .seconds(4), poll: .milliseconds(20), condition)
-        try #require(reached)
+        try #require(reached, sourceLocation: sourceLocation)
     }
     // Deliver events only to this invisible window. Calling the presentation model
     // directly would miss the title swallowing a click intended for the bar.
@@ -87,6 +89,23 @@ import PodListDomain
         try await settle {
             model.nowPlaying.isOpen && frame(.bar)?.maxY == window.contentLayoutRect.maxY - 8
         }
+        // The full playlist opens around the playing episode even after
+        // the previous expansion was scrolled to the end.
+        func queueTable() -> NSTableView? {
+            lists().compactMap { $0.documentView as? NSTableView }.first { $0.numberOfRows == rows.count }
+        }
+        try await settle { queueTable() != nil }
+        let table = try #require(queueTable())
+        try await settle { abs(table.rect(ofRow: 40).midY - table.visibleRect.midY) < table.rect(ofRow: 40).height }
+        table.scrollRowToVisible(0)
+        try await settle { table.visibleRect.intersects(table.rect(ofRow: 0)) }
+        player.refresh()
+        await player.settle()
+        #expect(table.visibleRect.intersects(table.rect(ofRow: 0)))
+        model.nowPlaying.revealCurrentEpisode()
+        try await settle { abs(table.rect(ofRow: 40).midY - table.visibleRect.midY) < table.rect(ofRow: 40).height }
+        table.scrollRowToVisible(80)
+        try await settle { table.visibleRect.intersects(table.rect(ofRow: 80)) }
         // Check while open. A before/after comparison alone misses the jump.
         #expect(sidebar.contentInsets.top == toolbarInset)
         #expect(positions() == original)

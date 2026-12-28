@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/session.rs"]
+mod session;
+
 use podlist_core::playback::audio_dsp_available;
-use podlist_core::session::{
-    Command, Event, Library, Player, RustSession, SessionBackend, SessionConfig,
-};
+use podlist_core::session::{Command, Event, Library, Player, SessionBackend};
+use session::open_session;
 
 #[test]
 fn command_wire_format_matches_swift_bridge() {
@@ -121,13 +124,7 @@ fn event_wire_format_parses_swift_payloads() {
 #[test]
 fn rust_session_lifecycle_and_quit_ack() {
     let dir = std::env::temp_dir().join(format!("podlist-core-proto-{}", uuid::Uuid::new_v4()));
-    let opened = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    });
+    let opened = open_session(&dir);
     opened.backend.send(Command::new("start", "", "", 0.0));
 
     assert_eq!(

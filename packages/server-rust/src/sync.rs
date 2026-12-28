@@ -101,7 +101,7 @@ pub async fn pull(
 
 pub async fn register(State(app): State<Shared>, Json(body): Json<Value>) -> Result<Response> {
     let d: Device = decode("device", body)?;
-    run(app, move |s| {
+    query(app, move |s| {
         let sql = "INSERT INTO device(id, name, kind, registered_at) VALUES(?, ?, ?, ?) ON CONFLICT(id) DO
             UPDATE SET name=excluded.name, kind=excluded.kind";
         s.db.execute(sql, params![d.id, d.name, serde_json::to_value(d.kind)?.as_str(), d.registered_at])?;
@@ -132,7 +132,7 @@ pub async fn push(State(app): State<Shared>, Json(body): Json<Value>) -> Result<
                 .map_err(|_| Fault(StatusCode::BAD_REQUEST, "InvalidOperation"))
         })
         .collect::<Result<Vec<_>>>()?;
-    run(app, move |s| apply_batch(s, batch)).await
+    query(app, move |s| apply_batch(s, batch)).await
 }
 
 fn apply_batch(s: &mut Server, batch: Vec<Operation>) -> Result<Response> {
@@ -323,6 +323,38 @@ mod tests {
             "id":id,"sequence":1,"recordedAt":1800000000000_i64,"deviceId":"a","change":change
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn invalid_listening_days_reject_the_whole_push_before_commit() {
+        let app = Arc::new(Mutex::new(server()));
+        let batch = |record_day: &str, position_day: &str| {
+            let amount = |day: &str| json!({"day":day,"subscriptionId":"pod","seconds":5});
+            Json(json!({"operations":[
+                edit("record", json!({"_tag":"RecordListening","amounts":[amount(record_day)]})),
+                edit("position", json!({
+                    "_tag":"ReportPosition","playlistId":"default","episodeId":"e",
+                    "position":10,"listenedAt":10000,"listening":[amount(position_day)]
+                }))
+            ]}))
+        };
+        let valid = "2026-12-28";
+        for invalid in ["today", "2026-1-28", "２０２６-12-28", "2026-12-28\n"] {
+            for body in [batch(invalid, valid), batch(valid, invalid)] {
+                assert!(matches!(
+                    push(State(app.clone()), body).await,
+                    Err(Fault(StatusCode::BAD_REQUEST, "InvalidOperation"))
+                ));
+            }
+        }
+        {
+            let s = app.lock().unwrap();
+            assert_eq!(cursors(&s.db).unwrap().state, 0);
+            assert_eq!(s.state, Library::default());
+        }
+        let response = push(State(app.clone()), batch(valid, valid)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(cursors(&app.lock().unwrap().db).unwrap().state, 2);
     }
 
     #[test]

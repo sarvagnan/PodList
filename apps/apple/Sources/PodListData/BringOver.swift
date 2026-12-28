@@ -364,6 +364,7 @@ struct BringOverIDs: Codable, Sendable {
         case let .reportPosition(id, episode, position, at, listening):
             return try .reportPosition(playlistId: p(id), episodeId: e(episode), position: position, listenedAt: at, listening: listening.map(amounts))
         case let .recordListening(values): return try .recordListening(amounts: amounts(values))
+        case let .finishEntry(episode, id): return try .finishEntry(episodeId: e(episode), playlistId: p(id))
         case let .markPlayed(episode, source):
             let mappedSource: PlayedSource = if case let .playback(id) = source { .playback(playlistId: p(id)) } else { .user }
             return try .markPlayed(episodeId: e(episode), source: mappedSource)
@@ -378,6 +379,7 @@ struct BringOverIDs: Codable, Sendable {
         case let .restorePlaylist(id): return .restorePlaylist(playlistId: p(id))
         case let .setActivePlaylist(id): return .setActivePlaylist(playlistId: p(id))
         case let .rewind(id, to): return .rewind(playlistId: p(id), to: to)
+        case .undoRewind: throw SyncResponseFailure("Rewind undo must be expanded before bring-over")
         case var .saveView(view):
             view.id = views[view.id] ?? view.id
             if var podcasts = view.filter.podcasts { podcasts.subscriptionIds = try podcasts.subscriptionIds.map(s); view.filter.podcasts = podcasts }

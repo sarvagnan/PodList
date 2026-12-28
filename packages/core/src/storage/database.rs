@@ -13,8 +13,8 @@ use crate::domain::mentions;
 use crate::domain::play_choices::PlayChoices;
 use crate::domain::types::{
     Artwork, AudioSettings, Chapter, DownloadMode, DownloadRule, Episode, EpisodeState,
-    ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played, PlayedSource,
-    Playlist, PodcastFilterMode, State, Subscription, TrashedPlaylist, View,
+    HISTORY_LIMIT, ListeningLog, Operation, PlaybackSettings, PlaybackSettingsOverride, Played,
+    PlayedSource, Playlist, PodcastFilterMode, State, Subscription, TrashedPlaylist, View,
 };
 use crate::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
 use rusqlite::functions::FunctionFlags;
@@ -113,6 +113,17 @@ pub struct DownloadRecord {
     pub manual: bool,
     pub bytes: i64,
     pub saved_at: i64,
+}
+
+impl DownloadRecord {
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            episode_id: r.get(0)?,
+            manual: r.get::<_, i64>(1)? != 0,
+            bytes: r.get(2)?,
+            saved_at: r.get(3)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -241,25 +252,11 @@ impl LocalDatabase {
         if let Some(parent) = path.as_ref().parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut conn = Connection::open(path)?;
-        let claim = configure_connection(&mut conn)?;
-        schema::migrate_claimed(&mut conn, &claim)?;
-        Ok(Self {
-            conn,
-            revision: AtomicI64::new(1),
-            claim,
-        })
+        Self::from_connection(Connection::open(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self, StorageError> {
-        let mut conn = Connection::open_in_memory()?;
-        let claim = configure_connection(&mut conn)?;
-        schema::migrate_claimed(&mut conn, &claim)?;
-        Ok(Self {
-            conn,
-            revision: AtomicI64::new(1),
-            claim,
-        })
+        Self::from_connection(Connection::open_in_memory()?)
     }
 
     /// Another connection to the same file, on the terms this one opened it with. `None` in memory.
@@ -276,7 +273,7 @@ impl LocalDatabase {
         }))
     }
 
-    /// Construct from a pre-migrated connection (for schema upgrade tests).
+    /// Configure a writable connection and apply any pending migrations.
     pub fn from_connection(mut conn: Connection) -> Result<Self, StorageError> {
         let claim = configure_connection(&mut conn)?;
         schema::migrate_claimed(&mut conn, &claim)?;
@@ -501,7 +498,6 @@ impl LocalDatabase {
         Ok(out)
     }
 
-    #[cfg(feature = "sync")]
     pub(crate) fn forget_sent<'a>(
         &self,
         ids: impl Iterator<Item = &'a str>,
@@ -517,13 +513,7 @@ impl LocalDatabase {
         if ids.is_empty() {
             return Ok(());
         }
-        self.write(|conn| {
-            let mut stmt = conn.prepare("DELETE FROM outbox WHERE id = ?")?;
-            for id in ids {
-                stmt.execute([id])?;
-            }
-            Ok(())
-        })
+        self.write(|_| self.forget_sent(ids.iter().map(String::as_str)))
     }
 
     // ---------- State persistence ----------
@@ -871,19 +861,23 @@ impl LocalDatabase {
         Ok(())
     }
 
+    // Older servers omit this field. Leave it out of UPDATE (including UPDATE OF
+    // triggers) in that case. An explicit null still clears the stored URL.
+    const SET_WEBSITE: &str = "website_url = excluded.website_url,";
+
     pub(super) fn write_subscriptions(
         tx: &Connection,
         subs: &[Subscription],
     ) -> Result<(), StorageError> {
-        {
-            let mut stmt_with_url = tx.prepare(
+        let sql = |set_website: &str| {
+            format!(
                 "INSERT INTO subscription (
                     id, feed_url, website_url, title, title_folded, author, description,
                     artwork_url, subscribed_at, unsubscribed_at, played_threshold, playback_settings
                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                     feed_url = excluded.feed_url,
-                    website_url = excluded.website_url,
+                    {set_website}
                     title = excluded.title,
                     title_folded = excluded.title_folded,
                     author = excluded.author,
@@ -892,63 +886,31 @@ impl LocalDatabase {
                     subscribed_at = excluded.subscribed_at,
                     unsubscribed_at = excluded.unsubscribed_at,
                     played_threshold = excluded.played_threshold,
-                    playback_settings = excluded.playback_settings",
-            )?;
-            let mut stmt_preserve_url = tx.prepare(
-                "INSERT INTO subscription (
-                    id, feed_url, website_url, title, title_folded, author, description,
-                    artwork_url, subscribed_at, unsubscribed_at, played_threshold, playback_settings
-                 ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    feed_url = excluded.feed_url,
-                    title = excluded.title,
-                    title_folded = excluded.title_folded,
-                    author = excluded.author,
-                    description = excluded.description,
-                    artwork_url = excluded.artwork_url,
-                    subscribed_at = excluded.subscribed_at,
-                    unsubscribed_at = excluded.unsubscribed_at,
-                    played_threshold = excluded.played_threshold,
-                    playback_settings = excluded.playback_settings",
-            )?;
-            for s in subs {
-                let folded = mentions::fold(&s.title);
-                let pb = serde_json::to_string(&s.playback_settings)?;
-                let art = s.artwork.as_ref().map(|a| a.url.as_str());
-                match &s.website_url {
-                    Some(website_url) => {
-                        stmt_with_url.execute(rusqlite::params![
-                            s.id,
-                            s.feed_url,
-                            website_url.as_deref(),
-                            s.title,
-                            folded,
-                            s.author,
-                            s.description,
-                            art,
-                            s.subscribed_at,
-                            s.unsubscribed_at,
-                            s.played_threshold,
-                            pb,
-                        ])?;
-                    }
-                    None => {
-                        stmt_preserve_url.execute(rusqlite::params![
-                            s.id,
-                            s.feed_url,
-                            s.title,
-                            folded,
-                            s.author,
-                            s.description,
-                            art,
-                            s.subscribed_at,
-                            s.unsubscribed_at,
-                            s.played_threshold,
-                            pb,
-                        ])?;
-                    }
-                }
-            }
+                    playback_settings = excluded.playback_settings"
+            )
+        };
+        let mut with_url = tx.prepare(&sql(Self::SET_WEBSITE))?;
+        let mut preserve_url = tx.prepare(&sql(""))?;
+        for s in subs {
+            let stmt = if s.website_url.is_some() {
+                &mut with_url
+            } else {
+                &mut preserve_url
+            };
+            stmt.execute(rusqlite::params![
+                s.id,
+                s.feed_url,
+                s.website_url_str(),
+                s.title,
+                mentions::fold(&s.title),
+                s.author,
+                s.description,
+                s.artwork.as_ref().map(|a| a.url.as_str()),
+                s.subscribed_at,
+                s.unsubscribed_at,
+                s.played_threshold,
+                serde_json::to_string(&s.playback_settings)?,
+            ])?;
         }
         Ok(())
     }
@@ -989,24 +951,9 @@ impl LocalDatabase {
             Some(row) => ("rowid", "rowid, ", format!("{row}, ")),
             None => ("id", "", String::new()),
         };
-        {
-            // A row that would stay the same isn't written again.
-            let unchanged = |website: &str| {
-                format!(
-                    "(episode.subscription_id, episode.guid, episode.title, episode.title_folded,
-                      episode.description, episode.{notes}, episode.published, episode.duration,
-                      episode.audio_url, {website}, episode.artwork_url,
-                      episode.audio_updated_at)
-                     IS (excluded.subscription_id, excluded.guid, excluded.title,
-                      excluded.title_folded, excluded.description, excluded.{notes},
-                      excluded.published, excluded.duration, excluded.audio_url,
-                      excluded.website_url, {artwork}, excluded.audio_updated_at)
-                     AND (excluded.chapters = '[]' OR episode.chapters IS excluded.chapters)"
-                )
-            };
-            let same_with_url = unchanged("episode.website_url");
-            let same = unchanged("excluded.website_url");
-            let mut stmt_with_url = tx.prepare(&format!(
+        // A row that would stay the same isn't written again.
+        let sql = |set_website: &str, check_website: &str| {
+            format!(
                 "INSERT INTO episode (
                     {rowid}id, subscription_id, guid, title, title_folded, description, {notes},
                     published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
@@ -1021,7 +968,7 @@ impl LocalDatabase {
                     published = excluded.published,
                     duration = excluded.duration,
                     audio_url = excluded.audio_url,
-                    website_url = excluded.website_url,
+                    {set_website}
                     artwork_url = {artwork},
                     chapters = CASE
                         WHEN excluded.chapters = '[]'
@@ -1037,86 +984,57 @@ impl LocalDatabase {
                         ELSE episode.chapters_fetched_at
                     END,
                     audio_updated_at = excluded.audio_updated_at
-                 WHERE NOT ({same_with_url})"
-            ))?;
-            let mut stmt_preserve_url = tx.prepare(&format!(
-                "INSERT INTO episode (
-                    {rowid}id, subscription_id, guid, title, title_folded, description, {notes},
-                    published, duration, audio_url, website_url, artwork_url, chapters, audio_updated_at
-                 ) VALUES ({row}?1, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-                 ON CONFLICT({key}) DO UPDATE SET
-                    subscription_id = excluded.subscription_id,
-                    guid = excluded.guid,
-                    title = excluded.title,
-                    title_folded = excluded.title_folded,
-                    description = excluded.description,
-                    {notes} = excluded.{notes},
-                    published = excluded.published,
-                    duration = excluded.duration,
-                    audio_url = excluded.audio_url,
-                    artwork_url = {artwork},
-                    chapters = CASE
-                        WHEN excluded.chapters = '[]'
-                             AND episode.audio_url = excluded.audio_url
-                             AND episode.audio_updated_at IS excluded.audio_updated_at
-                        THEN episode.chapters
-                        ELSE excluded.chapters
-                    END,
-                    chapters_fetched_at = CASE
-                        WHEN episode.audio_url != excluded.audio_url
-                             OR episode.audio_updated_at IS NOT excluded.audio_updated_at
-                        THEN NULL
-                        ELSE episode.chapters_fetched_at
-                    END,
-                    audio_updated_at = excluded.audio_updated_at
-                 WHERE NOT ({same})"
-            ))?;
-            for row in rows {
-                let (e, derived) = row?;
-                let Derived {
-                    title_folded,
-                    notes,
-                    chapters,
-                } = derived.borrow();
-                let desc_folded = column.value(e, notes);
-                let art = e.artwork.as_ref().map(|a| a.url.as_str());
-                let mut save = || match &e.website_url {
-                    Some(website_url) => stmt_with_url.execute(rusqlite::params![
-                        e.id,
-                        e.subscription_id,
-                        e.guid,
-                        e.title,
-                        title_folded,
-                        e.description,
-                        desc_folded,
-                        e.published,
-                        e.duration,
-                        e.audio_url,
-                        website_url.as_deref(),
-                        art,
-                        chapters,
-                        e.audio_updated_at,
-                    ]),
-                    None => stmt_preserve_url.execute(rusqlite::params![
-                        e.id,
-                        e.subscription_id,
-                        e.guid,
-                        e.title,
-                        title_folded,
-                        e.description,
-                        desc_folded,
-                        e.published,
-                        e.duration,
-                        e.audio_url,
-                        art,
-                        chapters,
-                        e.audio_updated_at,
-                    ]),
-                };
-                match save() {
-                    Err(error) if is_taken(&error) && Self::free_guid(tx, e)? => _ = save()?,
-                    saved => _ = saved?,
+                 WHERE NOT (
+                    (episode.subscription_id, episode.guid, episode.title, episode.title_folded,
+                     episode.description, episode.{notes}, episode.published, episode.duration,
+                     episode.audio_url, episode.artwork_url, episode.audio_updated_at)
+                    IS (excluded.subscription_id, excluded.guid, excluded.title,
+                     excluded.title_folded, excluded.description, excluded.{notes},
+                     excluded.published, excluded.duration, excluded.audio_url,
+                     {artwork}, excluded.audio_updated_at)
+                    {check_website}
+                    AND (excluded.chapters = '[]' OR episode.chapters IS excluded.chapters)
+                 )"
+            )
+        };
+        let mut with_url = tx.prepare(&sql(
+            Self::SET_WEBSITE,
+            "AND episode.website_url IS excluded.website_url",
+        ))?;
+        let mut preserve_url = tx.prepare(&sql("", ""))?;
+        for row in rows {
+            let (e, derived) = row?;
+            let Derived {
+                title_folded,
+                notes,
+                chapters,
+            } = derived.borrow();
+            let stmt = if e.website_url.is_some() {
+                &mut with_url
+            } else {
+                &mut preserve_url
+            };
+            let params = rusqlite::params![
+                e.id,
+                e.subscription_id,
+                e.guid,
+                e.title,
+                title_folded,
+                e.description,
+                column.value(e, notes),
+                e.published,
+                e.duration,
+                e.audio_url,
+                e.website_url_str(),
+                e.artwork.as_ref().map(|a| a.url.as_str()),
+                chapters,
+                e.audio_updated_at,
+            ];
+            match stmt.execute(params) {
+                Err(error) if is_taken(&error) && Self::free_guid(tx, e)? => {
+                    _ = stmt.execute(params)?
                 }
+                saved => _ = saved?,
             }
         }
         Ok(())
@@ -1912,7 +1830,12 @@ impl LocalDatabase {
                     return Ok(Vec::new());
                 };
                 let playlist: Playlist = serde_json::from_str(&doc)?;
-                Ok(playlist.history.into_iter().map(|h| h.episode_id).collect())
+                Ok(playlist
+                    .history
+                    .into_iter()
+                    .take(HISTORY_LIMIT)
+                    .map(|h| h.episode_id)
+                    .collect())
             }
             EpisodeListQuery::Downloads { episode_ids } => Ok(episode_ids.clone()),
             EpisodeListQuery::RetainedPodcast { subscription_id } => {
@@ -1951,41 +1874,26 @@ impl LocalDatabase {
 
         let placeholders = vec!["?"; ids.len()].join(", ");
         let these = ById::now(&self.conn)?.is_in("e", &placeholders);
-        let (sql, params): (String, Vec<SqlValue>) = if let Some(pid) = playlist_id {
-            let mut p = Vec::with_capacity(ids.len() + 1);
-            p.push(SqlValue::Text(pid.to_string()));
-            for id in ids {
-                p.push(SqlValue::Text(id.clone()));
-            }
-            (
-                format!(
-                    "SELECT e.id, e.subscription_id, e.title, s.title, e.published, e.duration,
-                            x.position, st.played_at, COALESCE(st.starred, 0),
-                            COALESCE(e.artwork_url, s.artwork_url), e.website_url, e.audio_url
-                     FROM episode e
-                     JOIN subscription s ON s.id = e.subscription_id
-                     LEFT JOIN episode_state st ON st.episode_id = e.id
-                     LEFT JOIN entry_index x ON x.playlist_id = ? AND x.episode_id = e.id
-                     WHERE {these}"
-                ),
-                p,
-            )
-        } else {
-            let p: Vec<SqlValue> = ids.iter().cloned().map(SqlValue::Text).collect();
-            (
-                format!(
-                    "SELECT e.id, e.subscription_id, e.title, s.title, e.published, e.duration,
-                            NULL, st.played_at, COALESCE(st.starred, 0),
-                            COALESCE(e.artwork_url, s.artwork_url), e.website_url, e.audio_url
-                     FROM episode e
-                     JOIN subscription s ON s.id = e.subscription_id
-                     LEFT JOIN episode_state st ON st.episode_id = e.id
-                     WHERE {these}"
-                ),
-                p,
-            )
+        let (position, entry) = match playlist_id {
+            Some(_) => (
+                "x.position",
+                "LEFT JOIN entry_index x ON x.playlist_id = ? AND x.episode_id = e.id",
+            ),
+            None => ("NULL", ""),
         };
-
+        let sql = format!(
+            "SELECT e.id, e.subscription_id, e.title, s.title, e.published, e.duration,
+                    {position}, st.played_at, COALESCE(st.starred, 0),
+                    COALESCE(e.artwork_url, s.artwork_url), e.website_url, e.audio_url
+             FROM episode e
+             JOIN subscription s ON s.id = e.subscription_id
+             LEFT JOIN episode_state st ON st.episode_id = e.id
+             {entry}
+             WHERE {these}"
+        );
+        let params = playlist_id
+            .into_iter()
+            .chain(ids.iter().map(String::as_str));
         let mut stmt = self.conn.prepare(&sql)?;
         let mut by_id: HashMap<String, EpisodeSummary> = HashMap::with_capacity(ids.len());
         let mut rows = stmt.query(params_from_iter(params))?;
@@ -2026,14 +1934,7 @@ impl LocalDatabase {
         let mut stmt = self.conn.prepare(
             "SELECT episode_id, manual, bytes, saved_at FROM download ORDER BY saved_at DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(DownloadRecord {
-                episode_id: r.get(0)?,
-                manual: r.get::<_, i64>(1)? != 0,
-                bytes: r.get(2)?,
-                saved_at: r.get(3)?,
-            })
-        })?;
+        let rows = stmt.query_map([], DownloadRecord::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2063,14 +1964,7 @@ impl LocalDatabase {
             .query_row(
                 "SELECT episode_id, manual, bytes, saved_at FROM download WHERE episode_id = ?",
                 [episode_id],
-                |r| {
-                    Ok(DownloadRecord {
-                        episode_id: r.get(0)?,
-                        manual: r.get::<_, i64>(1)? != 0,
-                        bytes: r.get(2)?,
-                        saved_at: r.get(3)?,
-                    })
-                },
+                DownloadRecord::from_row,
             )
             .optional()?)
     }
@@ -2140,7 +2034,7 @@ impl LocalDatabase {
     }
 }
 
-fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
+pub(super) fn register_podlist_functions(conn: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
     conn.create_scalar_function("podlist_fold", 1, flags, |ctx| {
         let text: Option<String> = ctx.get(0)?;

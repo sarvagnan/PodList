@@ -52,7 +52,7 @@ object PlaybackPolicy {
         val playlist = state.playlists.find { it.id == playlistId } ?: return null
         val entries = playlist.entries
         if (playlist.cursor == episodeId) return if (entries.none { it.episodeId == episodeId }) null
-            else Change.MarkPlayed(episodeId, PlayedSource.Playback(playlistId))
+            else Change.FinishEntry(episodeId, playlistId)
         if (finished == null || finished.playlistId != playlistId || finished.episodeId != episodeId ||
             playlist.cursor != finished.next) return null
         // Compare by identity, since another Device's clock may be behind this one's.

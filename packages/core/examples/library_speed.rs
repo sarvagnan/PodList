@@ -20,6 +20,9 @@ fn main() {
 }
 
 #[cfg(feature = "sync")]
+mod support;
+
+#[cfg(feature = "sync")]
 mod fixture {
     //! Rows shaped like those of library_qualification.rs, with what that one leaves out: equal
     //! dates, unknown durations, notes that differ, unsubscribed Podcasts, and as many Played
@@ -202,15 +205,14 @@ mod fixture {
 #[cfg(feature = "sync")]
 mod phases {
     use super::fixture::{self, PER_FEED, episode_id, podcast_id};
+    use super::support::{of, rows};
     use podlist_core::domain::types::{Change, State};
     use podlist_core::domain::view_query::ViewQueryInput;
     use podlist_core::storage::{
         BLOCK_SIZE, EpisodeListQuery, EpisodeOrder, FirstPage, LocalDatabase,
     };
     use podlist_core::sync::{Edit, SyncClient, SyncError, SyncTransport};
-    use rusqlite::Connection;
     use serde_json::{Value, json};
-    use sha2::{Digest, Sha256};
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -245,20 +247,8 @@ mod phases {
                 rounds.parse().unwrap(),
             ),
             ["open", db] => open(Path::new(db)),
-            ["loop", db, text] => {
-                let db = LocalDatabase::open_read_only(Path::new(db)).unwrap();
-                let query = EpisodeListQuery::Search {
-                    query: (*text).into(),
-                };
-                let clock = Instant::now();
-                let mut n = 0;
-                while clock.elapsed().as_secs() < 8 {
-                    db.list_episode_ids(&query).unwrap();
-                    n += 1;
-                }
-                println!("{n}");
-            }
-            ["repeat", db, text] => repeat(Path::new(db), text),
+            ["loop", db, text] => println!("{}", repeat(Path::new(db), text, 8)),
+            ["repeat", db, text] => println!("{} times", repeat(Path::new(db), text, 5)),
             ["search", db, text] => search(Path::new(db), text),
             ["sorted", db, sort] => sorted(Path::new(db), sort),
             ["lists", db, size] => lists(Path::new(db), size.parse().unwrap()),
@@ -521,39 +511,6 @@ mod phases {
         );
     }
 
-    fn hex(hash: Sha256) -> String {
-        hash.finalize()[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
-
-    fn of<'a>(items: impl IntoIterator<Item = &'a String>) -> Value {
-        let mut hash = Sha256::new();
-        let mut n = 0;
-        for item in items {
-            hash.update(item.as_bytes());
-            hash.update([0]);
-            n += 1;
-        }
-        json!(format!("{n}:{}", hex(hash)))
-    }
-
-    fn rows(conn: &Connection, sql: &str) -> Value {
-        let mut stmt = conn.prepare(sql).unwrap();
-        let columns = stmt.column_count();
-        let rows: Vec<String> = stmt
-            .query_map([], |r| {
-                Ok((0..columns)
-                    .map(|i| format!("{:?}|", r.get_ref(i).unwrap()))
-                    .collect())
-            })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        of(&rows)
-    }
-
     /// Everything that edits write. Random Operation ids are left out.
     fn tables(path: &Path) -> Value {
         let db = LocalDatabase::open_read_only(path).unwrap();
@@ -586,7 +543,7 @@ mod phases {
         ] {
             all[name] = rows(conn, sql);
         }
-        all["state"] = of(&[serde_json::to_value(db.load_state().unwrap())
+        all["state"] = of([serde_json::to_value(db.load_state().unwrap())
             .unwrap()
             .to_string()]);
         all
@@ -624,7 +581,7 @@ mod phases {
         }
         let clock = Instant::now();
         for i in 0..100 {
-            let at = i * 7_919 % 100 * (first_total(&db) - BLOCK_SIZE) / 100;
+            let at = i * 7_919 % 100 * (db.catalogue_size().unwrap() - BLOCK_SIZE) / 100;
             assert_eq!(
                 db.page_view_ids(&everything(), 0, 64, at).unwrap().len(),
                 64
@@ -655,10 +612,6 @@ mod phases {
         }
     }
 
-    fn first_total(db: &LocalDatabase) -> usize {
-        db.catalogue_size().unwrap()
-    }
-
     fn search(path: &Path, text: &str) {
         let mut db = LocalDatabase::open_read_only(path).unwrap();
         let query = EpisodeListQuery::Search { query: text.into() };
@@ -683,15 +636,15 @@ mod phases {
     }
 
     /// The same search for some seconds, for a profiler.
-    fn repeat(path: &Path, text: &str) {
+    fn repeat(path: &Path, text: &str, seconds: u64) -> usize {
         let db = LocalDatabase::open_read_only(path).unwrap();
         let query = EpisodeListQuery::Search { query: text.into() };
         let (clock, mut times) = (Instant::now(), 0);
-        while clock.elapsed() < Duration::from_secs(5) {
+        while clock.elapsed() < Duration::from_secs(seconds) {
             db.list_episode_ids(&query).unwrap();
             times += 1;
         }
-        println!("{times} times");
+        times
     }
 
     /// Every kind of list, with its count and a few of its blocks. How it starts has to agree.
@@ -769,7 +722,7 @@ mod phases {
                         (
                             p.total,
                             p.title_preview,
-                            of(&p.rows.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>()),
+                            of(p.rows.iter().map(|r| format!("{r:?}"))),
                         )
                     });
                     let view = json!({"id": "v", "name": "v", "filter": filter, "sort": sort, "limit": limit});
@@ -816,7 +769,7 @@ mod phases {
             lists.push(EpisodeListQuery::Search { query: text.into() });
         }
         for list in lists {
-            println!("{list:?}: {}", of(&db.list_episode_ids(&list).unwrap()));
+            println!("{list:?}: {}", of(db.list_episode_ids(&list).unwrap()));
         }
         let mut counts: Vec<String> = db
             .count_podcasts()

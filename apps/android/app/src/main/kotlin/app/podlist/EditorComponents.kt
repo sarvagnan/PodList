@@ -388,12 +388,6 @@ internal fun ActionTooltip(label: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun DetailAction(icon: Int, label: String, action: () -> Unit) {
-    ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = action),
-        leadingContent = { Icon(androidx.compose.ui.res.painterResource(icon), null) }, content = { Text(label) })
-}
-
-@Composable
 internal fun Modifier.progressLabel(label: Int): Modifier {
     val name = stringResource(label)
     return semantics { contentDescription = name }

@@ -175,6 +175,12 @@ fn clock_error(played: &Played, rate: usize, origin: f64) -> f64 {
 }
 
 fn position_follows_speed(rate: usize) {
+    for hybrid in [false, true] {
+        check_speed_clock(rate, hybrid);
+    }
+}
+
+fn check_speed_clock(rate: usize, hybrid: bool) {
     let input = tone(rate, 6.0);
     for sizes in [&[1152][..], &[128], &[1, 333, 7, 2048, 64]] {
         let speeds = [2.5, 1.0, 3.0, 0.5, 1.0, 1.5, 0.8, 2.0, 1.0];
@@ -182,6 +188,7 @@ fn position_follows_speed(rate: usize) {
             .map(|i| (rate / 10 + i * rate / 9 + i * i % 97, speeds[i % 9]))
             .collect();
         let mut r = Renderer::new(rate, 2).unwrap();
+        r.set_experimental_hybrid(hybrid);
         r.reset(100.0);
         let played = play(&mut r, &input, sizes, &changes);
         // Source time has no gaps, so nothing was skipped or repeated.
@@ -195,6 +202,7 @@ fn position_follows_speed(rate: usize) {
     }
     for speed in SPEEDS {
         let mut r = Renderer::new(rate, 2).unwrap();
+        r.set_experimental_hybrid(hybrid);
         r.set_speed(speed);
         let played = play(&mut r, &input, &[512], &[]);
         let error = clock_error(&played, rate, 0.0);
@@ -508,25 +516,152 @@ fn lost(pcm: &[f32], starts: &[usize], rate: usize, speed: f64) -> usize {
 }
 
 #[test]
-fn short_bursts_are_lost_no_more_often_than_measured() {
+fn fast_speech_keeps_isolated_attacks() {
+    for rate in [8_000, 44_100, 48_000] {
+        let (input, starts) = bursts(rate);
+        for speed in [0.5, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0] {
+            for hybrid in [false, true] {
+                let mut r = Renderer::new(rate, 2).unwrap();
+                r.set_experimental_hybrid(hybrid);
+                r.set_speed(speed);
+                let played = play(&mut r, &input, &[127, 333, 7, 2048, 64], &[]);
+                let missing = lost(&played.pcm, &starts, rate, speed);
+                assert_eq!(missing, 0, "{rate} Hz {speed}x hybrid={hybrid}");
+            }
+        }
+    }
+}
+
+#[test]
+fn side_only_attacks_survive_once_across_hop_boundaries() {
     let rate = 48_000;
-    let (input, starts) = bursts(rate);
-    // Overlap-add drops what falls between two windows, so fast speeds lose
-    // isolated bursts. These bounds stop that from getting worse unnoticed.
-    let measured = [
-        (0.5, 0),
-        (1.0, 0),
-        (1.25, 0),
-        (1.5, 1),
-        (2.0, 11),
-        (2.5, 13),
-        (3.0, 15),
-    ];
-    for (speed, most) in measured {
-        let mut r = Renderer::new(rate, 2).unwrap();
-        r.set_speed(speed);
-        let played = play(&mut r, &input, &[1152], &[]);
-        let lost = lost(&played.pcm, &starts, rate, speed);
-        assert!(lost <= most, "{speed}x lost {lost} of 30");
+    for (speed, hop) in [(2.5, 1920), (3.0, 1728)] {
+        // Move a one-frame pulse across the whole hop. The channels
+        // cancel in the mono signal used by the pitch search.
+        let starts: Vec<_> = (0..hop)
+            .step_by(31)
+            .enumerate()
+            .map(|(n, phase)| (n + 1) * 4 * hop + phase)
+            .collect();
+        let mut input = vec![0.; (starts.len() + 3) * 4 * hop * 2];
+        for &at in &starts {
+            input[2 * at] = 0.5;
+            input[2 * at + 1] = -0.5;
+        }
+        for hybrid in [false, true] {
+            let render = |blocks: &[usize]| {
+                let mut r = Renderer::new(rate, 2).unwrap();
+                r.set_experimental_hybrid(hybrid);
+                r.set_speed(speed);
+                play(&mut r, &input, blocks, &[]).pcm
+            };
+            let pcm = render(&[1, 113, 2077]);
+            assert!(pcm == render(&[1152]));
+            let peaks: Vec<_> = pcm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, pair)| pair[0].abs() > 0.1)
+                .collect();
+            assert_eq!(peaks.len(), starts.len(), "{speed}x hybrid={hybrid}");
+            for ((frame, pair), at) in peaks.iter().zip(&starts) {
+                assert_eq!(pair[0], -pair[1]);
+                assert!((*frame as f64 * speed - *at as f64).abs() < hop as f64);
+            }
+        }
+    }
+}
+
+#[test]
+fn short_low_rate_endings_track_the_crossfade() {
+    for rate in [8000, 11025] {
+        let input: Vec<_> = (0..4 * rate + 37)
+            .flat_map(|i| {
+                let tone = (2. * PI * 147. * i as f64 / rate as f64).sin();
+                [0.3 * tone as f32, i as f32 * RAMP]
+            })
+            .collect();
+        for hybrid in [false, true] {
+            let mut r = Renderer::new(rate, 2).unwrap();
+            r.set_experimental_hybrid(hybrid);
+            r.set_speed(3.);
+            let played = play(&mut r, &input, &[113, 1024], &[]);
+            let error = clock_error(&played, rate, 0.);
+            assert!(error < 6., "{rate} Hz hybrid={hybrid}: {error} ms");
+        }
+    }
+}
+
+#[test]
+fn masked_stereo_attacks_survive_fast_speech() {
+    let rate = 48000;
+    let starts: Vec<_> = (0..51).map(|i| 4800 + i * 9571).collect();
+    let mut input: Vec<_> = (0..rate * 11)
+        .flat_map(|i| [0.12 * (2. * PI * 220. * i as f64 / rate as f64).sin() as f32; 2])
+        .collect();
+    for &at in &starts {
+        input[2 * at] += 0.6;
+        input[2 * at + 1] -= 0.6;
+    }
+    for hybrid in [true, false] {
+        for speed in [3., 2.5] {
+            let mut r = Renderer::new(rate, 2).unwrap();
+            r.set_experimental_hybrid(hybrid);
+            r.set_speed(speed);
+            let played = play(&mut r, &input, &[113, 1024], &[]);
+            let hits: Vec<_> = played
+                .pcm
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, pair)| (pair[0] - pair[1]).abs() > 0.3)
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(hits.len(), starts.len(), "{speed}x hybrid={hybrid}");
+            for (at, source) in hits.iter().zip(&starts) {
+                assert!((*at as f64 * speed - *source as f64).abs() < rate as f64 * 0.06 * speed);
+            }
+        }
+    }
+}
+
+#[test]
+fn steady_tones_keep_their_pitch() {
+    for hybrid in [true, false] {
+        for (rate, hz, speed) in [
+            (48000, 330., 3.),
+            (48000, 220., 3.),
+            (8000, 147., 3.),
+            (48000, 82., 1.5),
+            (192000, 82., 1.75),
+        ] {
+            let input: Vec<_> = (0..rate * 3)
+                .flat_map(|i| [0.3 * (2. * PI * hz * i as f64 / rate as f64).sin() as f32; 2])
+                .collect();
+            let mut r = Renderer::new(rate, 2).unwrap();
+            r.set_experimental_hybrid(hybrid);
+            r.set_speed(speed);
+            let played = play(&mut r, &input, &[1024], &[]);
+            // Measure cycles across the steady section, excluding the file fades.
+            let crossings: Vec<_> = played
+                .pcm
+                .as_chunks::<2>()
+                .0
+                .windows(2)
+                .enumerate()
+                .filter(|(i, p)| {
+                    *i > rate / 10 && *i < rate * 9 / 10 && p[0][0] < 0. && p[1][0] >= 0.
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let periods = crossings.len() - 1;
+            let measured = (periods * rate) as f64 / (crossings[periods] - crossings[0]) as f64;
+            assert!(
+                (measured - hz).abs() < 0.6,
+                "{rate} Hz {speed}x hybrid={hybrid}: {hz} became {measured}"
+            );
+        }
     }
 }

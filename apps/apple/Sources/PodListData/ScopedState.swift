@@ -25,7 +25,7 @@ struct StateWriteScope {
                 guard Self.isASCII(id) else { return nil }
                 episodes.insert(id)
                 if capturingInverse { memberships.insert(id) }
-            case let .markPlayed(id, _):
+            case let .finishEntry(id, _), let .markPlayed(id, _):
                 guard Self.isASCII(id) else { return nil }
                 episodes.insert(id)
                 memberships.insert(id)

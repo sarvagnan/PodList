@@ -453,9 +453,6 @@ const makeConditionalGet = Effect.gen(function* () {
     })
 })
 
-/** Route-scoped middleware: provide `ConditionalGetMiddleware.layer` to `ApiRoutes`. */
-export const ConditionalGetMiddleware = HttpRouter.middleware(makeConditionalGet)
-
 /** Global middleware layer: merge directly with `Routes` in `HttpRouter.serve(...)`. */
 export const ConditionalGetLayer = HttpRouter.middleware(makeConditionalGet, { global: true }).pipe(
   Layer.provide(Reads.layer)

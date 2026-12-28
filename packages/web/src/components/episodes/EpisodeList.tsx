@@ -153,14 +153,15 @@ export function EpisodeList({
         onOpen(id, { replace: true })
     }
   })
-  // Shift-click ticks the range from the last row ticked or unticked.
-  const lastTicked = useRef<number | null>(null)
+  // A refresh can move the last ticked or unticked Episode, or remove it altogether.
+  const lastTicked = useRef<string | null>(null)
   const tick = useCallback((episodeId: string, on: boolean, range: boolean) => {
     const { episodes, setChecked } = currentList.current
     const index = episodes.findIndex((episode) => episode.id === episodeId)
     if (index < 0) return
-    const from = range && lastTicked.current !== null ? lastTicked.current : index
-    lastTicked.current = index
+    const anchor = range ? episodes.findIndex((episode) => episode.id === lastTicked.current) : -1
+    const from = anchor < 0 ? index : anchor
+    lastTicked.current = episodeId
     setChecked((current) => {
       const next = new Set(current)
       for (let i = Math.min(from, index); i <= Math.max(from, index); i++) {

@@ -1173,7 +1173,8 @@ final class PodListUITour: XCTestCase {
         try click(playerBar.buttons["Up Next"])
         try waitForNowPlayingToExpand()
         let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
-        let upNext = episodeRows(in: queue).firstMatch
+        // The current row has a Resume control. Choose a different entry.
+        let upNext = episodeRows(in: queue).containing(NSPredicate(format: "label BEGINSWITH %@", "Play from Here: ")).firstMatch
         try ready(upNext)
         // Artwork and Podcast metadata are also static text in the row.
         let playPrefix = "Play from Here: "
@@ -1542,23 +1543,25 @@ final class PodListUITour: XCTestCase {
         let queue = nowPlayingSheet.descendants(matching: .any).matching(identifier: "nowPlaying.queue").firstMatch
         try ready(episodeRows(in: queue).firstMatch)
         let start = queueTitles(queue)
-        XCTAssertEqual(start.count, 4, "Up Next must list the four Entries after the one that plays")
-        guard start.count == 4 else { return }
+        XCTAssertEqual(start, page, "Up Next keeps the earlier, current and upcoming entries in playlist order")
+        guard start.count == 6 else { return }
+        try ready(nowPlayingSheet.buttons["nowPlaying.currentEpisode"])
         let undo = "Undo Move Entries"
+        let lastToNext = [start[0], start[1], start[5], start[2], start[3], start[4]]
 
         attach("start: \(start)", name: appearance + "--up-next-start.txt")
-        try dragRow(3, before: 0, in: queue)
-        try expect([start[3], start[0], start[1], start[2]], "Dropping the last Entry at the top") { [self] in queueTitles(queue) }
+        try dragRow(5, before: 2, in: queue)
+        try expect(lastToNext, "Dropping the last Entry just below the current episode") { [self] in queueTitles(queue) }
         attachWindow("up-next-last-to-top")
-        try dragRow(0, before: nil, in: queue)
-        try expect(start, "Dropping the first Entry below the last") { [self] in queueTitles(queue) }
-        try dragRow(1, before: 3, in: queue)
-        try expect([start[0], start[2], start[1], start[3]], "Dropping an Entry between two others") { [self] in queueTitles(queue) }
+        try dragRow(2, before: nil, in: queue)
+        try expect(start, "Dropping the first upcoming Entry below the last") { [self] in queueTitles(queue) }
+        try dragRow(3, before: 5, in: queue)
+        try expect([start[0], start[1], start[2], start[4], start[3], start[5]], "Dropping an Entry between two others") { [self] in queueTitles(queue) }
         attachWindow("up-next-between")
         try menuCommand("Edit", undo, waitForEnabled: true)
         try expect(start, undo) { [self] in queueTitles(queue) }
-        try dragRow(3, before: 0, in: queue)
-        try expect([start[3], start[0], start[1], start[2]], "Dropping at the top after Undo") { [self] in queueTitles(queue) }
+        try dragRow(5, before: 2, in: queue)
+        try expect(lastToNext, "Dropping after the current episode following Undo") { [self] in queueTitles(queue) }
 
         try click(nowPlayingClose)
         try waitForNowPlayingToClose()
@@ -1585,10 +1588,13 @@ final class PodListUITour: XCTestCase {
     }
 
     private func queueTitles(_ queue: XCUIElement) -> [String] {
-        let prefix = "Play from Here: "
+        let prefixes = ["Play from Here: ", "Pause: ", "Resume: "]
         guard let tree = try? queue.snapshot() else { return [] }
-        return descendants(tree).filter { $0.label.hasPrefix(prefix) }
-            .sorted { $0.frame.minY < $1.frame.minY }.map { String($0.label.dropFirst(prefix.count)) }
+        return descendants(tree).sorted { $0.frame.minY < $1.frame.minY }.compactMap { element in
+            guard element.elementType == .button,
+                  let prefix = prefixes.first(where: { element.label.hasPrefix($0) }) else { return nil }
+            return String(element.label.dropFirst(prefix.count))
+        }
     }
 
     /// Drops one row on the gap above another, or below the last row.
@@ -2668,7 +2674,10 @@ final class PodListUITour: XCTestCase {
         XCTAssertGreaterThanOrEqual(clear.frame.height, 20)
         XCTAssertLessThanOrEqual(field.frame.maxX, clear.frame.minX)
         XCTAssertTrue(library.frame.contains(clear.frame))
-        try click(clear)
+        XCTAssertTrue(clear.isEnabled)
+        // In the narrow toolbar XCTest's default click lands on the button's excluded right edge.
+        clear.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        assertSearchValue(field, "", "The clear button must empty the query")
         assertKeyboardFocus(field)
         XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
     }
@@ -2721,13 +2730,11 @@ final class PodListUITour: XCTestCase {
             XCUIElement.ElementType.radioButton.rawValue, XCUIElement.ElementType.button.rawValue, name)).firstMatch
     }
 
-    /// Sheet headings and button titles are matched case-insensitively by prefix, so title-case
-    /// and trailing-ellipsis changes in the app don't break the tour.
     private func sheet(_ heading: String) throws {
-        try ready(library.sheets.firstMatch)
-        try ready(library.sheets.firstMatch.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@ OR title CONTAINS[c] %@", heading, heading, heading)).firstMatch)
-        assertNoHistoryButtons(in: library.sheets.firstMatch)
+        let sheet = library.sheets.firstMatch
+        try ready(sheet)
+        try ready(text(heading, in: sheet))
+        assertNoHistoryButtons(in: sheet)
     }
 
     private func assertNoHistoryButtons(in root: XCUIElement) {
@@ -2999,33 +3006,26 @@ final class PodListUITour: XCTestCase {
 
     private func assertSheetAtBothTextSizes(file: StaticString = #filePath, line: UInt = #line) throws {
         let sheet = library.sheets.firstMatch
-        let width = sheet.frame.width
-        // One accessibility snapshot per check; querying each field's frame separately
-        // took most of the tour's time.
-        func fields() throws -> [XCUIElementSnapshot] {
-            var found: [XCUIElementSnapshot] = []
-            func walk(_ node: XCUIElementSnapshot) {
-                if [.textField, .popUpButton, .checkBox, .staticText].contains(node.elementType), !node.frame.isEmpty { found.append(node) }
-                node.children.forEach(walk)
+        func assertHorizontalBounds(_ snapshot: XCUIElementSnapshot) -> CGFloat {
+            let fields = descendants(snapshot).filter {
+                [.textField, .popUpButton, .checkBox, .staticText].contains($0.elementType) && !$0.frame.isEmpty
             }
-            walk(try sheet.snapshot())
-            return found
-        }
-        func assertHorizontalBounds() throws -> CGFloat {
-            let snapshot = try fields()
-            XCTAssertFalse(snapshot.isEmpty, file: file, line: line)
-            for field in snapshot {
-                XCTAssertGreaterThanOrEqual(field.frame.minX, sheet.frame.minX, "Clipped label or control: \(field.label)", file: file, line: line)
-                XCTAssertLessThanOrEqual(field.frame.maxX, sheet.frame.maxX, "Clipped label or control: \(field.label)", file: file, line: line)
+            XCTAssertFalse(fields.isEmpty, file: file, line: line)
+            for field in fields {
+                XCTAssertGreaterThanOrEqual(field.frame.minX, snapshot.frame.minX, "Clipped label or control: \(field.label)", file: file, line: line)
+                XCTAssertLessThanOrEqual(field.frame.maxX, snapshot.frame.maxX, "Clipped label or control: \(field.label)", file: file, line: line)
                 if field.elementType != .staticText { XCTAssertFalse(field.label.isEmpty, "Every field needs an accessible name", file: file, line: line) }
             }
-            return snapshot.filter { $0.elementType == .staticText }.map(\.frame.height).max() ?? 0
+            return fields.filter { $0.elementType == .staticText }.map(\.frame.height).max() ?? 0
         }
-        let textHeight = try assertHorizontalBounds()
+        let initial = try sheet.snapshot()
+        let width = initial.frame.width
+        let textHeight = assertHorizontalBounds(initial)
         // View › Bigger is ⌘+ (menu path checked once in captureMenus); ten steps reach 200%.
         for _ in 0..<10 { app.typeKey("+", modifierFlags: .command) }
-        XCTAssertEqual(sheet.frame.width, width, accuracy: 1, "Text Size must not widen the sheet", file: file, line: line)
-        XCTAssertGreaterThan(try assertHorizontalBounds(), textHeight * 1.4, "⌘+ must enlarge sheet text", file: file, line: line)
+        let enlarged = try sheet.snapshot()
+        XCTAssertEqual(enlarged.frame.width, width, accuracy: 1, "Text Size must not widen the sheet", file: file, line: line)
+        XCTAssertGreaterThan(assertHorizontalBounds(enlarged), textHeight * 1.4, "⌘+ must enlarge sheet text", file: file, line: line)
         app.typeKey("0", modifierFlags: .command)
         XCTAssertEqual(sheet.frame.width, width, accuracy: 1, file: file, line: line)
     }
@@ -3391,11 +3391,6 @@ extension PodListUITour {
         }
     }
 
-    private func syncOpenPlayer() throws -> XCUIElement {
-        try openNowPlaying()
-        return playerBar
-    }
-
     private func syncSeconds(_ slider: XCUIElement) -> Double? {
         guard slider.exists, let value = slider.value else { return nil }
         let string = String(describing: value)
@@ -3455,7 +3450,8 @@ extension PodListUITour {
             try ready(syncEpisodeRow(syncNotebook).staticTexts[clock], timeout: 60)
         }
         try click(library.buttons["Play from Here: \(syncNotebook)"])
-        let player = try syncOpenPlayer()
+        try openNowPlaying()
+        let player = playerBar
         try ready(text(syncNotebook, in: player))
         let position = player.sliders["Position"]
         let expected = resume ?? 0

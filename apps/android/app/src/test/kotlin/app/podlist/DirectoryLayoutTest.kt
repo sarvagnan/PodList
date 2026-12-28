@@ -54,7 +54,7 @@ class DirectoryLayoutTest {
             PodListTheme(Appearance.Dark, trueBlack = true) {
                 Box(Modifier.width(width.dp)) {
                     val columns = directoryColumns(style, width.dp, 1f)
-                    LazyColumn { directoryRows(directoryRows(items, columns), style, columns, "playlist:2") { opened += it } }
+                    LazyColumn { directoryRows(items.chunked(columns), style, columns, "playlist:2") { opened += it } }
                 }
             }
         }

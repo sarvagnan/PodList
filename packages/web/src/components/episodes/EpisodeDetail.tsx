@@ -3,7 +3,7 @@ import type { Playlist } from "@podlist/domain"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { Check, ListEnd, ListStart, Pause, Play, Plus, Share, Star } from "lucide-react"
-import { memo, type ReactNode, useMemo, useState } from "react"
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
 import { episodeDetailAtom, type ViewEpisode } from "../../app/data.ts"
 import { nextLastTargetAtom } from "../../app/episodeActions.ts"
 import { nextLastPlaylist, useAppState, useCanEdit, useNowPlayingValue } from "../../app/hooks.ts"
@@ -11,7 +11,8 @@ import { playbackAtom } from "../../app/runtime.ts"
 import { chapterAt, type PlayerChapter } from "../../lib/chapters.ts"
 import { feedAddress } from "../../lib/feedAddress.ts"
 import { episodeLink } from "../../lib/share.ts"
-import { type NotePart, showNotes } from "../../lib/showNotes.ts"
+import { getCoreWasm, initCoreWasm } from "../../platform/CoreWasm.ts"
+import { noteChapters, type NotePart, showNotes, timedNotes } from "../../lib/showNotes.ts"
 import { formatLength, formatPublished, formatTime } from "../../lib/time.ts"
 import { useMinWidth } from "../../lib/useWide.ts"
 import type { NowPlaying } from "../../playback/Playback.ts"
@@ -97,8 +98,10 @@ const playOfSeven = "col-span-full order-first @min-[31.25rem]:order-none"
 
 const ShowNotesSection = memo(function ShowNotesSection({
   notes,
+  jump,
   tone
 }: {
+  readonly jump: (seconds: number) => void
   readonly notes: ReadonlyArray<ReadonlyArray<NotePart>>
   readonly tone: Tone
 }) {
@@ -123,8 +126,18 @@ const ShowNotesSection = memo(function ShowNotesSection({
                   >
                     {part.text}
                   </a>
-                ) : (
+                ) : part.seconds === undefined ? (
                   part.text
+                ) : (
+                  <button
+                    type="button"
+                    // oxlint-disable-next-line react/no-array-index-key -- Immutable parsed feed text.
+                    key={index}
+                    className="underline underline-offset-2 tabular-nums"
+                    onClick={() => jump(part.seconds!)}
+                  >
+                    {part.text}
+                  </button>
                 )
               )}
             </p>
@@ -168,9 +181,34 @@ export const EpisodeDetail = memo(function EpisodeDetail({
   const loaded = useNowPlayingValue((now) => now?.episodeId === episodeId)
   const playing = useNowPlayingValue((now) => now?.episodeId === episodeId && now.playing)
   const description = fetched?.description ?? ""
-  const notes = useMemo(() => showNotes(description), [description])
+  const length = fetched?.duration ?? null
+  // Show the text immediately even on a cold start. Add links when the shared parser arrives.
+  const [core, setCore] = useState(getCoreWasm)
+  useEffect(() => {
+    if (!core) void initCoreWasm({ retry: false }).then(setCore, () => undefined)
+  }, [core])
+  const notes = useMemo(
+    () => (core ? timedNotes(description, length) : showNotes(description)),
+    [core, description, length]
+  )
+  const playingChapters = useNowPlayingValue((now) =>
+    now?.episodeId === episodeId ? now.chapters : noChapters
+  )
+  const stored = fetched?.storedChapters ?? noChapters
+  const chapters = useMemo(() => {
+    if (playingChapters.length) return playingChapters
+    if (stored.length || !core) return stored
+    return noteChapters(description, length)
+  }, [playingChapters, stored, core, description, length])
   const act = useEpisodeActions()
   const control = useAtomSet(playbackAtom)
+  const jump = useCallback(
+    (seconds: number) => {
+      if (loaded) control({ _tag: "seek", seconds })
+      else void act({ _tag: "PlayNow", episodeId, seconds })
+    },
+    [loaded, control, act, episodeId]
+  )
   const [adding, setAdding] = useState(false)
   // Next and Last join the row on the Episode's own page on a wide screen. Beside a View the
   // panel keeps the five in one row, as the phone and the player do; the list's rows have
@@ -376,12 +414,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
 
       {/* Above the show notes, which arrive with the Episode. Only Chapters already found:
           finding them is a request to the publisher, made when the Episode plays. */}
-      {fetched &&
-        (loaded ? (
-          <PlayingChapters tone={tone} />
-        ) : (
-          <ChapterList chapters={fetched.storedChapters} loaded={false} tone={tone} />
-        ))}
+      {fetched && <ChapterList chapters={chapters} loaded={loaded} jump={jump} tone={tone} />}
 
       {!fetched ? (
         <div className={`mt-8 text-row ${t.muted}`}>
@@ -398,7 +431,7 @@ export const EpisodeDetail = memo(function EpisodeDetail({
           )}
         </div>
       ) : (
-        <ShowNotesSection notes={notes} tone={tone} />
+        <ShowNotesSection notes={notes} tone={tone} jump={jump} />
       )}
 
       {adding && (
@@ -465,24 +498,18 @@ const PlaylistPosition = memo(function PlaylistPosition({
   )
 })
 
-/** The player already has the loaded Episode's Chapters; asking again would repeat its request. */
-function PlayingChapters({ tone }: { readonly tone: Tone }) {
-  const chapters = useNowPlayingValue((now) => now?.chapters ?? noChapters)
-  return <ChapterList chapters={chapters} loaded tone={tone} />
-}
-
 const ChapterList = memo(function ChapterList({
   chapters,
   loaded,
+  jump,
   tone
 }: {
   readonly chapters: ReadonlyArray<PlayerChapter>
-  /** Seekable, with the playing Chapter marked, while this Episode is loaded. */
   readonly loaded: boolean
+  readonly jump: (seconds: number) => void
   readonly tone: Tone
 }) {
   const t = tones[tone]
-  const control = useAtomSet(playbackAtom)
   const playingChapter = useNowPlayingValue((now) =>
     loaded && now ? chapterAt(chapters, now.position) : -1
   )
@@ -493,30 +520,19 @@ const ChapterList = memo(function ChapterList({
       <ol className="mt-2">
         {chapters.map((c, i) => (
           <li key={c.start}>
-            {loaded ? (
-              <button
-                type="button"
-                aria-current={i === playingChapter ? "true" : undefined}
-                onClick={() => control({ _tag: "seek", seconds: c.start })}
-                className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-left ${t.row} ${i === playingChapter ? t.current : ""}`}
+            <button
+              type="button"
+              aria-current={i === playingChapter ? "true" : undefined}
+              onClick={() => jump(c.start)}
+              className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-left ${t.row} ${i === playingChapter ? t.current : ""}`}
+            >
+              <span
+                className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
               >
-                <span
-                  className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
-                >
-                  {formatTime(c.start)}
-                </span>
-                <span className="text-row">{c.title}</span>
-              </button>
-            ) : (
-              <div className="flex min-h-11 items-center gap-3 px-2">
-                <span
-                  className={`min-w-14 shrink-0 text-small whitespace-nowrap tabular-nums ${t.muted}`}
-                >
-                  {formatTime(c.start)}
-                </span>
-                <span className="text-row">{c.title}</span>
-              </div>
-            )}
+                {formatTime(c.start)}
+              </span>
+              <span className="text-row">{c.title}</span>
+            </button>
           </li>
         ))}
       </ol>

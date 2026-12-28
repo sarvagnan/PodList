@@ -225,10 +225,9 @@ pub fn place_after(playlist: &Playlist, episode_id: &str, after: &str) -> Option
             .clone()
             .filter(|c| entries.iter().any(|e| &e.episode_id == c))
     } else {
-        entries
-            .iter()
-            .any(|e| e.episode_id == after)
-            .then(|| after.to_owned())?;
+        if !entries.iter().any(|e| e.episode_id == after) {
+            return None;
+        }
         Some(after.to_owned())
     };
     let before = from.checked_sub(1).map(|i| entries[i].episode_id.clone());
@@ -368,6 +367,7 @@ mod tests {
             clear_on_played: false,
             entries: ids.iter().map(|i| entry(i, 0.0)).collect(),
             cursor: cursor.map(Into::into),
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,

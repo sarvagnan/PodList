@@ -1,4 +1,4 @@
-# PodList sync protocol (version 13)
+# PodList sync protocol (version 14)
 
 Implementations in every language must pass these JSON vectors. No TypeScript execution or SQL parsing is needed to consume them. Use the language in [CONTEXT.md](../../CONTEXT.md). The online-only web client uses server reads and tab-memory pending edits; Android, Mac and GPUI keep local databases (ADR 0011).
 
@@ -14,14 +14,14 @@ semantics, increments the protocol version. A bug fix that restores already
 specified behavior is not a wire change. Versions are cumulative and frozen;
 never infer compatibility from a new discriminator or skip an unknown operation.
 
-Clients send `x-podlist-protocol-version: 13` on sync, Library catalogue,
+Clients send `x-podlist-protocol-version: 14` on sync, Library catalogue,
 Subscription, feed refresh, podcast preview, and online View, filter, Search and Episode summary requests. The declaration identifies the version
 they can read. Missing means **4**, the deployed baseline before PurgePlaylist.
 Invalid or pre-v4 declarations receive the structured pull refusal below; v1–v3
 are archival inventories, not supported negotiation targets. A future client can
 read the current log. The declaration does not grant authorization (ADR 0016).
 
-`GET /api/health` returns `{ "status": "ok", "protocolVersion": 13 }`, with an
+`GET /api/health` returns `{ "status": "ok", "protocolVersion": 14 }`, with an
 optional `release`. `supportedOperations` is removed: it duplicates the frozen
 version registry and previously let PurgePlaylist ship under version 4. Clients
 ignore that old extension list and require server version 5 or later for PurgePlaylist.
@@ -313,6 +313,33 @@ The connection only delivers. A client that sends on it is disconnected.
 - A server before version 13 sends no `Playing` message. The Node server, kept for rollback, doesn't either, and answers the endpoint with 501 `PlayingNotAvailable`. In both cases hide the feature and play as before.
 - [playing-device.json](../../packages/domain/protocol/playing-device.json) has what a client does with all this, step by step: feed each `event` or `news` at its time and compare `effects`, `requests` and the named parts of `view`.
 
+### Rewind beyond 500 finishes
+
+Version 14 adds `{ "_tag": "FinishEntry", "episodeId": "…", "playlistId": "…" }`.
+It records the same Played fact as a playback mark, using the operation's
+`recordedAt` and the source Playlist. If that Playlist still has the Entry,
+it saves the finish and its successor and sets `playlist.rewindHistory` to true.
+The flag survives Rewind, Trash and Restore, including when History becomes empty.
+
+History displays the first 500 items in reverse arrival order. Keep those even
+when old. For a Playlist with the flag, also keep every finish within 30 days
+of the newest Timeline point, including the cutoff. Until there is a point,
+measure from the newest finish. Recheck the
+overflow on each finish and accepted Timeline point. Check timestamps individually
+because offline finishes can arrive out of order. Use the full array for Timeline,
+Rewind, previews and Undo. Never truncate the saved array to render a list.
+
+Before the flag is set, replay `MarkPlayed` with a Playback source using the
+original 500-item cap. Afterwards even a delayed legacy mark follows the extended
+rule. Existing snapshots upgrade in place. Missing finishes and successors from
+older snapshots cannot be inferred from Positions or current Played facts.
+
+Upgrade the server before the clients. A paired client needs a verified v14
+server to record a new playback finish. A pre-v14 reader must update when a
+pull includes `FinishEntry`, including a snapshot of a log containing it.
+Keep pending operations on refusal. Do not downgrade a database containing
+v14 operations. See the [upgrade vector](../../packages/domain/protocol/vectors/rewind-across-history-limit.json).
+
 <!-- BEGIN GENERATED SYNC VERSIONS -->
 | Version | Change | Readable operation types |
 | --- | --- | --- |
@@ -329,6 +356,7 @@ The connection only delivers. A client that sends on it is disconnected.
 | 11 | Episode summaries include the Subscription id for Playlist links | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval` |
 | 12 | Audio defaults and per-Subscription overrides in SetAudioSettings | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval`, `SetAudioSettings` |
 | 13 | SetPlayChoices; one Playing Device at a time through POST /api/playing and the live connection | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval`, `SetAudioSettings`, `SetPlayChoices` |
+| 14 | FinishEntry retains 30 days of playback for Rewind while History displays 500 items | `AddEntry`, `MoveEntry`, `RemoveEntry`, `SetCursor`, `ReportPosition`, `RecordListening`, `MarkPlayed`, `MarkUnplayed`, `MarkSubscriptionPlayed`, `SetStar`, `CreatePlaylist`, `RenamePlaylist`, `SetClearOnPlayed`, `DeletePlaylist`, `RestorePlaylist`, `PurgePlaylist`, `SetTrashDays`, `SetActivePlaylist`, `Rewind`, `SaveView`, `DeleteView`, `SetDownloadRule`, `SetPlaybackSettings`, `SetSubscriptionOverrides`, `SetFeedRefreshInterval`, `SetAudioSettings`, `SetPlayChoices`, `FinishEntry` |
 <!-- END GENERATED SYNC VERSIONS -->
 
 ## Adding an operation or changing the wire
@@ -369,7 +397,7 @@ An Entry is unique within its Playlist. Play Now inserts before the Cursor and s
 
 The Default Playlist cannot be renamed or deleted. Duplicate CreatePlaylist does nothing. Deleting the Active Playlist makes Default Active and puts the entire deleted Playlist in Trash. Restore appends a retained Playlist without making it Active; an existing Playlist outside Trash with the same id blocks restore. Trash retention defaults to 30 days; exactly the cutoff is still retained, older is expired. SetTrashDays immediately applies the new retention on that operation. [State.ts](../../packages/domain/src/State.ts).
 
-Played and Starred are Episode facts shared by all Playlists. MarkPlayed with Playback source records History only in the source Playlist if it has the Entry; History is newest first, capped at 500. In that Playlist an Entry kept without Clear on Played resets to zero and its Cursor advances if current. Clear on Played removes the Episode's Entry everywhere it is enabled, including for manual marks and Starred Episodes. Enabling Clear on Played does not clear already Played Entries. Manual marks add no History. MarkUnplayed clears the Played fact but does not restore Entries; it preserves a Star. Removing both facts removes the EpisodeState record. [PlayedRules.ts](../../packages/domain/src/PlayedRules.ts), [Playlist.ts](../../packages/domain/src/Playlist.ts), [State.ts](../../packages/domain/src/State.ts).
+Played and Starred are Episode facts shared by all Playlists. FinishEntry and legacy playback marks record History only in the source Playlist if it has the Entry. The [Rewind retention rule](#rewind-beyond-500-finishes) keeps extra finishes beyond the 500 shown. In that Playlist an Entry kept without Clear on Played resets to zero and its Cursor advances if current. Clear on Played removes the Episode's Entry everywhere it is enabled, including for manual marks and Starred Episodes. Enabling Clear on Played does not clear already Played Entries. Manual marks add no History. MarkUnplayed clears the Played fact but does not restore Entries; it preserves a Star. Removing both facts removes the EpisodeState record. [PlayedRules.ts](../../packages/domain/src/PlayedRules.ts), [Playlist.ts](../../packages/domain/src/Playlist.ts), [State.ts](../../packages/domain/src/State.ts).
 
 ReportPosition updates only an existing Entry and does not move its Cursor. A strictly older `listenedAt` leaves its Position unchanged; equal time uses the later arrival. Its Listening log amounts still add, even if Position is stale, the Entry is gone, or the Playlist is gone. RecordListening only adds amounts. Operation-id deduplication makes retries safe; overlapping listening on different Devices adds independently. Unplayed, Rewind, deletion and Trash expiry never subtract Listening log amounts. [State.ts](../../packages/domain/src/State.ts), [Listening.ts](../../packages/domain/src/Listening.ts).
 

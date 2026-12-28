@@ -65,7 +65,10 @@ it("enrolls once, revokes across restarts, expires grants, protects the last adm
   }
 })
 
-it("locks the production server on first boot, protects raw routes and terminates live access", async () => {
+const withServer = async (
+  extraEnv: (dir: string) => Record<string, string>,
+  run: (base: string, db: string) => Promise<void>
+) => {
   const dir = mkdtempSync(join(tmpdir(), "pod-auth-"))
   const db = join(dir, "podlist.db")
   const listener = createServer().listen(0, "127.0.0.1")
@@ -75,19 +78,9 @@ it("locks the production server on first boot, protects raw routes and terminate
   const base = "http://127.0.0.1:" + port
   const server = spawn(process.execPath, ["src/main.ts"], {
     cwd: new URL("../", import.meta.url),
-    env: { PATH: process.env.PATH, PORT: port, DATABASE_PATH: db, BACKUP_DIR: dir },
+    env: { PATH: process.env.PATH, PORT: port, DATABASE_PATH: db, ...extraEnv(dir) },
     stdio: ["ignore", "ignore", "inherit"]
   })
-  const post = async (
-    action: string,
-    props: Record<string, unknown> = {},
-    headers: Record<string, string> = {}
-  ) =>
-    fetch(base + "/api/access", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({ action, ...props })
-    })
   try {
     for (let n = 0; n < 200; n++) {
       if (server.exitCode !== null) throw new Error("server failed")
@@ -97,61 +90,10 @@ it("locks the production server on first boot, protects raw routes and terminate
           () => false
         )
       )
-        break
+        return await run(base, db)
       await delay(50)
     }
-    expect((await fetch(base + "/api/health")).headers.get("x-podlist-pairing")).toBe("required")
-    for (const path of [
-      "/api/sync/pull?since=0",
-      "/api/artwork",
-      "/api/episodes/test/audio",
-      "/api/live",
-      "/api/live/cursors"
-    ]) {
-      expect((await fetch(base + path)).status).toBe(401)
-    }
-    expect((await fetch(base + "/api/devices", { method: "POST" })).status).toBe(401)
-    expect(
-      (await post("claim", {}, { "tailscale-user-login": "someone", origin: base })).status
-    ).toBe(403)
-    const response = await post(
-      "pair",
-      { code: readFileSync(db + ".access.setup", "utf8"), name: "Browser" },
-      { origin: base }
-    )
-    expect(response.status).toBe(200)
-    const rawCookie = response.headers.get("set-cookie")!
-    expect(rawCookie).toMatch(/httponly/i)
-    const headers = { cookie: rawCookie.split(";")[0]!, origin: base }
-    expect(
-      (await post("invite", {}, { ...headers, origin: "https://another.example" })).status
-    ).toBe(403)
-    const invite = await post("invite", {}, headers)
-    expect(invite.status).toBe(200)
-    const { code, qr } = (await invite.json()) as { code: string; qr: string }
-    expect(qr).toMatch(/^data:image/)
-    expect((await post("pair", { code, serverId: "other", native: true })).status).toBe(409)
-    const { token, id } = (await (
-      await post("pair", { code, name: "Phone", native: true })
-    ).json()) as { token: string; id: string }
-    const native = { authorization: "Bearer " + token }
-    expect((await post("invite", {}, native)).status).toBe(403)
-    expect((await fetch(base + "/api/sync/pull?since=0", { headers: native })).status).toBe(200)
-    expect((await post("panel", {}, native)).status).toBe(403)
-    expect((await post("role", { id, admin: true }, headers)).status).toBe(200)
-    const { ticket } = (await (await post("panel", {}, native)).json()) as { ticket: string }
-    const manager = { authorization: "Bearer " + ticket }
-    expect((await post("invite", {}, manager)).status).toBe(200)
-    expect((await fetch(base + "/api/sync/pull?since=0", { headers: manager })).status).toBe(401)
-    const socket = new NodeWS.WebSocket(base.replace("http:", "ws:") + "/api/live", {
-      headers: { ...native, origin: base }
-    })
-    await once(socket, "open")
-    const closed = once(socket, "close")
-    expect((await post("revoke", { id }, headers)).status).toBe(200)
-    await closed
-    expect((await post("invite", {}, manager)).status).toBe(401)
-    expect((await fetch(base + "/api/sync/pull?since=0", { headers: native })).status).toBe(401)
+    throw new Error("Server did not become healthy")
   } finally {
     if (server.exitCode === null) {
       const exit = once(server, "exit")
@@ -160,73 +102,113 @@ it("locks the production server on first boot, protects raw routes and terminate
     }
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+it("locks the production server on first boot, protects raw routes and terminates live access", async () => {
+  await withServer(
+    (dir) => ({ BACKUP_DIR: dir }),
+    async (base, db) => {
+      const post = async (
+        action: string,
+        props: Record<string, unknown> = {},
+        headers: Record<string, string> = {}
+      ) =>
+        fetch(base + "/api/access", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify({ action, ...props })
+        })
+      expect((await fetch(base + "/api/health")).headers.get("x-podlist-pairing")).toBe("required")
+      for (const path of [
+        "/api/sync/pull?since=0",
+        "/api/artwork",
+        "/api/episodes/test/audio",
+        "/api/live",
+        "/api/live/cursors"
+      ]) {
+        expect((await fetch(base + path)).status).toBe(401)
+      }
+      expect((await fetch(base + "/api/devices", { method: "POST" })).status).toBe(401)
+      expect(
+        (await post("claim", {}, { "tailscale-user-login": "someone", origin: base })).status
+      ).toBe(403)
+      const response = await post(
+        "pair",
+        { code: readFileSync(db + ".access.setup", "utf8"), name: "Browser" },
+        { origin: base }
+      )
+      expect(response.status).toBe(200)
+      const rawCookie = response.headers.get("set-cookie")!
+      expect(rawCookie).toMatch(/httponly/i)
+      const headers = { cookie: rawCookie.split(";")[0]!, origin: base }
+      expect(
+        (await post("invite", {}, { ...headers, origin: "https://another.example" })).status
+      ).toBe(403)
+      const invite = await post("invite", {}, headers)
+      expect(invite.status).toBe(200)
+      const { code, qr } = (await invite.json()) as { code: string; qr: string }
+      expect(qr).toMatch(/^data:image/)
+      expect((await post("pair", { code, serverId: "other", native: true })).status).toBe(409)
+      const { token, id } = (await (
+        await post("pair", { code, name: "Phone", native: true })
+      ).json()) as { token: string; id: string }
+      const native = { authorization: "Bearer " + token }
+      expect((await post("invite", {}, native)).status).toBe(403)
+      expect((await fetch(base + "/api/sync/pull?since=0", { headers: native })).status).toBe(200)
+      expect((await post("panel", {}, native)).status).toBe(403)
+      expect((await post("role", { id, admin: true }, headers)).status).toBe(200)
+      const { ticket } = (await (await post("panel", {}, native)).json()) as { ticket: string }
+      const manager = { authorization: "Bearer " + ticket }
+      expect((await post("invite", {}, manager)).status).toBe(200)
+      expect((await fetch(base + "/api/sync/pull?since=0", { headers: manager })).status).toBe(401)
+      const socket = new NodeWS.WebSocket(base.replace("http:", "ws:") + "/api/live", {
+        headers: { ...native, origin: base }
+      })
+      await once(socket, "open")
+      const closed = once(socket, "close")
+      expect((await post("revoke", { id }, headers)).status).toBe(200)
+      await closed
+      expect((await post("invite", {}, manager)).status).toBe(401)
+      expect((await fetch(base + "/api/sync/pull?since=0", { headers: native })).status).toBe(401)
+    }
+  )
 }, 25000)
 
 it("binds a single owner claim to the configured Serve login and exact HTTPS origin", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pod-claim-"))
-  const listener = createServer().listen(0, "127.0.0.1")
-  await once(listener, "listening")
-  const port = String((listener.address() as { port: number }).port)
-  listener.close()
-  const base = "http://127.0.0.1:" + port
   const host = "podlist.test.ts.net",
     login = "owner@example.test"
-  const server = spawn(process.execPath, ["src/main.ts"], {
-    cwd: new URL("../", import.meta.url),
-    env: {
-      PATH: process.env.PATH,
-      PORT: port,
-      DATABASE_PATH: join(dir, "podlist.db"),
-      PODLIST_ORIGIN: "https://" + host,
-      PODLIST_TAILSCALE_OWNER: login
-    },
-    stdio: ["ignore", "ignore", "inherit"]
-  })
-  const claim = (identity: string, origin = "https://" + host) =>
-    new Promise<{ status?: number | undefined; cookie?: string | undefined }>((resolve, reject) => {
-      const req = request(
-        base + "/api/access",
-        {
-          method: "POST",
-          headers: {
-            host,
-            origin,
-            "tailscale-user-login": identity,
-            "content-type": "application/json"
+  await withServer(
+    () => ({ PODLIST_ORIGIN: "https://" + host, PODLIST_TAILSCALE_OWNER: login }),
+    async (base) => {
+      const claim = (identity: string, origin = "https://" + host) =>
+        new Promise<{ status?: number | undefined; cookie?: string | undefined }>(
+          (resolve, reject) => {
+            const req = request(
+              base + "/api/access",
+              {
+                method: "POST",
+                headers: {
+                  host,
+                  origin,
+                  "tailscale-user-login": identity,
+                  "content-type": "application/json"
+                }
+              },
+              (res) => {
+                res.resume()
+                resolve({ status: res.statusCode, cookie: res.headers["set-cookie"]?.[0] })
+              }
+            )
+            req.on("error", reject)
+            req.end(JSON.stringify({ action: "claim", name: "Browser" }))
           }
-        },
-        (res) => {
-          res.resume()
-          resolve({ status: res.statusCode, cookie: res.headers["set-cookie"]?.[0] })
-        }
-      )
-      req.on("error", reject)
-      req.end(JSON.stringify({ action: "claim", name: "Browser" }))
-    })
-  try {
-    for (let i = 0; i < 200; i++) {
-      if (server.exitCode !== null) throw new Error("Server failed")
-      if (
-        await fetch(base + "/api/health").then(
-          (r) => r.ok,
-          () => false
         )
-      )
-        break
-      await delay(50)
+      expect((await claim("other@example.test")).status).toBe(403)
+      expect((await claim(login, "https://other.example.test")).status).toBe(403)
+      const response = await claim(login)
+      expect(response.status).toBe(200)
+      expect(response.cookie).toMatch(/^__Host-podlist=.*Secure/i)
+      expect((await claim(login)).status).toBe(403)
     }
-    expect((await claim("other@example.test")).status).toBe(403)
-    expect((await claim(login, "https://other.example.test")).status).toBe(403)
-    const response = await claim(login)
-    expect(response.status).toBe(200)
-    expect(response.cookie).toMatch(/^__Host-podlist=.*Secure/i)
-    expect((await claim(login)).status).toBe(403)
-  } finally {
-    if (server.exitCode === null) {
-      const exit = once(server, "exit")
-      server.kill()
-      await exit
-    }
-    rmSync(dir, { recursive: true, force: true })
-  }
+  )
 }, 25000)

@@ -8,7 +8,7 @@ use super::types::{
     Playlist, PlaylistEditKind, State,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct EditHistory<Step> {
@@ -404,10 +404,7 @@ pub fn undo_played_changes(before: &State, ids: &[String], at: i64) -> Vec<Chang
                 .get(id)
                 .and_then(|s| s.played.as_ref())
             {
-                Some(played) => Change::MarkPlayed {
-                    episode_id: id.clone(),
-                    source: played.source.clone(),
-                },
+                Some(played) => Change::mark_played(id.clone(), played.source.clone()),
                 None => Change::MarkUnplayed {
                     episode_id: id.clone(),
                 },
@@ -513,13 +510,20 @@ pub fn undo_rewind(
 pub fn has_finishes(state: &State, playlist_id: &str, finishes: &[HistoryItem]) -> bool {
     let playlist = state.playlists.iter().find(|p| p.id == playlist_id);
     let history = playlist.map_or(&[][..], |p| &p.history);
-    let count = |items: &[HistoryItem], item: &HistoryItem| {
-        let same = items.iter().filter(|h| finish(h) == finish(item));
-        same.count()
-    };
-    finishes
-        .iter()
-        .all(|item| count(history, item) >= count(finishes, item))
+    let mut remaining = HashMap::new();
+    for item in history {
+        *remaining.entry(finish(item)).or_insert(0_usize) += 1;
+    }
+    finishes.iter().all(|item| {
+        let Some(count) = remaining.get_mut(&finish(item)) else {
+            return false;
+        };
+        if *count == 0 {
+            return false;
+        }
+        *count -= 1;
+        true
+    })
 }
 
 /// A next Episode that wasn't recorded is read as none everywhere.
@@ -630,12 +634,9 @@ impl Restore {
                 }
             }
         }
-        let source = PlayedSource::Playback {
-            playlist_id: playlist_id.into(),
-        };
-        let finished = Change::MarkPlayed {
+        let finished = Change::FinishEntry {
             episode_id: id.into(),
-            source,
+            playlist_id: playlist_id.into(),
         };
         self.edit(finished, Some(item.finished_at));
     }
@@ -670,10 +671,7 @@ impl Restore {
         for playlist_id in recording {
             self.remove(&playlist_id, id);
         }
-        let mark = Change::MarkPlayed {
-            episode_id: id.into(),
-            source: played.source,
-        };
+        let mark = Change::mark_played(id.into(), played.source);
         self.edit(mark, Some(played.at));
     }
 
@@ -790,7 +788,9 @@ pub fn inverse_changes(before: &State, change: &Change, at: i64) -> Vec<Change> 
                 .get(episode_id)
                 .is_some_and(|s| s.starred),
         }],
-        Change::MarkPlayed { episode_id, .. } | Change::MarkUnplayed { episode_id } => {
+        Change::MarkPlayed { episode_id, .. }
+        | Change::FinishEntry { episode_id, .. }
+        | Change::MarkUnplayed { episode_id } => {
             undo_played_changes(before, std::slice::from_ref(episode_id), at)
         }
         Change::RenamePlaylist { playlist_id, .. } => find_playlist(playlist_id)

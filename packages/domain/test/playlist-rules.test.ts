@@ -1,15 +1,9 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Ids, Operation, PlaybackSettings, Playlist, State, Units } from "../src/index.ts"
+import { initialState } from "../scripts/protocol.ts"
+import { Operation, Playlist, State, Units } from "../src/index.ts"
 
-const pl = (id: string) => Ids.PlaylistId.make(id)
 const at = Units.EpochMillis.make(1000)
-const settings = new PlaybackSettings.PlaybackSettings({
-  speed: 1,
-  skipIntro: Units.Seconds.make(0),
-  skipOutro: Units.Seconds.make(0),
-  volumeBoost: false
-})
 
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 const run = (state: State.State, ...changes: Array<unknown>) =>
@@ -33,7 +27,7 @@ const add = (episodeId: string, placement: string, playlistId = "default") => ({
 
 /** Default holds A, B, C with B current and 600 s into B. */
 const abc = () => {
-  const s = run(State.initial(settings), add("A", "last"), add("B", "last"), add("C", "last"), {
+  const s = run(initialState(), add("A", "last"), add("B", "last"), add("C", "last"), {
     _tag: "SetCursor",
     playlistId: "default",
     episodeId: "B"
@@ -90,7 +84,7 @@ describe("Play Now / Next / Last", () => {
   })
 
   it("an empty Playlist's first Entry becomes current", () => {
-    const s = run(State.initial(settings), add("A", "last"))
+    const s = run(initialState(), add("A", "last"))
     expect(cursor(s)).toBe("A")
   })
 
@@ -172,6 +166,5 @@ describe("Playlists", () => {
     expect(
       run(s, { _tag: "CreatePlaylist", playlistId: "r", name: "Other", clearOnPlayed: true })
     ).toBe(s)
-    expect(pl("r")).toBe("r")
   })
 })

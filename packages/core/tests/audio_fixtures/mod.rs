@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod host;
+mod pcm;
 pub mod vbr;
 
 use podlist_core::domain::types::ResolvedAudioSettings;
@@ -56,11 +57,6 @@ pub fn untagged(mp3: &[u8]) -> &[u8] {
             .any(|w| w == b"Info" || w == b"Xing")
     );
     &mp3[next..]
-}
-
-/// `audio`, `times` after each other.
-pub fn repeated(audio: &[u8], times: usize) -> Vec<u8> {
-    audio.repeat(times)
 }
 
 /// The AAC packets of an ADTS file, `times` after each other.
@@ -196,15 +192,8 @@ pub fn m4a(moov: Moov, times: usize) -> Vec<u8> {
 /// 16-bit mono WAV.
 pub fn wav(rate: u32, samples: &[f32]) -> Vec<u8> {
     let data = samples.len() as u32 * 2;
-    let mut out = b"RIFF".to_vec();
-    out.extend((36 + data).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
-    out.extend([rate, rate * 2].map(u32::to_le_bytes).concat());
-    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
-    out.extend(b"data");
-    out.extend(data.to_le_bytes());
+    let mut out = Vec::new();
+    pcm::write_header(&mut out, rate, 1, data);
     for &s in samples {
         out.extend(((s * 32767.0) as i16).to_le_bytes());
     }

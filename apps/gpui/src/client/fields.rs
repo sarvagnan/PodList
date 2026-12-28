@@ -148,53 +148,39 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let consumed = match edit {
-            Edit::Changed => {
-                self.field_changed(name);
-                true
-            }
-            Edit::Moved | Edit::Handled => true,
-            Edit::Copy(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                true
-            }
+        match edit {
+            Edit::Changed => self.field_changed(name),
+            Edit::Moved | Edit::Handled => {}
+            Edit::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Edit::Cut(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.field_changed(name);
-                true
             }
             Edit::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     self.fields.entry(name).or_default().paste(&text);
                     self.field_changed(name);
                 }
-                true
             }
             // Keep shortcuts such as ⌘Q and ⌘W; swallow other keys while typing.
             Edit::Ignored => return !command,
-        };
+        }
         if let Some(focused) = window.focused(cx) {
             window.notify_text_input_changed(&focused);
         }
         cx.notify();
-        consumed
+        true
     }
 
     /// The value changed: mirror it where the shell reads it and keep a
     /// draft of docked editor text.
     pub(super) fn field_changed(&mut self, name: &'static str) {
-        let value = self
-            .fields
-            .get(name)
-            .map(|f| f.value.clone())
-            .unwrap_or_default();
-        if name == "prompt"
-            && let Some(prompt) = self.prompt.as_mut()
-        {
-            prompt.value = value.clone();
-        }
         if name == "subscribe" {
-            self.subscribe_input = value;
+            self.subscribe_input = self
+                .fields
+                .get(name)
+                .map(|f| f.value.clone())
+                .unwrap_or_default();
         }
         self.input.errors.remove(name);
         self.keep_draft(name);
@@ -334,12 +320,10 @@ impl Client {
         match name {
             "prompt" => {
                 if let Some(prompt) = self.prompt.take() {
-                    let mut submitted = prompt.clone();
-                    submitted.value = value;
-                    if submitted.kind == "rename" {
-                        self.show_toast(format!("Renamed to “{}”", submitted.value.trim()), true);
+                    if prompt.kind == "rename" {
+                        self.show_toast(format!("Renamed to “{value}”"), true);
                     }
-                    submitted.submit();
+                    prompt.submit(&value);
                 }
                 self.editing = None;
                 self.focus.focus(window, cx);
@@ -434,11 +418,10 @@ impl Client {
             || self.prompt.is_some()
             || self.shortcuts
             || self.connection_modal()
-            || (self.docked().is_none()
-                && !matches!(
-                    self.panel,
-                    super::session::PanelState::None | super::session::PanelState::Tools(_)
-                ))
+            || !matches!(
+                self.panel,
+                super::session::PanelState::None | super::session::PanelState::Tools(_)
+            )
     }
 
     /// Keys for a field being edited or a dialog go through the window root,

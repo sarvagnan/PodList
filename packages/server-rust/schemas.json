@@ -359,7 +359,8 @@
                       "type": "object",
                       "properties": {
                         "day": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
                         },
                         "subscriptionId": {
                           "type": "string",
@@ -391,7 +392,8 @@
                       "type": "object",
                       "properties": {
                         "day": {
-                          "type": "string"
+                          "type": "string",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
                         },
                         "subscriptionId": {
                           "type": "string",
@@ -408,6 +410,25 @@
                   }
                 },
                 "required": ["_tag", "amounts"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_tag": {
+                    "type": "string",
+                    "enum": ["FinishEntry"]
+                  },
+                  "episodeId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "playlistId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["_tag", "episodeId", "playlistId"],
                 "additionalProperties": true
               },
               {

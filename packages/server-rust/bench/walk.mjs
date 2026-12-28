@@ -15,11 +15,12 @@ import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "n
 import { tmpdir, cpus, release, totalmem } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { once } from "node:events"
-import { createServer } from "node:net"
 import { setTimeout as delay } from "node:timers/promises"
 import { DatabaseSync } from "node:sqlite"
 import { createHash } from "node:crypto"
 import { parseArgs } from "node:util"
+import { freePort } from "../tests/server.mjs"
+import { median, pair } from "./helpers.mjs"
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -75,14 +76,7 @@ function disk() {
     .filter((f) => /^((x?v|s)d[a-z]+|nvme\d+n\d+)$/.test(f[2]))
     .reduce((n, f) => n + Number(f[5]) * 512, 0)
 }
-async function freePort() {
-  const socket = createServer().listen(0, "127.0.0.1")
-  await once(socket, "listening")
-  const port = socket.address().port
-  socket.close()
-  await once(socket, "close")
-  return port
-}
+
 const quantile = (sorted, q) =>
   sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * q) - 1)]
 
@@ -91,16 +85,7 @@ async function trial(kind, index) {
   const file = join(dir, kind + ".sqlite")
   copyFileSync(seed, file)
   const port = await freePort()
-  const { AccessStore } = await import(join(root, "packages/server/src/AccessStore.ts"))
-  const access = new AccessStore(file + ".access")
-  const token = access.pair({
-    name: "benchmark",
-    code: readFileSync(access.setupPath, "utf8"),
-    origin: "http://127.0.0.1:" + port,
-    owner: false,
-    recovery: false
-  }).token
-  access.close()
+  const token = await pair(file, port)
   if (!values["no-sync"]) execFileSync("sync")
   if (values["drop-caches"])
     execFileSync("sudo", ["-n", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches"])
@@ -260,10 +245,6 @@ for (const [i, kind] of order.entries()) {
   trials.push(result)
 }
 assert.equal(new Set(trials.map((t) => t.idDigest)).size, 1, "ordered IDs differ")
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b)
-  return (s[Math.floor((s.length - 1) / 2)] + s[Math.floor(s.length / 2)]) / 2
-}
 const summary = {}
 for (const kind of ["node", "rust"]) {
   const rows = trials.filter((t) => t.kind === kind)

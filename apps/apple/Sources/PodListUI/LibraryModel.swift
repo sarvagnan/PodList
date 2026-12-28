@@ -356,72 +356,36 @@ public enum Presentation {
             return r < 0 ? q - 1 : q
         }
 
-        @inline(__always)
-        private static func localDayKey(_ sec: Int64, offset: Int64) -> Int64 {
-            floorDiv(sec &+ offset, 86_400)
-        }
-
-        @inline(__always)
-        private static func localMinuteKey(_ sec: Int64, offset: Int64) -> Int64 {
-            floorDiv(sec &+ offset, 60)
-        }
-
         func shortDate(_ milliseconds: Int64) -> String {
-            let sec = Self.floorDiv(milliseconds, 1000)
-            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
-                let style = state.withLock { $0.shortDateStyle }
-                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
-            }
-            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
-                let k = Self.localDayKey(sec, offset: state.gmtOffset(forSeconds: sec))
-                return (state.shortDates[k], k, state.shortDateStyle, state.generation)
-            }
-            if let hit = lookup.0 { return hit }
-            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
-            state.withLock { state in
-                guard state.generation == lookup.3 else { return }
-                if state.shortDates.count >= 2048 { state.shortDates.removeAll(keepingCapacity: true) }
-                state.shortDates[lookup.1] = formatted
-            }
-            return formatted
+            date(milliseconds, style: \.shortDateStyle, cache: \.shortDates, secondsPerKey: 86_400)
         }
 
         func tablePublishedDate(_ milliseconds: Int64) -> String {
-            let sec = Self.floorDiv(milliseconds, 1000)
-            guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
-                let style = state.withLock { $0.tablePublishedStyle }
-                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
-            }
-            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
-                let k = Self.localDayKey(sec, offset: state.gmtOffset(forSeconds: sec))
-                return (state.tablePublishedDates[k], k, state.tablePublishedStyle, state.generation)
-            }
-            if let hit = lookup.0 { return hit }
-            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
-            state.withLock { state in
-                guard state.generation == lookup.3 else { return }
-                if state.tablePublishedDates.count >= 2048 { state.tablePublishedDates.removeAll(keepingCapacity: true) }
-                state.tablePublishedDates[lookup.1] = formatted
-            }
-            return formatted
+            date(milliseconds, style: \.tablePublishedStyle, cache: \.tablePublishedDates, secondsPerKey: 86_400)
         }
 
         func timelineDate(_ milliseconds: Int64) -> String {
+            date(milliseconds, style: \.timelineStyle, cache: \.timelineDates, secondsPerKey: 60)
+        }
+
+        @inline(__always)
+        private func date(_ milliseconds: Int64, style: KeyPath<State, Date.FormatStyle>,
+                          cache: WritableKeyPath<State, [Int64: String]>, secondsPerKey: Int64) -> String {
             let sec = Self.floorDiv(milliseconds, 1000)
             guard sec >= Self.minCacheableSeconds && sec <= Self.maxCacheableSeconds else {
-                let style = state.withLock { $0.timelineStyle }
-                return Date(timeIntervalSince1970: Double(sec)).formatted(style)
+                let format = state.withLock { $0[keyPath: style] }
+                return Date(timeIntervalSince1970: Double(sec)).formatted(format)
             }
-            let lookup = state.withLock { state -> (String?, Int64, Date.FormatStyle, UInt64) in
-                let k = Self.localMinuteKey(sec, offset: state.gmtOffset(forSeconds: sec))
-                return (state.timelineDates[k], k, state.timelineStyle, state.generation)
+            let lookup = state.withLock { state in
+                let key = Self.floorDiv(sec &+ state.gmtOffset(forSeconds: sec), secondsPerKey)
+                return (hit: state[keyPath: cache][key], key: key, format: state[keyPath: style], generation: state.generation)
             }
-            if let hit = lookup.0 { return hit }
-            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.2)
+            if let hit = lookup.hit { return hit }
+            let formatted = Date(timeIntervalSince1970: Double(sec)).formatted(lookup.format)
             state.withLock { state in
-                guard state.generation == lookup.3 else { return }
-                if state.timelineDates.count >= 2048 { state.timelineDates.removeAll(keepingCapacity: true) }
-                state.timelineDates[lookup.1] = formatted
+                guard state.generation == lookup.generation else { return }
+                if state[keyPath: cache].count >= 2048 { state[keyPath: cache].removeAll(keepingCapacity: true) }
+                state[keyPath: cache][lookup.key] = formatted
             }
             return formatted
         }

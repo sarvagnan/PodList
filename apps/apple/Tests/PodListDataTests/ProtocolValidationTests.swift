@@ -24,6 +24,22 @@ func everyRecordedVectorOperationMatchesSchema(_ name: String) async throws {
     for operation in try await db.outbox() { try ProtocolValidation.validate(operation) }
 }
 
+@Test func invalidListeningDaysCannotEnterTheOutbox() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let initial = try await db.ensureState()
+    for day in ["today", "2026-1-28", "２０２６-12-28", "2026-12-28\n"] {
+        let amounts = [ListeningAmount(day: day, subscriptionId: "s", seconds: 5)]
+        await #expect(throws: ProtocolValidationFailure.self) { try await db.record(.recordListening(amounts: amounts), at: 1) }
+        await #expect(throws: ProtocolValidationFailure.self) {
+            try await db.record(.reportPosition(playlistId: "default", episodeId: "e", position: 5, listenedAt: 1, listening: amounts), at: 1)
+        }
+    }
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.loadState() == initial)
+    try await db.record(.recordListening(amounts: [.init(day: "2026-12-28", subscriptionId: "s", seconds: 5)]), at: 1)
+    #expect(try await db.outbox().count == 1)
+}
+
 @Test func invalidDownloadRulesCannotRecordOperationsOrState() async throws {
     let db = try LocalDatabase(path: ":memory:")
     let initial = try await db.ensureState()

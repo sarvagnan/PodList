@@ -83,7 +83,9 @@ func sharedPlaybackSession(_ vector: JSON) throws {
         default: Issue.record("Unknown playback action"); return
         }
         let changes = session.accept(event, at: step["at"].int, offsetMinutes: 0)
-        #expect(try changes.map { try JSON.encoded($0)["_tag"].string } == step["reports"].decode([String].self))
+        // The playback contract names the effect MarkPlayed. v14 records that effect as FinishEntry.
+        let reports = try step["reports"].decode([String].self).map { $0 == "MarkPlayed" ? "FinishEntry" : $0 }
+        #expect(try changes.map { try JSON.encoded($0)["_tag"].string } == reports)
         if session.finished && step["action"].string == "position" {
             #expect(PlaybackPolicy.holdLoaded(playing: playing, finished: true, ended: false))
             #expect(PlaybackPolicy.boundary(position: step["position"].double, duration: 100, skipOutro: 0, ended: false, sleep: sleep, uptime: 0) == .continue)

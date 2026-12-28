@@ -1,9 +1,6 @@
 import PodListCore
 @testable import PodListData
 
-/// The names that the upgrade tests and `RustUpgradeBenchmark` use.
-typealias RustUpgradeHandoff = SharedLibraryHandoff
-
 final class RustUpgradeSecrets: CoreSecretsStore {
     func read(account: String) throws -> String? { nil }
     func write(account: String, secret: String) throws { throw CoreFfiError.Message(detail: "An upgrade must not change credentials") }

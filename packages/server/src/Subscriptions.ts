@@ -95,61 +95,7 @@ export class Subscriptions extends Context.Service<
       )
 
       const subscribe = (feedUrl: string) =>
-        Effect.gen(function* () {
-          const [existing] = yield* sql<{ id: string; unsubscribed_at: number | null }>`
-            SELECT id, unsubscribed_at FROM subscription WHERE feed_url = ${feedUrl}`.pipe(
-            Effect.orDie
-          )
-          if (existing !== undefined) {
-            const [state] =
-              yield* sql`SELECT subscription_id FROM feed_state WHERE subscription_id = ${existing.id}`.pipe(
-                Effect.orDie
-              )
-            if (existing.unsubscribed_at !== null && state === undefined) {
-              // The first fetch holds the feed's lock, so an overlapping check waits and skips it.
-              yield* library.refresh(existing.id, { useCache: true }).pipe(
-                library.exclusive(existing.id),
-                Effect.catchTag("SubscriptionNotFound", Effect.die),
-                // A failed first Subscribe must still fetch the Back Catalogue on Retry.
-                Effect.tapError(() =>
-                  sql`DELETE FROM feed_state WHERE subscription_id = ${existing.id}`.pipe(
-                    Effect.orDie
-                  )
-                )
-              )
-            }
-            // Following again: clear the unsubscribe, keep the Episodes already stored.
-            yield* sql`UPDATE subscription SET unsubscribed_at = NULL WHERE id = ${existing.id}`.pipe(
-              Effect.orDie
-            )
-            return yield* byId(existing.id).pipe(Effect.orDie)
-          }
-          const id = `sub_${randomUUID()}`
-          // A sweep can see the row as soon as it is inserted. Hold the same lock
-          // from publication through either the first check or its cleanup.
-          return yield* library.exclusive(id)(
-            Effect.gen(function* () {
-              yield* sql`INSERT INTO subscription ${sql.insert({
-                id,
-                feed_url: feedUrl,
-                title: feedUrl,
-                title_folded: Mentions.fold(feedUrl),
-                subscribed_at: Date.now()
-              })}`.pipe(Effect.orDie)
-              yield* library.refresh(id, { useCache: true }).pipe(
-                Effect.catchTag("SubscriptionNotFound", () => Effect.die("subscription vanished")),
-                Effect.tapError(() =>
-                  Effect.all([
-                    sql`DELETE FROM episode WHERE subscription_id = ${id}`,
-                    sql`DELETE FROM feed_state WHERE subscription_id = ${id}`,
-                    sql`DELETE FROM subscription WHERE id = ${id}`
-                  ]).pipe(Effect.orDie)
-                )
-              )
-              return yield* byId(id).pipe(Effect.orDie)
-            })
-          )
-        })
+        library.subscribe(feedUrl).pipe(Effect.flatMap((id) => byId(id).pipe(Effect.orDie)))
 
       const readPodcast = (feedUrl: string) =>
         library.readFeed(feedUrl).pipe(Effect.map((feed) => new Api.PodcastFeed(feed)))

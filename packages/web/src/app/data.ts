@@ -131,9 +131,6 @@ export const subscriptionAtom = Atom.family((subscriptionId: string) =>
     .pipe(Atom.withReactivity(subscriptionRows))
 )
 
-export const activePlaylist = (state: State.State) =>
-  state.playlists.find((p) => p.id === state.activePlaylistId) ?? state.playlists[0]
-
 const viewAtom = Atom.family((id: string) =>
   Atom.make((get) =>
     AsyncResult.getOrElse(get(stateAtom), () => null)?.views.find((v) => v.id === id)

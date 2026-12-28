@@ -192,7 +192,7 @@ func fixtureModel() async throws -> LibraryModel {
     let db = try LocalDatabase(path: ":memory:")
     try await db.saveState(state)
     try await db.upsertLibrary(subscriptions: [subscription()], episodes: [episode()])
-    let data = try await db.listeningStatsData()
+    let data = try await db.episodeStore.listeningStatsSnapshot().value
     let stats = ListeningStatsProjection(log: data.log, played: data.played, at: date, timeZone: zone)
     #expect(stats.refreshAt == finish)
     #expect(stats.stats.totals.last?.finished == 0)

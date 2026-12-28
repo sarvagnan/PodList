@@ -42,12 +42,10 @@ let mainActorTurn = Duration.milliseconds(100)
 /// for seconds at a time. The refresh a condition waits for is queued behind that
 /// work as well, so a wall-clock deadline can expire a few turns before the
 /// condition holds. A longer gap between polls is charged as one turn.
-@MainActor func waitForMainActor(budget: Duration, poll: Duration, _ condition: () -> Bool,
-                                 beforeEachCheck: () -> Void = {}) async throws -> Bool {
+@MainActor func waitForMainActor(budget: Duration, poll: Duration, _ condition: () -> Bool) async throws -> Bool {
     var charged = Duration.zero
     var last = ContinuousClock.now
     while true {
-        beforeEachCheck()
         if condition() { return true }
         if charged >= budget { return false }
         try await Task.sleep(for: poll)
@@ -67,47 +65,4 @@ let mainActorTurn = Duration.milliseconds(100)
     defer { rows.stopObserving(observer) }
     try await publication.wait("the initial Store Episode order", sourceLocation: sourceLocation)
 }
-
-#if DEBUG
-@MainActor final class StoreReadBarrier {
-    private let arrivals = StoreTestSignal()
-    private var entries = 0
-    private var opened = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    var isHolding: Bool { !waiters.isEmpty }
-
-    func hold() async {
-        guard !opened else { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-            entries += 1
-            arrivals.send()
-        }
-    }
-
-    func waitForEntries(_ count: Int = 1, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        for _ in 0..<count {
-            try await arrivals.wait("a read to reach its barrier", sourceLocation: sourceLocation)
-        }
-        try #require(entries == count, sourceLocation: sourceLocation)
-    }
-
-    func release() {
-        opened = true
-        let waiting = waiters
-        waiters.removeAll()
-        for continuation in waiting { continuation.resume() }
-    }
-}
-
-@MainActor func waitForStoreOrder(_ rows: StoreEpisodeRows, sourceLocation: SourceLocation = #_sourceLocation,
-                                  matching matches: @escaping () -> Bool) async throws {
-    if matches() { return }
-    let publication = StoreTestSignal()
-    rows.didPublishOrder = { if matches() { publication.send() } }
-    defer { rows.didPublishOrder = nil }
-    try await publication.wait("the Store Episode order publication", sourceLocation: sourceLocation)
-}
-#endif
 #endif

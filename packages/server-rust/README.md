@@ -1,6 +1,6 @@
 # PodList Rust server
 
-This is the production Unix server for PodList protocol 13 clients. Node remains available for compatibility testing and rollback. The Rust binary includes SQLite with FTS5, the pairing UI, OpenAPI, and the schema and migration manifests. It uses the Rust core reducer, protocol rules, feed and chapter parsers, identity matching, polling policy, OPML codec and view compiler. It needs a CA certificate store for HTTPS. The separately built web app is optional.
+This is the production Unix server for PodList protocol 14 clients. Node remains available for compatibility testing and rollback. The Rust binary includes SQLite with FTS5, the pairing UI, OpenAPI, and the schema and migration manifests. It uses the Rust core reducer, protocol rules, feed and chapter parsers, identity matching, polling policy, OPML codec and view compiler. It needs a CA certificate store for HTTPS. The separately built web app is optional.
 
 ## Build and launch privately
 
@@ -69,10 +69,18 @@ bin=packages/server-rust/target/release/podlist-server
 
 Library backups exclude device credentials, setup codes, management tickets and artwork. A restored path initially requires fresh pairing. Stop the service before redirecting it to the new path. Keep the old directory intact for recovery. Preserve current credentials for a normal in-place binary switch by keeping the original `DATABASE_PATH` and its `.access` database together. Never restore stale access records over later revocations. For emergency recovery after loss of every administrator, stop both server implementations, ensure `DATABASE_PATH` points to the intended library, then run `"$bin" --revoke-all` with that variable exported as the service user. This explicitly invalidates every device, invitation and recovery code and issues a fresh setup file.
 
+Older Rust releases could accept invalid listening days. Before switching servers, run
+`sqlite3 -readonly -nullvalue snapshot "$new_backup" < packages/server-rust/qualify/listening-days.sql`
+from the repository root. A clean backup prints nothing. Each result identifies an operation sequence
+or the snapshot with an unreadable day. Preserve the backup and investigate those rows before switching.
+Only the listening device knows the local day.
+
 ## Release and rollback
 
 For routine releases use [deploy/deploy](../../deploy/README.md#deploy-from-the-mac).
 The following manual steps apply when changing engines.
+
+After the first `FinishEntry` operation, both the active server and the rollback build must support protocol 14. A matching SQLite schema alone cannot guarantee correct replay. A v13 client can read the existing log until it encounters this operation, then sync pauses for an update. History still shows 500 finishes. Rewind can use additional finishes from the 30-day window. Upgrading cannot reconstruct records already lost to the old cap.
 
 1. Prepare a separate release directory with the executable under `bin/`, the built web app, `packages/server/devices` and `release.env`. Use `deploy/build-server` for the Debian amd64 target, or `make -C packages/server-rust stage DESTDIR="$new_release"` on a compatible Linux builder. Keep the working Node release and its dependencies available.
 2. Verify a backup and rehearse both server versions against a disposable copy with isolated credentials and private networking. Confirm that both builds support the same migrations. Use a maintenance window and stop the current service before switching. Keep the original data location and access store intact.

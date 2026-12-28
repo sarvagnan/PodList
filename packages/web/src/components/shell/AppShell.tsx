@@ -20,13 +20,12 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState
 } from "react"
 import { type DrawerPage, drawerAtom } from "../../app/drawer.ts"
 import {
-  useAppStateValue,
+  useShownQueue,
   useCanEdit,
   useLibraryReady,
   usePlayingPlaylistId,
@@ -128,28 +127,13 @@ function NowPlayingDrawerSlot() {
     }
     const onLoaded = (Component: ComponentType) => setDrawerComponent(() => Component)
     drawerLoadedListeners.add(onLoaded)
-    if (!open) {
-      return () => {
-        drawerLoadedListeners.delete(onLoaded)
-      }
+    if (open) {
+      preloadNowPlayingDrawer()
+      window.addEventListener("online", preloadNowPlayingDrawer)
     }
-    let cancelled = false
-    const attempt = () => {
-      void loadNowPlayingDrawer().then(
-        (Component) => {
-          if (!cancelled) setDrawerComponent(() => Component)
-        },
-        () => {
-          // Transient chunk failure: drawerPromise was cleared so the next open or reconnect retries.
-        }
-      )
-    }
-    attempt()
-    window.addEventListener("online", attempt)
     return () => {
-      cancelled = true
       drawerLoadedListeners.delete(onLoaded)
-      window.removeEventListener("online", attempt)
+      window.removeEventListener("online", preloadNowPlayingDrawer)
     }
   }, [open, DrawerComponent])
   return DrawerComponent ? <DrawerComponent /> : null
@@ -350,26 +334,7 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
   const openDrawer = (stack: ReadonlyArray<DrawerPage>) =>
     setDrawer({ open: true, stack, openedOn: stack.length })
   const problem = usePlaybackProblem(current)
-  const currentPlaylistId = current?.playlistId
-  const currentEpisodeId = current?.episodeId
-  const playlistName = useAppStateValue((state) =>
-    currentPlaylistId === undefined
-      ? null
-      : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? null)
-  )
-  const playlistEntries = useAppStateValue((state) =>
-    currentPlaylistId === undefined
-      ? undefined
-      : state?.playlists.find((item) => item.id === currentPlaylistId)?.entries
-  )
-  const queued = useMemo(() => {
-    if (playlistEntries === undefined || currentEpisodeId === undefined) return 0
-    return (
-      playlistEntries.length -
-      1 -
-      playlistEntries.findIndex((e) => e.episodeId === currentEpisodeId)
-    )
-  }, [playlistEntries, currentEpisodeId])
+  const { playlistName, queued } = useShownQueue(current)
   if (current === null) return null
   // Nothing half-filled while the catalogue arrives on a new Device (APPEAR-11).
   const label = current.title ? `${current.podcast} · ${playlistName ?? ""}` : "\u00a0"
@@ -462,12 +427,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
           <button
             type="button"
             aria-label={`Open Now Playing: ${current.title}`}
-            onPointerEnter={() => {
-              preloadNowPlayingDrawer()
-            }}
-            onFocus={() => {
-              preloadNowPlayingDrawer()
-            }}
+            onPointerEnter={preloadNowPlayingDrawer}
+            onFocus={preloadNowPlayingDrawer}
             onClick={() => openDrawer([])}
             className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
           >
@@ -508,12 +469,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
             <button
               type="button"
               aria-label={`Up next: ${queued} in ${playlistName}`}
-              onPointerEnter={() => {
-                preloadNowPlayingDrawer()
-              }}
-              onFocus={() => {
-                preloadNowPlayingDrawer()
-              }}
+              onPointerEnter={preloadNowPlayingDrawer}
+              onFocus={preloadNowPlayingDrawer}
               onClick={() => openDrawer(["queue"])}
               className={`${button} relative @max-[17rem]:hidden`}
             >
@@ -559,12 +516,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
           <button
             type="button"
             aria-label={`Open Now Playing: ${current.title}`}
-            onPointerEnter={() => {
-              preloadNowPlayingDrawer()
-            }}
-            onFocus={() => {
-              preloadNowPlayingDrawer()
-            }}
+            onPointerEnter={preloadNowPlayingDrawer}
+            onFocus={preloadNowPlayingDrawer}
             onClick={() => openDrawer([])}
             className="flex min-w-0 items-center gap-3 rounded-xl text-left"
           >
@@ -628,12 +581,8 @@ function NowPlaying({ variant }: { readonly variant: "phone" | "desktop" }) {
             <Tip label={`Up next in ${playlistName}`}>
               <button
                 type="button"
-                onPointerEnter={() => {
-                  preloadNowPlayingDrawer()
-                }}
-                onFocus={() => {
-                  preloadNowPlayingDrawer()
-                }}
+                onPointerEnter={preloadNowPlayingDrawer}
+                onFocus={preloadNowPlayingDrawer}
                 onClick={() => openDrawer(["queue"])}
                 aria-label={`Up next: ${queued} in ${playlistName}`}
                 className="flex min-h-11 min-w-0 items-center gap-1.5 rounded-lg text-left hover:bg-player-track"

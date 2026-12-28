@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.test.core.app.ApplicationProvider
 import app.podlist.data.*
@@ -102,6 +103,18 @@ class UiPerfReviewFixesTest {
         assertEquals("€ € \u201Chello\u201D \u2013 \u2014 \u2122", win1252.text)
     }
 
+    @Test(timeout = 5_000)
+    fun malformedAnchorKeepsItsTextAndTheNextValidLink() {
+        val notes = formatShowNotes(
+            """<a title "a > b" href="https://broken.example">Read</a> <a title="a > b" href="https://example.org">more</a>""",
+            Typography(),
+            TextLinkStyles(),
+        )
+        assertEquals("Read more", notes.text)
+        val link = notes.getLinkAnnotations(0, notes.length).single()
+        assertEquals("https://example.org", (link.item as LinkAnnotation.Url).url)
+    }
+
     @Test
     fun `ensureArtworkCacheFile recreates evicted disk WebP file even on warm memory cache hit`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -129,14 +142,12 @@ class UiPerfReviewFixesTest {
             File(context.cacheDir, "artwork").deleteRecursively()
             clearArtworkMemoryCache()
 
-            // Initial fetch populates both memory cache and disk WebP file
-            assertNotNull(fetchArtwork(context, source, url, CarArtworkProvider.BrowsePixels))
+            assertNotNull(fetchArtworkEntry(context, source, url, CarArtworkProvider.BrowsePixels))
             val diskFile = artworkCacheFile(context, source, url, CarArtworkProvider.BrowsePixels)
             assertTrue(diskFile.exists())
             assertNotNull(cachedArtwork(identity, CarArtworkProvider.BrowsePixels))
             assertEquals(1, hits.get())
 
-            // Evict disk file while memory cache stays warm
             assertTrue(diskFile.delete())
             assertFalse(diskFile.exists())
             assertNotNull(cachedArtwork(identity, CarArtworkProvider.BrowsePixels))
@@ -205,7 +216,6 @@ class UiPerfReviewFixesTest {
         assertNull(model.playbackProgress.value.episodeId)
         assertEquals(0.0, model.playbackProgress.value.position, 0.0)
 
-        // Load ep-1 as active playback
         val metadata = PlaybackMetadata(
             episodeId = "ep-1", subscriptionId = "sub-1", title = "Ep 1", podcast = "Show",
             audioUrl = "https://cdn.example.test/1.mp3", duration = 600.0,
@@ -220,7 +230,6 @@ class UiPerfReviewFixesTest {
         model.playback.value = ui
         model.playbackProgress.value = PlaybackProgress("ep-1", 15.0, 600.0)
 
-        // Stale tick for ep-old must not mutate playbackProgress OR playback
         assertFalse(
             model.updatePlaybackTick(
                 episodeId = "ep-old", position = 599.0, duration = 1200.0, chapterIndex = 3,

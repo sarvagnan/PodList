@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite"
 import { setTimeout as wait } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
 import { randomBytes } from "node:crypto"
+import { freePort, rust, spawnServer, waitForHealth } from "./server.mjs"
 
 const root = resolve(import.meta.dirname, "../../..")
 const dir = mkdtempSync(join(tmpdir(), "podlist-compat-"))
@@ -78,37 +79,22 @@ const upstream = createServer((req, res) => {
 await once(upstream, "listening")
 const origin = "http://127.0.0.1:" + upstream.address().port
 const feedUrl = origin + "/redirect"
-const rust = join(root, "packages/server-rust/target/release/podlist-server")
 async function serve(kind, file, fn, extra = {}) {
-  const portServer = createServer().listen(0, "127.0.0.1")
-  await once(portServer, "listening")
-  const port = portServer.address().port
-  await new Promise((r) => portServer.close(r))
+  const port = await freePort()
   const base = "http://127.0.0.1:" + port
-  const child = spawn(
-    kind === "node" ? process.execPath : rust,
-    kind === "node" ? [join(root, "packages/server/src/main.ts")] : [],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOST: "127.0.0.1",
-        PORT: String(port),
-        DATABASE_PATH: file,
-        WEB_ROOT: web,
-        PODLIST_LOG: "quiet",
-        ITUNES_SEARCH_URL: origin + "/itunes",
-        ...extra
-      },
-      stdio: ["ignore", "ignore", "inherit"]
-    }
-  )
+  const child = spawnServer({
+    node: kind === "node",
+    port,
+    db: file,
+    env: { PATH: process.env.PATH, WEB_ROOT: web, ITUNES_SEARCH_URL: origin + "/itunes", ...extra }
+  })
   const exit = once(child, "exit")
   const raw = (path, body, token, headers = {}, method = body === undefined ? "GET" : "POST") =>
     fetch(base + path, {
       method,
       headers: {
         "content-type": "application/json",
-        "x-podlist-protocol-version": "13",
+        "x-podlist-protocol-version": "14",
         ...(token ? { authorization: "Bearer " + token } : {}),
         ...headers
       },
@@ -123,17 +109,7 @@ async function serve(kind, file, fn, extra = {}) {
     return data ? JSON.parse(data) : null
   }
   try {
-    for (let n = 0; ; n++) {
-      if (child.exitCode !== null || n === 300) throw Error(kind + " startup failed")
-      if (
-        await raw("/api/health").then(
-          (r) => r.ok,
-          () => false
-        )
-      )
-        break
-      await wait(30)
-    }
+    await waitForHealth(child, port, { timeout: 9000, interval: 30 })
     await fn({ base, raw, call, child })
   } finally {
     if (child.exitCode === null) child.kill()
@@ -167,7 +143,8 @@ const operations = readdirSync(vectors)
   .filter((f) => f.endsWith(".json"))
   .sort()
   .flatMap((f) => JSON.parse(readFileSync(join(vectors, f))).operations)
-assert.equal(new Set(operations.map((o) => o.change._tag)).size, 27)
+const tags = new Set(operations.map((o) => o.change._tag))
+assert.equal(tags.size, 28)
 const op = (id, change) => ({
   id,
   change,
@@ -179,6 +156,77 @@ const pull = "/sync/pull?since=0"
 const push = "/sync/push"
 const access = "/access"
 const v = (n) => ({ "x-podlist-protocol-version": String(n) })
+
+// Upgrade a full v13 History, then switch implementations on the same database.
+// Each restart must read both the Playlist and its Played facts from disk.
+async function rewindAcrossUpgrade(file, token) {
+  const playlistId = "default"
+  const ids = Array.from({ length: 502 }, (_, i) => "ep_rewind_" + i)
+  const start = 1800000000000
+  const to = start + ids.length + 1
+  let sequence = 0
+  const edit = (change) => {
+    sequence++
+    return { ...op("rewind-" + sequence, change), sequence, recordedAt: start + sequence }
+  }
+  const old = [
+    ...ids.map((episodeId) => edit({ _tag: "AddEntry", playlistId, episodeId, placement: "last" })),
+    edit({ _tag: "ReportPosition", playlistId, episodeId: ids[0], position: 42, listenedAt: to }),
+    ...ids.slice(0, 500).map((episodeId) =>
+      edit({
+        _tag: "MarkPlayed",
+        episodeId,
+        source: { _tag: "Playback", playlistId }
+      })
+    )
+  ]
+  const finishes = ids
+    .slice(500)
+    .map((episodeId) => edit({ _tag: "FinishEntry", playlistId, episodeId }))
+  let cursor
+  await serve("node", file, async ({ call }) => {
+    await call(push, { operations: old }, token, 200, v(13))
+    const before = await call(pull, undefined, token, 200, v(13))
+    assert.equal(before.snapshot.playlists[0].history.length, 500)
+    cursor = before.cursor
+    await call(push, { operations: [finishes[0]] }, token)
+  })
+  async function checkReaders(call) {
+    const delta = "/sync/pull?since=" + cursor
+    for (const path of [pull, delta]) {
+      assert.deepEqual(await call(path, undefined, token, 426, v(13)), {
+        _tag: "UpdateRequired",
+        minimumProtocolVersion: 14,
+        unsupportedOperations: ["FinishEntry"]
+      })
+    }
+    assert.deepEqual((await call(delta, undefined, token)).operations, finishes)
+  }
+  await serve("rust", file, async ({ call }) => {
+    await call(push, { operations: [finishes[1]] }, token)
+    await checkReaders(call)
+  })
+  await serve("node", file, async ({ call }) => {
+    await checkReaders(call)
+    const { snapshot } = await call(pull, undefined, token)
+    assert.equal(snapshot.playlists[0].history.length, 502)
+    for (const id of ids)
+      assert.equal(snapshot.episodeStates[id].played.source.playlistId, playlistId)
+    await call(push, { operations: [edit({ _tag: "Rewind", playlistId, to })] }, token)
+  })
+  await serve("rust", file, async ({ call }) => {
+    const { snapshot } = await call(pull, undefined, token)
+    const playlist = snapshot.playlists[0]
+    assert.deepEqual(
+      playlist.entries.map((e) => e.episodeId),
+      ids
+    )
+    assert.equal(playlist.entries[0].position, 42)
+    assert.equal(playlist.history.length, 0)
+    for (const id of ids) assert.equal(snapshot.episodeStates[id], undefined)
+  })
+}
+
 let admin, other, backup, saved, subscription, episode
 try {
   await serve("node", db, async ({ call }) => {
@@ -201,6 +249,9 @@ try {
   })
   const clone = join(dir, "comparison.db")
   for (const suffix of ["", ".access"]) copyFileSync(db + suffix, clone + suffix)
+  const rewind = join(dir, "rewind.db")
+  for (const suffix of ["", ".access"]) copyFileSync(db + suffix, rewind + suffix)
+  await rewindAcrossUpgrade(rewind, admin.token)
   async function exercise(kind, file) {
     const result = []
     await serve(kind, file, async ({ call, raw, base }) => {
@@ -209,6 +260,22 @@ try {
         result.push(data)
         return data
       }
+      assert.deepEqual(await api(pull), saved)
+      const amounts = [{ day: "today", subscriptionId: subscription.id, seconds: 5 }]
+      for (const change of [
+        { _tag: "RecordListening", amounts },
+        {
+          _tag: "ReportPosition",
+          playlistId: "default",
+          episodeId: episode.id,
+          position: 5,
+          listenedAt: 5000,
+          listening: amounts
+        }
+      ]) {
+        await api(push, { operations: [op("bad-day", change)] }, 400)
+      }
+      assert.deepEqual((await api("/sync/pull?since=" + saved.cursor)).operations, [])
       assert.deepEqual(await api(pull), saved)
       await api("/devices", { id: "tablet", kind: "pwa", name: "Tablet", registeredAt: 5 })
       await api(push, { operations: [op("test", { _tag: "SetTrashDays", days: 0 })] }, 400)
@@ -257,8 +324,8 @@ try {
       })
       await api(pull)
       await api("/sync/pull?since=1")
-      for (const n of [3, 4, 7, 8, 11, 12]) await api(pull, undefined, 426, v(n))
-      for (const n of [4, 6, 7, 9, 11, 12, 13]) {
+      for (const n of [3, 4, 7, 8, 11, 12, 13]) await api(pull, undefined, 426, v(n))
+      for (const n of [4, 6, 7, 9, 11, 12, 13, 14]) {
         await api("/subscriptions", undefined, 200, v(n))
         await api("/library/changes?since=0", undefined, 200, v(n))
         await api("/reads/episodes", { ids: [episode.id, "missing"] }, 200, v(n))
@@ -344,7 +411,7 @@ try {
   const expected = await exercise("node", clone)
   const actual = await exercise("rust", db)
   for (const [i, value] of actual.entries()) assert.deepEqual(value, expected[i], "response " + i)
-  console.log("Matched", actual.length, "responses and all 27 operation tags")
+  console.log("Matched", actual.length, "responses and all", tags.size, "operation tags")
   await serve("rust", db, async ({ base, call, raw, child }) => {
     const token = admin.token
     for (const path of [
@@ -494,6 +561,27 @@ try {
   assert.equal(cli("backup", db, second), 0)
   assert.equal(cli("restore", second, restored), 0)
   assert.notEqual(cli("restore", second, restored), 0)
+  // A pre-fix Rust server could have written these days to either durable representation.
+  const legacy = new DatabaseSync(second)
+  const badDays = legacy.prepare(
+    readFileSync(join(root, "packages/server-rust/qualify/listening-days.sql"), "utf8")
+  )
+  assert.deepEqual(badDays.all(), [])
+  legacy.exec(`
+    UPDATE operation_log SET operation = json_set(operation, '$.change.amounts[0].day', 'today')
+    WHERE change_tag = 'RecordListening' AND json_array_length(operation, '$.change.amounts') > 0;
+    UPDATE operation_log SET operation = json_set(operation, '$.change.listening[0].day', '２０２６-12-28')
+    WHERE change_tag = 'ReportPosition' AND json_array_length(operation, '$.change.listening') > 0;
+    UPDATE setting SET value = '{"today":{"pod":5}}' WHERE key = 'listeningLog';
+  `)
+  const detected = badDays.all()
+  assert(detected.some((row) => row.seq === null))
+  const tag = legacy.prepare("SELECT change_tag FROM operation_log WHERE seq = ?")
+  assert.deepEqual(
+    new Set(detected.filter((row) => row.seq !== null).map((row) => tag.get(row.seq).change_tag)),
+    new Set(["RecordListening", "ReportPosition"])
+  )
+  legacy.close()
   let previous
   await serve("rust", restored, async ({ call }) => {
     await call(pull, undefined, admin.token, 401)

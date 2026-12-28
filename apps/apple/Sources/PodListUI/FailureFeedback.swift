@@ -6,12 +6,6 @@ extension EnvironmentValues {
     @Entry var podListRecoveryIndexed = false
 }
 
-enum FocusedRecoveryActions {
-    static func context(enabled: Bool, title: String = "Retry Failed Operation", retry: @escaping () -> Void) -> MenuActionContext {
-        MenuActionContext(actions: enabled ? [.retry: retry] : [:], retryTitle: title)
-    }
-}
-
 /// Publish only an available recovery. An idle status bar must not mask another
 /// failure in the same window; focus on a failure takes precedence over the fallback.
 struct FocusedRetry: ViewModifier {
@@ -19,7 +13,7 @@ struct FocusedRetry: ViewModifier {
     var title = "Retry Last Edit"
     @ViewBuilder func body(content: Content) -> some SwiftUI.View {
         if let action {
-            let context = FocusedRecoveryActions.context(enabled: true, title: title, retry: action)
+            let context = MenuActionContext(actions: [.retry: action], retryTitle: title)
             content.focusedValue(\.podListRecoveryActions, context)
                 .focusedSceneValue(\.podListRecoveryActions, context)
         } else { content }

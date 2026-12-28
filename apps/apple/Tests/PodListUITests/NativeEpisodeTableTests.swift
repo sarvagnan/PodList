@@ -45,6 +45,11 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
     let library = try await fixtureModel()
     let cell = NativeEpisodeTitleCell()
     cell.frame = NSRect(x: 0, y: 0, width: 320, height: 43)
+    let window = NSWindow(contentRect: cell.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = cell
+    HiddenTestWindows.orderIn(window)
+    defer { HiddenTestWindows.close(window) }
     cell.openPodcast = {}
     cell.present(library.row("a"), podcast: "X", podcastPage: false, inPlaylist: false,
                  showsPlaybackMark: false, selected: false, isDownloaded: nil)
@@ -54,6 +59,10 @@ func nativeTableFixture(_ rows: any NativeEpisodeRows, width: CGFloat = 660, pod
     #expect(link.frame.height >= 20 && link.frame.width >= 20)
     #expect(text.bounds.contains(link.frame))
     #expect(!link.frame.intersects(cell.label.frame))
+    let titleFrame = cell.label.accessibilityFrame()
+    let linkFrame = link.accessibilityFrame()
+    #expect(!titleFrame.isEmpty && !linkFrame.isEmpty)
+    #expect(!titleFrame.intersects(linkFrame))
     #expect(link.frame.width < text.bounds.width)
     #expect(link.lineBreakMode == .byTruncatingMiddle)
     #expect(cell.label.lineBreakMode == .byTruncatingMiddle)

@@ -1,16 +1,8 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Operation, PlaybackSettings, Sql, State, Units } from "../src/index.ts"
+import { initialState as initial } from "../scripts/protocol.ts"
+import { Operation, Sql, State } from "../src/index.ts"
 
-const initial = () =>
-  State.initial(
-    new PlaybackSettings.PlaybackSettings({
-      speed: 1,
-      skipIntro: Units.Seconds.make(0),
-      skipOutro: Units.Seconds.make(0),
-      volumeBoost: false
-    })
-  )
 const rule = (mode: string, at: number, deviceId = "phone", keepAtMost: number | null = null) =>
   Schema.decodeUnknownSync(Operation.Operation)({
     id: `${deviceId}-${at}`,

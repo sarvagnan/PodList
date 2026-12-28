@@ -162,6 +162,121 @@ describe("online State adapter", () => {
     }).pipe(Effect.provide(server.layer))
   })
 
+  it.effect("sends the original finish time in the operation envelope when undoing Rewind", () => {
+    const server = setup(14)
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const finish = change({ _tag: "FinishEntry", playlistId: "default", episodeId: "e1" })
+      yield* recordBatch(data, () => ({
+        changes: [{ ...finish, restoreAt: 123 }],
+        result: undefined
+      }))
+      yield* data.sync
+      const sent = server.submitted[0]?.[0]
+      expect(sent?.recordedAt).toBe(123)
+      expect(sent?.change).toEqual(finish)
+      expect(server.confirmed().episodeStates.e1?.played?.at).toBe(123)
+    }).pipe(Effect.provide(server.layer))
+  })
+
+  it.effect("refuses a finish on a v13 server before changing local or server state", () => {
+    const server = setup(13)
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      const before = yield* SubscriptionRef.get(data.state)
+      const finish = change({ _tag: "FinishEntry", episodeId: "e1", playlistId: "default" })
+      expect((yield* Effect.exit(data.record(finish)))._tag).toBe("Failure")
+      expect(yield* SubscriptionRef.get(data.state)).toBe(before)
+      expect(yield* SubscriptionRef.get(data.status)).toMatchObject({
+        pending: 0,
+        syncBlocked: "UnsupportedOperation"
+      })
+      expect(server.submitted).toEqual([])
+    }).pipe(Effect.provide(server.layer))
+  })
+
+  it.effect("queues a finish after offline retry and rechecks the server before sending", () => {
+    const playlistId = "default"
+    const episodeId = "e1"
+    const snapshot = State.apply(
+      State.initial(defaults),
+      change({ _tag: "AddEntry", playlistId, episodeId, placement: "now" }),
+      { at: Units.EpochMillis.make(1) }
+    )
+    const operations: Array<Operation.Operation> = []
+    let version: number | null = 14
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (version === null) throw new TypeError("offline")
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      switch (url.pathname) {
+        case "/api/devices":
+          return Response.json({ id: "web", name: "Browser", kind: "web", registeredAt: 1 })
+        case "/api/health":
+          return Response.json({ status: "ok", protocolVersion: version })
+        case "/api/sync/pull":
+          return Response.json({
+            cursor: 1 + operations.length,
+            snapshot: url.searchParams.get("since") === "0" ? snapshot : null,
+            operations
+          })
+        case "/api/sync/push": {
+          if (typeof init?.body !== "string") throw new Error("Expected a JSON body")
+          const batch = Schema.decodeUnknownSync(Schema.Array(Operations.Operation))(
+            JSON.parse(init.body).operations
+          )
+          operations.push(...batch)
+          return Response.json({ cursor: 1 + operations.length, accepted: batch.length })
+        }
+        default:
+          throw new Error(url.pathname)
+      }
+    })
+    const layer = serverDataLayer({
+      defaults,
+      deviceName: "Browser",
+      origin: location.origin
+    }).pipe(
+      Layer.provide(Transport.layerHttp(location.origin)),
+      Layer.provideMerge(Reactivity.layer)
+    )
+    return Effect.gen(function* () {
+      const data = yield* DataLayer
+      yield* data.sync
+      expect(yield* data.serverVersion!).toBe(14)
+      const reactivity = yield* Reactivity.Reactivity
+      const invalidated = vi.fn()
+      reactivity.registerUnsafe([playedKey], invalidated)
+      version = null
+      yield* Effect.ignore(data.sync)
+      const finish = change({ _tag: "FinishEntry", playlistId, episodeId })
+      yield* data.record(finish)
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(1)
+      expect((yield* SubscriptionRef.get(data.state)).playlists[0]?.history[0]?.episodeId).toBe(
+        episodeId
+      )
+
+      version = 13
+      expect(yield* data.sync.pipe(Effect.flip)).toMatchObject({
+        reason: "UnsupportedOperation",
+        protocolVersion: 13
+      })
+      expect(operations).toEqual([])
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(1)
+
+      version = 14
+      yield* data.sync
+      expect(operations.map((op) => op.change)).toEqual([finish])
+      expect((yield* SubscriptionRef.get(data.status)).pending).toBe(0)
+      expect(invalidated).toHaveBeenCalledTimes(1)
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      Effect.ensuring(Effect.sync(() => fetch.mockRestore()))
+    )
+  })
+
   it.effect("retains immutable intermediate snapshots for dependent plans", () => {
     const server = setup()
     return Effect.gen(function* () {

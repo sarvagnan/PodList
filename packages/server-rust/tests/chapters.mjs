@@ -1,15 +1,14 @@
 // Chapters and pictures inside audio, from a synthetic publisher on this machine.
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { setTimeout as wait } from "node:timers/promises"
 import { crc32, deflateSync } from "node:zlib"
+import { freePort, spawnServer, waitForHealth } from "./server.mjs"
 
 const uint32 = (n) => Buffer.from([n >>> 24, n >>> 16, n >>> 8, n])
 const frame = (id, ...body) => {
@@ -58,6 +57,7 @@ const audio = Buffer.concat([
 let up = "http://127.0.0.1:0"
 const asked = []
 let broken = false
+let replaceRecording
 const upstream = createServer((req, res) => {
   if (req.url === "/rss") {
     const item = (name, more = "") =>
@@ -66,7 +66,7 @@ const upstream = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/rss+xml" })
     return res.end(
       `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Fixture</title>
-       ${item("ranges")}${item("whole")}${item("none")}
+       ${item("ranges")}${item("whole")}${item("none")}${item("replaced")}
        ${item("json", `<podcast:chapters url="${up}/list" type="application/json+chapters"/>`)}
        ${item("own", `<itunes:image href="${up}/own.png"/>`)}</channel></rss>`
     )
@@ -77,7 +77,8 @@ const upstream = createServer((req, res) => {
   }
   asked.push(req.url)
   if (broken) return res.writeHead(503).end()
-  const body = req.url === "/none" ? Buffer.alloc(4 * 1024 * 1024, 7) : audio
+  if (req.url === "/replaced") replaceRecording?.()
+  const body = req.url === "/none" || req.url === "/new" ? Buffer.alloc(4 * 1024 * 1024, 7) : audio
   const range = req.url === "/whole" ? null : /bytes=(\d+)-(\d+)/.exec(req.headers.range ?? "")
   if (range === null) {
     res.writeHead(200, { "content-length": body.length })
@@ -94,28 +95,15 @@ await once(upstream, "listening")
 up = "http://127.0.0.1:" + upstream.address().port
 
 const dir = mkdtempSync(join(tmpdir(), "podlist-chapters-"))
-const root = resolve(import.meta.dirname, "../../..")
 async function serve(node, use) {
   const file = join(dir, node ? "node.db" : "rust.db")
-  const free = createServer().listen(0, "127.0.0.1")
-  await once(free, "listening")
-  const port = free.address().port
-  await new Promise((done) => free.close(done))
-  const child = spawn(
-    node ? process.execPath : join(root, "packages/server-rust/target/release/podlist-server"),
-    node ? [join(root, "packages/server/src/main.ts")] : [],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOST: "127.0.0.1",
-        PORT: String(port),
-        DATABASE_PATH: file,
-        WEB_ROOT: dir,
-        PODLIST_LOG: "quiet"
-      },
-      stdio: ["ignore", "ignore", "inherit"]
-    }
-  )
+  const port = await freePort()
+  const child = spawnServer({
+    node,
+    port,
+    db: file,
+    env: { PATH: process.env.PATH, WEB_ROOT: dir }
+  })
   const exit = once(child, "exit")
   let token
   const get = (path, body) =>
@@ -130,17 +118,7 @@ async function serve(node, use) {
       signal: AbortSignal.timeout(20_000)
     })
   try {
-    for (
-      let n = 0;
-      !(await get("/health").then(
-        (r) => r.ok,
-        () => false
-      ));
-      n++
-    ) {
-      assert.ok(child.exitCode === null && n < 300, "startup")
-      await wait(30)
-    }
+    await waitForHealth(child, port, { timeout: 9000, interval: 30 })
     const code = readFileSync(file + ".access.setup", "utf8")
     const paired = await get("/access", { action: "pair", name: "Chapters", native: true, code })
     token = (await paired.json()).token
@@ -224,6 +202,20 @@ try {
     assert.equal(episode("own").artwork_url, up + "/own.png", "the feed's own picture stays")
     assert.deepEqual(await chapters("none"), [])
     assert.notEqual(episode("none").chapters_fetched_at, null)
+
+    // Replace the recording after the server asks for the old tag, before the publisher replies.
+    replaceRecording = () => {
+      db.prepare("UPDATE episode SET audio_url=? WHERE guid='replaced'").run(up + "/new")
+    }
+    assert.equal((await chapters("replaced", 502))._tag, "ChaptersUnavailable")
+    replaceRecording = undefined
+    const replaced = episode("replaced")
+    assert.equal(replaced.audio_url, up + "/new")
+    assert.equal(replaced.chapters_fetched_at, null)
+    assert.equal(replaced.artwork_url, null)
+    assert.deepEqual(JSON.parse(replaced.chapters), [])
+    assert.deepEqual(await chapters("replaced"), [])
+    assert.notEqual(episode("replaced").chapters_fetched_at, null)
     console.log("chapters and pictures inside audio passed")
   })
   await serve(true, async ({ episode, chapters }) => {

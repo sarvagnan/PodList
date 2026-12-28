@@ -4,12 +4,14 @@
 //! and a recovery code live only in the open window.
 
 use super::Client;
+use super::drafts::now_ms;
 use super::editors::Confirm;
+use super::feeds::note;
 use super::session::send;
 use gpui::{prelude::*, *};
 use podlist_core::session::{BringOverSnapshot, DeviceRow, DevicesSnapshot, Event};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 actions!(podlist, [ManageDevices]);
 
@@ -28,11 +30,30 @@ pub struct ConnectionState {
     ticking: bool,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+fn revoke(id: String, other_device: Option<&str>) -> Confirm {
+    let (title, detail, button) = match other_device {
+        Some(name) => (
+            format!("Remove {name} from this server?"),
+            "It can no longer reach this server. Its local files will remain.",
+            "Revoke",
+        ),
+        None => (
+            "Remove this computer from the server?".into(),
+            "PodList forgets this server's credential and returns to the welcome screen. This computer's copy of the Library stays.",
+            "Remove",
+        ),
+    };
+    Confirm {
+        title,
+        detail: detail.into(),
+        button,
+        action: "devices",
+        id: "revoke".into(),
+        value: id,
+        number: 0.,
+        done: String::new(),
+        undoable: false,
+    }
 }
 
 fn computer() -> &'static str {
@@ -71,13 +92,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 /// Listening time like the web's `formatTime`: "1:02:03" or "12:34".
 pub fn listening(seconds: f64) -> String {
-    let total = seconds.max(0.).round() as u64;
-    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
+    super::ui::time(seconds.round())
 }
 
 /// The preview's rows, in the web dialog's order.
@@ -382,7 +397,8 @@ impl Client {
                     "Podcasts match by feed address and Episodes by GUID. The Default Playlist merges with the server. Other Playlists and Views keep unique names. Downloads are kept as Manual Downloads.",
                 ),
             )
-            .child(self.note(
+            .child(note(
+                p,
                 "The original Library stays on this computer. Not Now keeps the Libraries separate, and you can return to this preview from Settings.",
             ))
             .child(
@@ -487,15 +503,6 @@ impl Client {
         rows
     }
 
-    /// Wrapped muted text: `Palette::sub` truncates to one line.
-    fn note(&self, text: impl Into<SharedString>) -> Div {
-        let p = self.colors;
-        div()
-            .text_size(p.small())
-            .text_color(rgb(p.secondary))
-            .child(text.into())
-    }
-
     fn section(&self, title: &'static str) -> Stateful<Div> {
         let p = self.colors;
         div()
@@ -533,13 +540,23 @@ impl Client {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(p.row_text()).font_weight(FontWeight::MEDIUM).truncate().child(name))
+                    .child(
+                        div()
+                            .text_size(p.row_text())
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(name),
+                    )
                     .child(p.sub(format!("{role} · {}", seen(d.seen, now)))),
             )
             .child(
                 p.button_with(
                     SharedString::from(format!("role-{}", d.id)),
-                    if d.admin { "Make Standard" } else { "Make Administrator" },
+                    if d.admin {
+                        "Make Standard"
+                    } else {
+                        "Make Administrator"
+                    },
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ask(Confirm {
@@ -549,7 +566,11 @@ impl Client {
                         } else {
                             "Administrators can pair, remove and change other Devices.".into()
                         },
-                        button: if admin { "Make Standard" } else { "Make Administrator" },
+                        button: if admin {
+                            "Make Standard"
+                        } else {
+                            "Make Administrator"
+                        },
                         action: "devices",
                         id: "role".into(),
                         value: id.clone(),
@@ -561,29 +582,14 @@ impl Client {
                 })),
             )
             .child(
-                p.button_with(SharedString::from(format!("revoke-{}", d.id)), if current { "Remove…" } else { "Revoke…" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ask(Confirm {
-                            title: if current {
-                                "Remove this computer from the server?".into()
-                            } else {
-                                format!("Remove {rlabel} from this server?")
-                            },
-                            detail: if current {
-                                "PodList forgets this server's credential and returns to the welcome screen. This computer's copy of the Library stays.".into()
-                            } else {
-                                "It can no longer reach this server. Its local files will remain.".into()
-                            },
-                            button: if current { "Remove" } else { "Revoke" },
-                            action: "devices",
-                            id: "revoke".into(),
-                            value: rid.clone(),
-                            number: 0.,
-                            done: String::new(),
-                            undoable: false,
-                        });
-                        cx.notify();
-                    })),
+                p.button_with(
+                    SharedString::from(format!("revoke-{}", d.id)),
+                    if current { "Remove…" } else { "Revoke…" },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ask(revoke(rid.clone(), (!current).then_some(rlabel.as_str())));
+                    cx.notify();
+                })),
             )
     }
 
@@ -591,11 +597,9 @@ impl Client {
         let p = self.colors;
         let d = &self.connection.devices;
         let now = now_ms();
-        let Some(invite) = d
-            .invite
-            .as_ref()
-            .filter(|i| expiry(i.expires, now).is_some())
-        else {
+        let invite = d.invite.as_ref();
+        let countdown = invite.and_then(|i| expiry(i.expires, now));
+        let Some((invite, countdown)) = invite.zip(countdown) else {
             let admin = self.connection.invite_admin;
             let choice = |id: &'static str, label: &'static str, value: bool| {
                 p.button_with(id, label)
@@ -616,7 +620,7 @@ impl Client {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(self.note("Create a one-use link, then open it on the new device or paste it into PodList there."))
+                .child(note(p, "Create a one-use link, then open it on the new device or paste it into PodList there."))
                 .child(
                     div()
                         .flex()
@@ -672,11 +676,14 @@ impl Client {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(self.note(if invite.admin {
-                        "Administrator link"
-                    } else {
-                        "Standard link"
-                    }))
+                    .child(note(
+                        p,
+                        if invite.admin {
+                            "Administrator link"
+                        } else {
+                            "Standard link"
+                        },
+                    ))
                     .child(
                         div()
                             .id("invite-code")
@@ -693,7 +700,7 @@ impl Client {
                             .role(Role::Timer)
                             .text_size(p.small())
                             .text_color(rgb(p.secondary))
-                            .child(expiry(invite.expires, now).unwrap_or_default()),
+                            .child(countdown),
                     )
                     .child(
                         div()
@@ -852,7 +859,7 @@ impl Client {
             body = body.child(self.section("Recovery"));
             if d.recovery_code.is_empty() {
                 body = body
-                    .child(self.note("A recovery code lets you regain access if every administrator device is lost."))
+                    .child(note(p, "A recovery code lets you regain access if every administrator device is lost."))
                     .child(div().flex().child(p.button_with("recovery", "Generate Recovery Code…").on_click(
                         cx.listener(|this, _, _, cx| {
                             this.ask(Confirm {
@@ -892,30 +899,19 @@ impl Client {
                             },
                         ))),
                 );
-                body = body.child(self.note("Shown once. It closes with this window."));
+                body = body.child(note(p, "Shown once. It closes with this window."));
             }
-        } else if d.device.is_some() {
-            let id = d
-                .device
-                .as_ref()
-                .map(|me| me.id.clone())
-                .unwrap_or_default();
-            body = body.child(div().flex().child(p.button_with("remove-self", "Remove This Computer…").on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.ask(Confirm {
-                        title: "Remove this computer from the server?".into(),
-                        detail: "PodList forgets this server's credential and returns to the welcome screen. This computer's copy of the Library stays.".into(),
-                        button: "Remove",
-                        action: "devices",
-                        id: "revoke".into(),
-                        value: id.clone(),
-                        number: 0.,
-                        done: String::new(),
-                        undoable: false,
-                    });
-                    cx.notify();
-                }),
-            )));
+        } else if let Some(device) = &d.device {
+            let id = device.id.clone();
+            body = body.child(
+                div().flex().child(
+                    p.button_with("remove-self", "Remove This Computer…")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ask(revoke(id.clone(), None));
+                            cx.notify();
+                        })),
+                ),
+            );
         }
         body = body.child(
             div()

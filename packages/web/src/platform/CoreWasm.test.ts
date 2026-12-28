@@ -3,6 +3,7 @@ import {
   Mentions,
   Opml,
   PlaybackSettings,
+  Protocol,
   State,
   Units,
   ViewQuery
@@ -14,7 +15,7 @@ describe("CoreWasm (podlist-core compiled to wasm32-unknown-unknown)", () => {
   it("loads core.wasm and matches @podlist/domain across core operations", async () => {
     const core = await initCoreWasm()
 
-    expect(core.version().protocolVersion).toBe(13)
+    expect(core.version().protocolVersion).toBe(Protocol.version)
 
     // Mentions Unicode 17.0.0 folding parity
     for (const sample of ["Café Résumé", "Straße", "PODLIST 2026"]) {
@@ -81,6 +82,7 @@ describe("CoreWasm (podlist-core compiled to wasm32-unknown-unknown)", () => {
     )
 
     // Protocol version rules
+    expect(core.minimumProtocolVersion("FinishEntry")).toBe(14)
     expect(core.minimumProtocolVersion("SetAudioSettings")).toBe(12)
     expect(core.minimumProtocolVersion("UnknownOp")).toBeNull()
     expect(core.requiredProtocolVersion(["SetAudioSettings"])).toBe(12)

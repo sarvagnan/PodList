@@ -54,6 +54,7 @@ proptest! {
             clear_on_played: true,
             entries: Vec::new(),
             cursor: None,
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,

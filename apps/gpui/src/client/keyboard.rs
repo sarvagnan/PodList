@@ -44,6 +44,16 @@ impl ListKeys {
 }
 
 impl Client {
+    pub(super) fn list_keys_enabled(&self) -> bool {
+        self.page.is_none()
+            && !self.expanded
+            && !self.timeline_tab
+            && !self.sidebar_sheet
+            && !self.menu
+            && (self.three_pane() || !self.inspector_visible())
+            && self.docked().is_none()
+    }
+
     pub(super) fn title_match(
         &mut self,
         generation: u64,
@@ -75,13 +85,7 @@ impl Client {
         let Some(selected) = self.selected else {
             return false;
         };
-        if self.page.is_some()
-            || self.expanded
-            || self.timeline_tab
-            || self.sidebar_sheet
-            || self.menu
-            || (!self.three_pane() && self.inspector_visible())
-            || self.docked().is_some()
+        if !self.list_keys_enabled()
             || k.modifiers.alt
             || k.modifiers.control
             || k.modifiers.platform

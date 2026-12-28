@@ -76,6 +76,7 @@ export function mapBringOver(
   const rewrite = (change: Operation.Change): Operation.Change => {
     switch (change._tag) {
       case "AddEntry":
+      case "FinishEntry":
       case "RemoveEntry":
         return { ...change, playlistId: p(change.playlistId), episodeId: e(change.episodeId) }
       case "MoveEntry":

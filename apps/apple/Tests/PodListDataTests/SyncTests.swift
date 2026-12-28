@@ -109,7 +109,7 @@ private func episode() -> Episode {
     #expect(try await db.loadState().trash?.isEmpty == true)
     #expect(try await db.outbox().last?.change == .purgePlaylist(playlistId: "p"))
     await #expect(throws: Offline.self) { try await client.requirePurgePlaylistSupport() }
-    #expect(try await db.getMeta("serverProtocolVersion") == "4")
+    #expect(try await db.getMeta("serverProtocolVersion") == "5")
     await transport.assertFinished()
 }
 
@@ -740,4 +740,38 @@ func coalescingAnHourOfPlaybackKeepsEveryTimelinePoint(intervals: [Int64]) throw
     #expect(replayed.playlists.first?.timeline == original.playlists.first?.timeline)
     #expect(replayed.playlists.first?.entries == original.playlists.first?.entries)
     #expect(replayed.listeningLog == original.listeningLog)
+}
+
+@Test func playbackFinishWaitsForV14BeforeEnqueueAndAgainBeforeSending() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    let initial = try await db.ensureState()
+    try await db.setMeta("registered", "true")
+    try await db.setMeta("serverProtocolVersion", "13")
+    let batch: [Change] = [.addEntry(playlistId: defaultPlaylistId, episodeId: "e", placement: .last),
+                           .finishEntry(episodeId: "e", playlistId: defaultPlaylistId)]
+    await #expect(throws: ServerVersionRequired(minimum: 14)) { try await db.recordAll(batch, at: 1) }
+    #expect(try await db.loadState() == initial)
+    #expect(try await db.outbox().isEmpty)
+
+    try await db.setMeta("serverProtocolVersion", "14")
+    let transport = try ScriptedTransport([
+        Step("/api/health", .offline),
+        Step("/api/health", .text(#"{"status":"ok","protocolVersion":13}"#)),
+        Step("/api/library/changes?since=0", library(0)),
+        Step("/api/health", .text(#"{"status":"ok","protocolVersion":14}"#)),
+        Step("/api/sync/push", .text(#"{"cursor":2,"accepted":2}"#)),
+        Step("/api/sync/pull?since=0", pull(2, snapshot: batch.reduce(initial) { StateRules.apply($0, change: $1, at: 1) })),
+        Step("/api/library/changes?since=0", library(0))
+    ])
+    let client = SyncClient(db: db, transport: transport)
+    await #expect(throws: Offline.self) { try await client.health() }
+    let pending = try await db.recordAll(batch, at: 1)
+    await #expect(throws: SyncCompatibilityFailure.self) { try await client.sync() }
+    #expect(try await db.outbox() == pending)
+    #expect(try await db.getMeta("userCursor") == nil)
+    await client.retry()
+    try await client.sync()
+    #expect(try await db.outbox().isEmpty)
+    #expect(try await db.loadState().playlists[0].history.map(\.episodeId) == ["e"])
+    await transport.assertFinished()
 }

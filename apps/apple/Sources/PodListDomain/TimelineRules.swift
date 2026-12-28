@@ -11,6 +11,7 @@ public enum TimelineRules {
               !playlist.timeline.contains(where: { $0.episodeId == episodeId && abs(Double($0.at) - Double(at)) < Double(spacingMillis) }) else { return playlist }
         var next = playlist
         next.timeline = (playlist.timeline.filter { $0.at >= newest - retentionMillis } + [TimelinePoint(at: at, episodeId: episodeId, position: position)]).sorted { $0.at < $1.at }
+        PlayedRules.pruneHistory(&next)
         return next
     }
 

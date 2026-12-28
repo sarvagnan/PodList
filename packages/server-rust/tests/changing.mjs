@@ -19,6 +19,7 @@ import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { setTimeout as wait } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { freePort, spawnServer, waitForHealth } from "./server.mjs"
 
 const { positionals, values: options } = parseArgs({
   allowPositionals: true,
@@ -31,7 +32,6 @@ const { positionals, values: options } = parseArgs({
   }
 })
 const importer = resolve(positionals[0])
-const binary = resolve(import.meta.dirname, "../target/release/podlist-server")
 const PAGE = 500
 
 /** Numbers that only depend on what they are for, whatever happened before. */
@@ -106,26 +106,11 @@ class Server {
   }
 
   async start() {
-    const probe = await listen(() => {})
-    this.port = probe.port
-    await new Promise((closed) => probe.server.close(closed))
-    this.child = spawn(binary, [], {
-      env: {
-        HOST: "127.0.0.1",
-        PORT: String(this.port),
-        DATABASE_PATH: this.db,
-        PODLIST_LOG: "quiet"
-      },
-      stdio: ["ignore", "ignore", "pipe"]
-    })
+    this.port = await freePort()
+    this.child = spawnServer({ port: this.port, db: this.db, stderr: "pipe" })
     this.child.stderr.setEncoding("utf8").on("data", (text) => (this.said += text))
     this.exited = once(this.child, "exit")
-    for (let i = 0; ; i++) {
-      const up = await fetch(`http://127.0.0.1:${this.port}/api/health`).catch(() => null)
-      if (up?.ok) return
-      assert(i < 400 && this.child.exitCode === null, "server did not start")
-      await wait(25)
-    }
+    await waitForHealth(this.child, this.port)
   }
 
   async stop(signal = "SIGTERM") {
@@ -156,9 +141,8 @@ class Server {
     const code = readFileSync(this.db + ".access.setup", "utf8").trim()
     const paired = await this.call("POST", "/access", { action: "pair", native: true, code })
     this.token = paired.token
-    const access = new DatabaseSync(this.db + ".access", { readOnly: true })
-    this.id = String(access.prepare("SELECT value FROM config WHERE id='id'").get().value)
-    access.close()
+    assert.ok(paired.serverId, "pairing must return the server ID")
+    this.id = paired.serverId
     this.subscribed = new Map()
     for (let p = 0; p < podcasts; p++) await this.subscribe(this.feeds.add(episodes, r))
     for (let n = 0; n < podcasts * 5; n++) await this.edit(r)

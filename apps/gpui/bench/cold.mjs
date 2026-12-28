@@ -16,15 +16,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import {
-  appendFileSync,
-  constants,
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync
-} from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { Agent, createServer, request } from "node:http"
 import { loadavg } from "node:os"
 import { join, resolve } from "node:path"
@@ -33,6 +25,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { silentMp3 } from "../../../packages/web/ui-flows/demo.mjs"
+import { clone, cloneAccess, freePort, serverEnv, waitForServer } from "./benchmark-server.mjs"
 
 const { positionals, values: options } = parseArgs({
   allowPositionals: true,
@@ -103,41 +96,21 @@ process.on("exit", () => {
 })
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1))
 
-const clone = (from, to) => copyFileSync(from, to, constants.COPYFILE_FICLONE)
 const keep = (from, to) => {
   const db = new DatabaseSync(from)
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
   db.close()
   clone(from, to)
 }
-const freePort = async () => {
-  const probe = createServer().listen(0, "127.0.0.1")
-  await new Promise((done) => probe.on("listening", done))
-  const { port } = probe.address()
-  await new Promise((done) => probe.close(done))
-  return port
-}
 
 async function serve(dir, port) {
   const db = join(dir, "server.db")
-  // A fresh copy of the access database makes the setup code usable again.
-  for (const suffix of [".access", ".access.setup"]) clone(fixture + suffix, db + suffix)
-  const child = start(
-    server,
-    { HOST: "127.0.0.1", PORT: String(port), DATABASE_PATH: db, PODLIST_LOG: "quiet" },
-    "ignore"
-  )
+  cloneAccess(fixture, db)
+  const child = start(server, serverEnv(db, port), "ignore")
   const code = readFileSync(db + ".access.setup", "utf8").trim()
   const serverId = read(fixture + ".access", "SELECT value FROM config WHERE id='id'")
-  for (let i = 0; ; i++) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/api/access`)
-      return { child, link: `/devices#pair=${code}&server=${String(serverId)}` }
-    } catch (error) {
-      assert(i < 1200 && child.exitCode === null, `server did not start: ${String(error)}`)
-      await delay(50)
-    }
-  }
+  await waitForServer(child, port)
+  return { child, link: `/devices#pair=${code}&server=${String(serverId)}` }
 }
 
 /** Counts and optionally delays requests, on the address the client pairs with. */

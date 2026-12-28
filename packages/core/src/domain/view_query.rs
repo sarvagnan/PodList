@@ -2,17 +2,19 @@
 
 use super::mentions;
 use super::types::{PlayedFilter, PodcastFilterMode, PublishedFilter, ViewFilter, ViewSort};
+use serde::{Deserialize, Serialize};
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum SqlParam {
     Text(String),
     Int(i64),
     Float(f64),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CompiledQuery {
     pub sql: String,
     pub params: Vec<SqlParam>,
@@ -24,7 +26,7 @@ pub struct CompileOptions {
     pub all_subscribed: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ViewQueryInput {
     pub filter: ViewFilter,
     pub sort: ViewSort,

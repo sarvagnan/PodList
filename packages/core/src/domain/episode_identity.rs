@@ -122,3 +122,44 @@ impl<'a, T: HasEpisodeIdentity> EpisodeCandidateIndex<'a, T> {
         result
     }
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredItem {
+    id: String,
+    #[serde(flatten)]
+    identity: EpisodeIdentity,
+}
+impl HasEpisodeIdentity for StoredItem {
+    fn guid(&self) -> &str {
+        &self.identity.guid
+    }
+    fn audio_url(&self) -> &str {
+        &self.identity.audio_url
+    }
+    fn title(&self) -> &str {
+        &self.identity.title
+    }
+    fn published(&self) -> i64 {
+        self.identity.published
+    }
+}
+
+/// Resolve each incoming item independently. Only a complete feed can confirm
+/// that an old GUID has disappeared and enable a fallback match.
+pub fn match_episodes<'a>(
+    incoming: &[EpisodeIdentity],
+    stored: &'a [StoredItem],
+    complete_feed: bool,
+) -> Vec<Option<&'a str>> {
+    let guids: Option<HashSet<String>> =
+        complete_feed.then(|| incoming.iter().map(|e| e.guid.clone()).collect());
+    let index = EpisodeCandidateIndex::new(stored);
+    incoming
+        .iter()
+        .map(|ep| {
+            let cands = index.candidates(ep);
+            match_episode(ep, cands, guids.as_ref()).map(|m| m.id.as_str())
+        })
+        .collect()
+}

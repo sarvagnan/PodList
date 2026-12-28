@@ -515,33 +515,17 @@ enum PlaybackShowNotes {
             if isWordOrColonASCII(b) || b == 0x2E || b == 0x2F || b == 0x40 || b == 0x2D { return false }
             return true
         }
-        var start = byteIndex &- 1
-        while start > 0 && (base[start] & 0xC0) == 0x80 { start &-= 1 }
-        guard let decoded = decodeUTF8Scalar(base, at: start, count: byteIndex) else { return true }
-        return !isUnicodeWordOrColon(decoded.scalar)
+        return !isWordOrColonBefore(base, byteIndex: byteIndex)
     }
 
-    /// Scans a URL starting at `urlStart` (content beginning at `scanFrom`) in O(L) time, stopping at
+    /// Scans URL content after its prefix in O(L) time, stopping at
     /// ASCII terminators or Unicode whitespace (including NBSP), and trimming trailing punctuation
     /// and unbalanced closing brackets in a single pass.
-    private static func scanURLBounds(_ base: UnsafePointer<UInt8>, count n: Int, urlStart: Int, scanFrom: Int) -> Int {
+    private static func scanURLBounds(_ base: UnsafePointer<UInt8>, count n: Int, scanFrom: Int) -> Int {
         var end = scanFrom
         var parensOpen = 0, parensClose = 0
         var bracketsOpen = 0, bracketsClose = 0
         var bracesOpen = 0, bracesClose = 0
-        var k = urlStart
-        while k < scanFrom {
-            switch base[k] {
-            case 0x28: parensOpen &+= 1
-            case 0x29: parensClose &+= 1
-            case 0x5B: bracketsOpen &+= 1
-            case 0x5D: bracketsClose &+= 1
-            case 0x7B: bracesOpen &+= 1
-            case 0x7D: bracesClose &+= 1
-            default: break
-            }
-            k &+= 1
-        }
         while end < n {
             let b = base[end]
             if b < 0x80 {
@@ -627,7 +611,7 @@ enum PlaybackShowNotes {
                    (base[i &+ 2] | 0x20) == 0x77,
                    base[i &+ 3] == 0x2E,
                    isBareWWWBoundaryBefore(base, byteIndex: i) {
-                    let end = scanURLBounds(base, count: n, urlStart: i, scanFrom: i &+ 4)
+                    let end = scanURLBounds(base, count: n, scanFrom: i &+ 4)
                     if end > i &+ 4 {
                         let candidate = String(decoding: UnsafeBufferPointer(start: base.advanced(by: i), count: end &- i), as: UTF8.self)
                         if let url = ShareLinks.web("https://" + candidate) {
@@ -659,7 +643,7 @@ enum PlaybackShowNotes {
                         urlStart = i &- 4
                     }
                     if urlStart >= 0, matches.last.map({ $0.1 <= urlStart }) ?? true {
-                        let end = scanURLBounds(base, count: n, urlStart: urlStart, scanFrom: i &+ 3)
+                        let end = scanURLBounds(base, count: n, scanFrom: i &+ 3)
                         if end > i &+ 3 {
                             let candidate = String(decoding: UnsafeBufferPointer(start: base.advanced(by: urlStart), count: end &- urlStart), as: UTF8.self)
                             if let url = ShareLinks.web(candidate) {
@@ -677,16 +661,14 @@ enum PlaybackShowNotes {
                         // Scan 1..3 minute digits backwards from i
                         var mStart = i
                         while mStart > 0 && (i &- mStart) < 3 && isDigit(base[mStart &- 1]) { mStart &-= 1 }
-                        let mLen = i &- mStart
-                        if mLen >= 1 && mLen <= 3 {
+                        if mStart < i {
                             var tsStart = mStart
                             var h = 0
                             if mStart >= 2 && base[mStart &- 1] == 0x3A {
                                 let colonPos = mStart &- 1
                                 var hStart = colonPos
                                 while hStart > 0 && (colonPos &- hStart) < 3 && isDigit(base[hStart &- 1]) { hStart &-= 1 }
-                                let hLen = colonPos &- hStart
-                                if hLen >= 1 && hLen <= 3 && !isWordOrColonBefore(base, byteIndex: hStart) {
+                                if hStart < colonPos && !isWordOrColonBefore(base, byteIndex: hStart) {
                                     tsStart = hStart
                                     var k = hStart
                                     while k < colonPos { h = h &* 10 &+ Int(base[k] &- 0x30); k &+= 1 }

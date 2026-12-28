@@ -37,12 +37,6 @@ struct OPMLImportContent: SwiftUI.View {
             if let error = editor.error { Text(error).foregroundStyle(Color.podListError) }
             if !editor.importFailed.isEmpty { Button("Retry Failed Imports", action: retryImport).disabled(editor.busy) }
         }
-        .focusedSceneValue(\.podListImportActions, MenuActionContext(actions: [
-            .importSelection: editor.importReady && editor.importTotal > 0 ? startImport : nil,
-            .chooseFile: editor.importReady || !editor.busy ? choose : nil,
-            .cancelImport: editor.busy && !editor.importCancellationRequested ? { editor.cancelImport() } : nil,
-            .retryImport: !editor.importFailed.isEmpty && !editor.busy ? retryImport : nil
-        ].compactMapValues { $0 }))
     }
     private func startImport() { EditOrigin.$current.withValue(origin) { editor.startImport() } }
     private func retryImport() { EditOrigin.start(origin) { await editor.retryImport() } }
@@ -63,9 +57,6 @@ struct OPMLImportProgress: SwiftUI.View {
             Button(editor.importCancellationRequested ? "Cancelling after Current Podcast…" : "Cancel Import") { editor.cancelImport() }
                 .disabled(editor.importCancellationRequested)
         }
-        .focusedSceneValue(\.podListImportActions, MenuActionContext(actions: [
-            .cancelImport: editor.importCancellationRequested ? nil : { editor.cancelImport() }
-        ].compactMapValues { $0 }))
     }
 }
 #endif

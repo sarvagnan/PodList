@@ -11,21 +11,11 @@ import Testing
 @Suite("Rolling a Library back from Rust to Swift")
 struct RustUpgradeRollbackTests {
     typealias Profile = RustUpgradeProfile
-    typealias Handoff = RustUpgradeHandoff
+    typealias Handoff = SharedLibraryHandoff
     private struct Interrupted: Error {}
 
     private static let evening = "evening"
     private static let longNotes = String(repeating: "Nové poznámky o čaji. ", count: 400) + "Tamarind"
-
-    private static func populated(standalone: Bool) async throws -> Profile {
-        let profile = try Profile(standalone: standalone)
-        try await profile.populate()
-        try relaunch(profile)
-        return profile
-    }
-
-    /// Swift notes how far it has checked `local_operation` when it opens a Library. Comparisons start after that.
-    private static func relaunch(_ profile: Profile) throws { _ = try profile.openSwift() }
 
     /// Handing the copy back to Rust writes `nativeProfile` again, on another row.
     private static func lentContents(_ profile: Profile) throws -> RustUpgradeContents {
@@ -76,7 +66,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("Taking back an unedited Library leaves Swift's rows, packed notes and search index as they were", arguments: [false, true])
     func unchanged(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.relaunched(standalone: standalone)
         let before = try profile.contents()
         let (confirmed, cursor) = try await { let db = try profile.openSwift(); return try await (db.confirmedState(), db.userCursor()) }()
         try profile.handoff.lend()
@@ -99,7 +89,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("A paired Library keeps Rust's edits, sync and Downloads, and Swift syncs on from there")
     func pairedChanges() async throws {
-        let profile = try await Self.populated(standalone: false)
+        let profile = try await Profile.relaunched(standalone: false)
         let before = try profile.contents()
         let pending = try await profile.openSwift().outbox()
         try profile.handoff.lend()
@@ -183,7 +173,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("A standalone Library keeps Rust's edits and feeds, and can then be brought over to a server")
     func standaloneChanges() async throws {
-        let profile = try await Self.populated(standalone: true)
+        let profile = try await Profile.relaunched(standalone: true)
         let before = try profile.contents()
         try profile.handoff.lend()
         try Self.edit(profile)
@@ -242,7 +232,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("A Library can be lent again, and neither step repeats itself", arguments: [false, true])
     func again(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.relaunched(standalone: standalone)
         for _ in 0..<2 {
             try profile.handoff.lend()
             try Self.edit(profile)
@@ -265,7 +255,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("Lending that fails or crashes leaves Swift's Library alone, and can be repeated", arguments: Handoff.LendStep.allCases)
     func interruptedLoan(at step: Handoff.LendStep) async throws {
-        let profile = try await Self.populated(standalone: false)
+        let profile = try await Profile.relaunched(standalone: false)
         let before = try profile.contents(), state = try await profile.openSwift().loadState()
         var crashed: Profile?
         var handoff = profile.handoff
@@ -313,7 +303,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("A full disk stops the conversion and leaves nothing behind")
     func fullDisk() async throws {
-        let profile = try await Self.populated(standalone: true)
+        let profile = try await Profile.relaunched(standalone: true)
         let before = try profile.contents()
         let error = #expect(throws: DatabaseFailure.self) {
             try profile.handoff.lend { step, storage in
@@ -327,14 +317,14 @@ struct RustUpgradeRollbackTests {
 
     @Test("Taking back that fails or crashes loses no edit on either side", arguments: Handoff.ReturnStep.allCases, [false, true])
     func interruptedReturn(at step: Handoff.ReturnStep, standalone: Bool) async throws {
-        let lent = try await Self.populated(standalone: standalone)
+        let lent = try await Profile.relaunched(standalone: standalone)
         try lent.handoff.lend()
         try Self.edit(lent)
         try lent.withLent { try $0.deleteDownload(episodeId: "episode-1") }
         let (before, state) = try (Self.contents(lent), Self.rustState(lent))
         let whole = try lent.crashCopy()
         try await whole.handoff.takeBack()
-        try Self.relaunch(whole)
+        _ = try whole.openSwift()
         let expected = try Self.contents(whole)
 
         let crashed = Mutex<Profile?>(nil)
@@ -365,7 +355,7 @@ struct RustUpgradeRollbackTests {
         }
         for (profile, takeBack) in [(lent, false), (crash, true)] {
             if takeBack { try await profile.handoff.takeBack() } else { try await profile.handoff.settle() }
-            try Self.relaunch(profile)
+            _ = try profile.openSwift()
             #expect(try Self.contents(profile).changed(from: expected) == [])
             #expect(try DownloadManifest(profile.audio) == DownloadManifest(whole.audio))
             #expect(!Handoff.exists(profile.handoff.copy))
@@ -377,7 +367,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("An edit by a CoreLibrary that is still open is refused once Swift takes the Library back")
     func lateWrite() async throws {
-        let profile = try await Self.populated(standalone: false)
+        let profile = try await Profile.relaunched(standalone: false)
         try profile.handoff.lend()
         let device = try #require(try profile.lentContents().meta("deviceId"))
         let rust = try CoreLibrary.open(dbPath: profile.handoff.copy, secrets: RustUpgradeSecrets())
@@ -396,7 +386,7 @@ struct RustUpgradeRollbackTests {
 
     @Test("Lending waits for Swift to close the Library and finish a bring-over")
     func unsettled() async throws {
-        let profile = try await Self.populated(standalone: false)
+        let profile = try await Profile.relaunched(standalone: false)
         do {
             let db = try profile.openSwift()
             #expect(throws: DatabaseFailure.self) { try profile.handoff.lend() }
@@ -419,7 +409,7 @@ struct RustUpgradeRollbackTests {
         ("as a paired one", true, "INSERT INTO sync_meta VALUES ('registered', 'true')"),
     ])
     func refusedReturn(_ reason: String, standalone: Bool, damage: String) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.relaunched(standalone: standalone)
         try profile.handoff.lend()
         try Self.edit(profile)
         try SQLite(path: profile.handoff.copy).execute(damage)

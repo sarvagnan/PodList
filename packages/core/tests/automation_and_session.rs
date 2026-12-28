@@ -1,4 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "support/events.rs"]
+mod events;
+
+use events::wait_for_event;
 use podlist_core::automation::{PROTOCOL_VERSION, bridge_stdio, handle_jsonrpc_line, tool_catalog};
 use podlist_core::domain::types::ResolvedAudioSettings;
 use podlist_core::playback::{AudioDecoder, AudioInput};
@@ -7,23 +11,6 @@ use podlist_core::session::{
 };
 use serde_json::{Value, json};
 use std::io::Cursor;
-use std::time::{Duration, Instant};
-
-fn wait_for_event(
-    rx: &async_channel::Receiver<Event>,
-    mut pred: impl FnMut(&Event) -> bool,
-) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(evt) = rx.try_recv()
-            && pred(&evt)
-        {
-            return evt;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for event");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
 
 #[test]
 fn mcp_handler_enforces_2026_07_28_and_lists_16_tools() {

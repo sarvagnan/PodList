@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react"
 import { State } from "@podlist/domain"
 import { Option } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
+import { useMemo } from "react"
 import { nextLastTargetAtom } from "./episodeActions.ts"
 import { shownAtom, workedAtom } from "./playing.ts"
 import { stateAtom, syncStatusAtom } from "./runtime.ts"
@@ -80,14 +81,6 @@ export const useShownValue = <A>(select: (shown: ReturnType<typeof useShown>) =>
 export const usePlayingPlaylistId = () =>
   useNowPlayingValue((now) => (now?.playing ? now.playlistId : null))
 
-/** "Playing" or "Paused" for the Active Playlist; nothing for the others. */
-export const usePlaylistStatus = (playlistId: string) => {
-  const isActive = useAppStateValue((state) => state?.activePlaylistId === playlistId)
-  const playingPlaylistId = usePlayingPlaylistId()
-  if (!isActive) return null
-  return playingPlaylistId === playlistId ? "Playing" : "Paused"
-}
-
 /** The Playlist that Next and Last add to: the one chosen, else the Active one. */
 export function nextLastPlaylist(state: ReturnType<typeof useAppState>, chosen: string | null) {
   return (
@@ -103,5 +96,29 @@ export function useNextLastTarget() {
 /** Edits wait for State and a reachable server. */
 export const useCanEdit = () => {
   const status = AsyncResult.getOrElse(useAtomValue(syncStatusAtom), () => null)
-  return status?.writable === undefined ? true : status.ready && status.writable
+  return status?.ready === true && status.writable !== false
+}
+
+export function useShownQueue(current: ReturnType<typeof useShown>) {
+  const currentPlaylistId = current?.playlistId
+  const currentEpisodeId = current?.episodeId
+  const playlistName = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? null
+      : (state?.playlists.find((p) => p.id === currentPlaylistId)?.name ?? null)
+  )
+  const playlistEntries = useAppStateValue((state) =>
+    currentPlaylistId === undefined
+      ? undefined
+      : state?.playlists.find((item) => item.id === currentPlaylistId)?.entries
+  )
+  const queued = useMemo(() => {
+    if (playlistEntries === undefined || currentEpisodeId === undefined) return 0
+    return (
+      playlistEntries.length -
+      1 -
+      playlistEntries.findIndex((e) => e.episodeId === currentEpisodeId)
+    )
+  }, [playlistEntries, currentEpisodeId])
+  return { playlistName, queued }
 }

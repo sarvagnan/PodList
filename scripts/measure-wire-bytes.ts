@@ -20,13 +20,12 @@ import { createServer as createNetServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { deflateSync, gzipSync } from "node:zlib"
+import { crc32, deflateSync, gzipSync } from "node:zlib"
 
 type ProfileName = "baseline" | "gzip" | "br"
 
 interface Profile {
   readonly name: ProfileName
-  readonly label: string
   readonly acceptEncoding?: string
   readonly compressRequestBody: boolean
 }
@@ -50,13 +49,12 @@ const args = new Set(process.argv.slice(2))
 const noCompressionOnly = args.has("--no-compression")
 const jsonOutput = args.has("--json")
 
-const profiles: ReadonlyArray<Profile> = noCompressionOnly
-  ? [{ name: "baseline", label: "Baseline (uncompressed)", compressRequestBody: false }]
-  : [
-      { name: "baseline", label: "Baseline", compressRequestBody: false },
-      { name: "gzip", label: "gzip", acceptEncoding: "gzip", compressRequestBody: true },
-      { name: "br", label: "br", acceptEncoding: "br", compressRequestBody: true }
-    ]
+const allProfiles: ReadonlyArray<Profile> = [
+  { name: "baseline", compressRequestBody: false },
+  { name: "gzip", acceptEncoding: "gzip", compressRequestBody: true },
+  { name: "br", acceptEncoding: "br", compressRequestBody: true }
+]
+const profiles = noCompressionOnly ? allProfiles.slice(0, 1) : allProfiles
 
 const repoRoot = resolve(import.meta.dirname, "..")
 const serverEntry = join(repoRoot, "packages/web/ui-flows/demo-server.mjs")
@@ -66,24 +64,6 @@ const hasWebDist = existsSync(join(webDistDir, "index.html"))
 // ---------------------------------------------------------------------------
 // Deterministic realistic fixtures (pure Node built-ins, zero external deps)
 // ---------------------------------------------------------------------------
-
-const crcTable = (() => {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i++) {
-    let c = i
-    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    table[i] = c >>> 0
-  }
-  return table
-})()
-
-const crc32 = (buf: Uint8Array): number => {
-  let c = 0xffffffff
-  for (let i = 0; i < buf.length; i++) {
-    c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8)
-  }
-  return (c ^ 0xffffffff) >>> 0
-}
 
 const pngChunk = (type: string, data: Uint8Array): Buffer => {
   const header = Buffer.alloc(8)
@@ -754,14 +734,6 @@ const main = async () => {
     const seeded = await seedDatabase(dbPath, serverOrigin, upstream.origin)
 
     const rows: Array<RowResult> = []
-    const recordRow = (
-      category: string,
-      workload: string,
-      bytes: Record<ProfileName, number>,
-      encoding: Partial<Record<ProfileName, string>> = {}
-    ) => {
-      rows.push({ category, workload, bytes, encoding })
-    }
 
     const measureAllProfiles = async (
       category: string,
@@ -776,7 +748,7 @@ const main = async () => {
         bytes[profile.name] = result.bytes
         if (result.encoding !== undefined) encoding[profile.name] = result.encoding
       }
-      recordRow(category, workload, bytes, encoding)
+      rows.push({ category, workload, bytes, encoding })
     }
 
     // 1) API reads

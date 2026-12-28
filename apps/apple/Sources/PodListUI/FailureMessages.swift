@@ -4,7 +4,7 @@ import PodListData
 
 /// Only authored recovery copy crosses the UI boundary. Diagnostics stay in the log.
 enum FailureOperation: CaseIterable {
-    case action, playlistEdit, undo, redo, playback, download, removeDownload, downloadRules, bringOver, automationStart, automationStop, cliStart, cliStop
+    case action, playlistEdit, undo, redo, playEpisode, playback, download, removeDownload, downloadRules, bringOver, automationStart, automationStop, cliStart, cliStop
 
     var message: String {
         switch self {
@@ -12,6 +12,7 @@ enum FailureOperation: CaseIterable {
         case .playlistEdit: "Could not save the Playlist change. Try again."
         case .undo: "Could not undo the change. Try again."
         case .redo: "Could not redo the change. Try again."
+        case .playEpisode: "Could not start that Episode. Choose it again."
         case .playback: "Playback could not continue. Retry playback. If it keeps failing, reopen PodList."
         case .download: "Could not download the Episode. Check your connection and retry."
         case .removeDownload: "Could not remove the download. Try again. If it keeps failing, reopen PodList."
@@ -28,7 +29,7 @@ enum FailureOperation: CaseIterable {
 /// Validation produced by our own UI, rather than a server, parser or database diagnostic.
 struct FormFailure: Error { let message: String }
 
-extension LibraryMessages {
+public enum LibraryMessages {
     private static let logger = Logger(subsystem: "app.podlist", category: "Failures")
     static func log(_ error: any Error, operation: String) {
         logDetails(String(reflecting: error), operation: operation)
@@ -50,6 +51,7 @@ extension LibraryMessages {
     static func failure(_ error: any Error, operation: FailureOperation) -> String {
         log(error, operation: String(describing: operation))
         if let compatibility = error as? SyncCompatibilityFailure { return compatibility.message }
+        if let required = error as? ServerVersionRequired { return required.description }
         if case LocalDatabase.RestoreFailure.noLongerInTrash = error { return "This Playlist is no longer in Trash." }
         // Preserve actionable form validation and explicit compatibility guidance.
         if operation == .playlistEdit || operation == .action, let message = validation(error) { return message }
@@ -74,7 +76,7 @@ extension LibraryMessages {
             return nil
         }
     }
-    static func libraryFailure(_ error: any Error) -> String {
+    public static func failure(_ error: any Error) -> String {
         log(error, operation: "Library action")
         if let compatibility = error as? SyncCompatibilityFailure { return compatibility.message }
         if let message = validation(error) { return message }

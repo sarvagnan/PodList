@@ -8,9 +8,9 @@ pub use podlist_core::session::{
     local_action_label,
 };
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
-static BACKEND: OnceLock<Arc<dyn SessionBackend>> = OnceLock::new();
+static BACKEND: OnceLock<RustSession> = OnceLock::new();
 static EARLY_COMMANDS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
 
 pub fn open(window: &gpui::Window, cx: &mut gpui::App) -> async_channel::Receiver<Event> {
@@ -28,9 +28,8 @@ pub fn open(window: &gpui::Window, cx: &mut gpui::App) -> async_channel::Receive
         None
     };
     let opened = RustSession::open_with_media_window(hwnd);
-    let backend: Arc<dyn SessionBackend> = Arc::new(opened.backend);
     // Load the selected Library before acting on early Finder or launcher events.
-    let _ = BACKEND.set(Arc::clone(&backend));
+    let backend = BACKEND.get_or_init(|| opened.backend);
     send("start", "", "", 0.);
     let prefs = super::prefs::Prefs::load();
     if prefs.own_play != Default::default()
@@ -96,6 +95,18 @@ pub fn set_lookahead(on: bool) {
     send("lookahead", "", "", f64::from(on));
 }
 
+// Headless windows have no session. Keep their commands local to each test
+// instead of accumulating them in the process-wide startup queue.
+#[cfg(all(test, feature = "capture", debug_assertions))]
+thread_local! {
+    static COMMANDS: std::cell::RefCell<Vec<Command>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(all(test, feature = "capture", debug_assertions))]
+pub(super) fn commands() -> Vec<Command> {
+    COMMANDS.with(|commands| commands.take())
+}
+
 pub fn send(action: &str, id: &str, value: &str, number: f64) {
     // Render-only fixtures supply snapshots and notes directly. A response from
     // the empty session would replace them between layout and Metal readback.
@@ -106,8 +117,13 @@ pub fn send(action: &str, id: &str, value: &str, number: f64) {
     let command = Command::new(action, id, value, number);
     if let Some(backend) = BACKEND.get() {
         backend.send(command);
-    } else if let Ok(mut queue) = EARLY_COMMANDS.lock() {
-        queue.push(command);
+    } else {
+        #[cfg(all(test, feature = "capture", debug_assertions))]
+        COMMANDS.with(|commands| commands.borrow_mut().push(command));
+        #[cfg(not(all(test, feature = "capture", debug_assertions)))]
+        if let Ok(mut queue) = EARLY_COMMANDS.lock() {
+            queue.push(command);
+        }
     }
 }
 

@@ -98,15 +98,6 @@ fn cursors(db: &Connection) -> Result<Cursors> {
     )?)
 }
 
-// One serialized SQLite connection, like the Node server. Don't block Tokio workers.
-// Catalogue pages and reads by position have connections of their own.
-async fn run(
-    app: Shared,
-    job: impl FnOnce(&mut Server) -> Result<Response> + Send + 'static,
-) -> Result<Response> {
-    query(app, job).await
-}
-
 use axum::routing::delete;
 use serde_json::Value;
 use std::{collections::HashMap, net::SocketAddr, sync::LazyLock, time::Duration};
@@ -148,6 +139,8 @@ fn decode<T: serde::de::DeserializeOwned>(name: &str, v: Value) -> Result<T> {
     }
     serde_json::from_value(v).map_err(|_| bad())
 }
+// One serialized SQLite connection, like the Node server. Don't block Tokio workers.
+// Catalogue pages and reads by position have connections of their own.
 async fn query<T: Send + 'static>(
     app: Shared,
     job: impl FnOnce(&mut Server) -> Result<T> + Send + 'static,
@@ -172,7 +165,7 @@ async fn health() -> Json<Value> {
     Json(body)
 }
 async fn revision(State(app): State<Shared>) -> Result<Response> {
-    run(app, |s| {
+    query(app, |s| {
         Ok(Json(s.announcements.visible(cursors(&s.db)?)).into_response())
     })
     .await

@@ -227,18 +227,10 @@ fn scan(audio: &Path, mut go_on: impl FnMut() -> bool) -> Option<GainMap> {
             frames += missing as u64;
         }
 
-        let channels = spec.channels.count().max(1);
         let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         samples.copy_interleaved_ref(decoded);
-        let packet = samples.samples().chunks_exact(channels);
-        let own = unit.own(packet.len(), rate);
-        let packet = packet.take(own.end).skip(own.start);
-        frames += packet.len() as u64;
-        let stereo = packet.map(|frame| match *frame {
-            [left, right, ..] => [left, right],
-            [one] => [one; 2],
-            [] => [0.0; 2],
-        });
+        let stereo = unit.stereo(samples.samples(), spec);
+        frames += stereo.len() as u64;
         if !push(&mut scan, stereo) {
             return none();
         }

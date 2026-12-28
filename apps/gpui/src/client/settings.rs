@@ -325,7 +325,7 @@ impl Client {
         let audio = |label: &'static str, active: bool, choices: AudioChoices| Choice {
             label: label.into(),
             active,
-            action: "setAudioSettings",
+            action: "patchAudioDefaults",
             value: json(&choices),
             number: 0.,
         };
@@ -386,7 +386,7 @@ impl Client {
                             "Normalize volume",
                             s.audio.normalize_volume,
                         )
-                        .on_click(move |_, _, _| send("setAudioSettings", "", &normalize, 0.)),
+                        .on_click(move |_, _, _| send("patchAudioDefaults", "", &normalize, 0.)),
                     ),
             )
             .child(self.choices("enhance-speech", "Enhance speech", speech))
@@ -394,7 +394,7 @@ impl Client {
             .child(
                 row().child(
                     self.setting_switch("mono-audio", "Mono audio", s.audio.mono_audio)
-                        .on_click(move |_, _, _| send("setAudioSettings", "", &mono, 0.)),
+                        .on_click(move |_, _, _| send("patchAudioDefaults", "", &mono, 0.)),
                 ),
             )
     }

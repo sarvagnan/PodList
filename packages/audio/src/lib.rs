@@ -2,6 +2,7 @@
 //! thread. The browser owns one instance per worklet and shares no audio memory.
 #![deny(unsafe_op_in_unsafe_fn, unused_must_use)]
 mod dsp;
+mod hybrid;
 mod render;
 mod render_ffi;
 mod time_scale;
@@ -35,10 +36,14 @@ impl StreamProcessor {
         if !(8_000..=192_000).contains(&rate) || !(1..=2).contains(&channels) {
             return None;
         }
-        Some(Self {
+        Some(Self::with_format(rate, channels))
+    }
+
+    fn with_format(rate: usize, channels: usize) -> Self {
+        Self {
             dsp: Processor::new(rate, channels),
             timing: Analysis::default(),
-        })
+        }
     }
 
     pub fn channels(&self) -> usize {
@@ -46,8 +51,7 @@ impl StreamProcessor {
     }
 
     pub fn reset(&mut self) {
-        self.dsp = Processor::new(self.dsp.rate, self.dsp.channels);
-        self.timing = Analysis::default();
+        *self = Self::with_format(self.dsp.rate, self.dsp.channels);
     }
 
     pub fn render_interleaved(&mut self, samples: &mut [f32], effects: Effects) {
@@ -62,10 +66,10 @@ impl StreamProcessor {
             return;
         }
         let len = left.len().min(right.len());
-        if let (Some(l), Some(r)) = (left.get_mut(..len), right.get_mut(..len)) {
-            for (lc, rc) in l.chunks_mut(SLICE).zip(r.chunks_mut(SLICE)) {
-                self.dsp.block(lc, Some(rc), effects);
-            }
+        let (left, _) = left.split_at_mut(len);
+        let (right, _) = right.split_at_mut(len);
+        for (l, r) in left.chunks_mut(SLICE).zip(right.chunks_mut(SLICE)) {
+            self.dsp.block(l, Some(r), effects);
         }
     }
 
@@ -85,10 +89,7 @@ impl StreamProcessor {
     }
 }
 
-struct Audio {
-    dsp: Processor,
-    timing: Analysis,
-}
+type Audio = StreamProcessor;
 
 fn effects(normalize: i32, speech: i32, mono: i32, boost: i32) -> Effects {
     Effects {
@@ -104,13 +105,10 @@ fn effects(normalize: i32, speech: i32, mono: i32, boost: i32) -> Effects {
 // Only calls across this ABI use raw pointers. DSP and timing take bounded slices.
 #[no_mangle]
 extern "C" fn pl_create(rate: i32, channels: i32) -> *mut Audio {
-    if !(8000..=192000).contains(&rate) || !(1..=2).contains(&channels) {
+    let Some(audio) = Audio::new(rate as usize, channels as usize) else {
         return std::ptr::null_mut();
-    }
-    Box::into_raw(Box::new(Audio {
-        dsp: Processor::new(rate as usize, channels as usize),
-        timing: Analysis::default(),
-    }))
+    };
+    Box::into_raw(Box::new(audio))
 }
 
 #[no_mangle]
@@ -125,8 +123,7 @@ unsafe extern "C" fn pl_destroy(a: *mut Audio) {
 #[no_mangle]
 extern "C" fn pl_reset(a: Option<&mut Audio>) {
     if let Some(a) = a {
-        a.dsp = Processor::new(a.dsp.rate, a.dsp.channels);
-        a.timing = Analysis::default();
+        a.reset();
     }
 }
 
@@ -166,15 +163,11 @@ unsafe extern "C" fn pl_render(
     // frames * stride samples under exclusive access for this call.
     let left = unsafe { slice::from_raw_parts_mut(l, count) };
     if r.is_null() {
-        for packet in left.chunks_mut(SLICE * stride) {
-            a.dsp.block(packet, None, fx);
-        }
+        a.render_interleaved(left, fx);
     } else {
         // SAFETY: planar stereo has two disjoint, equally sized planes.
         let right = unsafe { slice::from_raw_parts_mut(r, count) };
-        for (l, r) in left.chunks_mut(SLICE).zip(right.chunks_mut(SLICE)) {
-            a.dsp.block(l, Some(r), fx);
-        }
+        a.render_planar(left, right, fx);
     }
 }
 
@@ -281,7 +274,7 @@ mod wasm {
     use super::*;
     use std::cell::RefCell;
     pub(super) fn set_gain(from: f32, to: f32, frames: usize) {
-        STATE.with_borrow_mut(|w| w.audio.dsp.ramp(from, to, frames));
+        STATE.with_borrow_mut(|w| w.audio.ramp_gain(from, to, frames));
     }
     struct Worklet {
         audio: Audio,
@@ -289,16 +282,13 @@ mod wasm {
     }
     thread_local! {
         static STATE:RefCell<Worklet> = RefCell::new(Worklet {
-            audio:Audio {dsp: Processor::new(48000,2),timing:Analysis::default()},
+            audio: Audio::with_format(48_000, 2),
             pcm:[[0.0;2048];2],
         });
     }
     #[no_mangle]
     extern "C" fn configure(rate: usize) {
-        STATE.with_borrow_mut(|w| {
-            w.audio.dsp = Processor::new(rate.clamp(8000, 192000), 2);
-            w.audio.timing = Analysis::default();
-        })
+        STATE.with_borrow_mut(|w| w.audio = Audio::with_format(rate.clamp(8_000, 192_000), 2))
     }
     #[no_mangle]
     extern "C" fn reset_timing() {
@@ -324,9 +314,7 @@ mod wasm {
             let (Some(l), Some(r)) = (l.get_mut(..n), r.get_mut(..n)) else {
                 return;
             };
-            for (left, right) in l.chunks_mut(SLICE).zip(r.chunks_mut(SLICE)) {
-                w.audio.dsp.block(left, Some(right), fx);
-            }
+            w.audio.render_planar(l, r, fx);
         })
     }
     #[no_mangle]
@@ -392,7 +380,7 @@ extern "C" fn pl_scan_gains(scan: &mut Scan) -> *const f32 {
 #[no_mangle]
 extern "C" fn pl_gain(audio: Option<&mut Audio>, from: f32, to: f32, frames: i32) {
     if let Some(audio) = audio {
-        audio.dsp.ramp(from, to, frames.max(0) as usize);
+        audio.ramp_gain(from, to, frames.max(0) as usize);
     }
 }
 

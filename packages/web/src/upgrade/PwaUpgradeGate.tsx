@@ -6,7 +6,7 @@ let running: Promise<void> | undefined
 const listeners = new Set<(pending: number) => void>()
 let pendingCount: number | null = null
 
-async function runPwaUpgrade(report: (pending: number) => void) {
+export async function runPwaUpgrade(report: (pending: number) => void) {
   await withPwaCarryOverLocks(async () => {
     if (await hasLegacyPwaFiles()) {
       // Dynamically load SQLite/Effect carry-over code only for returning PWA profiles.

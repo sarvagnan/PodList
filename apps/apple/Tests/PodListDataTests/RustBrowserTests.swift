@@ -1,77 +1,30 @@
 import Foundation
 import PodListCore
+import PodListData
+import ProtocolTestSupport
 import Testing
 
-/// A protocol 12 server on 127.0.0.1. Searches for `held` wait until `release`.
+/// A loopback server. Searches matching `hold(text)` wait until `hold(nil)`.
 private final class LibraryServer: @unchecked Sendable {
     static let count = 700, pageSize = 500
-    private let listening: Int32
-    private let port: UInt16
     private let state = NSCondition()
     private var stateHeld: String?
     private var stateStatus = 200
     private var reads: [(text: String?, authorization: String?)] = []
     private var pagesAsked: [Int] = []
 
-    var origin: String { "http://127.0.0.1:\(port)" }
     /// Where each catalogue page was asked for.
     var pages: [Int] { state.withLock { pagesAsked } }
     var credentials: Set<String?> { state.withLock { Set(reads.map(\.authorization)) } }
     func hold(_ text: String?) { state.withLock { stateHeld = text; state.broadcast() } }
     func answer(_ status: Int) { state.withLock { stateStatus = status } }
 
-    init() throws {
-        let listening = socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let bound = withUnsafeMutablePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(listening, $0, length) == 0 && listen(listening, 16) == 0 && getsockname(listening, $0, &length) == 0
-            }
-        }
-        guard bound else { close(listening); throw POSIXError(.EADDRNOTAVAIL) }
-        self.listening = listening
-        port = UInt16(bigEndian: address.sin_port)
-        Thread.detachNewThread { [weak self] in
-            while case let client = accept(listening, nil, nil), client >= 0 {
-                guard let server = self else { close(client); return }
-                Thread.detachNewThread { server.serve(client) }
-            }
-        }
-    }
-    func stop() { hold(nil); shutdown(listening, SHUT_RDWR); close(listening) }
-
-    private func serve(_ client: Int32) {
-        defer { close(client) }
-        var on: Int32 = 1
-        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        var request = Data(), buffer = [UInt8](repeating: 0, count: 65_536)
-        let end = Data("\r\n\r\n".utf8)
-        func more() -> Bool {
-            let count = recv(client, &buffer, buffer.count, 0)
-            if count > 0 { request.append(contentsOf: buffer[..<count]) }
-            return count > 0
-        }
-        while request.range(of: end) == nil { guard more() else { return } }
-        let split = request.range(of: end)!
-        let head = String(decoding: request[..<split.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
-        func header(_ name: String) -> String? {
-            head.first { $0.lowercased().hasPrefix(name + ":") }.map { $0.dropFirst(name.count + 1).trimmingCharacters(in: .whitespaces) }
-        }
-        let size = Int(header("content-length") ?? "0")!
-        while request.count - split.upperBound < size { guard more() else { return } }
-        let path = head[0].components(separatedBy: " ")[1]
-        let (status, body) = reply(path, Data(request[split.upperBound...]), header("authorization"))
-        let answer = Data("HTTP/1.1 \(status) Answer\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body
-        answer.withUnsafeBytes { raw in
-            var sent = 0
-            while sent < raw.count {
-                let count = send(client, raw.baseAddress! + sent, raw.count - sent, 0)
-                guard count > 0 else { return }
-                sent += count
-            }
+    func listen() throws -> LoopbackAPI {
+        try LoopbackAPI { [weak self] request in
+            guard let self else { return (503, [:], Data()) }
+            let path = String(request.head.split(separator: " ")[1])
+            let (status, body) = self.reply(path, request.body, request.header("Authorization"))
+            return (status, [:], body)
         }
     }
 
@@ -131,17 +84,20 @@ private final class Secrets: CoreSecretsStore {
 private final class Phone {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PodListRustBrowser-" + UUID().uuidString)
     let server: LibraryServer
+    private let api: LoopbackAPI
     private let secrets: Secrets
     private let address: CoreBrowserServer
     private(set) var library: CoreLibrary
     private(set) var browser: CoreLibraryBrowser
 
     init(token: String? = nil) throws {
-        let server = try LibraryServer()
+        let server = LibraryServer()
         self.server = server
-        let session = token.map { [server.origin: #"{"token":"\#($0)","serverId":"test"}"#] } ?? [:]
+        api = try server.listen()
+        let origin = api.address.origin.absoluteString
+        let session = token.map { [origin: #"{"token":"\#($0)","serverId":"test"}"#] } ?? [:]
         secrets = Secrets(session)
-        address = CoreBrowserServer(origin: server.origin, userAgent: "PodList test", allowInsecureLocalhost: true)
+        address = CoreBrowserServer(origin: origin, userAgent: "PodList test", allowInsecureLocalhost: true)
         library = try CoreLibrary.open(dbPath: directory.appendingPathComponent("podlist.sqlite").path, secrets: secrets)
         browser = try library.browser(server: address)
     }
@@ -150,7 +106,7 @@ private final class Phone {
         library = try CoreLibrary.open(dbPath: directory.appendingPathComponent("podlist.sqlite").path, secrets: secrets)
         browser = try library.browser(server: address)
     }
-    deinit { server.stop(); try? FileManager.default.removeItem(at: directory) }
+    deinit { server.hold(nil); try? FileManager.default.removeItem(at: directory) }
 
     func open(_ query: String) throws -> CoreListUpdate {
         try browser.open(list: .search(query: query), near: 0, source: .automatic)
@@ -171,7 +127,7 @@ private final class Phone {
         _ = try library.recordEditJson(deviceId: "mac", changeJson: #"{"_tag":"SetStar","episodeId":"\#(id)","starred":true}"#, at: 5, standalone: false)
     }
     func sync() throws {
-        _ = try library.syncServerAs(origin: server.origin, deviceName: "Mac", deviceKind: "desktop", userAgent: "PodList test", allowInsecureLocalhost: true)
+        _ = try library.syncServerAs(origin: address.origin, deviceName: "Mac", deviceKind: "desktop", userAgent: "PodList test", allowInsecureLocalhost: true)
     }
     func syncInPages(_ listener: Pages = Pages()) throws -> CoreSyncEnd {
         try library.syncInPages(server: address, deviceName: "Mac", deviceKind: "desktop", cancel: listener.cancel, listener: listener)

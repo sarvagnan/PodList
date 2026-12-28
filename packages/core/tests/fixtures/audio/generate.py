@@ -19,34 +19,21 @@ SECONDS = 8
 FOLDER = pathlib.Path(__file__).parent
 
 
-def voice(rate):
-    """Gliding harmonics and noise that never repeat and are never quiet."""
+def voice(rate, seconds, *, noisy):
+    """Gliding harmonics with optional noise. The Rust tests reproduce the clean tone."""
     noise = random.Random(5)
     phase = 0.0
     out = array.array("h")
-    for i in range(SECONDS * rate):
+    for i in range(seconds * rate):
         t = i / rate
         pitch = 130 + 45 * math.sin(1.7 * t) + 20 * math.sin(7.3 * t + 1) + 4 * t
         phase += math.tau * pitch / rate
         tone = sum(math.sin(n * phase + n * n) / n for n in range(1, 13))
         level = 0.6 + 0.35 * math.sin(math.tau * 3.1 * t + math.sin(t))
-        out.append(round(level * (5_000 * tone + noise.uniform(-1_500, 1_500))))
-    if sys.byteorder == "big":
-        out.byteswap()
-    return out
-
-
-def tones(rate):
-    """Three seconds of the harmonics alone, which the tests make again to compare."""
-    phase = 0.0
-    out = array.array("h")
-    for i in range(3 * rate):
-        t = i / rate
-        pitch = 130 + 45 * math.sin(1.7 * t) + 20 * math.sin(7.3 * t + 1) + 4 * t
-        phase += math.tau * pitch / rate
-        tone = sum(math.sin(n * phase + n * n) / n for n in range(1, 13))
-        level = 0.6 + 0.35 * math.sin(math.tau * 3.1 * t + math.sin(t))
-        out.append(round(level * 6_000 * tone))
+        if noisy:
+            out.append(round(level * (5_000 * tone + noise.uniform(-1_500, 1_500))))
+        else:
+            out.append(round(level * 6_000 * tone))
     if sys.byteorder == "big":
         out.byteswap()
     return out
@@ -59,14 +46,14 @@ def encode(source, name, *options):
 
 
 with tempfile.TemporaryDirectory() as folder:
-    for name, rate, make in (
-        ("44100", 44_100, voice),
-        ("22050", 22_050, voice),
-        ("tones", 44_100, tones),
+    for name, rate, seconds, noisy in (
+        ("44100", 44_100, SECONDS, True),
+        ("22050", 22_050, SECONDS, True),
+        ("tones", 44_100, 3, False),
     ):
         with wave.open(f"{folder}/{name}.wav", "wb") as out:
             out.setparams((1, 2, rate, 0, "NONE", ""))
-            out.writeframes(make(rate).tobytes())
+            out.writeframes(voice(rate, seconds, noisy=noisy).tobytes())
     full, low = f"{folder}/44100.wav", f"{folder}/22050.wav"
     encode(full, "mpeg1.mp3", "-c:a", "libmp3lame", "-b:a", "64k")
     # Frames so small that one can need the bits of many before it.

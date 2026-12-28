@@ -202,6 +202,11 @@ struct PodcastPageScreen: SwiftUI.View {
             let selected = stored == nil ? ids.intersection(visibleIDs) : ids
             if selection.wrappedValue != selected { selection.wrappedValue = selected }
         })
+        func reconcileSelection(ready: Bool, loading: Bool) {
+            guard stored == nil, ready, publisherRowsReady, !loading else { return }
+            selection.wrappedValue.formIntersection(visibleIDs)
+            scrollAnchor = scrollAnchor?.reconciled(with: ids)
+        }
         let activate: (Set<String>) -> Void = { selected in
             let chosen = list.selectedEpisodes(selected)
             if chosen.allSatisfy({ $0.localID != nil }) {
@@ -358,22 +363,13 @@ struct PodcastPageScreen: SwiftUI.View {
         }
         .onChange(of: search) { _, text in control.reset(); editor.setDraft(text, field: "podcast.\(feedURL).search") }
         .onChange(of: ObjectIdentifier(list), initial: true) { _, _ in
-            if stored == nil, library.snapshot.isReady, publisherRowsReady, !loading {
-                selection.wrappedValue.formIntersection(visibleIDs)
-                scrollAnchor = scrollAnchor?.reconciled(with: ids)
-            }
+            reconcileSelection(ready: library.snapshot.isReady, loading: loading)
         }
         .onChange(of: loading) { _, loading in
-            if stored == nil, library.snapshot.isReady, publisherRowsReady, !loading {
-                selection.wrappedValue.formIntersection(visibleIDs)
-                scrollAnchor = scrollAnchor?.reconciled(with: ids)
-            }
+            reconcileSelection(ready: library.snapshot.isReady, loading: loading)
         }
         .onChange(of: library.snapshot.isReady) { _, ready in
-            if ready, stored == nil, publisherRowsReady, !loading {
-                selection.wrappedValue.formIntersection(visibleIDs)
-                scrollAnchor = scrollAnchor?.reconciled(with: ids)
-            }
+            reconcileSelection(ready: ready, loading: loading)
         }
         .onDisappear { control.reset(); displayed(nil); selectedPublisher?(nil) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in control.reset() }
@@ -381,7 +377,7 @@ struct PodcastPageScreen: SwiftUI.View {
             if let subscription { BulkDownloadRuleSheet(ids: [subscription.id], app: app) }
         }
         .sheet(isPresented: Bindable(settings).isPresented, onDismiss: settings.didDismiss) {
-            if let subscription { SubscriptionSettingsScreen(subscription: subscription, library: library, app: app, editor: editor) }
+            if let subscription { SubscriptionSettingsScreen(subscription: subscription, library: library, editor: editor) }
         }
     }
     private func preparePublisherRows(_ header: PodcastPageHeader, subscriptionID: String?, store: EpisodeStore?) async -> Int64 {
@@ -702,8 +698,6 @@ struct PodcastDescription: SwiftUI.View {
 struct SubscriptionSettingsScreen: SwiftUI.View {
     @Environment(\.libraryEditOrigin) private var origin
     let subscription: Subscription
-    let library: LibraryModel
-    @Bindable var app: ApplicationModel
     @Bindable var editor: LibraryEditingModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var state: SheetState<SubscriptionSettingsDraft>
@@ -712,8 +706,8 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
         nonmutating set { state.value = newValue }
     }
     @State private var saving = false
-    init(subscription: Subscription, library: LibraryModel, app: ApplicationModel, editor: LibraryEditingModel) {
-        self.subscription = subscription; self.library = library; self.app = app; self.editor = editor
+    init(subscription: Subscription, library: LibraryModel, editor: LibraryEditingModel) {
+        self.subscription = subscription; self.editor = editor
         var initial = editor.edits.drafts.subscriptionSettings(
             subscription, rule: library.downloadRule(subscription.id), deviceID: library.deviceID)
         initial.initializeEffects(library.state.audioSettings?.choices(for: subscription.id) ?? AudioChoices())
@@ -729,9 +723,6 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
         }
         .interactiveDismissDisabled(saving)
         .onExitCommand { if !saving { cancel() } }
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .cancel: saving ? nil : cancel, .save: !saving && !editor.edits.busy ? save : nil
-        ].compactMapValues { $0 }))
         .focusedSceneValue(\.podListPodcast, PodcastCommandContext(subscribed: true,
             markAllPlayed: markAllPlayed))
     }
@@ -755,11 +746,7 @@ struct SubscriptionSettingsScreen: SwiftUI.View {
                 overrideNumber("Speed", path: \.speed, choices: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3])
                 overrideNumber("Skip Intro", path: \.skipIntro, choices: [0, 15, 30, 45, 60, 90, 120], seconds: true)
                 overrideNumber("Skip Outro", path: \.skipOutro, choices: [0, 15, 30, 45, 60, 90, 120], seconds: true)
-                PodListSheetField("Volume Boost") {
-                    Picker("", selection: value(\.overrides.volumeBoost)) {
-                        Text("Default").tag(nil as Bool?); Text("On").tag(Optional(true)); Text("Off").tag(Optional(false))
-                    }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
-                }
+                overrideSwitch("Volume Boost", path: \.overrides.volumeBoost)
                 PodListSheetField("Trim Silence") {
                     Picker("", selection: value(\.effects.trimSilence)) {
                         Text("Default").tag(nil as TrimSilence?)

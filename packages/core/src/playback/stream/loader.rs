@@ -10,7 +10,7 @@ use super::{CHUNK_SIZE, History, Loaded, StreamRequest, changed, stopped};
 use crate::domain::stream_policy::{
     ByteRange, MAX_WHOLE_BYTES, READ_BUDGET, SourceIdentity, chunk_to_evict,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -69,7 +69,7 @@ impl Whole {
         let from = (start % CHUNK_SIZE) as usize;
         let to = from + bytes.len();
         let same = before.get(from..to) == Some(bytes);
-        if to >= before.len() {
+        if same && to >= before.len() {
             self.before.remove(&chunk);
         }
         same
@@ -81,7 +81,8 @@ impl Whole {
     }
 
     fn part(&self, position: u64) -> Option<Part> {
-        if self.hold && self.total.is_none() {
+        // A backwards seek may ask for bytes before the last chunk already played.
+        if !self.before.is_empty() || (self.hold && self.total.is_none()) {
             return None;
         }
         let end = || Part {
@@ -122,8 +123,10 @@ struct State {
     whole: Option<Whole>,
     /// Only the reader with this number is served.
     reader: u64,
-    /// It took some of `window`.
-    played: bool,
+    /// Ranges already used by playback.
+    played: HashSet<u64>,
+    /// The decoder reads and saves seek anchors under this opening's validator.
+    indexed: bool,
     /// Where the player reads.
     position: u64,
     /// The chunk the player waits for, and why it won't come.
@@ -204,7 +207,7 @@ impl State {
 
     fn drop_version(&mut self) {
         self.window.clear();
-        self.played = false;
+        self.played.clear();
         self.whole = None;
         self.identity = None;
         self.unconfirmed = None;
@@ -218,6 +221,24 @@ impl State {
 }
 
 impl Loader {
+    pub(super) fn bind_index(&self) -> Option<super::super::seek_index::Key> {
+        let (cache, key) = self.cache.as_ref()?;
+        let mut state = self.state();
+        let id = state.identity.as_ref()?;
+        if state.unconfirmed.is_some() || id.total? != state.length {
+            return None;
+        }
+        let key = super::super::seek_index::Key::remote(
+            cache.root(),
+            &key.url,
+            key.updated_at,
+            self.bearer.as_deref(),
+            id.validator.as_deref()?,
+        )?;
+        state.indexed = true;
+        Some(key)
+    }
+
     pub fn new(request: StreamRequest) -> Arc<Self> {
         let held = request
             .cache
@@ -242,7 +263,8 @@ impl Loader {
                 window: HashMap::new(),
                 whole: None,
                 reader: 0,
-                played: false,
+                played: HashSet::new(),
+                indexed: false,
                 position: 0,
                 needed: None,
                 failure: None,
@@ -353,6 +375,45 @@ impl Loader {
                 .is_some_and(|((cache, key), identity)| cache.has(key, identity, index))
     }
 
+    /// Let the ordinary read-ahead worker fill the next hole for an index.
+    /// Never make it a required read: a stall, version change or exhausted
+    /// budget must leave the reader free to jump straight to the estimate.
+    pub(super) fn for_index(&self, position: u64, deadline: Instant) -> Option<Bytes> {
+        let (cache, key) = self.cache.as_ref()?;
+        let index = position / CHUNK_SIZE;
+        let mut state = self.state();
+        loop {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            if state.closed
+                || state.unconfirmed.is_some()
+                || state.whole.is_some()
+                || position >= state.length
+                || state.needed.is_some()
+            {
+                return None;
+            }
+            if let Some(chunk) = state.window.get(&index) {
+                return Some(chunk.clone());
+            }
+            let identity = state.identity.as_ref()?;
+            if cache.has(key, identity, index) {
+                let identity = identity.clone();
+                drop(state);
+                return cache.read(key, &identity, index).map(Arc::new);
+            }
+            if cache.is_closed()
+                || state.paused.is_some()
+                || state.running.is_none()
+                || self.ahead == 0
+            {
+                return None;
+            }
+            state.position = position;
+            self.changed.notify_all();
+            state = self.wait(state, left);
+        }
+    }
+
     /// Whether these bytes can be read without the host, as far as the file has them.
     pub fn holds(&self, bytes: Range<u64>) -> bool {
         let state = self.state();
@@ -399,8 +460,12 @@ impl Loader {
         let entered = Instant::now();
         let mut making_way = None;
         let mut state = self.state();
-        if state.reader != reader {
+        if state.closed || state.reader != reader {
             return Err(stopped());
+        }
+        // After a change only a new decoder can open the index for the new version.
+        if state.indexed && state.identity.is_none() {
+            return Err(changed());
         }
         // There may be room to load further ahead.
         let advanced = state.reading() != index;
@@ -426,9 +491,13 @@ impl Loader {
                 break Ok(part);
             }
             if state.unconfirmed.is_none() {
-                if let Some(bytes) = state.window.get(&index) {
+                if let Some(bytes) = state.window.get(&index).cloned() {
+                    // One more than the window already rules out a complete comparison.
+                    if play && !state.indexed && state.played.len() <= MAX_CACHED_CHUNKS {
+                        state.played.insert(index);
+                    }
                     break Ok(Part {
-                        bytes: bytes.clone(),
+                        bytes,
                         offset: (position % CHUNK_SIZE) as usize,
                         ended: false,
                     });
@@ -486,7 +555,6 @@ impl Loader {
         };
         state.waiting = false;
         state.needed = None;
-        state.played |= play && result.is_ok();
         drop(state);
         if advanced {
             self.changed.notify_all();
@@ -605,7 +673,9 @@ impl Loader {
                 purpose: Purpose::Needed,
                 // A host that changes the file again and again is only consistent within
                 // one response.
-                mode: if self.history.needs_whole() {
+                mode: if state.indexed {
+                    Mode::Indexed
+                } else if self.history.needs_whole() {
                     Mode::Whole
                 } else {
                     Mode::RangesOrWhole
@@ -739,8 +809,18 @@ impl Sink for Delivery<'_> {
             }
             let first = state.whole.is_none();
             if first {
-                let window = std::mem::take(&mut state.window);
-                let before = if state.played { window } else { HashMap::new() };
+                // The decoder may have bound its index while this request was in flight.
+                if state.indexed {
+                    return false;
+                }
+                // Never accept a replacement if we can no longer compare a chunk.
+                let mut before = HashMap::new();
+                for &index in &state.played {
+                    let Some(chunk) = state.window.get(&index) else {
+                        return false;
+                    };
+                    before.insert(index, chunk.clone());
+                }
                 // Of an earlier version or the one before a host stopped taking ranges.
                 let hold = state.length > 0;
                 state.drop_version();
@@ -781,7 +861,7 @@ impl Sink for Delivery<'_> {
         let whole = state.whole.get_or_insert_default();
         // How far the last piece goes was compared with the piece itself.
         let more = whole.pieces.len() as u64 > length.div_ceil(PIECE as u64);
-        if more || whole.total.is_some_and(|total| total != length) {
+        if more || !whole.before.is_empty() || whole.total.is_some_and(|total| total != length) {
             return false;
         }
         whole.total = Some(length);

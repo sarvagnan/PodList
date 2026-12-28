@@ -46,19 +46,4 @@ public enum TimelinePresentation {
             unplayed: state.episodeStates.keys.filter { state.episodeStates[$0]?.played != nil && afterState.episodeStates[$0]?.played == nil }.sorted(),
             restored: after.entries.map(\.episodeId).filter { id in !before.entries.contains { $0.episodeId == id } })
     }
-    public static func undo(before: State, after: State, playlistID: String, at: Int64) -> [Change] {
-        guard let was = before.playlists.first(where: { $0.id == playlistID }), let now = after.playlists.first(where: { $0.id == playlistID }) else { return [] }
-        var changes: [Change] = []
-        for entry in was.entries where now.entries.contains(where: { $0.episodeId == entry.episodeId && $0.position != entry.position }) {
-            changes.append(.reportPosition(playlistId: playlistID, episodeId: entry.episodeId, position: entry.position, listenedAt: at))
-        }
-        changes.append(.setCursor(playlistId: playlistID, episodeId: was.cursor))
-        for id in before.episodeStates.keys.sorted() {
-            if let played = before.episodeStates[id]?.played, after.episodeStates[id]?.played == nil { changes.append(.markPlayed(episodeId: id, source: played.source)) }
-        }
-        for entry in now.entries where !was.entries.contains(where: { $0.episodeId == entry.episodeId }) {
-            changes.append(.removeEntry(playlistId: playlistID, episodeId: entry.episodeId))
-        }
-        return changes
-    }
 }

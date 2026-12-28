@@ -8,10 +8,8 @@ use podlist_core::domain::artwork;
 use podlist_core::domain::downloads::{
     EpisodeFacts, RuleFacts, StoredFacts, active_entries, plan_downloads,
 };
-use podlist_core::domain::edit_history::inverse_changes;
-use podlist_core::domain::episode_identity::{
-    EpisodeCandidateIndex, EpisodeIdentity, match_episode,
-};
+use podlist_core::domain::edit_history::{inverse_changes, undo_rewind};
+use podlist_core::domain::episode_identity::{EpisodeIdentity, StoredItem, match_episodes};
 use podlist_core::domain::feeds::{feed_poll_decision, parse_feed};
 use podlist_core::domain::id3_chapters::{from_id3, id3_tag_byte_length, parse_json_chapters};
 use podlist_core::domain::links::PodListLink;
@@ -30,12 +28,11 @@ use podlist_core::domain::show_notes::plain_show_notes;
 use podlist_core::domain::types::{
     AudioSettings, Change, Chapter, ListeningLog, Operation, Played, State, ViewFilter, ViewSort,
 };
-use podlist_core::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
-use serde::{Deserialize, Serialize};
+use podlist_core::domain::view_query::{self, CompileOptions, ViewQueryInput};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 thread_local! {
     static OUTPUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -115,51 +112,12 @@ pub unsafe extern "C" fn podlist_call(
         _ => Err("Invalid UTF-8 input".into()),
     };
 
-    match result {
-        Ok(json_str) => {
-            OUTPUT_BUF.with(|buf| {
-                let mut b = buf.borrow_mut();
-                b.clear();
-                b.extend_from_slice(json_str.as_bytes());
-            });
-            0
-        }
-        Err(msg) => {
-            let err_json = json!({ "error": msg }).to_string();
-            OUTPUT_BUF.with(|buf| {
-                let mut b = buf.borrow_mut();
-                b.clear();
-                b.extend_from_slice(err_json.as_bytes());
-            });
-            1
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct StatsOut {
-    totals: Vec<Value>,
-    days: Vec<Value>,
-    streak: usize,
-    podcasts: Vec<(String, f64)>,
-}
-
-fn serialize_stats(stats: listening::ListeningStats) -> Result<String, String> {
-    let out = StatsOut {
-        totals: stats
-            .totals
-            .into_iter()
-            .map(|t| json!({ "seconds": t.seconds, "finished": t.finished }))
-            .collect(),
-        days: stats
-            .days
-            .into_iter()
-            .map(|d| json!({ "day": d.day, "seconds": d.seconds }))
-            .collect(),
-        streak: stats.streak,
-        podcasts: stats.podcasts,
+    let (status, output) = match result {
+        Ok(json) => (0, json),
+        Err(msg) => (1, json!({ "error": msg }).to_string()),
     };
-    serde_json::to_string(&out).map_err(|e| e.to_string())
+    OUTPUT_BUF.with(|buf| *buf.borrow_mut() = output.into_bytes());
+    status
 }
 
 /// JSON dispatcher shared by the WASM export and native tests. Only the
@@ -181,6 +139,19 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
             let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
             let next = apply(&req.state, &req.change, req.at);
             serde_json::to_string(&next).map_err(|e| e.to_string())
+        }
+        "undo_rewind" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Req {
+                before: State,
+                after: State,
+                playlist_id: String,
+                at: i64,
+            }
+            let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            let plan = undo_rewind(&req.before, &req.after, &req.playlist_id, req.at);
+            serde_json::to_string(&plan.map(|undo| undo.changes)).map_err(|e| e.to_string())
         }
         "inverse_changes" => {
             #[derive(Deserialize)]
@@ -249,16 +220,7 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
             } else {
                 view_query::compile(&input, req.now, &opts)
             };
-            let params: Vec<Value> = compiled
-                .params
-                .into_iter()
-                .map(|p| match p {
-                    SqlParam::Text(s) => Value::String(s),
-                    SqlParam::Int(i) => json!(i),
-                    SqlParam::Float(f) => json!(f),
-                })
-                .collect();
-            Ok(json!({ "sql": compiled.sql, "params": params }).to_string())
+            serde_json::to_string(&compiled).map_err(|e| e.to_string())
         }
         "parse_feed" => {
             #[derive(Deserialize)]
@@ -328,6 +290,28 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
             let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
             serde_json::to_string(&parse_json_chapters(&req.raw)).map_err(|e| e.to_string())
         }
+        "note_times" => {
+            #[derive(Deserialize)]
+            struct Request {
+                text: String,
+                duration: Option<f64>,
+            }
+            let req: Request = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            Ok(json!(podlist_core::domain::show_notes::timestamps(
+                &req.text,
+                req.duration
+            ))
+            .to_string())
+        }
+        "matching_podcasts" => {
+            #[derive(Deserialize)]
+            struct Request {
+                query: String,
+                titles: Vec<String>,
+            }
+            let req: Request = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+            Ok(json!(mentions::matching_podcasts(&req.query, &req.titles)).to_string())
+        }
         "plain_show_notes" => {
             #[derive(Deserialize)]
             struct Req {
@@ -363,12 +347,13 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
                 .local_now
                 .parse()
                 .map_err(|e: jiff::Error| e.to_string())?;
-            serialize_stats(listening::stats(
+            serde_json::to_string(&listening::stats(
                 &req.log,
                 &req.played,
                 dt,
                 req.offset_minutes,
             ))
+            .map_err(|e| e.to_string())
         }
         "listening_stats_with_bounds" => {
             #[derive(Deserialize)]
@@ -386,7 +371,7 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
                 .local_now
                 .parse()
                 .map_err(|e: jiff::Error| e.to_string())?;
-            serialize_stats(listening::stats_with_bounds(
+            serde_json::to_string(&listening::stats_with_bounds(
                 &req.log,
                 &req.played,
                 dt,
@@ -394,6 +379,7 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
                 req.week_start_ms,
                 req.month_start_ms,
             ))
+            .map_err(|e| e.to_string())
         }
         "resolve_audio_settings" => {
             #[derive(Deserialize)]
@@ -574,45 +560,13 @@ pub fn dispatch_json(op: &str, payload: &str) -> Result<String, String> {
         "match_episodes" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]
-            struct StoredItem {
-                id: String,
-                #[serde(flatten)]
-                identity: EpisodeIdentity,
-            }
-            impl podlist_core::domain::episode_identity::HasEpisodeIdentity for StoredItem {
-                fn guid(&self) -> &str {
-                    &self.identity.guid
-                }
-                fn audio_url(&self) -> &str {
-                    &self.identity.audio_url
-                }
-                fn title(&self) -> &str {
-                    &self.identity.title
-                }
-                fn published(&self) -> i64 {
-                    self.identity.published
-                }
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
             struct Req {
                 incoming: Vec<EpisodeIdentity>,
                 stored: Vec<StoredItem>,
                 complete_feed: bool,
             }
             let req: Req = serde_json::from_str(payload).map_err(|e| e.to_string())?;
-            let guids: Option<HashSet<String>> = req
-                .complete_feed
-                .then(|| req.incoming.iter().map(|e| e.guid.clone()).collect());
-            let index = EpisodeCandidateIndex::new(&req.stored);
-            let matched: Vec<Option<String>> = req
-                .incoming
-                .iter()
-                .map(|ep| {
-                    let cands = index.candidates(ep);
-                    match_episode(ep, cands, guids.as_ref()).map(|m| m.id.clone())
-                })
-                .collect();
+            let matched = match_episodes(&req.incoming, &req.stored, req.complete_feed);
             serde_json::to_string(&matched).map_err(|e| e.to_string())
         }
         other => Err(format!("Unknown operation: {other}")),
@@ -625,9 +579,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn last_call_exposes_match_ids_or_an_error() {
+        let call = |op: &str, payload: &str| {
+            // SAFETY: Both input strings live through the call. Decode the output
+            // on this thread before another call can replace the buffer.
+            unsafe {
+                let status = podlist_call(op.as_ptr(), op.len(), payload.as_ptr(), payload.len());
+                let bytes = std::slice::from_raw_parts(podlist_out_ptr(), podlist_out_len());
+                (status, serde_json::from_slice::<Value>(bytes).unwrap())
+            }
+        };
+        let mut request = json!({
+            "incoming": [{"guid":"new","audioUrl":"url","title":"new","published":1}],
+            "stored": [{"id":"old-id","guid":"old","audioUrl":"url","title":"old","published":0}],
+            "completeFeed": false
+        });
+        assert_eq!(
+            call("match_episodes", &request.to_string()),
+            (0, json!([null]))
+        );
+        assert_eq!(
+            call("bad", "{}"),
+            (1, json!({"error":"Unknown operation: bad"}))
+        );
+        request["completeFeed"] = json!(true);
+        assert_eq!(
+            call("match_episodes", &request.to_string()),
+            (0, json!(["old-id"]))
+        );
+    }
+
+    #[test]
     fn dispatch_covers_core_domain_operations() {
         let ver: Value = serde_json::from_str(&dispatch_json("version", "{}").unwrap()).unwrap();
-        assert_eq!(ver["protocolVersion"], 13);
+        assert_eq!(ver["protocolVersion"], 14);
 
         let folded: Value = serde_json::from_str(
             &dispatch_json("fold_mentions", r#"{"text":"Café Résumé"}"#).unwrap(),

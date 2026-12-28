@@ -73,6 +73,19 @@ final class RustUpgradeProfile: Sendable {
         try storage.execute("DELETE FROM episode WHERE id = 'removed'")
     }
 
+    static func populated(standalone: Bool = false) async throws -> RustUpgradeProfile {
+        let profile = try RustUpgradeProfile(standalone: standalone)
+        try await profile.populate()
+        return profile
+    }
+
+    /// Swift notes how far it has checked `local_operation` when it opens a Library. Comparisons start after that.
+    static func relaunched(standalone: Bool = false) async throws -> RustUpgradeProfile {
+        let profile = try await populated(standalone: standalone)
+        _ = try profile.openSwift()
+        return profile
+    }
+
     /// Fill every kind of row an upgrade must keep.
     func populate() async throws {
         try Self.createSharedSchema(at: path)
@@ -182,7 +195,7 @@ final class RustUpgradeProfile: Sendable {
 
     /// The journal row by which a conversion tells Rust that the Library is now its own, without a
     /// conversion. This gets what Rust refuses otherwise: the Libraries that older Rust builds changed.
-    /// `RustUpgradeHandoff` writes it properly.
+    /// `SharedLibraryHandoff` writes it properly.
     func claimConversion() throws {
         try Self.record("conversion", 1, "apple_library", in: SQLite(path: path))
     }
@@ -202,7 +215,7 @@ final class RustUpgradeProfile: Sendable {
         }
     }
 
-    var handoff: RustUpgradeHandoff { .init(library: path, audio: audio, standalone: standalone) }
+    var handoff: SharedLibraryHandoff { .init(library: path, audio: audio, standalone: standalone) }
 
     /// Opens the real CoreLibrary on the lent copy, and closes it before returning.
     func withLent<T>(_ body: (CoreLibrary) throws -> T) throws -> T {

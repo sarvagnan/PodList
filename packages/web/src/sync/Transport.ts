@@ -30,6 +30,8 @@ export class Transport extends Context.Service<
   Transport,
   {
     readonly serverVersion?: Effect.Effect<number, Offline>
+    /** For staging disconnected playback reports only. A push still checks serverVersion. */
+    readonly lastKnownServerVersion?: () => number | undefined
     readonly invalidateServerVersion?: Effect.Effect<void>
     readonly registerDevice: (device: Device.Device) => Effect.Effect<void, Offline>
     readonly push: (
@@ -44,7 +46,8 @@ export class Transport extends Context.Service<
     Layer.effect(
       Transport,
       Effect.gen(function* () {
-        let cachedServerVersion: number | undefined
+        let lastKnownServerVersion: number | undefined
+        let versionCurrent = false
         let serverAcceptsGzip = false
         const trackAcceptEncoding = (value: string | null | undefined) => {
           if (typeof value !== "string") return
@@ -70,7 +73,7 @@ export class Transport extends Context.Service<
         })
         const offline = (e: unknown) => new Offline(e instanceof Error ? e.message : String(e))
         const invalidateServerVersion = Effect.sync(() => {
-          cachedServerVersion = undefined
+          versionCurrent = false
           serverAcceptsGzip = false
         })
         const json = (path: string, body?: unknown) =>
@@ -102,7 +105,7 @@ export class Transport extends Context.Service<
               })
               trackAcceptEncoding(response.headers.get("accept-encoding"))
               if (response.status === 426 || response.status === 422) {
-                cachedServerVersion = undefined
+                versionCurrent = false
                 const error = (await response.json()) as {
                   _tag?: string
                   minimumProtocolVersion?: number
@@ -113,11 +116,10 @@ export class Transport extends Context.Service<
                     "UpdateRequired",
                     error.minimumProtocolVersion ?? Protocol.version + 1
                   )
-                if (error._tag === "UnsupportedOperation")
-                  throw new SyncBlocked(
-                    "UnsupportedOperation",
-                    error.serverProtocolVersion ?? Protocol.legacyVersion
-                  )
+                if (error._tag === "UnsupportedOperation") {
+                  lastKnownServerVersion = error.serverProtocolVersion ?? Protocol.legacyVersion
+                  throw new SyncBlocked("UnsupportedOperation", lastKnownServerVersion)
+                }
               }
               if (!response.ok) throw new Offline(`HTTP ${response.status}`)
               return (await response.json()) as unknown
@@ -125,12 +127,12 @@ export class Transport extends Context.Service<
             catch: (error) => (error instanceof Offline ? error : offline(error))
           })
         const serverVersion = Effect.suspend(() => {
-          if (cachedServerVersion !== undefined) return Effect.succeed(cachedServerVersion)
+          if (versionCurrent && lastKnownServerVersion !== undefined)
+            return Effect.succeed(lastKnownServerVersion)
           return client.system.health().pipe(
             Effect.map((health) => {
-              if (health.protocolVersion >= Protocol.version) {
-                cachedServerVersion = health.protocolVersion
-              }
+              lastKnownServerVersion = health.protocolVersion
+              versionCurrent = health.protocolVersion >= Protocol.version
               return health.protocolVersion
             }),
             Effect.mapError(offline)
@@ -138,6 +140,7 @@ export class Transport extends Context.Service<
         })
         return Transport.of({
           serverVersion,
+          lastKnownServerVersion: () => lastKnownServerVersion,
           invalidateServerVersion,
           registerDevice: (device) =>
             client.sync
@@ -151,7 +154,7 @@ export class Transport extends Context.Service<
               if (required > Protocol.legacyVersion) {
                 const version = yield* serverVersion
                 if (version < required) {
-                  cachedServerVersion = undefined
+                  versionCurrent = false
                   return yield* Effect.fail(new SyncBlocked("UnsupportedOperation", version))
                 }
               }

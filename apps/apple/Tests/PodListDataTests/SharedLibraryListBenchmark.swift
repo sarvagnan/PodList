@@ -2,22 +2,43 @@ import CryptoKit
 import Foundation
 import PodListCore
 import PodListDomain
-import SQLite3
 import Testing
 @testable import PodListData
+
+@Test("The list benchmark leaves the source alone and includes edits still in its WAL")
+func listBenchmarkUsesFreshCopies() async throws {
+    let source = try await RustUpgradeProfile.populated()
+    defer { withExtendedLifetime(source) {} }
+    let db = try source.openSwift()
+    defer { withExtendedLifetime(db) {} }
+    let making = source.directory.appendingPathComponent("making")
+    try FileManager.default.createDirectory(at: making, withIntermediateDirectories: false)
+    let marker = making.appendingPathComponent("keep")
+    try Data([42]).write(to: marker)
+    let first = try await SharedLibraryListBenchmark.indexed(source.directory)
+    defer { withExtendedLifetime(first) {} }
+    #expect(try Data(contentsOf: marker) == Data([42]))
+    #expect(try await first.openSwift().loadState().episodeStates["episode-14"]?.starred != true)
+
+    let stale = source.directory.appendingPathComponent("indexed")
+    try FileManager.default.copyItem(at: first.directory, to: stale)
+    _ = try await db.record(.setStar(episodeId: "episode-14", starred: true), at: 1_000)
+    let second = try await SharedLibraryListBenchmark.indexed(source.directory)
+    defer { withExtendedLifetime(second) {} }
+    #expect(try await second.openSwift().loadState().episodeStates["episode-14"]?.starred == true)
+}
 
 /// Times lists, search and opening on two copies of one synthetic Library, one with Swift's engine and
 /// one with the shared one. Every call goes to one and then the other, so both have the same load, and
 /// both have to give the same answer. It needs a release build. No real Library is read.
 ///
-/// - PODLIST_LIST_BENCH: a folder with `podlist.sqlite`, a Library that Swift made. It isn't changed. A
-///   copy with a finished search index is kept in `indexed`, because Swift takes a while to make one.
+/// - PODLIST_LIST_BENCH: a folder with `podlist.sqlite`, a Library that Swift made. Keep the source
+///   idle while it is copied. Each run builds its search index on a fresh temporary copy.
 /// - PODLIST_LIST_BENCH_ROUNDS (default 11): how often each is timed.
 /// - PODLIST_LIST_BENCH_SQL=1 also prints the statements that take longest.
 @Suite("List benchmark", .enabled(if: ProcessInfo.processInfo.environment["PODLIST_LIST_BENCH"] != nil))
 struct SharedLibraryListBenchmark {
     private static let settings = ProcessInfo.processInfo.environment
-    private static let rounds = settings["PODLIST_LIST_BENCH_ROUNDS"].flatMap(Int.init) ?? 11
     private static let now: Int64 = 1_790_000_000_000
 
     private final class Index: CoreSearchIndexListener { func progressed(progress: CoreSearchIndexProgress) {} }
@@ -47,40 +68,30 @@ struct SharedLibraryListBenchmark {
         "\(page!.total)" + page!.episodes.map { "\($0.id)\($0.title)\($0.played)\($0.starred)" }.joined()
     }
 
-    private static func indexed(_ folder: URL) async throws -> URL {
-        let files = FileManager.default, done = folder.appendingPathComponent("indexed"), making = folder.appendingPathComponent("making")
-        if files.fileExists(atPath: done.path) { return done }
-        try? files.removeItem(at: making)
-        try files.createDirectory(at: making, withIntermediateDirectories: true)
-        for file in ["podlist.sqlite", "podlist.sqlite-wal"] where files.fileExists(atPath: folder.appendingPathComponent(file).path) {
-            try files.copyItem(at: folder.appendingPathComponent(file), to: making.appendingPathComponent(file))
+    fileprivate static func indexed(_ folder: URL) async throws -> RustUpgradeProfile {
+        let files = FileManager.default, copy = try RustUpgradeProfile()
+        try files.createDirectory(at: copy.audio, withIntermediateDirectories: false)
+        for name in ["podlist.sqlite", "podlist.sqlite-wal"] {
+            let source = folder.appendingPathComponent(name)
+            if name == "podlist.sqlite-wal", !files.fileExists(atPath: source.path) { continue }
+            try files.copyItem(at: source.resolvingSymlinksInPath(), to: copy.directory.appendingPathComponent(name))
         }
-        // Closed before it is moved.
         try await {
-            let db = try LocalDatabase(path: making.appendingPathComponent("podlist.sqlite").path)
+            let db = try copy.openSwift()
             while try await db.indexPendingEpisodes(limit: 512, maxBytes: 16 << 20) > 0 {}
         }()
-        // One file, without a long log.
-        var raw: OpaquePointer?
-        defer { sqlite3_close(raw) }
-        try #require(sqlite3_open(making.appendingPathComponent("podlist.sqlite").path, &raw) == SQLITE_OK)
-        try #require(sqlite3_exec(raw, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil) == SQLITE_OK)
-        try files.moveItem(at: making, to: done)
-        return done
+        try SQLite(path: copy.path).execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return copy
     }
 
     @Test func lists() async throws {
-        let source = try await Self.indexed(URL(fileURLWithPath: Self.settings["PODLIST_LIST_BENCH"]!)), work = source.appendingPathComponent("run-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: work) }
-        func handoff(_ name: String) throws -> SharedLibraryHandoff {
-            let folder = work.appendingPathComponent(name), audio = folder.appendingPathComponent("Audio")
-            try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
-            for file in ["podlist.sqlite", "podlist.sqlite-wal"] where FileManager.default.fileExists(atPath: source.appendingPathComponent(file).path) {
-                try FileManager.default.copyItem(at: source.appendingPathComponent(file), to: folder.appendingPathComponent(file))
-            }
-            return SharedLibraryHandoff(library: folder.appendingPathComponent("podlist.sqlite").path, audio: audio, standalone: false)
+        guard let rounds = Int(Self.settings["PODLIST_LIST_BENCH_ROUNDS"] ?? "11"), rounds > 0 else {
+            throw DatabaseFailure(description: "PODLIST_LIST_BENCH_ROUNDS must be a positive integer")
         }
-        let handoffs = try (swift: handoff("swift"), shared: handoff("shared")), clock = ContinuousClock()
+        let source = try await Self.indexed(URL(fileURLWithPath: Self.settings["PODLIST_LIST_BENCH"]!))
+        let other = try source.crashCopy()
+        defer { withExtendedLifetime((source, other)) {} }
+        let handoffs = (swift: source.handoff, shared: other.handoff), clock = ContinuousClock()
         func open(_ shared: Bool) async throws -> LocalDatabase {
             try await LocalDatabase.open(shared ? handoffs.shared : handoffs.swift, sharing: shared, secrets: RustUpgradeSecrets()) { Issue.record($0) }
         }
@@ -91,7 +102,7 @@ struct SharedLibraryListBenchmark {
         }()
 
         var starts: [Bool: [Double]] = [false: [], true: []]
-        for round in 0...Self.rounds {
+        for round in 0...rounds {
             for shared in round % 2 == 0 ? [false, true] : [true, false] {
                 let took = try await clock.measure {
                     let db = try await open(shared)
@@ -104,7 +115,7 @@ struct SharedLibraryListBenchmark {
 
         // What the shared engine's part of a start takes.
         var parts: [[Double]] = [[], [], [], []]
-        for _ in 0..<Self.rounds {
+        for _ in 0..<rounds {
             try await {
                 let file = handoffs.shared
                 parts[0].append(Self.milliseconds(try clock.measure { try file.lend() }))
@@ -165,7 +176,7 @@ struct SharedLibraryListBenchmark {
         for (name, read) in cases {
             var times: [Bool: [Double]] = [false: [], true: []], given = Data()
             if wantsSQL { for db in [swift, shared] { try await db.episodeStore.read { $0.statementTimings = [:] } } }
-            for round in 0...Self.rounds {
+            for round in 0...rounds {
                 var answers: [Bool: String] = [:]
                 for isShared in round % 2 == 0 ? [false, true] : [true, false] {
                     let db = isShared ? shared : swift
@@ -181,7 +192,7 @@ struct SharedLibraryListBenchmark {
             for (label, db) in [("swift", swift), ("shared", shared)] {
                 let slow = try await db.episodeStore.read { ($0.statementTimings ?? [:]).sorted { $0.value > $1.value }.prefix(2).map { ($0.key, $0.value) } }
                 for (sql, time) in slow {
-                    print("    \(label) \(String(format: "%.2f", Self.milliseconds(time) / Double(Self.rounds + 1))) ms a round: \(sql.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(230))")
+                    print("    \(label) \(String(format: "%.2f", Self.milliseconds(time) / (Double(rounds) + 1))) ms a round: \(sql.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(230))")
                 }
             }
         }

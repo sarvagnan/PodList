@@ -70,7 +70,7 @@ struct PhoneDiscovery: View {
         }
         .onDisappear { editor.endAddingPodcasts() }
         .onChange(of: app.library?.snapshotIdentity, initial: true) {
-            known = Set(app.library?.subscriptions.compactMap { $0.unsubscribedAt == nil ? $0.feedUrl : nil } ?? [])
+            known = Set(app.library?.subscriptions.map(\.feedUrl) ?? [])
         }
         .task(id: request) {
             guard let request else { return }

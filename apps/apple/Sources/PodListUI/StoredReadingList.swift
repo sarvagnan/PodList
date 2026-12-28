@@ -195,7 +195,6 @@ struct StoredReadingList: SwiftUI.View {
     var podcast = false
     var playlistID: String?
     var playlistPlay = PlaylistPlay.keep
-    var remove: (([String]) -> Void)?
     var drop: (([EpisodeTransfer], Int) -> Void)?
     var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
     var dropSlotMenu: ((EpisodeDropSlot) -> EpisodeTableContextMenu.Presentation?)?
@@ -222,7 +221,7 @@ struct StoredReadingList: SwiftUI.View {
         .contextMenu(forSelectionType: Int.self) { _ in
             EmptyView()
         } primaryAction: { resolve($0, perform: activate) }
-        .onDeleteCommand(perform: deleteCommand ?? remove.map { remove in { resolve(pages.selection, perform: remove) } })
+        .onDeleteCommand(perform: deleteCommand)
         .onCopyCommand {
             snapshotProviders(IndexSet(pages.selection))
         }
@@ -230,7 +229,7 @@ struct StoredReadingList: SwiftUI.View {
             countRows: { rows.count },
             idAtRow: { index in
                 guard rows.dropSlot(at: index) == nil else { return nil }
-                return rows.readingID(at: index) ?? pages.page(index).values[index]?.id
+                return rows.id(at: index) ?? pages.page(index).values[index]?.id
             },
             indexOfRow: { id in rows.canRestoreReadingAnchor ? rows.index(of: id) : nil },
             activateNative: { resolve(pages.selection, perform: activate); return !pages.selection.isEmpty },
@@ -238,7 +237,7 @@ struct StoredReadingList: SwiftUI.View {
             allowAnchor: { allowAnchor }, selectAll: rows.selectAll,
             menuAtRow: { index, selected in
                 if let slot = rows.dropSlot(at: index) { return dropSlotMenu?(slot) }
-                guard let id = rows.readingID(at: index) ?? pages.page(index).values[index]?.id else { return nil }
+                guard let id = rows.id(at: index) ?? pages.page(index).values[index]?.id else { return nil }
                 return menu(rows.menuIDs(clicked: id, row: index, selected: selected))
             }, feedPullApp: feedPullApp))
         .onChange(of: window.selection, initial: true) { _, ids in rows.syncSelection(ids) }
@@ -327,7 +326,7 @@ private struct ReadingEpisodeCell: SwiftUI.View {
                                 MacIconLabel(title: (playlist ? playlistPlay.rowLabel : .playNow).title, systemImage: "play.fill")
                             }
                         }
-                    }.labelStyle(.iconOnly).buttonStyle(.borderless).macRowActions(isSelected: selected)
+                    }.labelStyle(.iconOnly).buttonStyle(.borderless)
                 } metadata: { item.metadata }
                 .modifier(ReadingEpisodeSwipes(row: item, settings: swipes, resolve: swipe.map { resolve in
                     { @MainActor action in resolve(item.id, action) }

@@ -349,12 +349,11 @@ struct Request: Decodable {
         let labels = ["filter":"Find in this list", "search": "Search Episodes", "connect": "Connect to PodList", "create": "New Playlist", "rename": "Rename Playlist"]
         alert.messageText = labels[action] ?? action
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 26))
-        input.placeholderString = action == "connect" ? "https://…" : alert.messageText
+        input.placeholderString = action == "connect" ? "Server or pairing link" : alert.messageText
         input.stringValue = initial
         let pairing = NSSecureTextField(frame: input.frame)
         pairing.placeholderString = "Pairing code (or paste link above)"
         if action == "connect" {
-            input.placeholderString = "Server or pairing link"
             let stack = NSStackView(views: [input, pairing])
             stack.orientation = .vertical
             stack.frame = NSRect(x: 0, y: 0, width: 350, height: 62)

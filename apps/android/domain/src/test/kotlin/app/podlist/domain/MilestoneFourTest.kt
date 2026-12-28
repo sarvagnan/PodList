@@ -66,6 +66,62 @@ class MilestoneFourTest {
         assertEquals(before.playlists.first().history, undone.playlists.first().history)
         assertEquals(before.listeningLog, undone.listeningLog)
     }
+    @Test fun `Rewind reaches finishes before the visible History and keeps their original successors`() {
+        val ids = (1..502).map { "ep-$it" }
+        val queue = playlist().copy(entries = ids.map { Entry(it, 0.0, 0) }, cursor = ids.first(),
+            timeline = listOf(TimelinePoint(1, ids.first(), 5.0)))
+        val finishes = ids.mapIndexed { index, id ->
+            Operation(id, "phone", index.toLong(), 2L + index, Change.FinishEntry(id, queue.id))
+        }
+        val before = StateRules.replay(State.initial().copy(playlists = listOf(queue)), finishes).state
+        val saved = State.decode(before.encode())
+        assertEquals(ids.asReversed().take(500), PlayedRules.visibleHistory(saved.playlists.single()).map { it.episodeId })
+        assertEquals(ids, TimelinePresentation.preview(saved, queue.id, 1, 600)!!.restored)
+        val rewound = StateRules.apply(saved, Change.Rewind(queue.id, 1), 600)
+        assertTrue(rewound.episodeStates.isEmpty())
+        assertEquals(ids, rewound.playlists.single().entries.map { it.episodeId })
+        assertEquals(5.0, rewound.playlists.single().entries.first().position)
+    }
+
+    @Test fun `legacy finishes keep the old cap and never truncate longer v14 History`() {
+        val history = List(500) { HistoryItem("old-$it", 500L - it) }
+        val queue = playlist().copy(history = history, timeline = listOf(TimelinePoint(500, "a", 5.0)))
+        val before = State.initial().copy(playlists = listOf(queue))
+        val legacy = Change.MarkPlayed("a", PlayedSource.Playback("default"))
+        val old = StateRules.apply(before, legacy, 501)
+        assertEquals(500, old.playlists.single().history.size)
+        assertEquals(history[498], old.playlists.single().history.last())
+        val extended = StateRules.apply(before, Change.FinishEntry("b", "default"), 501)
+        val rewound = StateRules.apply(extended, Change.Rewind("default", 500), 502)
+        assertEquals(history, rewound.playlists.single().history)
+        val mixed = StateRules.apply(State.decode(rewound.encode()), legacy, 503)
+        assertEquals(history, mixed.playlists.single().history.drop(1))
+    }
+
+    @Test fun `a finish from a fast clock cannot erase anchors for a retained Timeline point`() {
+        val queue = playlist().copy(timeline = listOf(TimelinePoint(100, "a", 5.0)),
+            history = List(499) { HistoryItem("recent-$it", 300) } + HistoryItem("older", 200))
+        val future = TimelineRules.RetentionMillis + 500
+        val before = State.initial().copy(playlists = listOf(queue))
+        val finished = StateRules.apply(before, Change.FinishEntry("a", "default"), future)
+        val advanced = StateRules.apply(finished, Change.ReportPosition("default", "b", 2.0, 400), 400)
+        val restored = TimelinePresentation.preview(advanced, "default", 100, 600)!!.restored
+        assertTrue("older" in restored)
+        assertEquals("a", restored.first())
+    }
+
+    @Test fun `late finishes use the newest time and Timeline advancement expires only the overflow`() {
+        val newest = TimelineRules.RetentionMillis + 100
+        val prefix = List(498) { HistoryItem("recent-$it", newest) }
+        val history = prefix + listOf(HistoryItem("old but visible", 1), HistoryItem("expired", 99), HistoryItem("boundary", 100))
+        val before = State.initial().copy(playlists = listOf(playlist().copy(history = history, rewindHistory = true)))
+        val late = StateRules.apply(before, Change.FinishEntry("a", "default"), 10)
+        assertEquals(listOf("old but visible", "boundary"), late.playlists.single().history.takeLast(2).map { it.episodeId })
+        val advanced = StateRules.apply(late, Change.ReportPosition("default", "b", 30.0, newest + 1), newest + 1)
+        assertEquals(late.playlists.single().history.take(500), advanced.playlists.single().history)
+        assertEquals(true, advanced.playlists.single().rewindHistory)
+    }
+
     @Test fun `no Rewind before the first recorded moment`() {
         assertNull(TimelinePresentation.preview(State.initial().copy(playlists = listOf(playlist())), "default", 0, 500))
     }

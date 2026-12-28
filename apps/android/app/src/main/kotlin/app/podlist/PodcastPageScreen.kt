@@ -114,19 +114,10 @@ internal class PodcastEpisodeIndex(private val allRows: List<Row>) {
         val canRefine = cached != null && needle.contains(cached.needle)
         val matchedIdx = IntArray(if (canRefine) cached.indices.size else allRows.size)
         var matchCount = 0
-        if (canRefine) {
-            val source = cached.indices
-            for (k in 0 until source.size) {
-                val i = source[k]
-                if (titlesLower[i].contains(needle) || descriptionsLower[i].contains(needle)) {
-                    matchedIdx[matchCount++] = i
-                }
-            }
-        } else {
-            for (i in 0 until allRows.size) {
-                if (titlesLower[i].contains(needle) || descriptionsLower[i].contains(needle)) {
-                    matchedIdx[matchCount++] = i
-                }
+        for (k in matchedIdx.indices) {
+            val i = if (canRefine) cached.indices[k] else k
+            if (titlesLower[i].contains(needle) || descriptionsLower[i].contains(needle)) {
+                matchedIdx[matchCount++] = i
             }
         }
 
@@ -400,7 +391,7 @@ internal fun PodcastPageScreen(result: DirectoryResult, data: ScreenData, sessio
         }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).paneContent()) {
                 CompositionLocalProvider(LocalCollapsingTitle provides episodeTitle) {
-                    EpisodeDetail(detail, session, resolve = resolvePreview,
+                    EpisodeDetail(detail, session, returnToPodcast = { inspectingGuid = null }, resolve = resolvePreview,
                         actionsEnabled = !busy, actionBusy = resolvingGuid == inspected["guid"], actionError = {
                             episodeFailures[inspected["guid"]]?.let { (error, retry) ->
                                 EpisodeActionFailure(inspected["title"] as String, error, !busy, retry)

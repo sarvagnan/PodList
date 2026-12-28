@@ -3755,6 +3755,92 @@ public func FfiConverterTypeCoreLoadRequest_lower(_ value: CoreLoadRequest) -> R
 }
 
 
+public struct CoreNoteTime {
+    public var start: Int32
+    public var end: Int32
+    public var seconds: Int32
+    public var title: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: Int32, end: Int32, seconds: Int32, title: String?) {
+        self.start = start
+        self.end = end
+        self.seconds = seconds
+        self.title = title
+    }
+}
+
+#if compiler(>=6)
+extension CoreNoteTime: Sendable {}
+#endif
+
+
+extension CoreNoteTime: Equatable, Hashable {
+    public static func ==(lhs: CoreNoteTime, rhs: CoreNoteTime) -> Bool {
+        if lhs.start != rhs.start {
+            return false
+        }
+        if lhs.end != rhs.end {
+            return false
+        }
+        if lhs.seconds != rhs.seconds {
+            return false
+        }
+        if lhs.title != rhs.title {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(start)
+        hasher.combine(end)
+        hasher.combine(seconds)
+        hasher.combine(title)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCoreNoteTime: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CoreNoteTime {
+        return
+            try CoreNoteTime(
+                start: FfiConverterInt32.read(from: &buf),
+                end: FfiConverterInt32.read(from: &buf),
+                seconds: FfiConverterInt32.read(from: &buf),
+                title: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CoreNoteTime, into buf: inout [UInt8]) {
+        FfiConverterInt32.write(value.start, into: &buf)
+        FfiConverterInt32.write(value.end, into: &buf)
+        FfiConverterInt32.write(value.seconds, into: &buf)
+        FfiConverterOptionString.write(value.title, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreNoteTime_lift(_ buf: RustBuffer) throws -> CoreNoteTime {
+    return try FfiConverterTypeCoreNoteTime.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCoreNoteTime_lower(_ value: CoreNoteTime) -> RustBuffer {
+    return FfiConverterTypeCoreNoteTime.lower(value)
+}
+
+
 public struct CorePlaybackAnswer {
     /**
      * Carry them out in order. They are given once and never repeated.
@@ -9609,6 +9695,31 @@ fileprivate struct FfiConverterOptionSequenceTypeCoreEdit: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceInt32: FfiConverterRustBuffer {
+    typealias SwiftType = [Int32]
+
+    public static func write(_ value: [Int32], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterInt32.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Int32] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Int32]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterInt32.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceDouble: FfiConverterRustBuffer {
     typealias SwiftType = [Double]
 
@@ -9751,6 +9862,31 @@ fileprivate struct FfiConverterSequenceTypeCoreEpisodeRow: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeCoreEpisodeRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCoreNoteTime: FfiConverterRustBuffer {
+    typealias SwiftType = [CoreNoteTime]
+
+    public static func write(_ value: [CoreNoteTime], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCoreNoteTime.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CoreNoteTime] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CoreNoteTime]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCoreNoteTime.read(from: &buf))
         }
         return seq
     }
@@ -10042,10 +10178,26 @@ public func coreMatchEpisodesJson(incomingJson: String, storedJson: String, comp
     )
 })
 }
+public func coreMatchingPodcasts(query: String, titles: [String]) -> [Int32]  {
+    return try!  FfiConverterSequenceInt32.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_matching_podcasts(
+        FfiConverterString.lower(query),
+        FfiConverterSequenceString.lower(titles),$0
+    )
+})
+}
 public func coreMinimumProtocolVersion(tag: String) -> Int64?  {
     return try!  FfiConverterOptionInt64.lift(try! rustCall() {
     uniffi_podlist_core_ffi_fn_func_core_minimum_protocol_version(
         FfiConverterString.lower(tag),$0
+    )
+})
+}
+public func coreNoteTimes(text: String, duration: Double?) -> [CoreNoteTime]  {
+    return try!  FfiConverterSequenceTypeCoreNoteTime.lift(try! rustCall() {
+    uniffi_podlist_core_ffi_fn_func_core_note_times(
+        FfiConverterString.lower(text),
+        FfiConverterOptionDouble.lower(duration),$0
     )
 })
 }
@@ -10315,7 +10467,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_podlist_core_ffi_checksum_func_core_match_episodes_json() != 14638) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_podlist_core_ffi_checksum_func_core_matching_podcasts() != 42657) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_podlist_core_ffi_checksum_func_core_minimum_protocol_version() != 4545) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_podlist_core_ffi_checksum_func_core_note_times() != 63482) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_podlist_core_ffi_checksum_func_core_parse_duration() != 37965) {

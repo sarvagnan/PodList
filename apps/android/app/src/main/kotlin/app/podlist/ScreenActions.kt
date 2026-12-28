@@ -149,7 +149,7 @@ internal fun AppModel.revealChanges(changes: List<Change>) {
         is Change.RenamePlaylist -> Reveal("playlist-settings:${change.playlistId}")
         is Change.RestorePlaylist -> Reveal("playlist:${change.playlistId}")
         is Change.MoveEntry -> Reveal("playlist:${change.playlistId}", change.episodeId)
-        is Change.MarkPlayed -> Reveal("episode:${change.episodeId}")
+        is Change.PlayedChange -> Reveal("episode:${change.episodeId}")
         is Change.MarkUnplayed -> Reveal("episode:${change.episodeId}")
         is Change.SetStar -> Reveal("episode:${change.episodeId}")
         else -> null
@@ -170,7 +170,7 @@ internal data class Reveal(val route: String, val episode: String? = null, val t
 
 internal fun editMessage(change: Change): Int = when (change) {
     is Change.SetStar -> if (change.starred) R.string.episode_starred else R.string.episode_unstarred
-    is Change.MarkPlayed -> R.string.episode_played
+    is Change.PlayedChange -> R.string.episode_played
     is Change.MarkUnplayed -> R.string.episode_unplayed
     is Change.SaveView -> R.string.view_changed
     is Change.SetDownloadRule -> R.string.download_rule_changed

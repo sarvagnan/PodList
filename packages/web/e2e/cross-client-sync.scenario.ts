@@ -93,7 +93,7 @@ async function resumeNotebook(page: Page, finish: boolean) {
     // Let actual playback cross the Played threshold. Stop before the next Entry starts.
     const duration = Number(await position.getAttribute("max"))
     expect(duration).toBeGreaterThan(resumed + 60)
-    const marked = push(page, "MarkPlayed")
+    const marked = push(page, "FinishEntry")
     await position.fill(String(Math.floor(duration) - 12))
     await position.press("ArrowRight")
     await marked

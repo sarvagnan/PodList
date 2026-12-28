@@ -44,7 +44,7 @@ struct ViewEditorScreen: SwiftUI.View {
                      actionTitle: creating ? "Create View" : "Save", actionEnabled: canFinish, floating: true,
                      cancelEnabled: !saving,
                      cancel: cancel, action: finish) {
-            DraftEpisodeCountLabel(library: library, draft: draft,
+            DraftEpisodeCountLabel(draft: draft,
                 database: app.libraryEditing === editor ? app.database : nil,
                 clock: app.episodeCountClock)
             Form {
@@ -159,11 +159,6 @@ struct ViewEditorScreen: SwiftUI.View {
             if !creating { Button("Delete View", role: .destructive, action: deleteView).disabled(saving) }
         }
         .interactiveDismissDisabled(saving)
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .createView: creating && canFinish ? { finish() } : nil,
-            .cancel: saving ? nil : { cancel() },
-            .save: !creating && canFinish ? { finish() } : nil
-        ].compactMapValues { $0 }))
         .focusedSceneValue(\.podListViewEditorActions, ViewEditorCommandContext(
             rename: !creating && !saving ? { nameFocused = true } : nil,
             delete: !creating && !saving ? { deleteView() } : nil))
@@ -281,7 +276,6 @@ struct ViewEditorScreen: SwiftUI.View {
 }
 
 private struct DraftEpisodeCountLabel: SwiftUI.View {
-    let library: LibraryModel
     let draft: PodListDomain.View
     let database: LocalDatabase?
     let clock: EpisodeCountClock

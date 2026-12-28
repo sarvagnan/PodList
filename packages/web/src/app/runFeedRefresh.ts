@@ -4,7 +4,7 @@ import { pageControls } from "../data/PagedRead.ts"
 import { feedRefreshMessage } from "../lib/feedRefreshMessage.ts"
 import type { FeedRefreshResult, LibraryClient } from "../library/LibraryClient.ts"
 
-const allSubscriptions = (data: Pick<DataLayer["Service"], "subscriptions">) =>
+export const allSubscriptions = (data: Pick<DataLayer["Service"], "subscriptions">) =>
   Effect.gen(function* () {
     let subscriptions = yield* data.subscriptions
     for (;;) {

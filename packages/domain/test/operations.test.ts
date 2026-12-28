@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Exit, Schema } from "effect"
-import { Operation, PlaybackSettings, Playlist, State, Units } from "../src/index.ts"
+import { initialState } from "../scripts/protocol.ts"
+import { Operation, Playlist, State } from "../src/index.ts"
 
 const decode = Schema.decodeUnknownExit(Operation.Operation)
 const envelope = (change: unknown) => ({
@@ -19,6 +20,7 @@ describe("Operation", () => {
       { _tag: "RemoveEntry", playlistId: "pl", episodeId: "ep" },
       { _tag: "SetCursor", playlistId: "pl", episodeId: null },
       { _tag: "ReportPosition", playlistId: "pl", episodeId: "ep", position: 12.5, listenedAt: 5 },
+      { _tag: "FinishEntry", episodeId: "ep", playlistId: "pl" },
       { _tag: "MarkPlayed", episodeId: "ep", source: { _tag: "Playback", playlistId: "pl" } },
       { _tag: "MarkUnplayed", episodeId: "ep" },
       { _tag: "MarkSubscriptionPlayed", subscriptionId: "sub" },
@@ -82,14 +84,7 @@ describe("Operation", () => {
   })
 
   it("preserves State/Playlist prototypes and never mutates input State during batch applyOperations", () => {
-    const initial = State.initial(
-      new PlaybackSettings.PlaybackSettings({
-        speed: 1,
-        skipIntro: Units.Seconds.make(0),
-        skipOutro: Units.Seconds.make(0),
-        volumeBoost: false
-      })
-    )
+    const initial = initialState()
     const decodeOp = Schema.decodeUnknownSync(Operation.Operation)
     const ops = [
       decodeOp({

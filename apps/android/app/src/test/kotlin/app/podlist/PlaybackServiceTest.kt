@@ -1,8 +1,10 @@
 package app.podlist
 
 import android.os.Looper
+import app.podlist.data.AudioFiles
 import app.podlist.domain.*
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -140,6 +142,37 @@ class PlaybackServiceTest : PlaybackServiceHarness() {
         assertFalse(checkNotNull(model.playback.value).error)
         assertTrue("Started at ${position()}", position() in 12.0..17.0)
         assertEquals(1, played("a"))
+    }
+
+    @Test fun undoDuringDownloadCommitRemovesBothTheAudioAndItsRow() {
+        val session = checkNotNull(model.session.value)
+        val downloads = model.downloads(session)
+        val files = model.audioFiles(session)
+        downloads.offerRequestUndo(listOf("a"), false, R.string.m4_downloads_requested)
+        await("request can be undone") { model.latestUndo.value != null }
+        files.withCommitLock("a") {
+            // The worker has renamed its file and checked cancellation, but hasn't inserted the row yet.
+            val bytes = files.save("a", listOf("host")) { _, output ->
+                silence("download", 1).inputStream().use { it.copyTo(output) }
+            }
+            val worker = Thread.currentThread().threadId()
+            val threads = ManagementFactory.getThreadMXBean()
+            checkNotNull(model.latestUndo.value)()
+            // Wait for the IO thread to actually contend for the lock held by this worker.
+            await("Undo waits for the download commit") {
+                assertNotNull("Undo deleted the file before the row was inserted", files.stored("a"))
+                threads.dumpAllThreads(false, false).any { thread ->
+                    thread.lockOwnerId == worker && thread.stackTrace.any {
+                        it.className == AudioFiles::class.java.name && it.methodName == "withCommitLock"
+                    }
+                }
+            }
+            db.execute("INSERT INTO download (episode_id, manual, bytes, saved_at) VALUES ('a', 1, ?, 0)", listOf(bytes))
+        }
+        await("Undo finished") { model.latestRedo.value != null }
+        assertNull(files.stored("a"))
+        assertTrue(db.query("SELECT episode_id FROM download WHERE episode_id = 'a'").isEmpty())
+        assertNull(downloads.status.value["a"])
     }
 
     /** The file is longer than the stream, so the duration tells which one plays. */

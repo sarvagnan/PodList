@@ -1,13 +1,8 @@
 import { expect, test } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
-let demo: { base: string; fixtures: string; stop: () => void }
 const core = /\/core-[^/]+\.wasm$/
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 test("the playlist opens while core.wasm is pending and Play uses that same load", async ({
   page

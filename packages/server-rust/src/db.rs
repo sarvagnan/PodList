@@ -183,6 +183,7 @@ pub fn episode_changes(ops: &[Operation]) -> EpisodeChanges<'_> {
     for op in ops {
         match &op.change {
             Change::MarkPlayed { episode_id, .. }
+            | Change::FinishEntry { episode_id, .. }
             | Change::MarkUnplayed { episode_id }
             | Change::SetStar { episode_id, .. } => {
                 ids.get_or_insert_default().insert(episode_id);

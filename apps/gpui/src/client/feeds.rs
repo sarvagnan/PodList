@@ -47,12 +47,10 @@ fn unavailable(button: Stateful<Div>) -> Stateful<Div> {
 }
 
 fn length(seconds: f64) -> String {
-    let minutes = (seconds / 60.0).round() as u64;
-    match minutes {
-        0 => String::new(),
-        m if m < 60 => format!("{m} min"),
-        m if m % 60 == 0 => format!("{} h", m / 60),
-        m => format!("{} h {} min", m / 60, m % 60),
+    if (seconds / 60.).round() as u64 == 0 {
+        String::new()
+    } else {
+        super::ui::length(seconds)
     }
 }
 

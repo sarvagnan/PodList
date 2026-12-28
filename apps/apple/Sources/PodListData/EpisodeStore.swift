@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import PodListCore
 import PodListDomain
 
 package enum EpisodeListQuery: Equatable, Sendable {
@@ -54,7 +55,7 @@ package enum EpisodeListQuery: Equatable, Sendable {
             return ViewQuery.compile(filter: .init(text: text), sort: .publishedDesc, limit: nil,
                                      now: 0, mode: .ids, edits: edits)
         case let .playlist(id, search):
-            return ViewQuery.playlistIDs(id, search: search, includeEpisodeID: includeEpisodeID, graphemeMatch: true)
+            return ViewQuery.playlistIDs(id, search: search, includeEpisodeID: includeEpisodeID)
         case .history:
             return .init(sql: "SELECT \(rowID) AS row_id\(identity) FROM \(playlistRecords) ORDER BY h.key DESC", params: sourceParams)
         case let .archivedPlaylist(_, search):
@@ -80,7 +81,12 @@ package enum EpisodeListQuery: Equatable, Sendable {
     }
 
     private var playlistRecords: String {
-        "json_each((\(playlistDocument)), '$.\(isHistory ? "history" : "entries")') h"
+        if isHistory {
+            // History displays the newest 500 in reverse order. Rewind reads the whole document.
+            "(SELECT key, value FROM json_each((\(playlistDocument)), '$.history') WHERE key < \(PlayedRules.historyLimit)) h"
+        } else {
+            "json_each((\(playlistDocument)), '$.entries') h"
+        }
     }
 
     fileprivate var sourceParams: [SQLValue] {
@@ -485,8 +491,15 @@ package struct EpisodeStore: Sendable {
     package func detail(_ id: String, generation: UInt64 = 0) async throws -> EpisodeQueryResult<EpisodeDetail?> {
         try await tagged(generation) { db in
             try db.episodeRecords(where: "e.id = ?", params: [.text(id)]).first.map {
-                EpisodeDetail(episode: $0.episode, websiteURL: $0.website,
-                              chaptersURL: $0.chaptersURL)
+                // Presentation only. A later feed or audio lookup must still win.
+                var episode = $0.episode
+                if episode.chapters.isEmpty && episode.description.contains(":") {
+                    let text = corePlainShowNotes(html: episode.description)
+                    episode.chapters = coreNoteTimes(text: text, duration: episode.duration).compactMap { mark in
+                        mark.title.map { Chapter(start: Double(mark.seconds), title: $0, artwork: nil, url: nil) }
+                    }
+                }
+                return EpisodeDetail(episode: episode, websiteURL: $0.website, chaptersURL: $0.chaptersURL)
             }
         }
     }
@@ -523,21 +536,6 @@ package struct EpisodeStore: Sendable {
         }
     }
 
-    package func nextTitle(prefix: String, after position: Int?, in list: EpisodeListQuery, generation: UInt64,
-                           edits: [String: EpisodeListFactEdit] = [:]) async throws
-        -> EpisodeQueryResult<Int?> {
-        try await tagged(generation) { db in
-            let folded = Mentions.fold(prefix)
-            guard !folded.isEmpty else { return nil }
-            let numbered = try list.numbered(db.orderQuery(list, edits: edits.isEmpty ? nil : ProtocolJSON.encode(edits)))
-            return try db.read("""
-                \(numbered.sql)
-                SELECT n.position FROM numbered n JOIN (\(list.source)) ON \(list.rowID) = n.row_id
-                WHERE instr(COALESCE(e.title_folded, 'episode details pending sync'), ?) = 1
-                ORDER BY n.position <= ?, n.position LIMIT 1
-                """, numbered.params + list.sourceParams + [.text(folded), .integer(Int64(position ?? -1))]) { Int($0.int(0)!) }.first
-        }
-    }
     /// Search the published order so a newer commit cannot turn an ordinal
     /// into the identity of a different Episode before the table catches up.
     package func nextTitle(prefix: String, fallback: String, after position: Int?, rowIDs: [Int64], list: EpisodeListQuery? = nil, episodeIDs: [String]? = nil, generation: UInt64)

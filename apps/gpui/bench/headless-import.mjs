@@ -17,12 +17,11 @@
 //   --label NAME --out FILE.jsonl
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
-import { appendFileSync, constants, copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { createServer } from "node:net"
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
+import { clone, cloneAccess, freePort, serverEnv, waitForServer } from "./benchmark-server.mjs"
 
 const { positionals, values: options } = parseArgs({
   allowPositionals: true,
@@ -46,13 +45,6 @@ const access = new DatabaseSync(fixture + ".access", { readOnly: true })
 const serverId = Object.values(access.prepare("SELECT value FROM config WHERE id='id'").get())[0]
 access.close()
 
-const freePort = async () => {
-  const probe = createServer().listen(0, "127.0.0.1")
-  await new Promise((done) => probe.on("listening", done))
-  const { port } = probe.address()
-  await new Promise((done) => probe.close(done))
-  return port
-}
 const cpu = (pid) =>
   execFileSync("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8" }).trim()
 
@@ -87,24 +79,10 @@ for (let run = 0; run < Number(options.runs); run++) {
   }
   const serve = async () => {
     await stop()
-    // A fresh copy of the access database makes the setup code usable again.
-    for (const suffix of [".access", ".access.setup"])
-      copyFileSync(fixture + suffix, db + suffix, constants.COPYFILE_FICLONE)
+    cloneAccess(fixture, db)
     const port = await freePort()
-    child = spawn(server, [], {
-      env: { HOST: "127.0.0.1", PORT: String(port), DATABASE_PATH: db, PODLIST_LOG: "quiet" },
-      stdio: "ignore"
-    })
-    const origin = `http://127.0.0.1:${port}`
-    for (let i = 0; ; i++) {
-      try {
-        await fetch(origin + "/api/access")
-        break
-      } catch (error) {
-        assert(i < 1200 && child.exitCode === null, `server did not start: ${String(error)}`)
-        await delay(50)
-      }
-    }
+    child = spawn(server, [], { env: serverEnv(db, port), stdio: "ignore" })
+    const origin = await waitForServer(child, port)
     const code = readFileSync(db + ".access.setup", "utf8").trim()
     return `${origin}/devices#pair=${code}&server=${String(serverId)}`
   }
@@ -122,7 +100,7 @@ for (let run = 0; run < Number(options.runs); run++) {
     return start([...(limit ? [] : prefix), ...command], limit)
   }
   try {
-    copyFileSync(fixture, db, constants.COPYFILE_FICLONE)
+    clone(fixture, db)
     const starred = []
     const keep = (lines) =>
       starred.push(...lines.flatMap((l) => l.match(/^starred (.*)$/)?.[1] ?? []))

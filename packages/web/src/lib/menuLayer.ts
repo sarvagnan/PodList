@@ -43,3 +43,31 @@ const getSnapshot = () => openCount > 0
 export function useAnyMenuOpen() {
   return useSyncExternalStore(subscribe, getSnapshot)
 }
+
+export const focusMenuItem = (popupId: string, which: "first" | "last" | "checked") => {
+  const pick = () => {
+    const popupEl = document.getElementById(popupId)
+    if (!popupEl) return false
+    if (which === "checked") {
+      const checked = popupEl.querySelector<HTMLElement>(
+        '[role="menuitemradio"][aria-checked="true"]:not([aria-disabled="true"]):not([data-scope])'
+      )
+      if (checked) {
+        checked.focus()
+        return true
+      }
+    }
+    const items = [
+      ...popupEl.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"])'
+      )
+    ]
+    const target = which === "last" ? items.at(-1) : items[0]
+    if (!target) return false
+    target.focus()
+    return true
+  }
+  requestAnimationFrame(() => {
+    if (!pick()) requestAnimationFrame(() => void pick())
+  })
+}

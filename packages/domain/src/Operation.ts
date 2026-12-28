@@ -52,6 +52,12 @@ export const RecordListening = Schema.TaggedStruct("RecordListening", {
   amounts: Schema.Array(Listening.Amount)
 })
 
+/** Playback finish with 30-day Rewind retention (v14). */
+export const FinishEntry = Schema.TaggedStruct("FinishEntry", {
+  episodeId: EpisodeId,
+  playlistId: PlaylistId
+})
+
 export const MarkPlayed = Schema.TaggedStruct("MarkPlayed", {
   episodeId: EpisodeId,
   source: PlayedSource
@@ -151,6 +157,7 @@ export const Change = Schema.Union([
   SetCursor,
   ReportPosition,
   RecordListening,
+  FinishEntry,
   MarkPlayed,
   MarkUnplayed,
   MarkSubscriptionPlayed,

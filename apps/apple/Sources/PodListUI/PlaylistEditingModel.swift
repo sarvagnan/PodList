@@ -92,6 +92,16 @@ public struct RestoredEntries: Equatable, Sendable {
     }
 }
 
+/// A cached server version can predate an upgrade. Retry the refused write once after a fresh health check.
+@MainActor func retryWithCurrentServerVersion<T>(_ check: (@MainActor (Int) async throws -> Void)?,
+                                                _ write: @MainActor () async throws -> T) async throws -> T {
+    do { return try await write() } catch let required as ServerVersionRequired {
+        guard let check else { throw required }
+        do { try await check(required.minimum) } catch { throw required }
+        return try await write()
+    }
+}
+
 /// App-wide, session-scoped edit history. Playback reporting and sync are never undo steps.
 @MainActor @Observable
 public final class PlaylistEditingModel {
@@ -212,7 +222,7 @@ public final class PlaylistEditingModel {
                              build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
         let origin = EditOrigin.current
-        var grant: PlayGrant?
+        let grant: PlayGrant?
         if start, let pick, let player = player() {
             // This can wait for an answer to a question, so other edits go on.
             switch await player.ask(pick.episodeID, in: pick.playlistID, at: pick.place) {
@@ -220,6 +230,8 @@ public final class PlaylistEditingModel {
             case .elsewhere: return true
             case .dropped: return false
             }
+        } else {
+            grant = nil
         }
         var recorded = false
         defer {
@@ -251,12 +263,7 @@ public final class PlaylistEditingModel {
                 if let player = self.player() { try await player.performUserEdit(reload: reload, start: start, grant: grant, at: pick?.place, action: action) }
                 else { try await action() }
             }
-            do { try await attempt() } catch let required as ServerVersionRequired {
-                // A paired Library learns the server's version only on some requests, so the stored one
-                // can predate a server update. Ask again, and refuse as before if it still falls short.
-                do { try await checkServerVersion(required.minimum) } catch { throw required }
-                try await attempt()
-            }
+            try await retryWithCurrentServerVersion(checkServerVersion, attempt)
             recorded = true
             await changed()
             return true
@@ -283,7 +290,7 @@ public final class PlaylistEditingModel {
         for change in changes {
             switch change {
             case let .setStar(id, starred): facts[id, default: .init()].starred = starred
-            case let .markPlayed(id, _): facts[id, default: .init()].played = true
+            case let .finishEntry(id, _), let .markPlayed(id, _): facts[id, default: .init()].played = true
             case let .markUnplayed(id): facts[id, default: .init()].played = false
             default: break
             }
@@ -377,7 +384,9 @@ public final class PlaylistEditingModel {
                         return
                     }
                     let playback = step.restorePlayback == nil ? nil : self.player()?.wantsPlayback
-                    let result = try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
+                    let result = try await retryWithCurrentServerVersion(self.checkServerVersion) {
+                        try await self.database.reverseEdit(step.changes, at: Self.now, collectRestoredEntries: restored != nil)
+                    }
                     self.history.completeReverse(with: NamedEdit(id: step.id, name: step.name, changes: result.inverse,
                         reload: step.reload, origin: step.origin, restorePlayback: playback), redo: redo)
                     restoredByUndo = result.restoredEntries.map(RestoredEntries.init)
@@ -582,15 +591,23 @@ public final class PlaylistEditingModel {
     public func move(_ ids: Set<String>, playlistID: String, down: Bool) async {
         _ = await performEdit(name: down ? "Move Down" : "Move Up", message: nil, reload: false, start: false,
                               undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
-            guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
-                  EpisodeActions.canMove(ids, in: playlist, down: down) else { return [] }
+            guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
             var order = playlist.entries.map(\.episodeId)
+            var changes: [Change] = []
+            // Walk each selected run from its leading edge so every move crosses
+            // the same unselected neighbor. Runs against the boundary stay put.
             if down {
-                for index in order.indices.reversed() where index + 1 < order.count && ids.contains(order[index]) && !ids.contains(order[index + 1]) { order.swapAt(index, index + 1) }
+                for index in order.indices.dropLast().reversed() where ids.contains(order[index]) && !ids.contains(order[index + 1]) {
+                    changes.append(.moveEntry(playlistId: playlistID, episodeId: order[index], after: order[index + 1]))
+                    order.swapAt(index, index + 1)
+                }
             } else {
-                for index in order.indices where index > 0 && ids.contains(order[index]) && !ids.contains(order[index - 1]) { order.swapAt(index, index - 1) }
+                for index in order.indices.dropFirst() where ids.contains(order[index]) && !ids.contains(order[index - 1]) {
+                    changes.append(.moveEntry(playlistId: playlistID, episodeId: order[index], after: index > 1 ? order[index - 2] : nil))
+                    order.swapAt(index, index - 1)
+                }
             }
-            return order.enumerated().map { .moveEntry(playlistId: playlistID, episodeId: $0.element, after: $0.offset > 0 ? order[$0.offset - 1] : nil) }
+            return changes
         }
     }
     /// Switch queues at the stored cursor, without issuing a Play request.

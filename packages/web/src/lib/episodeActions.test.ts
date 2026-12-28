@@ -47,6 +47,28 @@ const shape = (s: State.State) =>
   }))
 
 describe("Episode actions and their undo", () => {
+  it("restores a playback mark with a finish when undoing Mark Unplayed", () => {
+    const finish = change({ _tag: "FinishEntry", episodeId: "e2", playlistId: "default" })
+    const before = apply(start, [finish])
+    const action = { _tag: "Played", episodeId: "e2", played: false } as const
+    const after = apply(before, changesFor(action, before))
+    expect(undoFor(action, before, after, ++clock)).toEqual([
+      { ...finish, restoreAt: before.episodeStates.e2?.played?.at }
+    ])
+  })
+
+  it("undoing Mark Unplayed preserves a deliberate re-add without duplicating History", () => {
+    const before = apply(start, [
+      change({ _tag: "FinishEntry", episodeId: "e2", playlistId: "default" }),
+      change({ _tag: "AddEntry", playlistId: "default", episodeId: "e2", placement: "last" })
+    ])
+    const action = { _tag: "Played", episodeId: "e2", played: false } as const
+    const after = apply(before, changesFor(action, before))
+    const back = apply(after, undoFor(action, before, after, ++clock))
+    expect(shape(back)).toEqual(shape(before))
+    expect(back.playlists[0]?.history).toEqual(before.playlists[0]?.history)
+  })
+
   it("plans independent Star and Played changes without intermediate snapshots", () => {
     const plan = bulkPlan(
       [

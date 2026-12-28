@@ -14,6 +14,7 @@
 //! the first one selected (`reveal`). Reordering, removal and Rewind follow the
 //! Library's `editable`, like the web's `useCanEdit`.
 
+use super::ui::{Tip as QueueTip, length, time as clock_time};
 use super::*;
 use podlist_core::session::{
     QueueEntry, QueueSnapshot, RestoredEntries, RewindPreview, TimelineRow, TimelineSnapshot,
@@ -134,21 +135,6 @@ impl Render for QueueDrag {
     }
 }
 
-struct QueueTip(SharedString);
-impl Render for QueueTip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(window);
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(rgb(p.ink))
-            .text_color(rgb(p.bg))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
-
 #[derive(Default)]
 pub(super) struct QueueState {
     target: Lane,
@@ -203,30 +189,6 @@ fn offered<'a>(
     live()
         .find(|r| Some(r.playlist_id.as_str()) == here)
         .or_else(|| live().next())
-}
-
-/// "12 min", "1 h 5 min".
-fn length(seconds: f64) -> String {
-    let minutes = (seconds / 60.).round().max(1.) as u64;
-    if minutes >= 60 {
-        let (h, m) = (minutes / 60, minutes % 60);
-        if m == 0 {
-            format!("{h} h")
-        } else {
-            format!("{h} h {m} min")
-        }
-    } else {
-        format!("{minutes} min")
-    }
-}
-
-fn clock_time(seconds: f64) -> String {
-    let s = seconds.max(0.) as u64;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
 }
 
 /// Time left for a started Entry, otherwise its length.

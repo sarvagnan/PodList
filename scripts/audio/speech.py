@@ -299,15 +299,14 @@ def measure(source, out, speed):
 
 def controls(source, speed):
     """Simulated faults with known answers. These are not PodList engines."""
-    made = [
-        base.controls(source.mean(axis=1), speed)[name][:, :1].repeat(2, axis=1)
-        for name in CONTROLS[:2]
-    ]
+    pair = base.controls(source.mean(axis=1), speed)
+    made = {name: pcm[:, :1].repeat(2, axis=1) for name, pcm in pair.items()}
     gaps = source.copy()
     # An odd spacing, so the gaps do not keep landing in regular pauses.
     for at in range(RATE // 2, len(gaps), round(0.43 * RATE)):
         gaps[at : at + RATE // 50] = 0
-    return dict(zip(CONTROLS, [*made, gaps], strict=True))
+    made[CONTROLS[2]] = gaps
+    return made
 
 
 # --- Speech recognition ----------------------------------------------------
@@ -379,6 +378,14 @@ def rust_render(engine, folder, name, speed, out):
     return path, details
 
 
+def trimmed(pcm, source, speed, *, source_threshold=0):
+    """Trim capture padding and restore the source's leading silence at playback speed."""
+    heard = np.flatnonzero(np.abs(pcm).max(axis=1) > 1e-5)
+    sounds = np.flatnonzero(np.abs(source).max(axis=1) > source_threshold)
+    lead = np.zeros((round(sounds[0] / speed), 2))
+    return np.concatenate((lead, pcm[heard[0] : heard[-1] + 1]))
+
+
 def browser_jobs(folder, names, repeat, out, tmp):
     """Real-time captures. Returns {(name, speed): [(pcm, details)]}."""
     jobs = [
@@ -406,12 +413,7 @@ def browser_jobs(folder, names, repeat, out, tmp):
         details = details_for[i]
         name, speed = job["key"]
         pcm = stereo(Path(job["output"]))
-        heard = np.flatnonzero(np.abs(pcm).max(axis=1) > 1e-5)
-        sounds = np.flatnonzero(np.abs(stereo(folder / f"{name}.f32")).max(axis=1))
-        # The graph runs before the media does. Trim to the first sound, then
-        # restore the silence that the source itself starts with.
-        lead = np.zeros((round(sounds[0] / speed), 2))
-        pcm = np.concatenate((lead, pcm[heard[0] : heard[-1] + 1]))
+        pcm = trimmed(pcm, stereo(folder / f"{name}.f32"), speed)
         captures.setdefault(job["key"], []).append((pcm, details))
     return f"Chromium {result['version']}, headless", captures, discarded
 
@@ -716,17 +718,13 @@ def main():
                 for i, pcm in enumerate(passes):
                     save(raw / raw_name(name, speed, label, i, len(passes)), pcm)
 
-        fakes = {
-            c: {
-                (n, s): [controls(sources[n], s)[c]]
-                for n in sources
-                for s in SPEEDS[1:]
-            }
-            for c in CONTROLS[:2]
-        }
-        fakes[CONTROLS[2]] = {
-            (n, 1.0): [controls(p, 1.0)[CONTROLS[2]]] for n, p in sources.items()
-        }
+        fakes = {label: {} for label in CONTROLS}
+        for name, source in sources.items():
+            for speed in SPEEDS:
+                made = controls(source, speed)
+                labels = CONTROLS[2:] if speed == 1 else CONTROLS[:2]
+                for label in labels:
+                    fakes[label][name, speed] = [made[label]]
         jobs = [
             {"engine": e, "clip": n, "speed": s, "pass": i, "pcm": pcm}
             for e, found in {**renders, **fakes}.items()

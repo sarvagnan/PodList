@@ -36,7 +36,6 @@ struct PhoneEpisodeDetails: View {
     let play: () -> Void
     @State private var content: PhoneDetailContent?
     @State private var loading = true
-    @State private var message: String?
     @State private var badge = EpisodeBadge()
     @State private var retry = 0
     private struct Request: Equatable {
@@ -102,9 +101,6 @@ struct PhoneEpisodeDetails: View {
         .navigationTitle("Episode")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if let url = content?.shareURL { ShareLink(item: url) } }
-        .alert("Episode", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(message ?? "") }
         .task(id: Request(id: episode.id, library: app.library?.snapshotIdentity, retry: retry)) {
             guard let store = app.database?.episodeStore, let library = app.library else { return }
             if content?.row.id != episode.id { content = nil }
@@ -151,11 +147,11 @@ struct PhoneEpisodeDetails: View {
     }
 
     private func seek(_ position: Double) {
-        guard let playback = app.playback, playback.displayedEpisodeID == episode.id else {
-            message = "Start this Episode to jump to a time in it."
-            return
+        if let playback = app.playback, playback.displayedEpisodeID == episode.id {
+            playback.seek(position)
+        } else {
+            Task { await app.editing?.add([episode.id], placement: .now, at: position) }
         }
-        playback.seek(position)
     }
 }
 

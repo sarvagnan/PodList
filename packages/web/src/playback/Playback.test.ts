@@ -210,7 +210,7 @@ const withDevice = <A, E>(
               recordBatch: (plan) =>
                 options.refuse?.now
                   ? Effect.die(new Error("No connection"))
-                  : data.recordBatch!(plan),
+                  : data.recordBatch(plan),
               ...(options.connectPlaying ? { connectPlaying: options.connectPlaying } : {})
             })
           )
@@ -323,13 +323,15 @@ describe("Playback", () => {
                   .slice(before)
                   .map((c) => c._tag)
                   .filter((tag) =>
-                    ["ReportPosition", "RecordListening", "MarkPlayed"].includes(tag)
+                    ["ReportPosition", "RecordListening", "FinishEntry"].includes(tag)
                   )
               )
               yield* eventually(reported, (tags) => tags.length >= step.reports.length)
               // Nothing may follow either.
               yield* Effect.sleep("15 millis")
-              expect(yield* reported, step.action).toEqual(step.reports)
+              expect(yield* reported, step.action).toEqual(
+                step.reports.map((tag) => (tag === "MarkPlayed" ? "FinishEntry" : tag))
+              )
               if (step.action === "ended") {
                 yield* eventually(now, (n) => n?.episodeId === "e1")
                 expect((yield* now)?.playing).toBe(session.endAction === "advance")
@@ -508,6 +510,18 @@ describe("Playback", () => {
         const paused = yield* eventually(now, (n) => n?.playing === false)
         expect(paused?.position).toBe(37.5)
         yield* eventually(state, (s) => entry(s, "default", "e2")?.position === 37.5)
+      })
+    )
+  )
+
+  it.live("a show-note timestamp starts the chosen episode at that position", () =>
+    withDevice(() =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        yield* eventually(now, (n) => n?.episodeId === "e2")
+        yield* playback.pick({ playlistId: "default", episodeId: "e1", seconds: 42 })
+        const playing = yield* eventually(now, (n) => n?.episodeId === "e1" && n.playing)
+        expect(playing?.position).toBe(42)
       })
     )
   )
@@ -698,7 +712,7 @@ describe("Playback", () => {
               yield* playback.play
               yield* eventually(now, (n) => n?.chapters[0]?.title === "Original")
               fake.position(played ? 580 : 100, 600)
-              if (played) yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
+              if (played) yield* eventually(recorded("FinishEntry"), (c) => c.length === 1)
               library.setEpisode("e2", { audioUrl: "https://cdn.test/new.mp3", chapters: [] })
               yield* Reactivity.invalidate([catalogueKey])
               yield* eventually(now, (n) => n?.chapters[0]?.title === "Updated")
@@ -875,15 +889,15 @@ describe("Playback", () => {
             library.setSubscriptions({ playedThreshold: Units.Seconds.make(570) })
             yield* Reactivity.invalidate([catalogueKey, chaptersKey])
             yield* Effect.sleep("30 millis")
-            expect(yield* recorded("MarkPlayed")).toHaveLength(0)
+            expect(yield* recorded("FinishEntry")).toHaveLength(0)
             yield* hear(2000, 31)
-            yield* eventually(recorded("MarkPlayed"), (c) => c.length === 1)
+            yield* eventually(recorded("FinishEntry"), (c) => c.length === 1)
             library.setSubscriptions({ playedThreshold: Units.Seconds.make(560) })
             yield* Reactivity.invalidate([catalogueKey, chaptersKey])
             yield* Effect.sleep("30 millis")
             yield* hear(2000, 33)
             yield* hide("pagehide")
-            expect(yield* recorded("MarkPlayed")).toHaveLength(1)
+            expect(yield* recorded("FinishEntry")).toHaveLength(1)
             yield* eventually(listened, (seconds) => seconds === 13)
 
             expect(fake.asked).toEqual(asked)
@@ -1020,6 +1034,119 @@ describe("Playback", () => {
     )
   )
 
+  const delayedMetadata = (
+    delay: (id: string, rate: number | undefined) => boolean = (id) => id === "e1"
+  ) =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePlayer
+      const release = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      const baseLayer = testDataLayer({ defaults, chapters: offline }).pipe(
+        Layer.provideMerge(Reactivity.layer)
+      )
+      const delayedData = Layer.effect(
+        DataLayer,
+        Effect.gen(function* () {
+          const inner = yield* DataLayer
+          return DataLayer.of({
+            ...inner,
+            playbackEpisode: (id) =>
+              delay(id, fake.rates.at(-1))
+                ? Deferred.succeed(started, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                    Effect.andThen(inner.playbackEpisode(id))
+                  )
+                : inner.playbackEpisode(id)
+          })
+        })
+      ).pipe(Layer.provideMerge(baseLayer))
+      const layer = Playback.layer({
+        audioUrl: (id) => `/audio/${id}`
+      }).pipe(Layer.provideMerge(delayedData), Layer.provide(Layer.succeed(Player, fake.player)))
+
+      return { fake, layer, release, started }
+    })
+
+  it.live("only replaces podcast preferences after reading the same subscription", () =>
+    withDevice(() =>
+      Effect.gen(function* () {
+        const playback = yield* Playback
+        const library = yield* TestData
+        yield* eventually(now, (n) => n?.episodeId === "e2" && n.subscriptionId === "s")
+        const saved = {
+          playbackSettings: { skipIntro: Units.Seconds.make(12), volumeBoost: true },
+          playedThreshold: Units.Seconds.make(5)
+        }
+        library.setSubscriptions(saved)
+        // A failed read returns an empty Episode with no subscription.
+        const episode = library.episodes.get("e2")!
+        library.episodes.delete("e2")
+        yield* playback.setSpeed(2, "podcast")
+        expect((yield* now)?.speed).toBe(2)
+        expect(yield* recorded("SetSubscriptionOverrides")).toEqual([])
+
+        const other = Schema.decodeUnknownSync(Library.Subscription)({
+          ...subscription,
+          id: "other"
+        })
+        library.subscriptions.set(other.id, other)
+        library.episodes.set("e2", { ...episode, subscriptionId: other.id })
+        yield* playback.setSpeed(1.25, "podcast")
+        expect(yield* recorded("SetSubscriptionOverrides")).toEqual([])
+        expect(library.subscriptions.get("s")).toMatchObject(saved)
+
+        library.episodes.set("e2", episode)
+        yield* playback.setSpeed(1.75, "podcast")
+        expect(yield* recorded("SetSubscriptionOverrides")).toEqual([
+          {
+            _tag: "SetSubscriptionOverrides",
+            subscriptionId: "s",
+            ...saved,
+            playbackSettings: { ...saved.playbackSettings, speed: 1.75 }
+          }
+        ])
+      })
+    )
+  )
+
+  it.live("a delayed speed change is saved for its original podcast alone", () =>
+    Effect.gen(function* () {
+      // The catalogue also refreshes the loaded Episode. Wait only on the preference
+      // read that follows applying the new rate to the player.
+      const { fake, layer, release, started } = yield* delayedMetadata(
+        (id, rate) => id === "e2" && rate === 2
+      )
+      yield* Effect.gen(function* () {
+        yield* arrive()
+        const library = yield* TestData
+        const playback = yield* Playback
+        const other = Schema.decodeUnknownSync(Library.Subscription)({
+          ...subscription,
+          id: "other",
+          playbackSettings: { speed: 1.25 }
+        })
+        library.subscriptions.set(other.id, other)
+        library.setEpisode("e1", { subscriptionId: other.id })
+        yield* library.record(add("default", "e2"))
+        // Wait for the player itself. Now Playing can show an optimistic title earlier.
+        const track = Effect.sync(() => fake.loads.at(-1)?.title)
+        yield* eventually(track, (title) => title === "Episode e2")
+        const saving = yield* Effect.forkChild(playback.setSpeed(2, "podcast"))
+        yield* Deferred.await(started).pipe(Effect.timeout("3 seconds"))
+        expect(fake.rates.at(-1)).toBe(2)
+        // One synced edit switches the paused player while the preference read is pending.
+        yield* library.record(
+          change({ _tag: "AddEntry", playlistId: "default", episodeId: "e1", placement: "now" })
+        )
+        yield* eventually(track, (title) => title === "Episode e1")
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(saving)
+        expect(library.subscriptions.get("s")?.playbackSettings).toEqual({ speed: 2 })
+        expect(yield* now).toMatchObject({ episodeId: "e1", speed: 1.25, ownSpeed: 1.25 })
+      }).pipe(Effect.provide(layer))
+    })
+  )
+
   it.live("skips the intro and plays at the podcast's own speed", () =>
     withDevice((fake) =>
       Effect.gen(function* () {
@@ -1152,32 +1279,7 @@ describe("Playback", () => {
     "ignores prior track Position and Ended ticks during optimistic switch while new metadata loads",
     () =>
       Effect.gen(function* () {
-        const fake = yield* makeFakePlayer
-        const releaseB = yield* Deferred.make<void>()
-        const bLookupStarted = yield* Deferred.make<void>()
-        const baseLayer = testDataLayer({ defaults, chapters: offline }).pipe(
-          Layer.provideMerge(Reactivity.layer)
-        )
-        const delayedData = Layer.effect(
-          DataLayer,
-          Effect.gen(function* () {
-            const inner = yield* DataLayer
-            return DataLayer.of({
-              ...inner,
-              playbackEpisode: (id) =>
-                id === "e1"
-                  ? Deferred.succeed(bLookupStarted, undefined).pipe(
-                      Effect.andThen(Deferred.await(releaseB)),
-                      Effect.andThen(inner.playbackEpisode(id))
-                    )
-                  : inner.playbackEpisode(id)
-            })
-          })
-        ).pipe(Layer.provideMerge(baseLayer))
-        const layer = Playback.layer({
-          audioUrl: (id) => `/audio/${id}`
-        }).pipe(Layer.provideMerge(delayedData), Layer.provide(Layer.succeed(Player, fake.player)))
-
+        const { fake, layer, release: releaseB, started: bLookupStarted } = yield* delayedMetadata()
         yield* Effect.gen(function* () {
           yield* arrive()
           seedEpisodeSummaries(
@@ -1231,28 +1333,7 @@ describe("Playback", () => {
 
   it.live("a pick answers, for its Undo, before its audio is there", () =>
     Effect.gen(function* () {
-      const fake = yield* makeFakePlayer
-      const release = yield* Deferred.make<void>()
-      const slowData = Layer.effect(
-        DataLayer,
-        Effect.map(DataLayer, (inner) =>
-          DataLayer.of({
-            ...inner,
-            playbackEpisode: (id) =>
-              id === "e1"
-                ? Effect.andThen(Deferred.await(release), inner.playbackEpisode(id))
-                : inner.playbackEpisode(id)
-          })
-        )
-      ).pipe(
-        Layer.provideMerge(
-          testDataLayer({ defaults, chapters: offline }).pipe(Layer.provideMerge(Reactivity.layer))
-        )
-      )
-      const layer = Playback.layer({ audioUrl: (id) => `/audio/${id}` }).pipe(
-        Layer.provideMerge(slowData),
-        Layer.provide(Layer.succeed(Player, fake.player))
-      )
+      const { fake, layer, release } = yield* delayedMetadata()
       yield* Effect.gen(function* () {
         yield* arrive()
         const engine = yield* TestData
@@ -1299,7 +1380,7 @@ describe("Playback", () => {
         fake.emit(PlayerEvent.Ended({ command: before }))
         yield* settled
         expect(yield* now).toMatchObject({ episodeId: "e2", position: 400.5, playing: true })
-        expect(yield* recorded("MarkPlayed")).toEqual([])
+        expect(yield* recorded("FinishEntry")).toEqual([])
       })
     )
   )
@@ -1353,18 +1434,18 @@ describe("Playback", () => {
           fake.emit(PlayerEvent.State({ command, seconds: 59, duration: 60, playing: true }))
           yield* settled
           expect(yield* now).toMatchObject({ episodeId: "e2", position: 20, playing: true })
-          expect(yield* recorded("MarkPlayed")).toEqual([
+          expect(yield* recorded("FinishEntry")).toEqual([
             {
-              _tag: "MarkPlayed",
+              _tag: "FinishEntry",
               episodeId: "e1",
-              source: { _tag: "Playback", playlistId: "default" }
+              playlistId: "default"
             }
           ])
           expect(fake.loads).toHaveLength(loads + 1)
         }),
       {
         record: (record) => (c) =>
-          c._tag === "MarkPlayed" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
+          c._tag === "FinishEntry" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
       }
     )
   })
@@ -1382,14 +1463,14 @@ describe("Playback", () => {
           yield* eventually(now, (n) => n?.playing === false)
           yield* playback.seek(10)
           yield* Deferred.succeed(release, undefined)
-          yield* eventually(recorded("MarkPlayed"), (changes) => changes.length === 1)
+          yield* eventually(recorded("FinishEntry"), (changes) => changes.length === 1)
           yield* settled
           expect(yield* now).toMatchObject({ episodeId: "e2", position: 10 })
           expect(fake.loads).toHaveLength(1)
         }),
       {
         record: (record) => (c) =>
-          c._tag === "MarkPlayed" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
+          c._tag === "FinishEntry" ? Effect.andThen(Deferred.await(release), record(c)) : record(c)
       }
     )
   })
@@ -1474,7 +1555,7 @@ describe("Playback", () => {
             const seconds = played ? 580 : 100
             fake.position(seconds, 600)
             yield* eventually(now, (n) => n?.position === seconds)
-            yield* eventually(recorded("MarkPlayed"), (c) => c.length === (played ? 1 : 0))
+            yield* eventually(recorded("FinishEntry"), (c) => c.length === (played ? 1 : 0))
             yield* playback.setSpeed(2)
             yield* playback.setSleep({ _tag: "EndOfEpisode" })
             const { command } = fake.audio
@@ -1500,7 +1581,7 @@ describe("Playback", () => {
             fake.position(599, 600)
             fake.ended()
             yield* eventually(now, (n) => n === null || n.episodeId !== "e2")
-            expect(yield* recorded("MarkPlayed")).toHaveLength(1)
+            expect(yield* recorded("FinishEntry")).toHaveLength(1)
           })
         )
     )
@@ -1628,6 +1709,9 @@ describe("Playback of real audio", () => {
                 listenedAt: Date.now() + 1000
               })
             )
+            // Let the paused player adopt the fixture's zero Position before changing
+            // effects or asking it to play another Entry.
+            yield* eventually(now, (n) => n?.episodeId === "e2" && n.position === 0 && !n.playing)
             return yield* test
           }),
         {
@@ -1664,7 +1748,7 @@ describe("Playback of real audio", () => {
           1000
         )
         expect(Math.min(...seen)).toBeGreaterThanOrEqual(5)
-        expect((yield* recorded("MarkPlayed")).map((c) => c.episodeId)).toEqual(["e1"])
+        expect((yield* recorded("FinishEntry")).map((c) => c.episodeId)).toEqual(["e1"])
         expect((yield* now)?.position).toBeLessThan(3)
       })
     )
@@ -1708,7 +1792,7 @@ describe("Playback of real audio", () => {
           yield* playback.playEntry("default", "e1")
           yield* eventually(now, (n) => n?.note === "Playing without audio effects.", 600)
           yield* eventually(now, (n) => n?.episodeId === "e2" && n.playing, 1000)
-          expect((yield* recorded("MarkPlayed")).map((c) => c.episodeId)).toEqual(["e1"])
+          expect((yield* recorded("FinishEntry")).map((c) => c.episodeId)).toEqual(["e1"])
         })
       ).pipe(
         Effect.ensuring(

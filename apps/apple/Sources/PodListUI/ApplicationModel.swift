@@ -727,6 +727,7 @@ public final class ApplicationModel {
         playback?.playPlacement = { [playChoices] in playChoices.placement }
         playback?.playlistPlay = { [playChoices] in playChoices.playlistPlay }
         playback?.notify = { [weak self] in self?.editing?.showNotice($0) }
+        playback?.checkServerVersion = { [client = self.client] minimum in try await client?.requireServerVersion(minimum) }
         playback?.syncNow = { [weak self] in await self?.syncAgain() }
         joinOtherDevices(db: db, address: address, token: token)
         libraryEditing = LibraryEditingModel(database: db, source: source, scope: address?.origin.absoluteString ?? "standalone", edits: editing,

@@ -2,13 +2,13 @@ import { Menu } from "@base-ui/react/menu"
 import { useAtomSet } from "@effect/atom-react"
 import { Check, Gauge, Moon } from "lucide-react"
 import { useId, useRef, useState } from "react"
+import { speedOptions } from "../../lib/playbackSettings.ts"
 import { useAppStateValue } from "../../app/hooks.ts"
 import { playbackAtom } from "../../app/runtime.ts"
-import { useMenuOpenTracker } from "../../lib/menuLayer.ts"
+import { focusMenuItem, useMenuOpenTracker } from "../../lib/menuLayer.ts"
 import { type Shown } from "../../app/playing.ts"
 import type { NowPlaying, SleepRequest } from "../../playback/Playback.ts"
 
-const speeds = [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
 const sleepMinutes = [5, 15, 30, 45, 60]
 
 const trigger =
@@ -38,34 +38,6 @@ const shortSleepLabel = (sleep: NowPlaying["sleep"]) => {
   if (!sleep) return "Off"
   if (sleep._tag === "At") return `${Math.max(1, Math.ceil((sleep.until - Date.now()) / 60_000))}m`
   return sleep._tag === "EndOfChapter" ? "Chapter" : "Episode"
-}
-
-const focusMenuItem = (popupId: string, which: "first" | "last" | "checked") => {
-  const pick = () => {
-    const popupEl = document.getElementById(popupId)
-    if (!popupEl) return false
-    if (which === "checked") {
-      const checked = popupEl.querySelector<HTMLElement>(
-        '[role="menuitemradio"][aria-checked="true"]:not([aria-disabled="true"]):not([data-scope])'
-      )
-      if (checked) {
-        checked.focus()
-        return true
-      }
-    }
-    const items = [
-      ...popupEl.querySelectorAll<HTMLElement>(
-        '[role="menuitem"]:not([aria-disabled="true"]), [role="menuitemcheckbox"]:not([aria-disabled="true"]), [role="menuitemradio"]:not([aria-disabled="true"])'
-      )
-    ]
-    const target = which === "last" ? items.at(-1) : items[0]
-    if (!target) return false
-    target.focus()
-    return true
-  }
-  requestAnimationFrame(() => {
-    if (!pick()) requestAnimationFrame(() => void pick())
-  })
 }
 
 /** Speed and sleep timer, for the Now Playing drawer and the desktop player bar.
@@ -233,7 +205,7 @@ export function PlayerMenus({
                       </span>
                     </Menu.RadioItem>
                   )}
-                  {speeds.map((s) => (
+                  {speedOptions(chosen === "default" ? undefined : chosen).map((s) => (
                     <Menu.RadioItem key={s} value={s} className={item}>
                       <span className="w-4">
                         <Menu.RadioItemIndicator>

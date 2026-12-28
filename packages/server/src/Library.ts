@@ -2,11 +2,18 @@ import { createHash, hash, randomUUID } from "node:crypto"
 import { EpisodeIdentity, Mentions } from "@podlist/domain"
 import { feedSizeLimit } from "@podlist/feeds"
 import { conditionalFeedHeaders } from "@podlist/feeds/polling"
-import { Context, Data, Duration, Effect, Layer, Option, Pull, Semaphore, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Context, Data, Deferred, Duration, Effect, Layer, Option, Semaphore } from "effect"
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  type HttpClientResponse
+} from "effect/http"
 import { SqlClient } from "effect/sql"
 import { type ParsedFeed, parseFeed } from "./FeedParser.ts"
 import * as LibraryCursor from "./LibraryCursor.ts"
+import { putRecent } from "./Recent.ts"
+import { cancelBody, readBoundedText } from "./ResponseBody.ts"
 
 // Fetching and storing podcast feeds into the Library catalogue (the shared
 // subscription and episode tables). Episodes are never deleted because a feed stopped
@@ -72,46 +79,7 @@ const feedRequest = (url: URL, headers: Record<string, string>) =>
     HttpClientRequest.setHeaders(headers)
   )
 
-const cancelBody = (response: HttpClientResponse.HttpClientResponse) => {
-  const web = HttpClientResponse.toWeb(response)
-  if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
-}
-
-const readWebBoundedText = async (
-  body: ReadableStream<Uint8Array>,
-  limit: number,
-  expected: number | undefined,
-  signal: AbortSignal
-): Promise<string> => {
-  const reader = body.getReader()
-  const onAbort = () => {
-    void reader.cancel().catch(() => undefined)
-  }
-  signal.addEventListener("abort", onAbort, { once: true })
-  const decoder = new TextDecoder("utf-8")
-  const chunks: Array<string> = []
-  let size = 0
-  let complete = false
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > limit) throw new Error("Feed is too large")
-      chunks.push(decoder.decode(value, { stream: true }))
-    }
-    if (expected !== undefined && size !== expected) throw new Error("Incomplete feed response")
-    chunks.push(decoder.decode())
-    complete = true
-    return chunks.join("")
-  } finally {
-    signal.removeEventListener("abort", onAbort)
-    if (!complete) await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
-  }
-}
-
-const readBoundedText = (
+const readFeedText = (
   response: HttpClientResponse.HttpClientResponse,
   limit: number,
   subscriptionId: string
@@ -122,48 +90,14 @@ const readBoundedText = (
     return Effect.fail(fail("Incomplete feed response"))
   }
   const contentLength = Number(response.headers["content-length"])
-  if (Number.isFinite(contentLength) && contentLength > limit) {
-    cancelBody(response)
-    return Effect.fail(fail("Feed is too large"))
-  }
   // The HTTP client can decompress a body whose Content-Length describes wire bytes.
   const encoding = response.headers["content-encoding"]?.toLowerCase()
   const expected =
     (!encoding || encoding === "identity") && Number.isSafeInteger(contentLength)
       ? contentLength
       : undefined
-  const web = HttpClientResponse.toWeb(response)
-  if (Option.isSome(web)) {
-    const body = web.value.body
-    if (body === null) return Effect.succeed("")
-    return Effect.tryPromise({
-      try: (signal) => readWebBoundedText(body, limit, expected, signal),
-      catch: (e) => fail(e instanceof Error ? e.message : String(e))
-    })
-  }
-  return Effect.scoped(
-    Effect.gen(function* () {
-      const pull = yield* Stream.toPull(response.stream)
-      const decoder = new TextDecoder("utf-8")
-      const chunks: Array<string> = []
-      let size = 0
-      for (;;) {
-        const batch = yield* Pull.catchDone(pull, () => Effect.succeed(undefined)).pipe(
-          Effect.mapError((e) => (e.reason._tag === "EmptyBodyError" ? null : fail(e.message))),
-          Effect.catch((e) => (e === null ? Effect.succeed(undefined) : Effect.fail(e)))
-        )
-        if (batch === undefined) break
-        for (const chunk of batch) {
-          size += chunk.byteLength
-          if (size > limit) return yield* fail("Feed is too large")
-          chunks.push(decoder.decode(chunk, { stream: true }))
-        }
-      }
-      if (expected !== undefined && size !== expected)
-        return yield* fail("Incomplete feed response")
-      chunks.push(decoder.decode())
-      return chunks.join("")
-    })
+  return readBoundedText(response, limit, expected, "Feed is too large").pipe(
+    Effect.mapError((error) => fail(error.message))
   )
 }
 
@@ -188,14 +122,13 @@ const roundTrips = (row: object) =>
     (field: unknown) => typeof field !== "string" || (field.isWellFormed() && !field.includes("\0"))
   )
 
-const putRecent = <A>(cache: Map<string, A>, limit: number, key: string, entry: A) => {
-  cache.delete(key)
-  if (cache.size >= limit) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
-  }
-  cache.set(key, entry)
-}
+const feedDigest = (body: string, status: number) =>
+  status === 200 && body.trimEnd().endsWith("</rss>") ? hash("sha256", body) : undefined
+
+// Numeric XML references can introduce invalid characters after UTF-8 decoding.
+const canTrack = (body: string, feed: ParsedFeed) =>
+  !body.includes("\0") &&
+  (!body.includes("&#") || (roundTrips(feed) && feed.episodes.every(roundTrips)))
 
 const parse = (body: string, subscriptionId: string) =>
   Effect.try({
@@ -212,9 +145,9 @@ export type RefreshResult =
   | { readonly _tag: "NotModified" }
   | { readonly _tag: "Updated"; readonly added: number; readonly changed: number }
 
-export interface RefreshOptions {
-  /** When true, allows reusing a recently cached parsed feed (used by initial Subscribe). */
-  readonly useCache?: boolean
+interface FollowResult {
+  readonly subscriptionId: string
+  readonly checkedAt: number | null
 }
 
 /** Preferred initial id. An Episode keeps its id even if its GUID changes. */
@@ -245,10 +178,12 @@ export class Library extends Context.Service<
   Library,
   {
     readonly readFeed: (feedUrl: string) => Effect.Effect<ParsedFeed, FeedError>
+    /** Concurrent followers share a first fetch. Only a successful fetch enters the catalogue. */
+    readonly subscribe: (feedUrl: string) => Effect.Effect<string, FeedError>
+    readonly pendingSubscriptions: () => ReadonlyArray<Effect.Effect<FollowResult, FeedError>>
     /** Fetches one Subscription's feed (conditionally) and stores what changed. */
     readonly refresh: (
-      subscriptionId: string,
-      options?: RefreshOptions
+      subscriptionId: string
     ) => Effect.Effect<RefreshResult, FeedError | SubscriptionNotFound>
     /**
      * Runs `effect` as the only check of this Subscription's feed: another check of the
@@ -429,33 +364,22 @@ export class Library extends Context.Service<
               }
             }
             const fallbackById = new Map<string, MutableFallbackEpisode>()
-            const audioUrls = [...new Set(unmatched.map((e) => e.audioUrl))]
-            for (let offset = 0; offset < audioUrls.length; offset += 500) {
-              const chunk = audioUrls.slice(offset, offset + 500)
-              const rows = yield* sql<StoredEpisodeMeta>`
+            for (const [column, values] of [
+              ["audio_url", [...new Set(unmatched.map((e) => e.audioUrl))]],
+              ["published", [...new Set(unmatched.map((e) => e.published))]]
+            ] as const) {
+              for (let offset = 0; offset < values.length; offset += 500) {
+                const chunk = values.slice(offset, offset + 500)
+                const rows = yield* sql<StoredEpisodeMeta>`
                 SELECT id, guid, title, published, duration,
                   audio_url AS audioUrl, artwork_url, website_url,
                   audio_updated_at, chapters_url, chapters_fetched_at
                 FROM episode
-                WHERE subscription_id = ${subscriptionId} AND ${sql.in("audio_url", chunk)}`
-              for (const row of rows) {
-                if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
-                  fallbackById.set(row.id, { ...row })
-                }
-              }
-            }
-            const publishedTimes = [...new Set(unmatched.map((e) => e.published))]
-            for (let offset = 0; offset < publishedTimes.length; offset += 500) {
-              const chunk = publishedTimes.slice(offset, offset + 500)
-              const rows = yield* sql<StoredEpisodeMeta>`
-                SELECT id, guid, title, published, duration,
-                  audio_url AS audioUrl, artwork_url, website_url,
-                  audio_updated_at, chapters_url, chapters_fetched_at
-                FROM episode
-                WHERE subscription_id = ${subscriptionId} AND ${sql.in("published", chunk)}`
-              for (const row of rows) {
-                if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
-                  fallbackById.set(row.id, { ...row })
+                WHERE subscription_id = ${subscriptionId} AND ${sql.in(column, chunk)}`
+                for (const row of rows) {
+                  if (!guidsInFeed.has(row.guid) && !fallbackById.has(row.id)) {
+                    fallbackById.set(row.id, { ...row })
+                  }
                 }
               }
             }
@@ -475,9 +399,8 @@ export class Library extends Context.Service<
             readonly id: string
             readonly guid: string
             readonly title: string
-            readonly titleFolded: string | null
+            readonly textChanged: boolean
             readonly description: string
-            readonly descriptionFolded: string | null
             readonly published: number
             readonly duration: number | null
             readonly audioUrl: string
@@ -563,15 +486,12 @@ export class Library extends Context.Service<
               audioReplaced || existing.chapters_url !== e.chaptersUrl
                 ? null
                 : existing.chapters_fetched_at
-            const titleChanged = existing.title !== e.title
-            const descriptionChanged = existing.description !== e.description
             updates.push({
               id: existing.id,
               guid: e.guid,
               title: e.title,
-              titleFolded: titleChanged ? Mentions.fold(e.title) : null,
+              textChanged: existing.title !== e.title || existing.description !== e.description,
               description: e.description,
-              descriptionFolded: descriptionChanged ? Mentions.fold(e.description) : null,
               published: e.published,
               duration: e.duration,
               audioUrl: e.audioUrl,
@@ -582,7 +502,6 @@ export class Library extends Context.Service<
               chaptersFetchedAt: nextChaptersFetchedAt
             })
             // Mutate in place so subsequent items in this feed see the claimed guid/fields.
-            if (existing.guid !== e.guid) stagedByGuid.delete(existing.guid)
             existing.guid = e.guid
             existing.title = e.title
             existing.description = e.description
@@ -605,24 +524,13 @@ export class Library extends Context.Service<
           }
 
           for (const u of updates) {
-            if (u.titleFolded !== null || u.descriptionFolded !== null) {
-              yield* sql`UPDATE episode SET
-                  guid = ${u.guid},
-                  title = ${u.title},
-                  title_folded = ${u.titleFolded ?? Mentions.fold(u.title)},
-                  description_folded = ${u.descriptionFolded ?? Mentions.fold(u.description)},
-                  description = ${u.description},
-                  published = ${u.published},
-                  duration = ${u.duration},
-                  audio_url = ${u.audioUrl},
-                  artwork_url = ${u.artworkUrl},
-                  website_url = ${u.websiteUrl},
-                  audio_updated_at = ${u.audioUpdatedAt},
-                  chapters_url = ${u.chaptersUrl},
-                  chapters_fetched_at = ${u.chaptersFetchedAt}
-                WHERE id = ${u.id}`
-            } else {
-              yield* sql`UPDATE episode SET
+            // Mentioning either folded column in UPDATE triggers an FTS rebuild for the row.
+            const text = u.textChanged
+              ? sql`title = ${u.title}, title_folded = ${Mentions.fold(u.title)},
+                    description = ${u.description}, description_folded = ${Mentions.fold(u.description)},`
+              : sql``
+            yield* sql`UPDATE episode SET
+                  ${text}
                   guid = ${u.guid},
                   published = ${u.published},
                   duration = ${u.duration},
@@ -633,7 +541,6 @@ export class Library extends Context.Service<
                   chapters_url = ${u.chaptersUrl},
                   chapters_fetched_at = ${u.chaptersFetchedAt}
                 WHERE id = ${u.id}`
-            }
           }
 
           return { added, changed, unique: uniqueGuids.length === feed.episodes.length }
@@ -666,39 +573,121 @@ export class Library extends Context.Service<
           }
 
           const feed = yield* parse(body, id)
-          // UTF-8 decoding guarantees well-formed text. Numeric XML references
-          // can introduce invalid characters afterwards, so check those fields.
-          const track =
-            digest !== undefined &&
-            !body.includes("\0") &&
-            (!body.includes("&#") || (roundTrips(feed) && feed.episodes.every(roundTrips)))
+          const track = digest !== undefined && canTrack(body, feed)
           const result = yield* persist(id, feed, track)
           return { feed, ...result }
         })
 
-      const readFeed = (feedUrl: string) =>
+      const preview = (feedUrl: string, track = false) =>
         Effect.gen(function* () {
           const cached = yield* getCachedFeed(feedUrl)
-          if (cached !== undefined) return cached.feed
+          if (cached !== undefined) return { ...cached, digest: undefined }
           const fail = (message: string) => new FeedError({ subscriptionId: feedUrl, message })
           const { response, permanentUrl } = yield* executeWithRedirects(feedUrl, feedUrl, {})
           if (response.status < 200 || response.status >= 300) {
             cancelBody(response)
             return yield* fail(`Feed answered HTTP ${response.status}`)
           }
-          const body = yield* readBoundedText(response, feedSizeLimit, feedUrl)
+          const body = yield* readFeedText(response, feedSizeLimit, feedUrl)
           const feed = yield* parse(body, feedUrl)
-          putRecent(feedCache, feedCacheMaxEntries, feedUrl, {
+          const entry = {
             feed,
             etag: response.headers.etag ?? null,
             lastModified: response.headers["last-modified"] ?? null,
             resolvedUrl: permanentUrl,
             cachedAt: Date.now()
-          })
-          return feed
+          }
+          putRecent(feedCache, feedCacheMaxEntries, feedUrl, entry)
+          const digest =
+            track && canTrack(body, feed) ? feedDigest(body, response.status) : undefined
+          return { ...entry, digest }
         })
 
-      const refresh = (subscriptionId: string, options?: RefreshOptions) =>
+      const readFeed = (feedUrl: string) => Effect.map(preview(feedUrl), ({ feed }) => feed)
+
+      const remember = (
+        subscriptionId: string,
+        etag: string | null,
+        lastModified: string | null,
+        resolvedUrl: string | null,
+        now: number
+      ) =>
+        sql`INSERT INTO feed_state ${sql.insert({
+          subscription_id: subscriptionId,
+          etag,
+          last_modified: lastModified,
+          resolved_url: resolvedUrl,
+          checked_at: now,
+          failures: 0,
+          last_error: null
+        })} ON CONFLICT (subscription_id) DO UPDATE SET
+                etag = excluded.etag, last_modified = excluded.last_modified,
+                resolved_url = excluded.resolved_url,
+                checked_at = excluded.checked_at, failures = 0, last_error = NULL`.pipe(
+          Effect.orDie
+        )
+
+      const follow = (feedUrl: string) =>
+        Effect.gen(function* () {
+          // A previously followed podcast already has a Back Catalogue. A single
+          // Episode brought in from a preview still needs its first full fetch.
+          const reactivate = sql<{ id: string }>`UPDATE subscription SET unsubscribed_at = NULL
+            WHERE feed_url = ${feedUrl} AND (unsubscribed_at IS NULL OR EXISTS (
+              SELECT 1 FROM feed_state WHERE subscription_id = subscription.id
+            )) RETURNING id`.pipe(Effect.orDie)
+          const [known] = yield* reactivate
+          if (known) return { subscriptionId: known.id, checkedAt: null }
+
+          const topLevel = Option.isNone(yield* Effect.serviceOption(sql.transactionService))
+          const { feed, etag, lastModified, resolvedUrl, digest } = yield* preview(
+            feedUrl,
+            topLevel
+          )
+          const result = yield* Effect.gen(function* () {
+            // Bring-over or another writer may have supplied the identity during the fetch.
+            const [existing] = yield* reactivate
+            if (existing)
+              return { subscriptionId: existing.id, checkedAt: null, snapshot: undefined }
+            const checkedAt = Date.now()
+            const [row] = yield* sql<{ id: string }>`INSERT INTO subscription ${sql.insert({
+              id: `sub_${randomUUID()}`,
+              feed_url: feedUrl,
+              title: feed.title,
+              title_folded: Mentions.fold(feed.title),
+              subscribed_at: checkedAt
+            })} ON CONFLICT (feed_url) DO UPDATE SET unsubscribed_at = NULL RETURNING id`
+            if (!row) return yield* Effect.die(new Error("Subscription was not stored"))
+            const { unique } = yield* reconcile(row.id, feed)
+            yield* remember(row.id, etag, lastModified, resolvedUrl, checkedAt)
+            const snapshot = digest !== undefined && unique ? yield* revision(row.id) : undefined
+            return { subscriptionId: row.id, checkedAt, snapshot }
+          }).pipe(sql.withTransaction, Effect.orDie)
+          if (digest !== undefined && result.snapshot !== undefined) {
+            putRecent(stored, digestMaxEntries, result.subscriptionId, {
+              digest,
+              revision: result.snapshot
+            })
+          }
+          return result
+        })
+
+      const pending = new Map<string, Deferred.Deferred<FollowResult, FeedError>>()
+      const pendingSubscriptions = () => Array.from(pending.values(), (d) => Deferred.await(d))
+      const subscribe = (feedUrl: string) =>
+        Effect.uninterruptibleMask((restore) => {
+          const current = pending.get(feedUrl)
+          if (current) return restore(Deferred.await(current))
+          const result = Deferred.makeUnsafe<FollowResult, FeedError>()
+          pending.set(feedUrl, result)
+          return restore(follow(feedUrl)).pipe(
+            Effect.onExit((exit) => {
+              pending.delete(feedUrl)
+              return Deferred.done(result, exit)
+            })
+          )
+        }).pipe(Effect.map(({ subscriptionId }) => subscriptionId))
+
+      const refresh = (subscriptionId: string) =>
         Effect.gen(function* () {
           const [subscription] = yield* sql<{ feed_url: string }>`
             SELECT feed_url FROM subscription WHERE id = ${subscriptionId}`.pipe(Effect.orDie)
@@ -711,40 +700,6 @@ export class Library extends Context.Service<
             SELECT etag, last_modified, resolved_url FROM feed_state WHERE subscription_id = ${subscriptionId}`.pipe(
             Effect.orDie
           )
-
-          const remember = (
-            etag: string | null,
-            lastModified: string | null,
-            resolvedUrl: string | null,
-            now: number
-          ) =>
-            sql`INSERT INTO feed_state ${sql.insert({
-              subscription_id: subscriptionId,
-              etag,
-              last_modified: lastModified,
-              resolved_url: resolvedUrl,
-              checked_at: now,
-              failures: 0,
-              last_error: null
-            })} ON CONFLICT (subscription_id) DO UPDATE SET
-                etag = excluded.etag, last_modified = excluded.last_modified,
-                resolved_url = excluded.resolved_url,
-                checked_at = excluded.checked_at, failures = 0, last_error = NULL`.pipe(
-              Effect.orDie
-            )
-
-          if (options?.useCache === true) {
-            const cached = yield* getCachedFeed(subscription.feed_url)
-            if (cached !== undefined) {
-              const counts = yield* store(subscriptionId, cached.feed)
-              const resolvedUrl =
-                cached.resolvedUrl !== null && cached.resolvedUrl !== subscription.feed_url
-                  ? cached.resolvedUrl
-                  : (state?.resolved_url ?? null)
-              yield* remember(cached.etag, cached.lastModified, resolvedUrl, Date.now())
-              return { _tag: "Updated", ...counts } as const
-            }
-          }
 
           const targetUrl = state?.resolved_url ?? subscription.feed_url
           const conditional = conditionalFeedHeaders(
@@ -768,7 +723,7 @@ export class Library extends Context.Service<
             const nextEtag = response.headers.etag ?? state?.etag ?? null
             const nextLastModified =
               response.headers["last-modified"] ?? state?.last_modified ?? null
-            yield* remember(nextEtag, nextLastModified, nextResolvedUrl, now)
+            yield* remember(subscriptionId, nextEtag, nextLastModified, nextResolvedUrl, now)
             return { _tag: "NotModified" } as const
           }
           if (response.status < 200 || response.status >= 300) {
@@ -781,15 +736,14 @@ export class Library extends Context.Service<
                 state?.resolved_url != null && (response.status === 404 || response.status === 410)
             })
           }
-          const body = yield* readBoundedText(response, feedSizeLimit, subscriptionId)
+          const body = yield* readFeedText(response, feedSizeLimit, subscriptionId)
           // A caller's transaction may still roll back. Publish neither cache in that case.
           const topLevel = Option.isNone(yield* Effect.serviceOption(sql.transactionService))
-          const track = topLevel && response.status === 200 && body.trimEnd().endsWith("</rss>")
-          const digest = track ? hash("sha256", body) : undefined
+          const digest = topLevel ? feedDigest(body, response.status) : undefined
           const { feed, counts, snapshot } = yield* storeResponse(subscriptionId, body, digest)
           const etag = response.headers.etag ?? null
           const lastModified = response.headers["last-modified"] ?? null
-          yield* remember(etag, lastModified, nextResolvedUrl, now)
+          yield* remember(subscriptionId, etag, lastModified, nextResolvedUrl, now)
           if (!topLevel) return { _tag: "Updated", ...counts } as const
           if (digest !== undefined && snapshot !== undefined) {
             putRecent(stored, digestMaxEntries, subscriptionId, { digest, revision: snapshot })
@@ -836,7 +790,7 @@ export class Library extends Context.Service<
             return lock.withPermits(1)(effect)
           })
 
-      return Library.of({ readFeed, refresh, exclusive, store })
+      return Library.of({ readFeed, subscribe, pendingSubscriptions, refresh, exclusive, store })
     })
   )
 }

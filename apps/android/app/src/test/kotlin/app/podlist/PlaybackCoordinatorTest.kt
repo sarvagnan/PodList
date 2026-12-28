@@ -131,6 +131,7 @@ private class Rig(private val file: File, val duration: Double?, clear: Boolean 
 
     init {
         db.ensureState()
+        db.setMeta("serverProtocolVersion", "14")
         if (db.loadState().playlists.single().entries.isEmpty()) {
             db.upsertLibrary(listOf(Subscription("sub", "https://test/feed", "Feed", null, null, null, 0, null, null, PlaybackSettingsOverride())),
                 listOf("a", "b", "c").map { Episode(it, "sub", it, it, "", 0, duration, "https://host/$it", null, emptyList(), null) })
@@ -191,7 +192,7 @@ private class Rig(private val file: File, val duration: Double?, clear: Boolean 
     fun listened() = db.loadState().listeningLog.orEmpty().values.sumOf { it.values.sum() }
     fun written() = runBlocking { writes.submit { }.await() }
     fun positions() = saved.filterIsInstance<Change.ReportPosition>().map { it.position }
-    fun played(id: String) = db.outbox().count { (it.change as? Change.MarkPlayed)?.episodeId == id }
+    fun played(id: String) = db.outbox().count { (it.change as? Change.FinishEntry)?.episodeId == id }
     override fun close() {
         gate?.countDown()
         coordinator.stop()
@@ -590,7 +591,7 @@ class PlaybackCoordinatorTest {
         assertFalse(rig.coordinator.finished)
         rig.play(35.0)
         rig.written()
-        assertEquals(1, rig.saved.count { it is Change.MarkPlayed })
+        assertEquals(1, rig.saved.count { it is Change.FinishEntry })
         // Unplayed in the last seconds stands. The end still moves on.
         rig.db.record(Change.MarkUnplayed("a"), rig.now)
         rig.run { unplayedElsewhere() }

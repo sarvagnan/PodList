@@ -2,37 +2,28 @@
 //! engine's virtual clock, in a seeded temporary standalone Library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use podlist_core::domain::types::{
-    Entry, Episode, PlaybackSettings, Playlist, State, Subscription,
-};
-use podlist_core::session::{
-    Command, Event, OpenedRustSession, Player, RustSession, SessionBackend, SessionConfig,
-};
+#[path = "support/cli.rs"]
+mod cli;
+#[path = "support/commute.rs"]
+mod commute;
+#[path = "support/events.rs"]
+mod events;
+#[path = "support/playback.rs"]
+mod playback;
+#[path = "support/silence.rs"]
+mod silence;
+
+use commute::seed_queue;
+use playback::{player, quit, send};
+use podlist_core::domain::types::{Entry, Episode, State, Subscription};
+use podlist_core::session::{Event, OpenedRustSession, PanelState};
 use podlist_core::storage::{DownloadFiles, LocalDatabase};
+use serde_json::json;
+use silence::wav;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const RATE: u32 = 8_000;
-
-/// Silent 16-bit mono WAV.
-fn wav(seconds: u32) -> Vec<u8> {
-    let data = RATE * seconds * 2;
-    let mut out = Vec::with_capacity(44 + data as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&RATE.to_le_bytes());
-    out.extend_from_slice(&(RATE * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data.to_le_bytes());
-    out.resize(44 + data as usize, 0);
-    out
-}
+const PATIENCE: Duration = Duration::from_secs(15);
 
 struct Track {
     id: &'static str,
@@ -92,26 +83,7 @@ impl Fixture {
             })
             .collect();
         db.upsert_episodes(&episodes).unwrap();
-        let mut state = State::initial(PlaybackSettings::default());
-        state.playlists.push(Playlist {
-            id: "q".into(),
-            name: "Commute".into(),
-            is_default: false,
-            clear_on_played: false,
-            entries: tracks
-                .iter()
-                .map(|t| Entry {
-                    episode_id: t.id.into(),
-                    position: t.position,
-                    position_at: 1,
-                })
-                .collect(),
-            cursor: Some(tracks[0].id.into()),
-            history: Vec::new(),
-            timeline: Vec::new(),
-            edits: None,
-        });
-        db.save_state(&state).unwrap();
+        seed_queue(&mut db, tracks.iter().map(|t| (t.id, t.position)));
         let files = DownloadFiles::new(base.join("downloads")).unwrap();
         for t in tracks {
             if let Some(seconds) = t.seconds {
@@ -122,16 +94,7 @@ impl Fixture {
     }
 
     fn open(&self) -> OpenedRustSession {
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(self.dir.clone()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: Some(false),
-            use_memory_secrets: true,
-        });
-        send(&opened, "start", "", "", 0.0);
-        send(&opened, "standalone", "", "", 0.0);
-        opened
+        playback::open(&self.dir)
     }
 
     fn state(&self) -> State {
@@ -146,29 +109,6 @@ fn load(dir: &Path) -> State {
         .unwrap()
 }
 
-fn send(s: &OpenedRustSession, action: &str, id: &str, value: &str, number: f64) {
-    s.backend.send(Command::new(action, id, value, number));
-}
-
-fn player(s: &OpenedRustSession, what: &str, mut pred: impl FnMut(&Player) -> bool) -> Player {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut last = None;
-    loop {
-        match s.events.try_recv() {
-            Ok(Event::Player(p)) if pred(&p) => return p,
-            Ok(Event::Player(p)) => last = Some(p),
-            Ok(_) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(5)),
-        }
-        assert!(Instant::now() < deadline, "waiting for {what}: {last:?}");
-    }
-}
-
-fn quit(s: OpenedRustSession) {
-    send(&s, "quit", "", "", 0.0);
-    s.closed.recv_blocking().unwrap();
-}
-
 fn entry(state: &State, id: &str) -> Entry {
     let q = state.playlists.iter().find(|p| p.id == "q").unwrap();
     q.entries
@@ -176,6 +116,101 @@ fn entry(state: &State, id: &str) -> Entry {
         .find(|e| e.episode_id == id)
         .unwrap()
         .clone()
+}
+
+#[test]
+fn reopening_and_disconnecting_save_the_last_seconds_of_playback() {
+    let fixture = Fixture::new(&[Track {
+        id: "a",
+        duration: Some(120.0),
+        seconds: Some(120),
+        position: 0.0,
+    }]);
+    let listened = |state: &State| -> f64 {
+        state
+            .listening_log
+            .iter()
+            .flat_map(|log| log.values())
+            .filter_map(|day| day.get("pod"))
+            .sum()
+    };
+    let s = fixture.open();
+    send(&s, "play", "a", "q", 0.0);
+    let heard = player(&s, "before the first periodic report", |p| {
+        p.playing && p.position > 1.5
+    });
+    send(&s, "standalone", "", "", 0.0);
+    player(&s, "the reopened Library", |p| {
+        p.id == "a" && !p.playing && !p.buffering
+    });
+    let first = fixture.state();
+    let saved = entry(&first, "a").position;
+    assert!(saved >= heard.position - 0.01 && listened(&first) > 0.5);
+
+    // Picking the row reads the reopened Playlist, independently of last_playback.
+    send(&s, "play", "a", "q", 0.0);
+    let resumed = player(&s, "play again", |p| p.playing);
+    assert!(
+        resumed.position >= saved - 0.1,
+        "resumed at {} instead of {saved}",
+        resumed.position
+    );
+    let heard = player(&s, "a little more", |p| {
+        p.playing && p.position > saved + 1.5
+    });
+    send(&s, "disconnect", "", "", 0.0);
+    player(&s, "the welcome screen", |p| p.id.is_empty());
+    let last = fixture.state();
+    assert!(entry(&last, "a").position >= heard.position - 0.01);
+    assert!(listened(&last) > listened(&first) + 0.5);
+    quit(s);
+}
+
+#[test]
+fn standalone_play_tools_report_failed_playlist_writes() {
+    let fixture = Fixture::new(&[Track {
+        id: "a",
+        duration: Some(60.0),
+        seconds: Some(60),
+        position: 0.0,
+    }]);
+    let s = fixture.open();
+    send(&s, "settings", "", "", 0.0);
+    send(&s, "cliToggle", "", "", 1.0);
+    events::wait_for_event(
+        &s.events,
+        |e| matches!(e, Event::Panel(PanelState::Settings(settings)) if settings.cli_enabled),
+    );
+    let db = rusqlite::Connection::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON sync_meta WHEN NEW.key = 'nextSequence'
+         BEGIN SELECT RAISE(ABORT, 'full'); END",
+    )
+    .unwrap();
+    for (tool, args) in [
+        ("play_episode", json!({"episode_id": "a"})),
+        (
+            "play_in_playlist",
+            json!({"episode_id": "a", "playlist_id": "q"}),
+        ),
+    ] {
+        let reply = cli::call(&fixture.dir, tool, &args);
+        let result = &reply["result"];
+        assert_eq!(result["isError"], true, "{tool}: {reply}");
+        assert_eq!(
+            result["content"][0]["text"],
+            "Could not save changes to the Library."
+        );
+        assert!(result.get("structuredContent").is_none());
+    }
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    let state = fixture.state();
+    assert_eq!(state.active_playlist_id, "default");
+    assert!(state.playlists[0].entries.is_empty());
+    let retry = cli::call(&fixture.dir, "play_episode", &json!({"episode_id": "a"}));
+    assert_eq!(retry["result"]["isError"], false, "{retry}");
+    player(&s, "playback after retry", |p| p.id == "a" && p.playing);
+    quit(s);
 }
 
 #[test]
@@ -200,6 +235,19 @@ fn each_episode_finishes_once_and_the_queue_stops_at_its_end() {
     let q = state.playlists.iter().find(|p| p.id == "q").unwrap();
     let finished: Vec<&str> = q.history.iter().map(|h| h.episode_id.as_str()).collect();
     assert_eq!(finished, ["b", "a"]);
+    let db = LocalDatabase::open(fixture.dir.join("standalone/library.sqlite")).unwrap();
+    let mut finishes = db
+        .connection()
+        .prepare(
+            "SELECT json_extract(operation, '$.change.episodeId') FROM standalone_playlist_log
+             WHERE json_extract(operation, '$.change._tag') = 'FinishEntry'
+             AND json_extract(operation, '$.change.playlistId') = 'q' ORDER BY seq",
+        )
+        .unwrap();
+    let ids = finishes
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap();
+    assert_eq!(ids.collect::<Result<Vec<_>, _>>().unwrap(), ["a", "b"]);
     assert_eq!(q.cursor, None);
     // Becoming Played reset both; nothing reported a Position after that.
     assert_eq!(entry(&state, "a").position, 0.0);

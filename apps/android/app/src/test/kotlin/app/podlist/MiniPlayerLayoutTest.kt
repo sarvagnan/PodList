@@ -18,48 +18,21 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
-import app.podlist.data.DirectoryResult
-import app.podlist.data.ImportSummary
-import app.podlist.data.LibrarySource
 import app.podlist.data.LocalDatabase
-import app.podlist.data.ParsedFeed
 import app.podlist.data.PlaybackMetadata
-import app.podlist.data.RefreshSummary
-import app.podlist.data.ServerAddress
-import app.podlist.domain.Chapter
 import app.podlist.domain.DefaultPlaylistId
 import app.podlist.domain.PlaybackSettingsOverride
-import app.podlist.domain.Subscription
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 import uniffi.podlist_core_ffi.CoreDeviceKind
 import uniffi.podlist_core_ffi.CorePlayingBar
 import uniffi.podlist_core_ffi.CorePlayingItem
 import uniffi.podlist_core_ffi.CorePlayingOther
 import uniffi.podlist_core_ffi.CorePlayingView
-
-private class MiniPlayerStubSource : LibrarySource {
-    override val server: ServerAddress? = null
-    override val key: String = "standalone"
-    override fun refresh() = Unit
-    override fun refreshAllFeeds(): RefreshSummary = error("unused")
-    override fun refreshSubscription(id: String): RefreshSummary = error("unused")
-    override fun search(query: String): List<DirectoryResult> = error("unused")
-    override fun readPodcast(feedUrl: String): ParsedFeed = error("unused")
-    override fun bringEpisode(feedUrl: String, guid: String): String = error("unused")
-    override fun subscribe(feedUrl: String): Subscription = error("unused")
-    override fun unsubscribe(id: String) = Unit
-    override fun chapters(episodeId: String, stored: File?): List<Chapter> = emptyList()
-    override fun artwork(url: String, size: Int): String = url
-    override fun importOpml(xml: String): ImportSummary = error("unused")
-    override fun exportOpml(): String = ""
-    override fun audioFallback(episodeId: String): String? = null
-}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w1000dp-h800dp-xhdpi")
@@ -69,7 +42,7 @@ class MiniPlayerLayoutTest {
     private fun verifyControlsWithinBar(barWidth: Dp, expectTitles: Boolean, buffering: Boolean = false) {
         val model = ViewModelProvider(compose.activity)[AppModel::class.java]
         val db = LocalDatabase(":memory:")
-        val session = Session(MiniPlayerStubSource(), db, "test-device")
+        val session = Session(ReviewTestLibrarySource(), db, "test-device")
         val metadata = PlaybackMetadata(
             episodeId = "ep-1",
             subscriptionId = "sub-1",
@@ -153,7 +126,7 @@ class MiniPlayerLayoutTest {
     private fun verifyOtherDevice(barWidth: Dp, lost: Boolean = false, fontScale: Float = 1f) {
         val model = ViewModelProvider(compose.activity)[AppModel::class.java]
         val db = LocalDatabase(":memory:")
-        val session = Session(MiniPlayerStubSource(), db, "test-device")
+        val session = Session(ReviewTestLibrarySource(), db, "test-device")
         val metadata = PlaybackMetadata("ep-1", "sub-1", "A Very Long Episode Title That Should Ellipsize Instead Of Pushing Buttons Away",
             "Show", "https://example.test/episode.mp3", 3600.0, null, null, emptyList(), PlaybackSettingsOverride(), null)
         val name = "MacBook Pro in the living room"

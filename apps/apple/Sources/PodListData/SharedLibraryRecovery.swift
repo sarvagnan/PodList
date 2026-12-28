@@ -60,8 +60,7 @@ extension SharedLibraryHandoff {
         let storage = try SQLite(path: copy, readOnly: true)
         _ = try Self.loan(in: storage)
         if let problem = try storage.text("PRAGMA quick_check(1)"), problem != "ok" { throw Refused(.changed, problem) }
-        var rows: StateRows = [:]
-        for table in Self.stateTables { rows[table] = try storage.query("SELECT * FROM \(table) ORDER BY rowid") }
+        let rows = try storage.stateRows(includingEntryIndex: true)
         do { _ = try StateIndex.rowsToState(rows) } catch { throw Refused(.changed, "The copy's State can't be read: \(error)") }
         for operation in try storage.read("SELECT operation FROM local_operation UNION ALL SELECT operation FROM outbox", map: { $0.text(0) ?? "" }) {
             _ = try ProtocolJSON.decode(Operation.self, from: operation)

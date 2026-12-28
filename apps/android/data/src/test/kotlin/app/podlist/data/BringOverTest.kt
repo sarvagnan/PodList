@@ -160,12 +160,25 @@ class BringOverTest {
         assertEquals(1, counts.played); assertEquals(1, counts.starred); assertEquals(7201.5, counts.listeningSeconds)
     }
 
+    @Test fun `an offline bring-over health check keeps the last verified playback capability`(): Unit = Fixture().use { f ->
+        f.source.record(Change.FinishEntry("local-ep", DefaultPlaylistId), 100)
+        f.target.setMeta("serverProtocolVersion", "14")
+        val transfer = BringOver(f.source, f.target, SyncTransport { _, path, _ ->
+            assertEquals("/api/health", path)
+            throw IOException("offline")
+        }, f.sourceFiles, f.targetFiles)
+        transfer.begin()
+        assertFailsWith<IOException> { transfer.resume() }
+        assertTrue(f.target.accepts(Change.FinishEntry("other", DefaultPlaylistId)))
+        assertTrue(f.target.outbox().isEmpty())
+    }
+
     @Test fun `every protocol reference is mapped without changing ids sequences clocks or listening day`() {
         val ids = BringOverIds(mapOf("s" to "new-s"), mapOf("e" to "new-e", "neighbour" to "new-neighbour"), mapOf("p" to "new-p"), mapOf("v" to "new-v"))
         val amount = ListeningAmount("2026-11-09", "s", 12.5)
         val changes = listOf(
             Change.AddEntry("p", "e", Placement.Last), Change.MoveEntry("p", "e", "neighbour"), Change.RemoveEntry("p", "e"), Change.SetCursor("p", "e"),
-            Change.ReportPosition("p", "e", 42.0, 123, listOf(amount)), Change.RecordListening(listOf(amount)), Change.MarkPlayed("e", PlayedSource.Playback("p")),
+            Change.ReportPosition("p", "e", 42.0, 123, listOf(amount)), Change.RecordListening(listOf(amount)), Change.MarkPlayed("e", PlayedSource.Playback("p")), Change.FinishEntry("e", "p"),
             Change.MarkUnplayed("e"), Change.SetStar("e", true), Change.CreatePlaylist("p", "Name", false), Change.RenamePlaylist("p", "Name"),
             Change.SetClearOnPlayed("p", true), Change.DeletePlaylist("p"), Change.RestorePlaylist("p"), Change.SetActivePlaylist("p"), Change.Rewind("p", 42),
             Change.SaveView(View("v", "Name", ViewFilter(podcasts = PodcastFilter(PodcastMode.Exclude, listOf("s"))), ViewSort.PublishedDesc, null)),

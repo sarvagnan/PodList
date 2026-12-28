@@ -315,6 +315,20 @@ import XCTest
         capture("Undo membership filter")
     }
 
+    func testSearchOpensAnEntirePodcastByName() {
+        launch("standalone")
+        app.tabBars.buttons["Search"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("sci")
+        let show = app.buttons["Science"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5), app.debugDescription)
+        show.tap()
+        XCTAssertTrue(app.navigationBars["Science"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button("The ice telescope, Science").exists)
+    }
+
     func testOfflineSearchAndSave() {
         launch("server")
         app.tabBars.buttons["Search"].tap()

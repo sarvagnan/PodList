@@ -124,6 +124,7 @@ struct SharedLibraryScreensTests {
             [.setStar(episodeId: "episode-14", starred: true), .setStar(episodeId: "episode-5", starred: false)],
             [.markPlayed(episodeId: Profile.sharedEpisode, source: .user)],
             [.markUnplayed(episodeId: "episode-8")],
+            [.finishEntry(episodeId: "episode-2", playlistId: defaultPlaylistId)],
             [.addEntry(playlistId: Profile.morning, episodeId: "episode-13", placement: .next)],
             [.moveEntry(playlistId: Profile.morning, episodeId: "episode-13", after: "episode-6")],
             [.createPlaylist(playlistId: "new", name: "New", clearOnPlayed: false), .addEntry(playlistId: "new", episodeId: "episode-9", placement: .last)],
@@ -554,11 +555,6 @@ struct SharedLibraryScreensTests {
         try await db.query("SELECT count(*) AS count FROM episode").first?["count"]?.int
     }
 
-    private struct Publisher: PublisherReader {
-        let feed: String
-        func read(_ url: URL) async throws -> Data { Data(feed.utf8) }
-    }
-
     @Test("Bringing one Episode adds only that one, without subscribing, and leaves a known Podcast's others alone")
     func oneEpisode() async throws {
         let pair = try await Self.pair(standalone: true)
@@ -569,14 +565,14 @@ struct SharedLibraryScreensTests {
             <enclosure url="https://cdn.example/\(guid).mp3" length="1" type="audio/mpeg"/></item>
             """
         }
-        let feed = """
-            <rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>New show</title>\(item("one"))\(item("two"))</channel></rss>
-            """
-        let server = try RustUpgradeServer(library: LibraryPage(cursor: 1, subscriptions: [], episodes: [], more: false), remote: [], feeds: ["/feed": ("\"new\"", feed)])
-        let address = server.origin + "/feed"
+        let feed = Feed()
+        feed.publish(item("one"), item("two"))
+        let server = try LoopbackAPI { _ in (200, ["Content-Type": "application/rss+xml", "ETag": "\"new\""], feed.data) }
+        defer { withExtendedLifetime(server) {} }
+        let address = server.address.origin.absoluteString + "/feed"
         for db in pair.both {
             let revision = await db.libraryRevision(), before = try #require(try await Self.episodeCount(db))
-            let library = PodcastLibrary(database: db, publisher: Publisher(feed: feed))
+            let library = PodcastLibrary(database: db, publisher: feed)
             let id = try await library.bringEpisode(address, guid: "two")
             #expect(try await Self.episodeCount(db) == before + 1)
             #expect(try await db.readEpisode(id: id)?.title == "Item two")

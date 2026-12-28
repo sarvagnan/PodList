@@ -1,5 +1,5 @@
 import type { Library, Operation, PlaybackSettings, State, ViewQuery } from "@podlist/domain"
-import { Context, Effect, SubscriptionRef } from "effect"
+import { Context, type Effect, type SubscriptionRef } from "effect"
 import type { PlayerChapter } from "../lib/chapters.ts"
 import type { PlayingLink } from "../platform/Playing.ts"
 import type { Offline } from "../sync/Transport.ts"
@@ -18,36 +18,28 @@ export const progressMembershipKey = "local:progress-membership"
 /** Invalidated when saved View definitions change on the server. */
 export const viewsKey = "views"
 
+/** Local Undo metadata. The original time belongs on the envelope, never in the wire Change. */
+export type PlannedChange = Operation.Change & { readonly restoreAt?: number }
+
 type Batch<A> =
-  | { readonly changes: ReadonlyArray<Operation.Change>; readonly result: A }
-  | Generator<Operation.Change, A, State.State>
+  | { readonly changes: ReadonlyArray<PlannedChange>; readonly result: A }
+  | Generator<PlannedChange, A, State.State>
 
 /** Prepare independent edits from the locked starting State, or yield edits one at a
  * time when the next edit or Undo needs an immutable intermediate State. */
 export type RecordPlan<A> = (state: State.State) => Batch<A>
 export type RecordBatch = <A>(plan: RecordPlan<A>) => Effect.Effect<A>
 
-export function* recordSteps<A>(batch: Batch<A>): Generator<Operation.Change, A, State.State> {
+export function* recordSteps<A>(batch: Batch<A>): Generator<PlannedChange, A, State.State> {
   if (!("changes" in batch)) return yield* batch
   yield* batch.changes
   return batch.result
 }
 
 export const recordBatch = <A>(
-  data: Pick<DataLayer["Service"], "state" | "record" | "recordBatch">,
+  data: Pick<DataLayer["Service"], "recordBatch">,
   plan: RecordPlan<A>
-) =>
-  data.recordBatch
-    ? data.recordBatch(plan)
-    : Effect.gen(function* () {
-        const iterator = recordSteps(plan(yield* SubscriptionRef.get(data.state)))
-        let step = iterator.next()
-        while (!step.done) {
-          yield* data.record(step.value)
-          step = iterator.next(yield* SubscriptionRef.get(data.state))
-        }
-        return step.value
-      })
+) => data.recordBatch(plan)
 
 export interface EpisodeSummary {
   readonly subscriptionId?: string
@@ -152,7 +144,7 @@ export class DataLayer extends Context.Service<
     readonly deviceId: string
     /** Accepts an edit. */
     readonly record: (change: Operation.Change) => Effect.Effect<void>
-    readonly recordBatch?: RecordBatch
+    readonly recordBatch: RecordBatch
     readonly sync: Effect.Effect<void, Offline>
     /** Lets one Device play at a time, over the live connection. Without it, the feature hides. */
     readonly connectPlaying?: (link: PlayingLink) => void

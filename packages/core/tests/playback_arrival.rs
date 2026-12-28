@@ -94,7 +94,7 @@ fn mp3_plays_while_it_arrives() {
 fn mp3_without_a_tag_plays_while_it_arrives() {
     check(
         "MP3 without a tag",
-        &repeated(untagged(MPEG1), 3),
+        &untagged(MPEG1).repeat(3),
         44_100,
         true,
     );
@@ -102,7 +102,7 @@ fn mp3_without_a_tag_plays_while_it_arrives() {
 
 #[test]
 fn adts_plays_while_it_arrives() {
-    check("ADTS", &repeated(ADTS, 3), AAC_RATE, true);
+    check("ADTS", &ADTS.repeat(3), AAC_RATE, true);
 }
 
 #[test]

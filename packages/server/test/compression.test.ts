@@ -14,20 +14,14 @@ import { NodeHttpServer } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
 import { Mentions, Operation } from "@podlist/domain"
 import { Effect, Layer, Schema } from "effect"
-import { FetchHttpClient, HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
+import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import sharp from "sharp"
-import { Catalogue } from "../src/Catalogue.ts"
-import { Chapters } from "../src/Chapters.ts"
 import { acceptedRequestEncodings, wireCompressionMiddleware } from "../src/Compression.ts"
-import * as Database from "../src/Database.ts"
-import { Directory } from "../src/Directory.ts"
 import { serverRoutes } from "../src/Http.ts"
-import { Library } from "../src/Library.ts"
 import { liveWebSocketOptions } from "../src/LiveSocket.ts"
 import { Upstream } from "../src/Media.ts"
-import { Poller } from "../src/Poller.ts"
-import { Subscriptions } from "../src/Subscriptions.ts"
+import { serverServices } from "../src/Services.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
 interface RawResponse {
@@ -159,19 +153,6 @@ const withTestServer = <A, E>(
         `<html><body>${"hello ".repeat(300)}</body></html>`
       )
 
-      const services = Layer.mergeAll(
-        SyncStore.layer,
-        Poller.layer,
-        Subscriptions.layer,
-        Catalogue.layer,
-        Directory.layer,
-        Chapters.layer
-      ).pipe(
-        Layer.provideMerge(Library.layer),
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provideMerge(Database.layer(":memory:"))
-      )
-
       const routes = Layer.mergeAll(serverRoutes({ artworkDir, webRoot }), syntheticEdgeRoutes)
 
       const app = HttpRouter.serve(routes, {
@@ -187,7 +168,7 @@ const withTestServer = <A, E>(
           })
         ),
         Layer.provide(Layer.succeed(Upstream, mockUpstream)),
-        Layer.provideMerge(services)
+        Layer.provideMerge(serverServices(":memory:"))
       )
 
       return yield* Effect.gen(function* () {

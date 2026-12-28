@@ -1,20 +1,11 @@
 import { createHash } from "node:crypto"
 import { feedSizeLimit } from "@podlist/feeds"
 import { normalizeAppleDirectoryResults } from "@podlist/feeds/directory"
-import {
-  Config,
-  Context,
-  Duration,
-  Effect,
-  Layer,
-  Option,
-  Pull,
-  Redacted,
-  Schema,
-  Stream
-} from "effect"
+import { Config, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { parseFeed } from "./FeedParser.ts"
+import { putRecent } from "./Recent.ts"
+import { readBoundedText } from "./ResponseBody.ts"
 
 // Finding podcasts to subscribe to (Q38): Podcast Index when the server has an API key,
 // iTunes Search otherwise or when Podcast Index fails. Results share one shape. A feed
@@ -71,83 +62,6 @@ const ITunesResponse = Schema.Struct({
 const nonEmpty = (s: string | null | undefined) =>
   s === undefined || s === null || s === "" ? null : s
 
-const cancelBody = (response: HttpClientResponse.HttpClientResponse) => {
-  const web = HttpClientResponse.toWeb(response)
-  if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
-}
-
-const readWebBoundedText = async (
-  body: ReadableStream<Uint8Array>,
-  limit: number,
-  signal: AbortSignal
-): Promise<string> => {
-  const reader = body.getReader()
-  const onAbort = () => {
-    void reader.cancel().catch(() => undefined)
-  }
-  signal.addEventListener("abort", onAbort, { once: true })
-  const decoder = new TextDecoder("utf-8")
-  const chunks: Array<string> = []
-  let size = 0
-  let complete = false
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > limit) throw new Error("Response is too large")
-      chunks.push(decoder.decode(value, { stream: true }))
-    }
-    chunks.push(decoder.decode())
-    complete = true
-    return chunks.join("")
-  } finally {
-    signal.removeEventListener("abort", onAbort)
-    if (!complete) await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
-  }
-}
-
-const readBoundedText = (
-  response: HttpClientResponse.HttpClientResponse,
-  limit: number
-): Effect.Effect<string, unknown> => {
-  const contentLength = Number(response.headers["content-length"])
-  if (Number.isFinite(contentLength) && contentLength > limit) {
-    cancelBody(response)
-    return Effect.fail(new Error("Response is too large"))
-  }
-  const web = HttpClientResponse.toWeb(response)
-  if (Option.isSome(web)) {
-    const body = web.value.body
-    if (body === null) return Effect.succeed("")
-    return Effect.tryPromise((signal) => readWebBoundedText(body, limit, signal))
-  }
-  return Effect.scoped(
-    Effect.gen(function* () {
-      const pull = yield* Stream.toPull(response.stream)
-      const decoder = new TextDecoder("utf-8")
-      const chunks: Array<string> = []
-      let size = 0
-      for (;;) {
-        const batch = yield* Pull.catchDone(pull, () => Effect.succeed(undefined)).pipe(
-          Effect.catch((e) =>
-            e.reason._tag === "EmptyBodyError" ? Effect.succeed(undefined) : Effect.fail(e)
-          )
-        )
-        if (batch === undefined) break
-        for (const chunk of batch) {
-          size += chunk.byteLength
-          if (size > limit) return yield* Effect.fail(new Error("Response is too large"))
-          chunks.push(decoder.decode(chunk, { stream: true }))
-        }
-      }
-      chunks.push(decoder.decode())
-      return chunks.join("")
-    })
-  )
-}
-
 interface CachedSearch {
   readonly results: ReadonlyArray<DirectoryResult>
   readonly cachedAt: number
@@ -175,15 +89,6 @@ export class Directory extends Context.Service<
         searchCache.delete(key)
         searchCache.set(key, entry)
         return entry.results
-      }
-
-      const putCached = (key: string, results: ReadonlyArray<DirectoryResult>) => {
-        searchCache.delete(key)
-        if (searchCache.size >= searchCacheMaxEntries) {
-          const oldest = searchCache.keys().next().value
-          if (oldest !== undefined) searchCache.delete(oldest)
-        }
-        searchCache.set(key, { results, cachedAt: Date.now() })
       }
 
       const getJson = <S extends Schema.Top>(
@@ -273,7 +178,7 @@ export class Directory extends Context.Service<
           const cached = getCached(cacheKey)
           if (cached !== undefined) return Effect.succeed(cached)
 
-          const fetchResults = isUrl
+          const fetchResults: Effect.Effect<ReadonlyArray<DirectoryResult>, unknown> = isUrl
             ? feed(trimmed)
             : Option.isSome(config.podcastIndexKey) && Option.isSome(config.podcastIndexSecret)
               ? podcastIndex(
@@ -284,7 +189,14 @@ export class Directory extends Context.Service<
               : itunes(query)
 
           return fetchResults.pipe(
-            Effect.tap((results) => Effect.sync(() => putCached(cacheKey, results))),
+            Effect.tap((results) =>
+              Effect.sync(() =>
+                putRecent(searchCache, searchCacheMaxEntries, cacheKey, {
+                  results,
+                  cachedAt: Date.now()
+                })
+              )
+            ),
             Effect.orElseSucceed((): ReadonlyArray<DirectoryResult> => [])
           )
         })

@@ -497,22 +497,13 @@ const run = async () => {
                 ? { _tag: "SetStar", episodeId: epId, starred: true }
                 : { _tag: "MarkPlayed", episodeId: epId, source: { _tag: "User" } }
         })
-        batch.push(
-          hasChangeTag
-            ? {
-                id: op.id,
-                device_id: op.deviceId,
-                received_at: NOW - (10_000 - i) * 1000,
-                operation: encodeOp(op),
-                change_tag: op.change._tag
-              }
-            : {
-                id: op.id,
-                device_id: op.deviceId,
-                received_at: NOW - (10_000 - i) * 1000,
-                operation: encodeOp(op)
-              }
-        )
+        batch.push({
+          id: op.id,
+          device_id: op.deviceId,
+          received_at: NOW - (10_000 - i) * 1000,
+          operation: encodeOp(op),
+          ...(hasChangeTag ? { change_tag: op.change._tag } : {})
+        })
         if (batch.length >= 250) {
           yield* sql`INSERT INTO operation_log ${sql.insert(batch.splice(0, batch.length))}`
         }

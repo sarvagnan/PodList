@@ -13,6 +13,7 @@ import { Duration, Effect, Layer, Option, Queue, Schema, Semaphore, Subscription
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest } from "effect/http"
 import { HttpApiClient } from "effect/http-api"
 import * as Reactivity from "effect/reactivity/Reactivity"
+import { noteChapters } from "../lib/showNotes.ts"
 import { toPlayerChapter } from "../lib/chapters.ts"
 import { getCoreWasm } from "../platform/CoreWasm.ts"
 import { hasEarlierTimelinePoint } from "../sync/positionReports.ts"
@@ -83,6 +84,7 @@ const stateChanges = (
         if (
           o.change._tag === "SetStar" ||
           o.change._tag === "MarkPlayed" ||
+          o.change._tag === "FinishEntry" ||
           o.change._tag === "MarkUnplayed"
         ) {
           ids.add(o.change.episodeId)
@@ -256,7 +258,6 @@ export const serverDataLayer = (options: {
       type Pending = Pick<Operation.Operation, "id" | "change" | "recordedAt"> & {
         readonly batchId: number
         operation?: Operation.Operation
-        allocating?: boolean
         pushed?: boolean
       }
       let pending: Array<Pending> = []
@@ -289,7 +290,7 @@ export const serverDataLayer = (options: {
           recordedAt: edit.recordedAt,
           change: Schema.encodeSync(Operation.Change)(edit.change)
         })
-      const appendPending = (edit: Pending, before: State.State) => {
+      const mergePosition = (edit: Pending, before: State.State) => {
         const tail = pending.at(-1)
         if (
           tail !== undefined &&
@@ -326,9 +327,9 @@ export const serverDataLayer = (options: {
                 })
           }
           pending[pending.length - 1] = merged
-          return
+          return true
         }
-        pending.push(edit)
+        return false
       }
       // Publish only a different State: readers re-render, and every publish is a change to them.
       const updateState = () =>
@@ -363,11 +364,7 @@ export const serverDataLayer = (options: {
           )
         }
         const sent = yield* Effect.gen(function* () {
-          const sent: Array<Pending> = []
-          for (const edit of pending) {
-            if (edit.allocating) break
-            sent.push(edit)
-          }
+          const sent = pending.slice()
           const unallocated = sent.filter((edit) => edit.operation === undefined)
           if (unallocated.length > 0) {
             const sequences = yield* allocateBatch(unallocated.length)
@@ -441,29 +438,37 @@ export const serverDataLayer = (options: {
           let serverVersion: number | undefined
           const staged: Array<Pending> = []
           while (!step.done) {
-            const change = step.value
+            const { restoreAt, ...change } = step.value
             // Playback reports keep the measured tail in tab memory while disconnected.
             // User edits are blocked in both the UI and this boundary.
             const report =
               change._tag === "ReportPosition" ||
               change._tag === "RecordListening" ||
+              change._tag === "FinishEntry" ||
               (change._tag === "MarkPlayed" && change.source._tag === "Playback")
-            if ((knownOffline || !navigator.onLine) && !report)
+            const disconnected = knownOffline || !navigator.onLine
+            if (disconnected && !report)
               return yield* Effect.die(new Error("New edits need a connection to your server."))
             const minimum =
               getCoreWasm()?.minimumProtocolVersion(change._tag) ??
               Protocol.minimumVersion(change._tag) ??
               Protocol.version + 1
             if (minimum > Protocol.legacyVersion) {
+              if (disconnected && report) {
+                serverVersion ??= transport.lastKnownServerVersion?.()
+                yield* transport.invalidateServerVersion ?? Effect.void
+              }
               serverVersion ??= yield* (
                 transport.serverVersion ?? Effect.succeed(Protocol.legacyVersion)
               ).pipe(Effect.orDie)
               if (serverVersion < minimum) {
                 yield* transport.invalidateServerVersion ?? Effect.void
+                // Automatic reports have no editor to surface a refused write.
+                if (report) yield* failure(new SyncBlocked("UnsupportedOperation", serverVersion))
                 return yield* Effect.die(new Error("Update the PodList server to save this change"))
               }
             }
-            const recordedAt = Units.EpochMillis.make(Date.now())
+            const recordedAt = Units.EpochMillis.make(restoreAt ?? Date.now())
             staged.push({
               id: Ids.OperationId.make(crypto.randomUUID()),
               batchId: nextBatchId + 1,
@@ -478,34 +483,15 @@ export const serverDataLayer = (options: {
           nextBatchId += 1
           // A position report can replace the tail of the queue only if it stands alone.
           // Otherwise that tail could be sent before the rest of this batch is assigned sequences.
-          if (staged.length === 1) appendPending(staged[0]!, before)
-          else for (const edit of staged) pending.push(edit)
-          // Assign sequences atomically for the entire batch from this tab's pre-reserved
-          // IndexedDB block so pagehide keepalive never sends a partial prefix on reload.
-          const toAllocate = staged.filter(
-            (edit) => edit.operation === undefined && pending.includes(edit)
-          )
-          if (toAllocate.length > 0) {
-            const immediate = takeReservedBatch(toAllocate.length)
-            if (immediate !== null) {
-              for (const [index, edit] of toAllocate.entries()) {
-                edit.operation = encodeOperation(edit, immediate[index]!)
-              }
-            } else {
-              for (const edit of toAllocate) edit.allocating = true
-              const sequences = yield* allocateBatch(toAllocate.length).pipe(
-                Effect.option,
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    for (const edit of toAllocate) edit.allocating = false
-                  })
-                )
-              )
-              if (sequences._tag === "Some") {
-                for (const [index, edit] of toAllocate.entries()) {
-                  if (edit.operation !== undefined || !pending.includes(edit)) continue
-                  edit.operation = encodeOperation(edit, sequences.value[index]!)
-                }
+          const merged = staged.length === 1 && mergePosition(staged[0]!, before)
+          // A merged report keeps the tail's sequence. A failed reservation is retried
+          // by sync. Until then pagehide stops before any incomplete batch.
+          if (!merged) {
+            for (const edit of staged) pending.push(edit)
+            const sequences = yield* Effect.option(allocateBatch(staged.length))
+            if (sequences._tag === "Some") {
+              for (const [index, edit] of staged.entries()) {
+                edit.operation = encodeOperation(edit, sequences.value[index]!)
               }
             }
           }
@@ -516,9 +502,7 @@ export const serverDataLayer = (options: {
         }).pipe(edits.withPermits(1))
 
       const record = (change: Operation.Change) =>
-        recordBatch(function* () {
-          yield change
-        })
+        recordBatch(() => ({ changes: [change], result: undefined }))
 
       const runInBackground = Effect.gen(function* () {
         const run = Effect.runFork
@@ -852,7 +836,12 @@ export const serverDataLayer = (options: {
         },
         playbackEpisode: (id) =>
           episode(id).pipe(
-            Effect.map((e) => ({ ...e, chapters: e.chapters.map(toPlayerChapter) })),
+            Effect.map((e) => ({
+              ...e,
+              chapters: e.chapters.length
+                ? e.chapters.map(toPlayerChapter)
+                : noteChapters(e.description, e.duration)
+            })),
             Effect.orElseSucceed(() => ({
               title: "",
               audioUrl: null,

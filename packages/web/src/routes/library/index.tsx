@@ -171,7 +171,6 @@ function LibraryScreen() {
           <LibraryTable
             subscriptions={subscriptions}
             canEdit={canEdit}
-            wide={windowWide}
             complete={!paging.more}
             defaultSpeed={state.playbackSettings.speed}
             commandsFor={commandsFor}

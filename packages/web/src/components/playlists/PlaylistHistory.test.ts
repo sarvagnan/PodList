@@ -22,7 +22,10 @@ vi.mock("@tanstack/react-router", () => ({ Link: () => null }))
 vi.mock("../../app/data.ts", () => ({ entryEpisodesAtom: null }))
 vi.mock("../../app/hooks.ts", () => ({ useAppState: () => stateAt(30) }))
 vi.mock("../../app/runtime.ts", () => ({ beforeRewindAtom: stopElsewhere, recordAtom: record }))
-vi.mock("../feedback/useConfirm.ts", () => ({ useConfirm: () => confirm }))
+vi.mock("../feedback/useConfirm.ts", () => ({
+  useConfirm: () => confirm,
+  useNotice: () => vi.fn()
+}))
 vi.mock("../feedback/ConfirmDialog.tsx", () => ({
   ConfirmDialog: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
     open ? createElement("button", { onClick: onConfirm, id: "confirm" }) : null
@@ -131,4 +134,20 @@ it("groups History by finish time and refreshes local dates on the next render",
   expect(today).toContain(">00:00</span>")
   vi.setSystemTime(local(10))
   expect(render()).toContain('aria-label="Yesterday"')
+})
+
+it("limits History to the newest 500 while the Timeline still shows every recent finish", () => {
+  const many = Schema.decodeUnknownSync(Playlist.Playlist)({
+    ...playlist,
+    history: Array.from({ length: 502 }, (_, index) => ({
+      episodeId: "a",
+      finishedAt: local(9, 12, -index)
+    }))
+  })
+  const history = renderToStaticMarkup(createElement(PlaylistHistory, { playlist: many }))
+  expect(history.match(/<li /g)).toHaveLength(500)
+  expect(history).toContain(">12:00</span>")
+  expect(history).not.toContain(">03:40</span>")
+  const timeline = renderToStaticMarkup(createElement(PlaylistTimeline, { playlist: many }))
+  expect(timeline.match(/Finished /g)).toHaveLength(502)
 })

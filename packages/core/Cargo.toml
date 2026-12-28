@@ -23,6 +23,8 @@ sync = [
 ]
 keyring = ["dep:keyring"]
 playback = [
+  "dep:dirs",
+  "dep:sha2",
   "dep:async-channel",
   "dep:cpal",
   "dep:fs4",

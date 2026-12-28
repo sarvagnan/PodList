@@ -4,23 +4,6 @@ import PodListDomain
 import ProtocolTestSupport
 import Testing
 
-private final class InMemoryCoreSecrets: CoreSecretsStore, @unchecked Sendable {
-    private var map: [String: String] = [:]
-    private let lock = NSLock()
-
-    func read(account: String) throws -> String? {
-        lock.withLock { map[account] }
-    }
-
-    func write(account: String, secret: String) throws {
-        lock.withLock { map[account] = secret }
-    }
-
-    func delete(account: String) throws {
-        lock.withLock { _ = map.removeValue(forKey: account) }
-    }
-}
-
 @Suite("Rust Core UniFFI Bridge")
 struct RustCoreBridgeTests {
     @Test("Play choices from before they were shared follow the shared rules",
@@ -73,7 +56,7 @@ struct RustCoreBridgeTests {
             func syncWanted() {}
         }
         let (effects, continuation) = AsyncStream.makeStream(of: CorePlayingEffect.self)
-        let library = try CoreLibrary.openInMemory(secrets: InMemoryCoreSecrets())
+        let library = try CoreLibrary.openInMemory(secrets: RustUpgradeSecrets())
         let playing = try library.playing(server: nil, deviceId: "mac", host: Host(continuation))
         let item = CorePlayingItem(episodeId: "e", playlistId: nil, position: 12, duration: nil, speed: 1.5,
                                    sleep: .after(remainingSeconds: 60))
@@ -86,7 +69,7 @@ struct RustCoreBridgeTests {
 
     @Test("Pure domain functions and Mentions delegate to podlist-core")
     func domainBridgeRoundTrip() throws {
-        #expect(coreProtocolVersion() == 13)
+        #expect(coreProtocolVersion() == Int64(SyncProtocol.version))
         #expect(Mentions.fold("Café Résumé") == "cafe resume")
         #expect(Mentions.fold("Straße") == "strasse")
         #expect(coreRequiredProtocolVersion(tags: ["SetAudioSettings"]) == 12)
@@ -104,10 +87,9 @@ struct RustCoreBridgeTests {
         #expect(parsedOpml.contains("https://example.com/feed.xml"))
     }
 
-    @Test("Stateful CoreLibrary SQLite store and host secrets callback work across UniFFI")
+    @Test("CoreLibrary saves and reloads a standalone edit and exports OPML across UniFFI")
     func statefulCoreLibraryRoundTrip() throws {
-        let secrets = InMemoryCoreSecrets()
-        let library = try CoreLibrary.openInMemory(secrets: secrets)
+        let library = try CoreLibrary.openInMemory(secrets: RustUpgradeSecrets())
 
         let stateAfterStar = try library.recordEditJson(
             deviceId: "mac-test-1",

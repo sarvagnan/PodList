@@ -23,7 +23,7 @@
 use super::SyncError;
 use crate::domain::edit_history::{Restoring, inverse_changes, undo_rewind};
 use crate::domain::reducer::{apply, apply_in_place, apply_operations};
-use crate::domain::types::{Change, HistoryItem, Operation, PlaybackSettings, PlayedSource, State};
+use crate::domain::types::{Change, HistoryItem, Operation, PlaybackSettings, State};
 use crate::storage::LocalDatabase;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -51,7 +51,9 @@ impl Undo {
     pub fn dated(changes: Vec<Change>, played_at: &HashMap<String, i64>) -> Self {
         let date = |change: Change| {
             let at = match &change {
-                Change::MarkPlayed { episode_id, .. } => played_at.get(episode_id).copied(),
+                Change::MarkPlayed { episode_id, .. } | Change::FinishEntry { episode_id, .. } => {
+                    played_at.get(episode_id).copied()
+                }
                 _ => None,
             };
             (change, at)
@@ -96,7 +98,9 @@ pub(crate) fn played_at<'a>(
     let mut times = HashMap::new();
     for change in changes {
         match change {
-            Change::MarkPlayed { episode_id, .. } | Change::MarkUnplayed { episode_id } => {
+            Change::MarkPlayed { episode_id, .. }
+            | Change::FinishEntry { episode_id, .. }
+            | Change::MarkUnplayed { episode_id } => {
                 let known = before.episode_states.get(episode_id);
                 if let Some(played) = known.and_then(|s| s.played.as_ref()) {
                     times.insert(episode_id.clone(), played.at);
@@ -123,9 +127,9 @@ pub(crate) fn undo_one(before: &State, change: &Change, at: i64) -> Undo {
         };
     }
     let mut undo = inverse_changes(before, change, at);
-    if let Some(Change::MarkPlayed {
+    if let Some(Change::FinishEntry {
         episode_id,
-        source: PlayedSource::Playback { playlist_id },
+        playlist_id,
     }) = undo.first()
         && let Some(playlist) = before.playlists.iter().find(|p| p.id == *playlist_id)
         && playlist.entries.iter().any(|e| e.episode_id == *episode_id)
@@ -290,7 +294,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::domain::types::{
-        Entry, EpisodeState, HISTORY_LIMIT, Placement, Played, PlaylistEditKind,
+        Entry, EpisodeState, HISTORY_LIMIT, Placement, Played, PlayedSource, Playlist,
+        PlaylistEditKind,
     };
 
     fn op(sequence: i64, change: Change) -> Operation {
@@ -301,6 +306,14 @@ mod tests {
             recorded_at: 1_000 + sequence,
             change,
         }
+    }
+
+    fn entries(playlist: &Playlist) -> Vec<(String, f64)> {
+        playlist
+            .entries
+            .iter()
+            .map(|e| (e.episode_id.clone(), e.position))
+            .collect()
     }
 
     fn played(id: &str) -> Change {
@@ -364,13 +377,7 @@ mod tests {
         let undo = undo_all(&ids, &undo_each(&before, &edits)).unwrap();
         let state = undone(after, &undo, 2_000);
         assert_eq!(state.episode_states, before.episode_states);
-        let entries = |s: &State| -> Vec<_> {
-            let entries = s.playlists[0].entries.iter();
-            entries
-                .map(|e| (e.episode_id.clone(), e.position))
-                .collect()
-        };
-        assert_eq!(entries(&state), entries(&before));
+        assert_eq!(entries(&state.playlists[0]), entries(&before.playlists[0]));
         assert_eq!(state.playlists[0].cursor, before.playlists[0].cursor);
     }
 
@@ -455,12 +462,6 @@ mod tests {
                 // `b` came back by hand and is last now, but `c` followed it then.
                 assert_eq!(now.history, was.history, "{}", was.id);
                 assert_eq!(now.cursor, was.cursor, "{}", was.id);
-                let entries = |p: &crate::domain::types::Playlist| -> Vec<_> {
-                    let entries = p.entries.iter();
-                    entries
-                        .map(|e| (e.episode_id.clone(), e.position))
-                        .collect()
-                };
                 assert_eq!(entries(now), entries(was), "{}", was.id);
             }
             assert!(undo_all(&["elsewhere".into()], &each).is_none());
@@ -531,12 +532,6 @@ mod tests {
                 for (now, was) in state.playlists.iter().zip(&before.playlists) {
                     assert_eq!(now.history, was.history, "{what}");
                     assert_eq!(now.cursor, was.cursor, "{what}");
-                    let entries = |p: &crate::domain::types::Playlist| -> Vec<_> {
-                        let entries = p.entries.iter();
-                        entries
-                            .map(|e| (e.episode_id.clone(), e.position))
-                            .collect()
-                    };
                     assert_eq!(entries(now), entries(was), "{what}");
                     // Nothing is said to have been marked by hand when it wasn't.
                     let marks = |p: &crate::domain::types::Playlist| -> HashSet<_> {
@@ -619,12 +614,6 @@ mod tests {
             for (now, was) in state.playlists.iter().zip(&before.playlists) {
                 assert_eq!(now.history, was.history, "{round}");
                 assert_eq!(now.cursor, was.cursor, "{round}");
-                let entries = |p: &crate::domain::types::Playlist| -> Vec<_> {
-                    let entries = p.entries.iter();
-                    entries
-                        .map(|e| (e.episode_id.clone(), e.position))
-                        .collect()
-                };
                 assert_eq!(entries(now), entries(was), "{round}");
             }
         }
@@ -632,12 +621,68 @@ mod tests {
     }
 
     #[test]
+    fn rewind_and_undo_restore_every_finish_beyond_the_history_display_limit() {
+        let mut before = State::initial(PlaybackSettings::default());
+        let playlist_id = before.playlists[0].id.clone();
+        let ids: Vec<_> = (0..HISTORY_LIMIT + 2).map(|i| format!("ep_{i}")).collect();
+        for id in &ids {
+            let add = Change::AddEntry {
+                playlist_id: playlist_id.clone(),
+                episode_id: id.clone(),
+                placement: Placement::Last,
+            };
+            apply_in_place(&mut before, &add, 10);
+        }
+        let position = Change::ReportPosition {
+            playlist_id: playlist_id.clone(),
+            episode_id: ids[0].clone(),
+            position: 42.0,
+            listened_at: 20,
+            listening: None,
+        };
+        apply_in_place(&mut before, &position, 20);
+        let start = entries(&before.playlists[0]);
+        for (at, id) in (21..).zip(&ids) {
+            let finish = Change::FinishEntry {
+                episode_id: id.clone(),
+                playlist_id: playlist_id.clone(),
+            };
+            // A finish from a Device with its clock ahead cannot expire the Timeline's anchors.
+            let at = if Some(id) == ids.last() {
+                at + crate::domain::playlist::TIMELINE_RETENTION_MILLIS
+            } else {
+                at
+            };
+            apply_in_place(&mut before, &finish, at);
+        }
+        apply_in_place(&mut before, &played(&ids[2]), 600);
+        assert_eq!(before.playlists[0].history.len(), ids.len());
+        let rewind = Change::Rewind {
+            playlist_id,
+            to: 20,
+        };
+        let after = apply(&before, &rewind, 700);
+        assert_eq!(entries(&after.playlists[0]), start);
+        assert!(after.playlists[0].history.is_empty() && after.playlists[0].rewind_history);
+        assert_eq!(after.episode_states.len(), 1);
+        assert_eq!(
+            after.episode_states[&ids[2]],
+            before.episode_states[&ids[2]]
+        );
+        let undo = undo_one(&before, &rewind, 700);
+        assert_eq!(undo.finishes.len(), ids.len());
+        let restored = undone(after, &undo, 800);
+        assert_eq!(restored.playlists[0].history, before.playlists[0].history);
+        assert_eq!(restored.episode_states, before.episode_states);
+    }
+
+    #[test]
     fn a_rewind_that_cannot_be_put_back_is_refused() {
         let mut before = finished();
-        // More than a Playlist's History can hold, so finishing again would lose the oldest.
-        let old = (0..HISTORY_LIMIT).map(|i| HistoryItem {
+        // Undo needs to report c's position again. By then the oldest finishes would expire.
+        let old = (0..HISTORY_LIMIT).map(|_| HistoryItem {
             episode_id: "x".into(),
-            finished_at: 90 - i64::try_from(i).unwrap(),
+            finished_at: 90,
             followed_by: None,
         });
         before.playlists[0].history.extend(old);
@@ -645,7 +690,8 @@ mod tests {
             playlist_id: before.playlists[0].id.clone(),
             to: 200,
         };
-        assert_eq!(undo_one(&before, &rewind, 1_500), Undo::default());
+        let later = crate::domain::playlist::TIMELINE_RETENTION_MILLIS + 91;
+        assert_eq!(undo_one(&before, &rewind, later), Undo::default());
     }
 
     #[test]

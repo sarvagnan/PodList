@@ -62,12 +62,10 @@ internal object FlowRunClassification {
         val completion = sameInput && before.pending && !after.pending && after.phase == Phase.SETTLED
         if (check == "FLOW-03") {
             if (!sameInput && after.intent == Intent.EDIT) return result("excluded", "person edited the field")
-            if (after.typed[element] == null && (element in after.submittedFields || after.intent == Intent.SUBMIT && !sameInput))
+            if (element in after.submittedFields || (after.typed[element] == null && after.intent == Intent.SUBMIT && !sameInput))
                 return result("excluded", "own submit succeeded; no newer unsubmitted edit")
-            if (element in after.submittedFields) return result("excluded", "own submit succeeded; no newer unsubmitted edit")
             if (before.screen != after.screen && !sameInput) return result("excluded", "requested screen change")
             if (!completion) return result("N/O", "text changed without evidence of a late completion; capture is insufficient")
-            if (before.typed[element].isNullOrBlank()) return result("excluded", "no input in progress")
             return result("fail", "late completion changed unsubmitted text '${before.typed[element]}' → '${after.typed[element]}'")
         }
         if (after.phase == Phase.INPUT) return result("excluded", "mid-transition input capture")
@@ -85,11 +83,11 @@ internal object FlowRunClassification {
             return result("excluded", "scroll container added/removed; not a scroll of the same view")
         if (check == "FLOW-02" && element == "focus" && before.focus in after.submittedFields)
             return result("excluded", "own submit may move focus to the next step")
-        if (check == "FLOW-02" && !sameInput && after.intent in setOf(Intent.NAVIGATE, Intent.SUBMIT, Intent.EDIT))
+        if (check == "FLOW-02" && !sameInput && after.intent == Intent.SUBMIT)
             return result("excluded", "person requested navigation, focus or submit")
         if (sameInput && before.ageMs != null && before.ageMs <= 500)
             return result("N/O", "change interval overlaps the 500 ms person-input window")
-        if (!sameInput && !completion) return result("N/O", "action effect onset unobserved; snapshot age is not change time")
+        if (!sameInput) return result("N/O", "action effect onset unobserved; snapshot age is not change time")
         if (check == "FLOW-02" && element == "focus" && before.focus !in before.typed)
             return result("excluded", "focus was not in a field being typed in")
         return result("fail", if (check == "FLOW-01") "same-screen core edge moved >2 dp without input in the preceding 500 ms" else "unrequested $element change")

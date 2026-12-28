@@ -1,17 +1,17 @@
 package app.podlist
 
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import uniffi.podlist_core_ffi.coreMatchingPodcasts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.unit.dp
 import app.podlist.data.LocalDatabase
-import app.podlist.data.Row
 import app.podlist.data.searchPaged
 import app.podlist.data.withPlaybackDurations
 import app.podlist.domain.*
@@ -93,6 +93,11 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
             session.db.searchPaged(normalizedQuery, System.currentTimeMillis(), searchLimit, read) { first(it.measured()) }.measured()
         }
     }
+    val podcasts = remember(normalizedQuery, data.activeSubscriptions) {
+        val subscriptions = data.activeSubscriptions
+        if (normalizedQuery == null) emptyList() else
+            coreMatchingPodcasts(normalizedQuery, subscriptions.map { it["title"] as String }).map { subscriptions[it] }
+    }
     val rows = paged?.rows
     val totalCount = paged?.totalCount ?: 0
     fun saveView() {
@@ -125,16 +130,29 @@ internal fun SearchScreen(data: ScreenData, session: Session, open: (String) -> 
                 CommitButton(enabled = text.isNotBlank() && problem == null && !saving, onClick = ::saveView) { Text(stringResource(R.string.create_view)) }
             }
         } else if (text.isNotBlank()) ContentTextButton(modifier = Modifier.padding(horizontal = 16.dp), enabled = rows != null, onClick = { drafts.put("search-view/open", "true"); naming = true; if (name.isEmpty()) name = text }) { Text(stringResource(R.string.m4_save_as_view)) }
+        if (podcasts.isNotEmpty() && !naming) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(podcasts, key = { it["id"] as String }) { podcast ->
+                    val id = podcast["id"] as String
+                    OutlinedButton(onClick = { keyboard?.hide(); open("subscription:$id") }) {
+                        ArtworkImage(session, podcast["artwork_url"] as? String, 32.dp,
+                            placeholderTitle = podcast["title"] as String, subscriptionId = id)
+                        Spacer(Modifier.width(8.dp))
+                        Text(podcast["title"] as String)
+                    }
+                }
+            }
+        }
         paged?.let { Text(episodeCountLabel(totalCount, it.partial), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = ListHeaderGap), style = MaterialTheme.typography.titleSmall) }
         if (rows == null) PendingSearch()
         else if (data.activeSubscriptions.isEmpty() && rows.isEmpty()) EmptyState(R.string.no_subscriptions, R.string.add_podcasts) { open("add-podcasts") }
+        else if (rows.isEmpty() && podcasts.isNotEmpty()) return@Column
         else if (rows.isEmpty()) EmptyState(R.string.no_search_matches, R.string.clear_search, actionEnabled = !saving) { text = "" }
         else EpisodeList(
             rows,
             data,
             session,
             open,
-            R.string.no_search_matches,
             hasMore = rows.size < totalCount,
             onLoadMore = { searchLimit += DefaultEpisodePageSize },
             partial = paged.partial,

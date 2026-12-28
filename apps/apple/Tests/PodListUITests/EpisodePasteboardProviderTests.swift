@@ -19,12 +19,7 @@ import PodListDomain
     let provider = try #require(db.episodeStore.pasteboardProviders(ids: [episode.id]).first)
     episode.title = "New title"
     try await db.upsertLibrary(subscriptions: [], episodes: [episode])
-    let data: Data = try await withCheckedThrowingContinuation { continuation in
-        provider.loadDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier) { data, error in
-            if let data { continuation.resume(returning: data) }
-            else { continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
-        }
-    }
+    let data = try await copyData(provider, type: .utf8PlainText)
     #expect(String(decoding: data, as: UTF8.self) == "New title\nhttps://example.test/audio")
 }
 #endif

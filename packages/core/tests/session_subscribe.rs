@@ -2,13 +2,19 @@
 //! on `/api/live`, and in a standalone Library with a local feed.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/http.rs"]
+pub mod http;
+#[path = "support/session.rs"]
+mod session;
+#[path = "support/wait.rs"]
+mod wait;
+
 use podlist_core::domain::types::{PlaybackSettings, State};
-use podlist_core::session::{
-    Command, Event, Library, OpenedRustSession, RustSession, SessionBackend, SessionConfig,
-};
+use podlist_core::session::{Command, Event, Library, OpenedRustSession, SessionBackend};
 use podlist_core::storage::LocalDatabase;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use session::open_session;
+use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -17,6 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tungstenite::handshake::derive_accept_key;
 use tungstenite::protocol::{Role, WebSocket};
+use wait::until;
 
 /// Only a failure takes this long. On a busy machine a local request can take a second.
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -95,41 +102,18 @@ impl Server {
         run(&mut self.catalogue.lock().unwrap())
     }
 
-    fn respond(&self, mut stream: TcpStream) -> std::io::Result<()> {
-        let mut reader = BufReader::new(stream.try_clone()?);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
-        let (mut length, mut key) = (0, String::new());
-        loop {
-            let mut header = String::new();
-            if reader.read_line(&mut header)? == 0 || header == "\r\n" {
-                break;
-            }
-            let Some((name, value)) = header.split_once(':') else {
-                continue;
-            };
-            match name.to_ascii_lowercase().as_str() {
-                "content-length" => length = value.trim().parse().unwrap_or(0),
-                "sec-websocket-key" => key = value.trim().to_owned(),
-                _ => {}
-            }
-        }
-        if path.split('?').next() == Some("/api/live") {
-            return self.announce(stream, &key);
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body)?;
-        let body: Value = serde_json::from_slice(&body).unwrap_or_default();
-        let (status, text) = match self.answer(&path, body) {
-            Ok(value) => (200, value.to_string()),
-            Err(status) => (status, "{}".into()),
+    fn respond(&self, stream: TcpStream) -> std::io::Result<()> {
+        let Some(request) = http::request(&mut BufReader::new(&stream))? else {
+            return Ok(());
         };
-        write!(
-            stream,
-            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-PodList-Pairing: paired\r\nConnection: close\r\n\r\n{text}",
-            text.len()
-        )
+        if request.path.split('?').next() == Some("/api/live") {
+            return self.announce(stream, request.websocket_key.as_deref().unwrap_or_default());
+        }
+        let reply = match self.answer(&request.path, request.body) {
+            Ok(value) => (200, value),
+            Err(status) => (status, json!({})),
+        };
+        http::reply(stream, reply, http::Connection::Close)
     }
 
     fn answer(&self, path: &str, body: Value) -> Result<Value, u16> {
@@ -217,14 +201,6 @@ impl Server {
     }
 }
 
-fn wait_until(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
 struct Desktop {
     dir: PathBuf,
     opened: OpenedRustSession,
@@ -233,13 +209,7 @@ struct Desktop {
 impl Desktop {
     fn open(dir: &Path) -> Self {
         std::fs::create_dir_all(dir).unwrap();
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(dir.to_owned()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: None,
-            use_memory_secrets: true,
-        });
+        let opened = open_session(dir);
         let dir = dir.to_owned();
         let desktop = Self { dir, opened };
         desktop.send("start", "");
@@ -258,7 +228,9 @@ impl Desktop {
         let before = server.with(|c| c.listeners);
         self.send("connect", &server.origin);
         self.library(|l| !l.busy && has(l, "Beta"));
-        wait_until(|| server.with(|c| c.listeners > before));
+        until("the live connection", || {
+            server.with(|c| c.listeners > before)
+        });
     }
 
     fn send(&self, action: &str, value: &str) {
@@ -336,7 +308,7 @@ fn paired_subscribe_and_live_updates_read_the_catalogue_one_at_a_time() {
     desktop.subscribe();
     // The server has subscribed, which is what this says. The catalogue follows.
     desktop.notice("Subscribed to “Old”");
-    wait_until(|| server.with(|c| c.hold_page.is_none()));
+    until("a page request", || server.with(|c| c.hold_page.is_none()));
 
     // The Podcast changes twice while its first version is on the way, each announced.
     for title in ["Newer", "New"] {
@@ -349,7 +321,9 @@ fn paired_subscribe_and_live_updates_read_the_catalogue_one_at_a_time() {
     release.send(()).unwrap();
 
     desktop.library(|l| !l.busy && has(l, "New"));
-    wait_until(|| server.with(|c| c.reading == 0));
+    until("all page reads to finish", || {
+        server.with(|c| c.reading == 0)
+    });
     assert_eq!(server.with(|c| c.most), 1);
     assert_eq!((added(&db).as_deref(), cursor(&db)), (Some("New"), 4));
     // Later syncs leave it alone.
@@ -399,15 +373,19 @@ fn quitting_during_a_paired_subscribe_does_not_wait_and_the_next_start_shows_it(
     let desktop = Desktop::paired(&server);
     let release = server.hold_subscribe();
     desktop.subscribe();
-    wait_until(|| server.with(|c| c.hold_subscribe.is_none()));
+    until("a subscribe request", || {
+        server.with(|c| c.hold_subscribe.is_none())
+    });
     let db = desktop.paired_library();
     let dir = desktop.quit();
 
     // The answer comes after the session closed. Nothing reads or writes for it.
-    wait_until(|| server.with(|c| c.reading == 0));
+    until("all page reads to finish", || {
+        server.with(|c| c.reading == 0)
+    });
     let reads = server.with(|c| c.reads);
     release.send(()).unwrap();
-    wait_until(|| server.with(|c| c.cursor == 2));
+    until("the new cursor", || server.with(|c| c.cursor == 2));
     thread::sleep(LONG_ENOUGH);
     assert_eq!(server.with(|c| c.reads), reads);
     assert_eq!((added(&db), cursor(&db)), (None, 1));
@@ -424,11 +402,13 @@ fn a_paired_subscribe_does_not_reach_a_later_profile() {
     let desktop = Desktop::paired(&server);
     let release = server.hold_subscribe();
     desktop.subscribe();
-    wait_until(|| server.with(|c| c.hold_subscribe.is_none()));
+    until("a subscribe request", || {
+        server.with(|c| c.hold_subscribe.is_none())
+    });
     desktop.send("standalone", "");
     desktop.library(|l| !l.busy && !has(l, "Beta"));
     release.send(()).unwrap();
-    wait_until(|| server.with(|c| c.cursor == 2));
+    until("the new cursor", || server.with(|c| c.cursor == 2));
     thread::sleep(LONG_ENOUGH);
 
     desktop.send("create", "Commute");
@@ -452,7 +432,7 @@ fn a_sync_left_behind_by_reconnecting_does_not_bring_back_an_older_page() {
     let desktop = Desktop::paired(&server);
     let release = server.hold_page();
     desktop.subscribe();
-    wait_until(|| server.with(|c| c.hold_page.is_none()));
+    until("a page request", || server.with(|c| c.hold_page.is_none()));
 
     // The sync still waiting belongs to the profile as it was opened before.
     desktop.send("standalone", "");
@@ -462,7 +442,9 @@ fn a_sync_left_behind_by_reconnecting_does_not_bring_back_an_older_page() {
     assert_eq!((added(&db).as_deref(), cursor(&db)), (Some("New"), 3));
     release.send(()).unwrap();
     // It has its answer now, and ends without asking for more.
-    wait_until(|| server.with(|c| c.reading == 0));
+    until("all page reads to finish", || {
+        server.with(|c| c.reading == 0)
+    });
     thread::sleep(LONG_ENOUGH);
     assert_eq!((added(&db).as_deref(), cursor(&db)), (Some("New"), 3));
     desktop.close();

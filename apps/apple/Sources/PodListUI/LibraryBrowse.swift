@@ -1,3 +1,4 @@
+import PodListCore
 import Foundation
 import Observation
 import PodListData
@@ -45,6 +46,13 @@ public struct BrowseEpisodeDetails: Equatable, Sendable {
     public let detail: String
     public let notes: String
     public let artworkURL: URL?
+}
+
+extension Array where Element == BrowseItem {
+    func matchingPodcasts(_ query: String) -> [BrowseItem] {
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return self }
+        return coreMatchingPodcasts(query: query, titles: map(\.title)).map { self[Int($0)] }
+    }
 }
 
 public enum LibraryBrowse {

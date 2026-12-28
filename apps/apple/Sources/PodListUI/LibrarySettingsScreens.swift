@@ -289,9 +289,6 @@ struct BringOverPreviewScreen: SwiftUI.View {
             if app.syncing { ProgressView().controlSize(.small) }
             if let error = app.bringOverError { Text(error).foregroundStyle(Color.podListError) }
         }
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .notNow: { app.declineBringOver() }, .bringOver: { Task { await app.acceptBringOver() } }
-        ]))
     }
 }
 

@@ -324,9 +324,14 @@ fn only_http_audio_is_prefetched() {
     }
 }
 
+#[cfg(feature = "playback")]
+#[path = "support/stream.rs"]
+mod stream;
+
 /// The desktop stream against scripted hosts on this machine only.
 #[cfg(feature = "playback")]
 mod loopback {
+    use super::stream::{audio, read_at};
     use super::*;
     use podlist_core::playback::stream::{HttpRangeSource, StreamCache, StreamRequest};
     use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -421,12 +426,6 @@ mod loopback {
         }
     }
 
-    fn audio(length: usize, seed: usize) -> Vec<u8> {
-        (0..length)
-            .map(|i| (i * 31 + i / 251 + seed) as u8)
-            .collect()
-    }
-
     fn ranged(audio: &[u8], etag: &str, request: &Request) -> Reply {
         let Some((from, to)) = request.range else {
             return full(audio);
@@ -454,12 +453,6 @@ mod loopback {
     fn serve(audio: &[u8], etag: &'static str) -> impl Fn(usize, &Request) -> Reply + 'static {
         let audio = audio.to_vec();
         move |_, request| ranged(&audio, etag, request)
-    }
-
-    fn read_at(source: &mut HttpRangeSource, at: usize, length: usize) -> std::io::Result<Vec<u8>> {
-        source.seek(SeekFrom::Start(at as u64))?;
-        let mut out = vec![0; length];
-        source.read_exact(&mut out).map(|()| out)
     }
 
     #[test]
@@ -645,25 +638,41 @@ mod loopback {
 
     #[test]
     fn a_new_validator_goes_on_only_with_the_audio_that_was_played() {
-        for changes in [false, true] {
-            let old = audio(CHUNK * 3, 0);
-            let new = if changes {
-                audio(CHUNK * 3, 9)
-            } else {
-                old.clone()
-            };
+        // After 65 chunks the intro has fallen out of the rolling window.
+        for (played, changes) in [(1, false), (1, true), (65, false), (65, true)] {
+            let at = played * CHUNK;
+            let old = audio(at + 2 * CHUNK, 0);
+            let mut new = old.clone();
+            if changes {
+                new[0] ^= 1;
+                new[at] ^= 1;
+            }
             let host = Host::new(serve(&old, "a"));
             let mut source = host.open();
-            assert!(read_at(&mut source, 0, CHUNK).unwrap() == old[..CHUNK]);
+            assert!(read_at(&mut source, 0, at).unwrap() == old[..at]);
             host.answer(serve(&new, "b"));
-            let next = read_at(&mut source, CHUNK, CHUNK);
-            if changes {
+            let next = read_at(&mut source, at, CHUNK);
+            // Only an intact window can prove that a renewed validator is harmless.
+            if changes || played > 64 {
                 assert_eq!(next.unwrap_err().kind(), ErrorKind::InvalidData);
             } else {
-                assert!(next.unwrap() == old[CHUNK..2 * CHUNK]);
+                assert!(next.unwrap() == old[at..at + CHUNK]);
             }
             assert!(read_at(&mut source, 0, new.len()).unwrap() == new);
         }
+    }
+
+    #[test]
+    fn seeking_back_waits_for_the_replacement_to_match_later_audio() {
+        let mut audio = audio(3 * CHUNK + 1, 0);
+        let host = Host::new(serve(&audio, "a"));
+        let mut source = host.open();
+        assert!(read_at(&mut source, 3 * CHUNK, 1).unwrap() == audio[3 * CHUNK..]);
+        audio[CHUNK] ^= 1;
+        audio[3 * CHUNK] ^= 1;
+        host.answer(serve(&audio, "b"));
+        let error = read_at(&mut source, CHUNK, 1).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
     #[test]

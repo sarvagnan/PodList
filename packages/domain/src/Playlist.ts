@@ -47,8 +47,10 @@ export class Playlist extends Schema.Class<Playlist>("@podlist/domain/Playlist")
   entries: Schema.Array(Entry),
   /** The current Entry, or null when the Playlist has run past its end. */
   cursor: Schema.NullOr(EpisodeId),
-  /** Most recent first, capped at `historyLimit` items. */
+  /** Most recent arrival first. Display the first `historyLimit`, keep the rest for Rewind. */
   history: Schema.Array(HistoryItem),
+  /** Set on the first v14 finish so delayed legacy marks use the same retention. */
+  rewindHistory: Schema.optionalKey(Schema.Boolean),
   /** Oldest first, sampled at most once a minute and kept for 30 days. */
   timeline: Schema.Array(TimelinePoint),
   /** The person's own edits, oldest first, kept as long as the Timeline (30 days). */

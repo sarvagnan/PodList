@@ -9,7 +9,46 @@ struct PhoneEpisodeLink: View {
     let app: ApplicationModel
     let episode: BrowseEpisode
     let swipes: EpisodeSwipeSettings
-    var open: (() -> Void)? = nil
+    let open: () -> Void
+    let perform: (BrowseEpisodeActions.Item) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: open) {
+                VStack(alignment: .leading) {
+                    CompactEpisodeRow(episode: episode, download: app.downloadStatus(for: episode.id)?.phase)
+                    if let id = episode.playlistID, let library = app.library,
+                       let entry = library.memberships(episode.id).first(where: { $0.id == id }) {
+                        HStack {
+                            if library.playlist(id)?.cursor == episode.id {
+                                Text(library.state.activePlaylistId == id ? "Current" : "Resume Here").bold()
+                            }
+                            Text("Position \(Presentation.time(entry.position))")
+                                .monospacedDigit()
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                perform(.init(id: .addToPlaylist, label: .add))
+            } label: {
+                Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Add to Playlist, \(episode.title)")
+            .disabled(app.editing?.busy != false)
+        }
+        .modifier(EpisodeRowActions(app: app, episode: episode, swipes: swipes, perform: perform))
+    }
+}
+
+/// A multi-selection changes the context menu only. Swipes and accessibility actions target this row.
+struct EpisodeRowActions: ViewModifier {
+    let app: ApplicationModel
+    let episode: BrowseEpisode
+    let swipes: EpisodeSwipeSettings
+    var batch: [String]? = nil
     let perform: (BrowseEpisodeActions.Item) -> Void
     @Environment(\.layoutDirection) private var layout
     private var playlistPlay: PlaylistPlay { app.playChoices.playlistPlay }
@@ -29,48 +68,33 @@ struct PhoneEpisodeLink: View {
 
     @State private var resolved: (Input, BrowseEpisodeActions)?
 
-    var body: some View {
+    func body(content: Content) -> some View {
         let input = Input(episode: episode, swipes: swipes, layout: layout, playlistPlay: playlistPlay)
         let actions = resolved?.0 == input ? resolved?.1 : nil
-        Group {
-            if let open {
-                HStack(spacing: 4) {
-                    Button(action: open) {
-                        VStack(alignment: .leading) {
-                            CompactEpisodeRow(episode: episode, download: app.downloadStatus(for: episode.id)?.phase)
-                            if let id = episode.playlistID, let library = app.library,
-                               let entry = library.memberships(episode.id).first(where: { $0.id == id }) {
-                                HStack {
-                                    if library.playlist(id)?.cursor == episode.id {
-                                        Text(library.state.activePlaylistId == id ? "Current" : "Resume Here").bold()
-                                    }
-                                    Text("Position \(Presentation.time(entry.position))")
-                                        .monospacedDigit()
-                                }.font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.contentShape(Rectangle())
+        content
+            .swipeActions(edge: .leading) { swipeButton(actions?.leading) }
+            .swipeActions(edge: .trailing) { swipeButton(actions?.trailing) }
+            .contextMenu {
+                if let batch { batchActions(batch) } else { actionButtons(actions?.items ?? []) }
+            }
+            .accessibilityActions { actionButtons(actions?.items ?? []) }
+            .task(id: input) { await resolve(input) }
+    }
+
+    @ViewBuilder private func batchActions(_ ids: [String]) -> some View {
+        if let editing = app.editing {
+            Section("\(ids.count) Episodes") {
+                Button("Star", systemImage: "star") { Task { await editing.setStar(ids, starred: true) } }
+                Button("Unstar", systemImage: "star.slash") { Task { await editing.setStar(ids, starred: false) } }
+                Button("Mark Played", systemImage: "checkmark.circle") { Task { await editing.markPlayed(ids, played: true) } }
+                Button("Mark Unplayed", systemImage: "circle") { Task { await editing.markPlayed(ids, played: false) } }
+                if let id = episode.playlistID {
+                    Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
+                        Task { await editing.remove(ids, playlistID: id) }
                     }
-                        .buttonStyle(.plain)
-                    Button {
-                        perform(.init(id: .addToPlaylist, label: .add))
-                    } label: {
-                        Image(systemName: "plus").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Add to Playlist, \(episode.title)")
-                    .disabled(app.editing?.busy != false)
-                }
-            } else {
-                NavigationLink(value: episode.id) {
-                    CompactEpisodeRow(episode: episode, download: app.downloadStatus(for: episode.id)?.phase)
                 }
             }
         }
-            .swipeActions(edge: .leading) { swipeButton(actions?.leading) }
-            .swipeActions(edge: .trailing) { swipeButton(actions?.trailing) }
-            .contextMenu { actionButtons(actions?.items ?? []); entryActions }
-            .accessibilityActions { actionButtons(actions?.items ?? []); entryActions }
-            .task(id: input) { await resolve(input) }
     }
 
     @ViewBuilder private var entryActions: some View {
@@ -117,10 +141,11 @@ struct PhoneEpisodeLink: View {
         }
     }
 
-    private func actionButtons(_ items: [BrowseEpisodeActions.Item]) -> some View {
+    @ViewBuilder private func actionButtons(_ items: [BrowseEpisodeActions.Item]) -> some View {
         ForEach(items) { item in
             Button { perform(item) } label: { Label(item.label.title, systemImage: item.label.symbol) }
         }
+        entryActions
     }
 }
 

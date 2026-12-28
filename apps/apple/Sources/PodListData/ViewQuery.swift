@@ -176,7 +176,7 @@ public enum ViewQuery {
         EXISTS (SELECT 1 FROM episode_notes n WHERE n.episode_id = e.id AND (\(foldedNotes)) LIKE terms.column1 ESCAPE '\\')
         """
 
-    static func searchPredicate(_ text: String, useSearchIndex: Bool = true, placeholders: Bool = false) -> CompiledQuery {
+    static func searchPredicate(_ text: String, useSearchIndex: Bool = true) -> CompiledQuery {
         var conditions: [String] = []
         var params: [SQLValue] = []
         let words = searchWords(text)
@@ -200,7 +200,7 @@ public enum ViewQuery {
                 // predicate below checks them using the current folded text.
                 // Keep the intermediate candidate B-trees on integer rowids.
                 conditions.append("""
-                (\(placeholders ? "e.rowid IS NULL OR " : "")e.rowid IN (
+                (e.rowid IN (
                     \(pendingSearch)
                     UNION ALL
                     SELECT row_id FROM (\(indexed.joined(separator: "\nINTERSECT ")))
@@ -210,13 +210,11 @@ public enum ViewQuery {
         }
         if !words.isEmpty {
             // Keep the exact test flat. There must be no word missing from all three fields.
-            let fallbackTitle = placeholders ? "'episode details pending sync'" : "''"
-            let fallbackPodcast = placeholders ? "'podcast details pending sync'" : "''"
             let values = words.map { _ in "(?)" }.joined(separator: ",")
             conditions.append("""
             NOT EXISTS (
                 SELECT 1 FROM (VALUES \(values)) AS terms
-                WHERE NOT (COALESCE(e.title_folded, \(fallbackTitle)) LIKE terms.column1 ESCAPE '\\' OR COALESCE(s.title_folded, \(fallbackPodcast)) LIKE terms.column1 ESCAPE '\\'
+                WHERE NOT (COALESCE(e.title_folded, '') LIKE terms.column1 ESCAPE '\\' OR COALESCE(s.title_folded, '') LIKE terms.column1 ESCAPE '\\'
                     OR \(notesHaveTerm))
             )
             """)
@@ -301,15 +299,13 @@ public enum ViewQuery {
             """, params: base.params + search.params)
     }
 
-    static func playlistIDs(_ id: String, search text: String?, useSearchIndex: Bool = true,
-                            includeEpisodeID: Bool = false, graphemeMatch: Bool = false) -> CompiledQuery {
+    static func playlistIDs(_ id: String, search text: String?, includeEpisodeID: Bool = false) -> CompiledQuery {
         let identity = includeEpisodeID ? ", x.episode_id" : ""
         guard let text, !Mentions.words(text).isEmpty else {
             return CompiledQuery(sql: "SELECT x.rowid AS row_id\(identity) FROM entry_index x WHERE x.playlist_id = ? ORDER BY x.ordinal",
                                  params: [.text(id)])
         }
-        let search = graphemeMatch ? destinationSearch(text, includePodcast: true)
-            : searchPredicate(text, useSearchIndex: useSearchIndex, placeholders: true)
+        let search = destinationSearch(text, includePodcast: true)
         return CompiledQuery(sql: """
             SELECT x.rowid AS row_id\(identity) FROM entry_index x
             LEFT JOIN episode e ON e.id = x.episode_id LEFT JOIN subscription s ON s.id = e.subscription_id

@@ -212,6 +212,40 @@ struct CompactProgress: View {
 }
 
 #if os(iOS)
+struct CompactPlaylistHeader: View {
+    let app: ApplicationModel
+    let id: String
+
+    var body: some View {
+        if let library = app.library, let playlist = library.playlist(id) {
+            HStack {
+                if library.state.activePlaylistId == id {
+                    Label("Active", systemImage: "speaker.wave.2")
+                } else {
+                    Button(playlist.entries.isEmpty ? "Make Active" : "Play This") {
+                        Task { await app.editing?.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                Spacer()
+                if playlist.cursor == nil && !playlist.entries.isEmpty { Text("No current Entry").foregroundStyle(.secondary) }
+            }
+        }
+    }
+}
+
+extension BrowseEpisodeList {
+    func reorder(_ offsets: IndexSet, to boundary: Int, playlistID id: String, app: ApplicationModel) {
+        guard let entries = app.library?.playlist(id)?.entries,
+              boundary <= entries.count, offsets.allSatisfy({ episodes.indices.contains($0) }) else { return }
+        let moved = Set(offsets.map { episodes[$0].id })
+        // The boundary after a partial page is still before the next unloaded Entry.
+        let before = boundary < episodes.count ? episodes[boundary].id
+            : boundary < entries.count ? entries[boundary].episodeId : nil
+        Task { await app.editing?.move(moved, playlistID: id, before: before) }
+    }
+}
+
 /// Size the label inside the control so the padding is also tappable.
 struct CompactIconLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -225,6 +259,9 @@ struct CompactIconLabel: LabelStyle {
 /// The large Now Playing: the sheet on iPhone and iPad, full screen on Apple TV.
 struct CompactNowPlaying: View {
     let playback: PlaybackController
+    #if os(tvOS)
+    @State private var showingChapters = false
+    #endif
     var artworkWidth: CGFloat = 320
     private var shownOnly: Bool { playback.playing?.shownOnly == true }
 
@@ -256,6 +293,20 @@ struct CompactNowPlaying: View {
             .labelStyle(.iconOnly)
             #endif
             .font(.largeTitle)
+            #if os(tvOS)
+            if !playback.chapterRows.isEmpty {
+                Button("Chapters") { showingChapters = true }
+                    .disabled(shownOnly)
+                    .sheet(isPresented: $showingChapters) {
+                        List(playback.chapterRows) { row in
+                            Button(row.title) {
+                                playback.seek(row.chapter.start)
+                                showingChapters = false
+                            }
+                        }
+                    }
+            }
+            #endif
             if let error = playback.error { Text(error).foregroundStyle(.red).font(.callout) }
         }
         .padding()

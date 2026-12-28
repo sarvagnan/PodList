@@ -153,8 +153,6 @@ struct EpisodeInspector: SwiftUI.View {
     let library: LibraryModel
     @Bindable var app: ApplicationModel
     let playlistPresentation: PlaylistPresentation
-    var startedPlayback: () -> Void = {}
-    var scrolls = true
     var selectedIDs: [String] = []
     var podcastPreview: PodcastEpisodePreview? = nil
     var storedSelection: StoreEpisodeRows.Selection? = nil
@@ -166,27 +164,15 @@ struct EpisodeInspector: SwiftUI.View {
         if selectedIDs.count > 1 {
             selectionSummary
         } else if let row {
-            Group {
-                if scrolls {
-                    InspectorScrollView(episodeID: row.id) { artworkLimit in
-                        InspectorEpisodeDetail(row: row, library: library, app: app,
-                            playlistPresentation: playlistPresentation, startedPlayback: startedPlayback,
-                            deferDetails: true, artworkLimit: artworkLimit, timingKey: inspectorTimingKey)
-                            .padding(.vertical, 20).padding(.horizontal, InspectorLayout.horizontalInset)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    // Clip the viewport above the player so actions remain reachable as it resizes.
-                    .padding(.bottom, playerInset ?? 0)
-                } else {
-                    InspectorEpisodeDetail(row: row, library: library, app: app,
-                        playlistPresentation: playlistPresentation, startedPlayback: startedPlayback,
-                        deferDetails: false, inNowPlaying: true)
-                        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                }
+            InspectorScrollView(episodeID: row.id) { artworkLimit in
+                InspectorEpisodeDetail(row: row, library: library, app: app,
+                    playlistPresentation: playlistPresentation, artworkLimit: artworkLimit, timingKey: inspectorTimingKey)
+                    .padding(.vertical, 20).padding(.horizontal, InspectorLayout.horizontalInset)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // Clip the viewport above the player so actions remain reachable as it resizes.
+            .padding(.bottom, playerInset ?? 0)
             .macContentFont(.body)
-            // One labelled container. Without it, the unscrolled Inspector (inside Now Playing)
-            // passed this label to every child, so all its buttons read "Episode Inspector".
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Episode Inspector")
         } else if let podcastPreview {
@@ -203,7 +189,8 @@ struct EpisodeInspector: SwiftUI.View {
                         LabeledContent("Length", value: podcastPreview.durationText)
                     }.macContentFont(.subheadline).labeledContentStyle(InspectorLabeledContentStyle())
                     Divider()
-                    InspectorShowNotes(description: podcastPreview.notes)
+                    Text("Show Notes").macContentFont(.headline)
+                    Text(Presentation.plainShowNotes(podcastPreview.notes)).textSelection(.enabled)
                 }
                 .padding(.vertical, 20).padding(.horizontal, InspectorLayout.horizontalInset).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -284,19 +271,15 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     let library: LibraryModel
     let app: ApplicationModel
     let playlistPresentation: PlaylistPresentation
-    let startedPlayback: () -> Void
-    let deferDetails: Bool
-    /// Inside Now Playing, the artwork is the large version.
-    var inNowPlaying = false
-    var artworkLimit: CGFloat = 180
-    var timingKey: String? = nil
+    let artworkLimit: CGFloat
+    let timingKey: String?
     @State private var readyEpisodeID: String?
     @State private var preparedChapters: (id: String, rows: [ChapterRow])?
     private struct ChapterInput: Equatable {
         let id: String
         let chapters: [Chapter]
     }
-    private var ready: Bool { !deferDetails || readyEpisodeID == row.id }
+    private var ready: Bool { readyEpisodeID == row.id }
 
     var body: some SwiftUI.View {
         #if PODLIST_UI_TOUR
@@ -328,7 +311,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
     }
 
     @ViewBuilder private var content: some SwiftUI.View {
-        InspectorArtwork(row: row, app: app, loadsArtwork: ready, inNowPlaying: inNowPlaying, artworkLimit: artworkLimit)
+        InspectorArtwork(row: row, app: app, loadsArtwork: ready, artworkLimit: artworkLimit)
             // Hold the shell's artwork footprint while this Episode's metadata arrives.
             .id(row.id)
             .frame(maxWidth: .infinity)
@@ -355,7 +338,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 LabeledContent("State", value: row.stateText)
                 if let editing = app.editing {
                     InspectorActions(row: row, app: app, editing: editing,
-                                     presentation: playlistPresentation, startedPlayback: startedPlayback)
+                                     presentation: playlistPresentation)
                 }
                 DownloadStatusText(id: row.id, app: app)
                 if row.position != nil { LabeledContent("Position", value: row.positionText) }
@@ -371,7 +354,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                         .labeledContentStyle(InspectorLabeledContentStyle())
                     Button {
                         EditOrigin.start(origin) {
-                            await EpisodePlaybackAction.resume(episodeID: row.id, playlistID: membership.id, app: app, started: startedPlayback)
+                            await EpisodePlaybackAction.resume(episodeID: row.id, playlistID: membership.id, app: app)
                         }
                     } label: { MacIconLabel(title: "Play", systemImage: "play.circle") }
                     .buttonStyle(.borderless).help("Resume in this playlist")
@@ -390,7 +373,15 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 Divider()
             }
             InspectorShowNotes(description: row.episode?.description,
-                               font: deferDetails ? InspectorLayout.notesFont : .body)
+                               duration: row.episode?.duration) { seconds in
+                if let player = app.playback, player.displayedEpisodeID == row.id {
+                    player.seek(seconds)
+                } else {
+                    EditOrigin.start(origin) {
+                        await EpisodePlaybackAction.chapter(seconds, episodeID: row.id, app: app)
+                    }
+                }
+            }
         } else {
             Text("Episode details will appear when Library sync catches up.").foregroundStyle(MacReadableSecondaryStyle())
         }
@@ -417,7 +408,7 @@ private struct InspectorEpisodeDetail: SwiftUI.View {
                 Spacer()
                 Button {
                     EditOrigin.start(origin) {
-                        await EpisodePlaybackAction.chapter(chapter.start, episodeID: row.id, app: app, started: startedPlayback)
+                        await EpisodePlaybackAction.chapter(chapter.start, episodeID: row.id, app: app)
                     }
                 } label: { MacIconLabel(title: "Play", systemImage: "play.circle") }
                 .buttonStyle(.borderless).help("Play this chapter").accessibilityLabel("Play Chapter \(index + 1): \(chapter.title)")
@@ -500,42 +491,35 @@ struct InspectorArtwork: SwiftUI.View {
 private struct InspectorShowNotes: SwiftUI.View {
     /// Nil while the selected Episode's detail is still being read.
     let description: String?
-    var font = InspectorLayout.notesFont
-    @State private var prepared: (description: String, notes: String)?
+    let duration: Double?
+    let seek: (Double) -> Void
+    private struct Input: Equatable { let text: String?; let duration: Double? }
+    @State private var prepared: (Input, PlaybackShowNotes.Document)?
 
     var body: some SwiftUI.View {
-        let resolvedNotes: String? = if let description {
-            if let prepared, prepared.description == description {
-                prepared.notes
-            } else {
-                Presentation.cachedPlainShowNotes(description)
-            }
-        } else {
-            nil
-        }
+        let input = Input(text: description, duration: duration)
         VStack(alignment: .leading, spacing: 8) {
             Text("Show Notes").macContentFont(.headline)
-            if let resolvedNotes {
-                Text(resolvedNotes.isEmpty ? "No show notes" : resolvedNotes)
-                    .macContentFont(font).lineSpacing(3)
-                    .textSelection(.enabled)
+            if let (key, document) = prepared, key == input {
+                ForEach(document.sections) { section in
+                    Text(section.text).macContentFont(InspectorLayout.notesFont).lineSpacing(3).textSelection(.enabled)
+                }.environment(\.openURL, OpenURLAction { url in
+                    if let web = ShareLinks.web(url.absoluteString) { return .systemAction(web) }
+                    return document.activate(url, seek: seek, scroll: { _ in }, resource: { _ in }) ? .handled : .discarded
+                })
             } else {
                 InspectorPendingSection(label: "Preparing Show Notes")
             }
         }
-        .task(id: description) {
+        .task(id: input) {
             guard let description else { return }
-            if let cached = Presentation.cachedPlainShowNotes(description) {
-                if prepared?.description != description { prepared = (description, cached) }
-                return
-            }
-            let notes = await Self.prepare(description)
-            if !Task.isCancelled { prepared = (description, notes) }
+            let notes = await Self.prepare(description, duration)
+            if !Task.isCancelled { prepared = (input, notes) }
         }
     }
 
-    @concurrent private static func prepare(_ description: String) async -> String {
-        Presentation.plainShowNotes(description)
+    @concurrent private static func prepare(_ description: String, _ duration: Double?) async -> PlaybackShowNotes.Document {
+        PlaybackShowNotes.document(description, duration: duration)
     }
 }
 
@@ -544,7 +528,6 @@ struct InspectorActions: SwiftUI.View {
     @Bindable var app: ApplicationModel
     let editing: PlaylistEditingModel
     let presentation: PlaylistPresentation
-    let startedPlayback: () -> Void
     @Environment(\.libraryEditOrigin) private var origin
     private var starred: Bool { row.badge.starred }
     private var played: Bool { row.badge.played }
@@ -554,7 +537,7 @@ struct InspectorActions: SwiftUI.View {
             VStack(spacing: 10) {
                 Button {
                     if playing { app.playback?.pause() }
-                    else { EditOrigin.start(origin) { if await editing.add([row.id], placement: .now) != nil { startedPlayback() } } }
+                    else { EditOrigin.start(origin) { _ = await editing.add([row.id], placement: .now) } }
                 } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill").macContentFont(.body.weight(.semibold))
                         .frame(minWidth: 32, minHeight: 32)

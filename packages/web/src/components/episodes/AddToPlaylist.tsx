@@ -72,7 +72,7 @@ export function AddToPlaylist({
       }
       setBusy(true)
       try {
-        const again = () => create({ name: trimmed, episodeIds: ids, placement })
+        const again = () => create({ name: trimmed, episodeIds: ids })
         const outcome = await again()
         if (outcome.undo.length === 0) {
           setError(outcome.message)

@@ -1119,7 +1119,6 @@ dependencies = [
  "jni",
  "podlist-core",
  "rustls-platform-verifier",
- "serde",
  "serde_json",
  "uniffi",
 ]

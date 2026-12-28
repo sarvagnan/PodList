@@ -17,6 +17,7 @@ import Testing
 
     init(clear: Bool = false, place: PlayPlacement = .beforeCurrent, play: PlaylistPlay = .keep, connect: Bool = true, now: Int64 = 1_000_000) async throws {
         db = try LocalDatabase(path: ":memory:")
+        try await db.setMeta("serverProtocolVersion", String(SyncProtocol.version))
         var state = State.initial()
         state.playlists[0].clearOnPlayed = clear
         state.playlists[0].entries = [.init(episodeId: "a", position: 5, positionAt: 0), .init(episodeId: "b", position: 10, positionAt: 0)]
@@ -37,6 +38,7 @@ import Testing
         editing = PlaylistEditingModel(database: db, drafts: PlaylistDrafts(scope: UUID().uuidString, defaults: UserDefaults(suiteName: "PlayingDeviceTests")!),
                                        player: { made })
         bench = self
+        player.notify = { bench?.editing.showNotice($0) }
         player.playPlacement = { place }; player.playlistPlay = { play }
         let db = db
         player.join(try PlayingDevice(database: { db }, clock: clock.clock, say: { bench?.said.append($0) }) {
@@ -291,6 +293,47 @@ struct PlayingDeviceTests {
         bench.playing.choose(.cancel); await picking.value; await bench.settle()
         #expect(try await bench.order == ["a", "b"])
         #expect(bench.sounding.isEmpty && bench.hub.owner == "pixel" && !bench.editing.busy)
+        await bench.player.shutdown()
+    }
+
+    @Test func cancellingPlayNowBeforeTheEntryReadDoesNotGrantLocalPlayback() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("b", at: 40); await bench.settle()
+        let picking = Task { await bench.editing.add(["c"], placement: .now) }
+        picking.cancel()
+        #expect(await picking.value == nil)
+        await bench.settle()
+        #expect(try await bench.order == ["a", "b"])
+        #expect(bench.sounding.isEmpty && bench.hub.owner == "pixel")
+        #expect(bench.player.error == nil && bench.editing.status == nil && bench.playing.view.question == nil)
+        await bench.player.shutdown()
+    }
+
+    @Test func anEntryReadFailureReportsTheErrorWithoutGrantingLocalPlayback() async throws {
+        let bench = try await PlayingBench()
+        bench.hub.pixelPlays("b", at: 40); await bench.settle()
+        try await bench.db.execute("CREATE TEMP VIEW episode AS SELECT * FROM unavailable_fixture")
+        #expect(await bench.editing.add(["c"], placement: .now) == nil)
+        try await bench.db.execute("DROP VIEW temp.episode")
+        await bench.settle()
+        #expect(bench.editing.status == FailureOperation.playEpisode.message)
+        #expect(bench.player.error == nil && bench.playing.view.question == nil)
+        #expect(try await bench.order == ["a", "b"])
+        #expect(bench.sounding.isEmpty && bench.hub.owner == "pixel")
+        await bench.player.shutdown()
+    }
+
+    @Test func aFailedPlayNowDoesNotOfferToRetryThePausedEpisode() async throws {
+        let bench = try await PlayingBench()
+        try await bench.db.execute("CREATE TEMP VIEW episode AS SELECT * FROM unavailable_fixture")
+        await bench.pick("c")
+        try await bench.db.execute("DROP VIEW temp.episode")
+        #expect(bench.player.display?.episodeID == "a" && bench.sounding.isEmpty)
+        #expect(bench.player.error == nil && !bench.editing.canRetry)
+        #expect(bench.editing.status == FailureOperation.playEpisode.message)
+        await bench.pick("c")
+        await bench.settle()
+        #expect(bench.player.display?.episodeID == "c" && bench.sounding.count == 1)
         await bench.player.shutdown()
     }
 

@@ -4,15 +4,11 @@ import AppKit
 
 /// The visible surface publishes its existing handlers and validation. Menu
 /// placement follows the object or task, independently of the publishing surface.
+/// Dialog submission stays in the dialog. Menus index recovery actions separately.
 enum MenuAction: String, CaseIterable {
-    case done = "Done", close = "Close", cancel = "Cancel", save = "Save", cancelRename = "Cancel Rename"
-    case createPlaylist = "Create Playlist", createView = "Create View"
-    case playNow = "Play Now", playNext = "Play Next", playLast = "Play Last"
-    case go = "Go", deletePermanently = "Delete Permanently"
-    case rewind = "Rewind", bringOver = "Bring Over", notNow = "Not Now"
     case refresh = "Refresh All Feeds", retryFeedRefresh = "Retry Feed Refresh"
     case showImport = "Show Import Results", retryImport = "Retry Failed Imports"
-    case importSelection = "Import", chooseFile = "Choose a File…", cancelImport = "Cancel Import"
+    case cancelImport = "Cancel Import"
     case connect = "Check and Connect", standalone = "Start on This Mac", disconnect = "Disconnect"
     case syncNow = "Sync Now"
     case openWithoutLatestChanges = "Open Without Latest Changes…"
@@ -20,7 +16,7 @@ enum MenuAction: String, CaseIterable {
     case openShortcuts = "Open Shortcuts", linkCommand = "Link podlist Command"
     case offerBringOver = "Bring Library from This Mac…", retryBringOver = "Retry Bring Over"
     case showRestoredEntries = "Show Restored Entries", showAddedEntries = "Show Added Entries"
-    case clearSearch = "Clear Search", backToLibrary = "Back to Library", dismissTutorial = "Hide Getting Started"
+    case clearSearch = "Clear Search", backToLibrary = "Back to Library"
     case createViewFromSearch = "Create View from Search…", openCreatedView = "Open Created View", searchPodcasts = "Search Podcasts"
     case retry = "Retry Failed Operation", copyConfiguration = "Copy Configuration", retryAutomation = "Retry MCP Server"
     case backToNowPlaying = "Back to Now Playing", retryPlayback = "Retry Playback"
@@ -28,7 +24,7 @@ enum MenuAction: String, CaseIterable {
     case retryAllEpisodeDrops = "Retry All Failed Episode Drops"
     case removeEpisodeDrop = "Remove Failed Episode Drops"
 
-    var menu: MenuActionMenu? {
+    var menu: MenuActionMenu {
         switch self {
         case .showImport, .cancelImport, .retryImport: .file
         case .showRestoredEntries, .showAddedEntries: .editHistory
@@ -39,11 +35,6 @@ enum MenuAction: String, CaseIterable {
         case .connect, .standalone, .disconnect, .syncNow, .openWithoutLatestChanges, .devices, .showKeptFiles, .offerBringOver, .retryBringOver: .connection
         case .backToNowPlaying, .retryPlayback: .controls
         case .copyConfiguration, .retryAutomation, .openShortcuts, .linkCommand: .automation
-        // Dialog submission stays on its own surface; recovery is indexed separately.
-        case .done, .close, .cancel, .save, .cancelRename, .createPlaylist, .createView,
-             .playNow, .playNext, .playLast, .go, .deletePermanently,
-             .rewind, .bringOver, .notNow, .importSelection, .chooseFile,
-             .dismissTutorial: nil
         }
     }
 
@@ -114,9 +105,7 @@ extension WindowModel {
         return MenuActionContext(actions: actions)
     }
 }
-private struct PanelActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct WindowActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
-private struct ImportActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct DiscoveryActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct SearchViewActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
 private struct RecoveryActionsKey: FocusedValueKey { typealias Value = MenuActionContext }
@@ -125,9 +114,7 @@ private struct PlayerActionsKey: FocusedValueKey { typealias Value = MenuActionC
 private struct SelectedDropRetryKey: FocusedValueKey { typealias Value = () -> Void }
 private struct DailyTableKey: FocusedValueKey { typealias Value = Binding<Bool> }
 extension FocusedValues {
-    var podListPanelActions: MenuActionContext? { get { self[PanelActionsKey.self] } set { self[PanelActionsKey.self] = newValue } }
     var podListWindowActions: MenuActionContext? { get { self[WindowActionsKey.self] } set { self[WindowActionsKey.self] = newValue } }
-    var podListImportActions: MenuActionContext? { get { self[ImportActionsKey.self] } set { self[ImportActionsKey.self] = newValue } }
     var podListDiscoveryActions: MenuActionContext? { get { self[DiscoveryActionsKey.self] } set { self[DiscoveryActionsKey.self] = newValue } }
     var podListSearchViewActions: MenuActionContext? { get { self[SearchViewActionsKey.self] } set { self[SearchViewActionsKey.self] = newValue } }
     var podListRecoveryActions: MenuActionContext? { get { self[RecoveryActionsKey.self] } set { self[RecoveryActionsKey.self] = newValue } }
@@ -142,7 +129,6 @@ struct MenuActionItems: SwiftUI.View {
     let menu: MenuActionMenu
     var app: ApplicationModel? = nil
     @FocusedValue(\.podListWindowActions) private var window
-    @FocusedValue(\.podListImportActions) private var imports
     @FocusedValue(\.podListDiscoveryActions) private var discovery
     @FocusedValue(\.podListSearchViewActions) private var searchView
     @FocusedValue(\.podListSettingsActions) private var settings
@@ -162,17 +148,17 @@ struct MenuActionItems: SwiftUI.View {
     private func isEnabled(_ item: MenuAction, persistent: MenuActionContext?) -> Bool {
         if item == .retrySelectedEpisodeDrop { return nowPlayingPresentation?.isOpen != true && selectedDropRetry != nil }
         if let persistent, PersistentMenuActions.owns(item) { return persistent.enabledActions.contains(item) }
-        return [recovery, discovery, searchView, imports, settings, player, window]
+        return [recovery, discovery, searchView, settings, player, window]
             .contains { $0?.enabledActions.contains(item) == true }
     }
     private var retryTitle: String {
-        [recovery, discovery, searchView, imports, settings, player, window]
+        [recovery, discovery, searchView, settings, player, window]
             .compactMap { $0 }.first { $0[.retry] != nil }?.retryTitle ?? MenuAction.retry.rawValue
     }
     private func action(_ item: MenuAction) -> (() -> Void)? {
         if item == .retrySelectedEpisodeDrop { return nowPlayingPresentation?.isOpen == true ? nil : selectedDropRetry }
         if let app, PersistentMenuActions.owns(item) { return PersistentMenuActions.context(app)[item] }
-        return recovery?[item] ?? discovery?[item] ?? searchView?[item] ?? imports?[item] ?? settings?[item] ?? player?[item] ?? window?[item]
+        return recovery?[item] ?? discovery?[item] ?? searchView?[item] ?? settings?[item] ?? player?[item] ?? window?[item]
     }
 }
 

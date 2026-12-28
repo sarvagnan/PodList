@@ -36,14 +36,16 @@ const seeded = Layer.effectDiscard(
   })
 )
 
-const { handler, dispose } = HttpRouter.toWebHandler(
-  Layer.mergeAll(AudioRoute, seeded).pipe(
-    Layer.provide(Database.layer(":memory:")),
-    Layer.provide(HttpServer.layerServices),
-    Layer.provide(Layer.succeed(Upstream, upstream))
-  ),
-  { disableLogger: true }
-)
+const audioApp = (fetchAudio: typeof upstream) =>
+  HttpRouter.toWebHandler(
+    Layer.mergeAll(AudioRoute, seeded).pipe(
+      Layer.provide(Database.layer(":memory:")),
+      Layer.provide(HttpServer.layerServices),
+      Layer.provide(Layer.succeed(Upstream, fetchAudio))
+    ),
+    { disableLogger: true }
+  )
+const { handler, dispose } = audioApp(upstream)
 afterAll(() => dispose())
 
 describe("audio proxy", () => {
@@ -62,29 +64,20 @@ describe("audio proxy", () => {
 
   it("forwards HEAD requests upstream without downloading an audio body", async () => {
     const headSeen: Array<Request> = []
-    const headApp = HttpRouter.toWebHandler(
-      Layer.mergeAll(AudioRoute, seeded).pipe(
-        Layer.provide(Database.layer(":memory:")),
-        Layer.provide(HttpServer.layerServices),
-        Layer.provide(
-          Layer.succeed(Upstream, (request) => {
-            headSeen.push(request)
-            return Promise.resolve(
-              new Response(null, {
-                status: 200,
-                headers: {
-                  "content-type": "audio/mpeg",
-                  "content-length": "12345678",
-                  "accept-ranges": "bytes",
-                  "set-cookie": "tracker=1"
-                }
-              })
-            )
-          })
-        )
-      ),
-      { disableLogger: true }
-    )
+    const headApp = audioApp((request) => {
+      headSeen.push(request)
+      return Promise.resolve(
+        new Response(null, {
+          status: 200,
+          headers: {
+            "content-type": "audio/mpeg",
+            "content-length": "12345678",
+            "accept-ranges": "bytes",
+            "set-cookie": "tracker=1"
+          }
+        })
+      )
+    })
     try {
       const response = await headApp.handler(
         new Request("http://podlist.test/api/episodes/ep1/audio", { method: "HEAD" })
@@ -108,24 +101,15 @@ describe("audio proxy", () => {
     const started = new Promise<void>((resolve) => {
       releaseUpstream = resolve
     })
-    const abortApp = HttpRouter.toWebHandler(
-      Layer.mergeAll(AudioRoute, seeded).pipe(
-        Layer.provide(Database.layer(":memory:")),
-        Layer.provide(HttpServer.layerServices),
-        Layer.provide(
-          Layer.succeed(Upstream, (request) => {
-            upstreamSignal = request.signal
-            releaseUpstream()
-            return new Promise<Response>((_resolve, reject) => {
-              request.signal.addEventListener("abort", () =>
-                reject(new DOMException("Aborted", "AbortError"))
-              )
-            })
-          })
+    const abortApp = audioApp((request) => {
+      upstreamSignal = request.signal
+      releaseUpstream()
+      return new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener("abort", () =>
+          reject(new DOMException("Aborted", "AbortError"))
         )
-      ),
-      { disableLogger: true }
-    )
+      })
+    })
     try {
       const client = new AbortController()
       const pending = abortApp
@@ -147,29 +131,20 @@ describe("audio proxy", () => {
   it("aborts the upstream request and cancels the body when the client cancels mid-stream", async () => {
     let upstreamSignal: AbortSignal | undefined
     let bodyCancelled = false
-    const streamApp = HttpRouter.toWebHandler(
-      Layer.mergeAll(AudioRoute, seeded).pipe(
-        Layer.provide(Database.layer(":memory:")),
-        Layer.provide(HttpServer.layerServices),
-        Layer.provide(
-          Layer.succeed(Upstream, (request) => {
-            upstreamSignal = request.signal
-            const body = new ReadableStream<Uint8Array>({
-              pull(controller) {
-                controller.enqueue(new Uint8Array(16 * 1024))
-              },
-              cancel() {
-                bodyCancelled = true
-              }
-            })
-            return Promise.resolve(
-              new Response(body, { status: 200, headers: { "content-type": "audio/mpeg" } })
-            )
-          })
-        )
-      ),
-      { disableLogger: true }
-    )
+    const streamApp = audioApp((request) => {
+      upstreamSignal = request.signal
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(16 * 1024))
+        },
+        cancel() {
+          bodyCancelled = true
+        }
+      })
+      return Promise.resolve(
+        new Response(body, { status: 200, headers: { "content-type": "audio/mpeg" } })
+      )
+    })
     try {
       const response = await streamApp.handler(
         new Request("http://podlist.test/api/episodes/ep1/audio")

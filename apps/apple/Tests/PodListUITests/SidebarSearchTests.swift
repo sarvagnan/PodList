@@ -52,7 +52,7 @@ final class CountTestClock: Sendable {
     let input = SidebarCounts.Input(library: library, database: db)
     let clock = CountTestClock(now)
     var draft: Int?
-    let sidebarTask = Task { await sidebar.run(input, library: library, clock: clock.clock) }
+    let sidebarTask = Task { await sidebar.run(input, clock: clock.clock) }
     let draftTask = Task {
         await observeDraftEpisodeCount(in: db, filter: view.filter, limit: view.limit, clock: clock.clock) { draft = $0 }
     }
@@ -105,7 +105,7 @@ final class CountTestClock: Sendable {
     try await Task.sleep(for: .milliseconds(35))
 
     let sidebar = SidebarCounts()
-    let sidebarTask = Task { await sidebar.run(input, library: library) }
+    let sidebarTask = Task { await sidebar.run(input) }
     defer { sidebarTask.cancel() }
     let window = WindowModel()
     window.navigate(to: .search)

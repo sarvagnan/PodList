@@ -1,11 +1,14 @@
 //! A host on this machine that sends one file, with or without byte ranges, and only as
 //! far as the test lets it.
 
+#[path = "dir.rs"]
+mod dir;
+pub use dir::Dir;
+
 use podlist_core::playback::AudioInput;
 use podlist_core::playback::stream::{StreamCache, StreamControl, StreamRequest};
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::thread;
@@ -83,7 +86,7 @@ impl Host {
     }
 
     pub fn cached(&self, dir: &Dir) -> (AudioInput, StreamControl) {
-        let cache = StreamCache::with_free_space(dir.0.join("streams"), |_| Some(10 << 30));
+        let cache = StreamCache::with_free_space(dir.path().join("streams"), |_| Some(10 << 30));
         let request = StreamRequest::new(self.url.clone(), None, None, cache);
         let control = request.control();
         let hint = None;
@@ -151,27 +154,6 @@ fn respond(
         stream.write_all(b"0\r\n\r\n")?;
     }
     Ok(())
-}
-
-pub struct Dir(PathBuf);
-
-impl Dir {
-    pub fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("podlist-audio-{}", unique()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-fn unique() -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst))
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 pub fn until(what: &str, mut done: impl FnMut() -> bool) {

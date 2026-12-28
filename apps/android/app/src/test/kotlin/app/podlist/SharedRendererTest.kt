@@ -115,16 +115,12 @@ class SharedRendererTest {
             assertTrue("$shared ${speed}x: $worst", worst < .03)
             if (shared) playout.reports.zipWithNext { a, b -> assertTrue(b.seconds >= a.seconds) }
             // The tone keeps its pitch: 300 Hz for the first burst.
-            val from = starts(playout.output.samples).first() + (rate * .1 / speed).toInt()
+            val samples = playout.output.samples
+            val from = starts(samples).first() + (rate * .1 / speed).toInt()
             val count = (rate * .2 / speed).toInt()
-            val rises = (from until from + count).count { playout.output.samples2(it - 1) < 0 && playout.output.samples2(it) >= 0 }
+            val rises = (from until from + count).count { samples[(it - 1) * 2] < 0 && samples[it * 2] >= 0 }
             assertEquals("Pitch at ${speed}x", 300.0, rises * rate.toDouble() / count, 60.0)
         }
-    }
-    private var cached: Pair<SinkPlayout.Output, ShortArray>? = null
-    private fun SinkPlayout.Output.samples2(frame: Int): Short {
-        if (cached?.first !== this) cached = this to samples
-        return cached!!.second[frame * 2]
     }
 
     @Test fun pausesAreRemovedOnceAndCountedLikeTheNativeTrimmer() {

@@ -189,9 +189,9 @@ pub async fn chapters(State(app): State<Shared>, Path(id): Path<String>) -> Resu
     let Some(found) = resolve(&url, source.as_deref(), cover).await else {
         return Err(Fault(StatusCode::BAD_GATEWAY, "ChaptersUnavailable"));
     };
-    run(app, move |s| {
+    query(app, move |s| {
         let same = "id=?2 AND audio_url=?3 AND chapters_url IS ?4 AND audio_updated_at IS ?5";
-        s.db.execute(
+        let saved = s.db.execute(
             &format!("UPDATE episode SET chapters=?1,chapters_fetched_at=?6 WHERE {same}"),
             params![
                 serde_json::to_string(&found.chapters)?,
@@ -202,6 +202,10 @@ pub async fn chapters(State(app): State<Shared>, Path(id): Path<String>) -> Resu
                 found.complete.then(|| lookup_time(now_ms()))
             ],
         )?;
+        // A feed refresh can replace the recording while the lookup is in flight.
+        if saved == 0 {
+            return Err(Fault(StatusCode::BAD_GATEWAY, "ChaptersUnavailable"));
+        }
         // Every Device gets the cover with its next sync.
         if cover && found.complete {
             s.db.execute(
@@ -330,16 +334,13 @@ async fn fallback(title: &str, url: &str) -> Option<String> {
 }
 
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
-async fn download(url: &str) -> Option<Vec<u8>> {
-    bytes(
-        HTTP.get(url)
-            .header("accept", "image/webp,image/png,image/jpeg,image/gif")
-            .send()
-            .await
-            .ok()?,
-        IMAGE_LIMIT,
-    )
-    .await
+async fn download(url: &str) -> std::result::Result<Option<Vec<u8>>, reqwest::Error> {
+    let response = HTTP
+        .get(url)
+        .header("accept", "image/webp,image/png,image/jpeg,image/gif")
+        .send()
+        .await?;
+    Ok(bytes(response, IMAGE_LIMIT).await)
 }
 
 async fn encode(data: Vec<u8>, size: u32, avif: bool) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -431,13 +432,7 @@ pub async fn artwork(
                 .await
                 .and_then(|tag| tag.get(range).map(<[u8]>::to_vec))
         } else {
-            let r = HTTP
-                .get(url)
-                .header("accept", "image/webp,image/png,image/jpeg,image/gif")
-                .send()
-                .await
-                .map_err(|_| failure())?;
-            bytes(r, IMAGE_LIMIT).await
+            download(url).await.map_err(|_| failure())?
         };
         if let Some(data) = data {
             encoded = encode(data, size, avif).await;
@@ -446,7 +441,7 @@ pub async fn artwork(
             && let Some((title, feed)) = sub
             && let Some(alt) = fallback(&title, &feed).await
             && alt != *url
-            && let Some(data) = download(&alt).await
+            && let Ok(Some(data)) = download(&alt).await
         {
             encoded = encode(data, size, avif).await;
         }

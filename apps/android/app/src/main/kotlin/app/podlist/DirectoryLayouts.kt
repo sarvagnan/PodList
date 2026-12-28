@@ -34,10 +34,6 @@ internal val DirectoryPage.settingKey: SettingKey get() = when (this) {
     DirectoryPage.Views -> SettingKey.ViewsLayout
     DirectoryPage.Playlists -> SettingKey.PlaylistsLayout
 }
-internal val DirectoryPage.layoutLabel: Int get() = when (this) {
-    DirectoryPage.Views -> R.string.views_layout
-    DirectoryPage.Playlists -> R.string.playlists_layout
-}
 internal val DirectoryPage.changedLabel: Int get() = when (this) {
     DirectoryPage.Views -> R.string.views_layout_changed
     DirectoryPage.Playlists -> R.string.playlists_layout_changed
@@ -73,9 +69,6 @@ internal fun directoryColumns(style: DirectoryStyle, width: Dp, fontScale: Float
     if (style != DirectoryStyle.Cards) 1
     else ((width - 32.dp + 8.dp) / (140.dp * fontScale.coerceAtLeast(1f) + 8.dp)).toInt().coerceIn(1, 4)
 
-/** A row of cards is one list item, named after its first card. */
-internal fun <T> directoryRows(items: List<T>, columns: Int): List<List<T>> = items.chunked(columns)
-
 @Composable
 internal fun directoryItems(page: DirectoryPage, data: ScreenData, order: DirectoryOrder, selectedRoute: String?): List<DirectoryItem> = when (page) {
     DirectoryPage.Views -> directoryOrder(data.state.views, order, { it.name }).map { view -> key(view.id) {
@@ -90,6 +83,7 @@ internal fun directoryItems(page: DirectoryPage, data: ScreenData, order: Direct
     } }
 }
 
+/** A row of cards is one list item, named after its first card. */
 internal fun LazyListScope.directoryRows(rows: List<List<DirectoryItem>>, style: DirectoryStyle, columns: Int, selectedRoute: String?, open: (String) -> Unit) {
     items(rows, key = { it.first().key }, contentType = { style }) { row -> DirectoryRow(row, style, columns, selectedRoute, open) }
 }
@@ -147,7 +141,7 @@ internal fun DirectoryLayoutSheet(page: DirectoryPage, data: ScreenData, close: 
     val saved = layouts.getValue(page)
     var style by rememberSaveable(page) { mutableStateOf(saved.style) }
     var order by rememberSaveable(page) { mutableStateOf(saved.order) }
-    EditorSheet(stringResource(page.layoutLabel), close, done = { model.setDirectoryLayout(page, DirectoryLayout(style, order)); close() }, doneLabel = R.string.save) {
+    EditorSheet(stringResource(page.settingKey.title()), close, done = { model.setDirectoryLayout(page, DirectoryLayout(style, order)); close() }, doneLabel = R.string.save) {
         DirectoryLayoutEditor(page, DirectoryLayout(style, order), directoryItems(page, data, order, null)) { style = it.style; order = it.order }
     }
 }
@@ -162,7 +156,7 @@ internal fun DirectoryLayoutEditor(page: DirectoryPage, draft: DirectoryLayout, 
             BoxWithConstraints {
                 val columns = directoryColumns(draft.style, maxWidth, LocalDensity.current.fontScale)
                 Column(Modifier.padding(vertical = 4.dp)) {
-                    directoryRows(items.take(if (draft.style == DirectoryStyle.Cards) 4 else 3), columns).forEach { row -> DirectoryRow(row, draft.style, columns, null, null) }
+                    items.take(if (draft.style == DirectoryStyle.Cards) 4 else 3).chunked(columns).forEach { row -> DirectoryRow(row, draft.style, columns, null, null) }
                 }
             }
         }

@@ -12,12 +12,14 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { Schema } from "effect"
 import { ChevronRight } from "lucide-react"
 import { useId, useState } from "react"
+import { speedOptions } from "../lib/playbackSettings.ts"
 import { useAppState } from "../app/hooks.ts"
 import { recordAtom } from "../app/runtime.ts"
 import { ExportOpml } from "../components/library/ExportOpml.tsx"
 import { FeedRefreshInterval } from "../components/library/FeedRefreshInterval.tsx"
 import { OpmlFlow } from "../components/library/OpmlFlow.tsx"
 import { LoadingRows } from "../components/lists/ListRow.tsx"
+import { SkipFields } from "../components/library/SkipFields.tsx"
 import { AudioFields } from "../components/library/AudioFields.tsx"
 import { fieldControl, SettingsRow } from "../components/lists/SettingsRow.tsx"
 import { showGettingStarted } from "../components/shell/FirstRun.tsx"
@@ -40,8 +42,7 @@ import { useMinWidth } from "../lib/useWide.ts"
 
 // Settings, in the groups every client shares (docs/design/product-behaviour.md): panes on a
 // wide screen, and on a narrow one a list that opens a page per group. A podcast's own
-// settings can override the global Playback Settings (CONTEXT.md). Changing speed in the
-// player affects only the Episode playing; this is where it sticks.
+// settings can override the global Playback Settings (CONTEXT.md).
 
 export const Route = createFileRoute("/settings")({
   component: SettingsScreen,
@@ -50,8 +51,6 @@ export const Route = createFileRoute("/settings")({
 })
 
 const change = Schema.decodeUnknownSync(Operation.Change)
-const speeds = [0.8, 1, 1.2, 1.5, 1.75, 2, 2.5, 3]
-const skips = [0, 15, 30, 45, 60, 90, 120]
 const trashDays = [7, 14, 30, 60, 90]
 
 function SwipeSetting({ direction }: { readonly direction: SwipeDirection }) {
@@ -252,53 +251,14 @@ function PlaybackPane({ state }: { readonly state: State.State }) {
             onChange={(event) => set({ speed: Number(event.target.value) })}
             className={fieldControl}
           >
-            {speeds.map((s) => (
+            {speedOptions(settings.speed).map((s) => (
               <option key={s} value={s}>
                 {s}×
               </option>
             ))}
           </select>
         </SettingsRow>
-        <SettingsRow label="Skip intro" htmlFor={`${id}-intro`}>
-          <select
-            id={`${id}-intro`}
-            value={String(settings.skipIntro)}
-            onChange={(event) =>
-              set({
-                skipIntro: Number(
-                  event.target.value
-                ) as PlaybackSettings.PlaybackSettings["skipIntro"]
-              })
-            }
-            className={fieldControl}
-          >
-            {skips.map((s) => (
-              <option key={s} value={s}>
-                {s === 0 ? "Off" : `${s} seconds`}
-              </option>
-            ))}
-          </select>
-        </SettingsRow>
-        <SettingsRow label="Skip outro" htmlFor={`${id}-outro`}>
-          <select
-            id={`${id}-outro`}
-            value={String(settings.skipOutro)}
-            onChange={(event) =>
-              set({
-                skipOutro: Number(
-                  event.target.value
-                ) as PlaybackSettings.PlaybackSettings["skipOutro"]
-              })
-            }
-            className={fieldControl}
-          >
-            {skips.map((s) => (
-              <option key={s} value={s}>
-                {s === 0 ? "Off" : `${s} seconds`}
-              </option>
-            ))}
-          </select>
-        </SettingsRow>
+        <SkipFields settings={settings} onChange={(field, value) => set({ [field]: value })} />
         <SettingsRow
           label="Resume with context"
           htmlFor={`${id}-context`}

@@ -1,22 +1,15 @@
 // Differential protocol and timing runner. Every process gets a private copy.
 import assert from "node:assert/strict"
 import { spawn, execFileSync } from "node:child_process"
-import {
-  readFileSync,
-  copyFileSync,
-  constants,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  statSync
-} from "node:fs"
+import { copyFileSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs"
 import { tmpdir, arch, cpus, release, loadavg } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { once } from "node:events"
-import { createServer } from "node:net"
 import { setTimeout as delay } from "node:timers/promises"
 import { DatabaseSync } from "node:sqlite"
 import { createHash } from "node:crypto"
+import { freePort } from "../tests/server.mjs"
+import { median, pair } from "./helpers.mjs"
 
 const seed = realpathSync(process.argv[2])
 assert.equal(dirname(dirname(seed)), realpathSync(tmpdir()))
@@ -43,14 +36,7 @@ for (const sig of ["SIGINT", "SIGTERM"])
     active?.kill()
     process.exit(1)
   })
-async function freePort() {
-  const socket = createServer().listen(0, "127.0.0.1")
-  await once(socket, "listening")
-  const port = socket.address().port
-  socket.close()
-  await once(socket, "close")
-  return port
-}
+
 async function withServer(kind, file, fn) {
   const port = await freePort()
   const runtime = {
@@ -61,19 +47,7 @@ async function withServer(kind, file, fn) {
     PODLIST_DURATION_PROBES: "0",
     PODLIST_LOG: "quiet"
   }
-  if (!credentials.has(file)) {
-    const { AccessStore } = await import("../../server/src/AccessStore.ts")
-    const access = new AccessStore(file + ".access")
-    const session = access.pair({
-      name: "benchmark",
-      code: readFileSync(access.setupPath, "utf8"),
-      origin: "http://127.0.0.1:" + port,
-      owner: false,
-      recovery: false
-    })
-    credentials.set(file, session.token)
-    access.close()
-  }
+  if (!credentials.has(file)) credentials.set(file, await pair(file, port))
   const start = performance.now()
   const proc = spawn(
     kind === "node" ? process.execPath : rust,
@@ -88,7 +62,7 @@ async function withServer(kind, file, fn) {
       const resp = await fetch(url + "/api" + path, {
         headers: {
           authorization: "Bearer " + credentials.get(file),
-          "x-podlist-protocol-version": "13",
+          "x-podlist-protocol-version": "14",
           "accept-encoding": "identity",
           "content-type": "application/json"
         },
@@ -111,7 +85,7 @@ async function withServer(kind, file, fn) {
     for (;;) {
       try {
         const health = await json("/health")
-        assert.equal(health.protocolVersion, 13)
+        assert.equal(health.protocolVersion, 14)
         break
       } catch (e) {
         if (
@@ -413,10 +387,6 @@ for (const kind of smoke ? ["node", "rust"] : ["node", "rust", "rust", "node"]) 
   )
 }
 if (full) assert.equal(runs[0].walk.idDigest, runs[1].walk.idDigest)
-const median = (values) => {
-  const sorted = [...values].sort((a, b) => a - b)
-  return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2
-}
 const summary = {}
 for (const kind of ["node", "rust"]) {
   const rows = runs.filter((r) => r.kind === kind)

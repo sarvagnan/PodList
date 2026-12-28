@@ -160,6 +160,39 @@ private struct PhonePlayerAccessory<Player: View>: ViewModifier {
     }
 }
 
+private struct PodcastFilter: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if enabled { content.searchable(text: $query, prompt: "Find a podcast") }
+        else { content }
+    }
+}
+
+struct PhonePodcastMatches: View {
+    let sections: [BrowseSection]
+    let query: String
+    let open: (String) -> Void
+
+    var body: some View {
+        let matches = sections.first { $0.kind == .subscriptions }?.items.matchingPodcasts(query) ?? []
+        if !matches.isEmpty {
+            ScrollView(.horizontal) {
+                LazyHStack {
+                    ForEach(matches) { item in
+                        Button {
+                            if case let .subscription(id) = item.destination { open(id) }
+                        } label: {
+                            Label(item.title, systemImage: "dot.radiowaves.left.and.right").frame(minHeight: 44)
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding(.horizontal)
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct PhoneTabContent: View {
     let app: ApplicationModel
     let tab: PhoneTab
@@ -176,6 +209,7 @@ private struct PhoneTabContent: View {
     @State private var summary = ""
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var podcastFilter = ""
     @State private var items: [BrowseItem] = []
     @State private var titles: [Destination: String] = [:]
     @FocusState private var searching: Bool
@@ -280,11 +314,12 @@ private struct PhoneTabContent: View {
     }
 
     private var sidebar: some View {
-        List {
+        let filtered = tab == .library ? items.matchingPodcasts(podcastFilter) : items
+        return List {
             if tab == .views, let editor = app.libraryEditing, editor.showGettingStarted {
                 PhoneIntroduction(editor: editor, subscribe: subscribe)
             }
-            ForEach(items) { item in
+            ForEach(filtered) { item in
                 Button {
                     trail.open(item.destination)
                 } label: {
@@ -309,9 +344,12 @@ private struct PhoneTabContent: View {
                 .accessibilityAddTraits(item.destination == trail.destination ? .isSelected : [])
             }
         }
+        .modifier(PodcastFilter(enabled: tab == .library, query: $podcastFilter))
         .navigationTitle(tab.rawValue)
         .overlay {
-            if items.isEmpty && !(tab == .views && app.libraryEditing?.showGettingStarted == true) {
+            if !items.isEmpty && filtered.isEmpty {
+                ContentUnavailableView.search(text: podcastFilter)
+            } else if items.isEmpty && !(tab == .views && app.libraryEditing?.showGettingStarted == true) {
                 ContentUnavailableView(tab == .library ? "No Podcasts" : "No \(tab.rawValue)", systemImage: tab.symbol)
             }
         }
@@ -344,10 +382,13 @@ private struct PhoneTabContent: View {
     private var search: some View {
         Group {
             if query.isEmpty {
-                ContentUnavailableView("Search Episodes", systemImage: "magnifyingglass",
-                    description: Text("Find episodes by title, podcast or show notes."))
+                ContentUnavailableView("Search Library", systemImage: "magnifyingglass",
+                    description: Text("Find podcasts by name and episodes by title, podcast or show notes."))
             } else {
-                rows(.search)
+                VStack(spacing: 0) {
+                    PhonePodcastMatches(sections: sections, query: query, open: showPodcast)
+                    rows(.search)
+                }
             }
         }
         .navigationTitle("Search")
@@ -424,7 +465,7 @@ private struct PhoneTabContent: View {
             else if list.failed { CompactPageFooter(app: app, list: list) }
             else if case let .playlist(id) = destination {
                 VStack {
-                    playlistHeader(id).padding()
+                    CompactPlaylistHeader(app: app, id: id).padding()
                     ContentUnavailableView {
                         Label("Empty Playlist", systemImage: "music.note.list")
                     } description: { Text("No current Entry.") } actions: { Button("Find Episodes", action: findEpisodes) }
@@ -467,7 +508,7 @@ private struct PhoneTabContent: View {
                         }
                     }
                 }
-                if case let .playlist(id) = destination { playlistHeader(id) }
+                if case let .playlist(id) = destination { CompactPlaylistHeader(app: app, id: id) }
                 ForEach(list.episodes) { episode in
                     if selecting {
                         Button {
@@ -495,7 +536,10 @@ private struct PhoneTabContent: View {
                         .moveDisabled(tab != .playlists)
                     }
                 }
-                .onMove { offsets, target in reorder(offsets, to: target) }
+                .onMove { offsets, target in
+                    guard case let .playlist(id) = trail.destination else { return }
+                    list.reorder(offsets, to: target, playlistID: id, app: app)
+                }
                 .listRowInsets(.vertical, 6)
                 CompactPageFooter(app: app, list: list)
             }
@@ -516,36 +560,9 @@ private struct PhoneTabContent: View {
         }
     }
 
-    @ViewBuilder private func playlistHeader(_ id: String) -> some View {
-        if let library = app.library, let playlist = library.playlist(id) {
-            HStack {
-                if library.state.activePlaylistId == id {
-                    Label("Active", systemImage: "speaker.wave.2")
-                } else {
-                    Button(playlist.entries.isEmpty ? "Make Active" : "Play This") {
-                        Task { await app.editing?.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                Spacer()
-                if playlist.cursor == nil && !playlist.entries.isEmpty { Text("No current Entry").foregroundStyle(.secondary) }
-            }
-        }
-    }
-
     private func endSelection() {
         selected.removeAll()
         selecting = false
-    }
-
-    private func reorder(_ offsets: IndexSet, to boundary: Int) {
-        guard case let .playlist(id) = trail.destination, let entries = app.library?.playlist(id)?.entries,
-              boundary <= entries.count, offsets.allSatisfy({ list.episodes.indices.contains($0) }) else { return }
-        let moved = Set(offsets.map { list.episodes[$0].id })
-        // The boundary after a partial page is still before the next unloaded Entry.
-        let before = boundary < list.episodes.count ? list.episodes[boundary].id
-            : boundary < entries.count ? entries[boundary].episodeId : nil
-        Task { await app.editing?.move(moved, playlistID: id, before: before) }
     }
 
     private func updateDetails() {

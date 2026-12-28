@@ -2,6 +2,12 @@
 #![cfg(feature = "desktop")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "audio_fixtures/dir.rs"]
+mod dir;
+#[path = "audio_fixtures/pcm.rs"]
+mod pcm;
+
+use dir::Dir as Folder;
 use podlist_core::domain::id3_chapters::{WHOLE_TAGS_SINCE, picture_in_audio};
 use podlist_core::domain::types::{
     Artwork, Chapter, Entry, Episode, PlaybackSettings, Playlist, State, Subscription,
@@ -11,7 +17,6 @@ use podlist_core::storage::LocalDatabase;
 use podlist_core::sync::{SyncError, SyncTransport, fetch_artwork_png, look_up_chapters};
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,13 +63,7 @@ fn audio() -> Vec<u8> {
     out.extend([n >> 21, n >> 14, n >> 7, n].map(|b| (b & 0x7f) as u8));
     out.extend(frames);
     let data = 8_000 * 20 * 2_u32;
-    out.extend(b"RIFF");
-    out.extend((36 + data).to_le_bytes());
-    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    out.extend(8_000_u32.to_le_bytes());
-    out.extend(16_000_u32.to_le_bytes());
-    out.extend(b"\x02\0\x10\0data");
-    out.extend(data.to_le_bytes());
+    pcm::write_header(&mut out, 8_000, 1, data);
     out.resize(out.len() + data as usize, 0);
     out
 }
@@ -184,39 +183,19 @@ fn episode(audio_url: &str) -> Episode {
     }
 }
 
-/// A folder of its own, deleted afterwards.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("podlist-chapters-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn stored(db: &LocalDatabase) -> Episode {
     db.episode_detail("e").unwrap().unwrap().episode
 }
 
 struct Server {
-    answer: Result<String, SyncError>,
+    answer: Result<String, u16>,
     asked: Mutex<Vec<String>>,
 }
 
 impl SyncTransport for Server {
     fn request(&self, method: &str, path: &str, _: Option<&str>) -> Result<String, SyncError> {
         self.asked.lock().unwrap().push(format!("{method} {path}"));
-        match &self.answer {
-            Ok(answer) => Ok(answer.clone()),
-            Err(_) => Err(SyncError::HttpStatus(502)),
-        }
+        self.answer.clone().map_err(SyncError::HttpStatus)
     }
 }
 
@@ -290,7 +269,7 @@ fn a_connected_device_asks_its_server_and_a_download_answers_for_itself() {
     let host = Host::new();
     let url = host.url("e.wav");
     let failing = Server {
-        answer: Err(SyncError::HttpStatus(502)),
+        answer: Err(502),
         asked: Mutex::default(),
     };
     let mut db = LocalDatabase::open_in_memory().unwrap();
@@ -313,7 +292,7 @@ fn a_connected_device_asks_its_server_and_a_download_answers_for_itself() {
     let mut db = LocalDatabase::open_in_memory().unwrap();
     library(&mut db, &url);
     let folder = Folder::new();
-    let file = folder.0.join("e.audio");
+    let file = folder.path().join("e.audio");
     std::fs::write(&file, audio()).unwrap();
     look_up_chapters(&mut db, "e", Some(&failing), Some(&file)).unwrap();
     let found = stored(&db);
@@ -333,7 +312,10 @@ fn a_download_answers_after_the_server_had_none() {
         asked: Mutex::default(),
     };
     let folder = Folder::new();
-    let (file, plain) = (folder.0.join("e.audio"), folder.0.join("plain.audio"));
+    let (file, plain) = (
+        folder.path().join("e.audio"),
+        folder.path().join("plain.audio"),
+    );
     std::fs::write(&file, audio()).unwrap();
     std::fs::write(&plain, b"RIFF").unwrap();
     let saved = [None, None, Some(&plain), Some(&file), Some(&file)]
@@ -347,7 +329,7 @@ fn a_download_answers_after_the_server_had_none() {
 fn a_stream_shows_its_chapters_and_cover_once_it_plays() {
     let host = Host::new();
     let dir = Folder::new();
-    let base = dir.0.join("standalone");
+    let base = dir.path().join("standalone");
     std::fs::create_dir_all(&base).unwrap();
     let mut db = LocalDatabase::open(base.join("library.sqlite")).unwrap();
     library(&mut db, &host.url("e.wav"));
@@ -363,6 +345,7 @@ fn a_stream_shows_its_chapters_and_cover_once_it_plays() {
             position_at: 1,
         }],
         cursor: Some("e".into()),
+        rewind_history: false,
         history: Vec::new(),
         timeline: Vec::new(),
         edits: None,

@@ -255,30 +255,13 @@ struct EpisodeMenuItems: SwiftUI.View {
                 Button(title, action: action).keyboardShortcut(shortcut).disabled(!enabled)
             case let .submenu(title, enabled, items):
                 Menu(title) { EpisodeMenuItems(items: items) }.disabled(!enabled)
-            case let .lazySubmenu(title, enabled, load):
-                Menu(title) { LazyEpisodeMenuItems(load: load) }.disabled(!enabled)
+            case .lazySubmenu:
+                EmptyView() // Only native table menus request lazy chapters.
             case let .share(url):
                 ShareLink(items: url.map { [$0] } ?? []) { Text("Share Episode…") }.disabled(url == nil)
             case .divider:
                 Divider()
             }
-        }
-    }
-}
-
-private struct LazyEpisodeMenuItems: SwiftUI.View {
-    let load: @MainActor () async -> [EpisodeMenuItem]
-    @State private var items: [EpisodeMenuItem]?
-
-    var body: some SwiftUI.View {
-        Group {
-            if let items, !items.isEmpty { EpisodeMenuItems(items: items) }
-            else { Button(items == nil ? "Loading Chapters…" : "No Chapters Available") {}.disabled(true) }
-        }
-        .task {
-            guard items == nil else { return }
-            let loaded = await load()
-            if !Task.isCancelled { items = loaded }
         }
     }
 }

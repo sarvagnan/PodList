@@ -67,6 +67,11 @@ final class NowPlayingPresentation {
     }
 
     private(set) var isOpen = false
+    fileprivate(set) var isExpanded = false
+    private(set) var currentEpisodeRequest = 0
+
+    func revealCurrentEpisode() { currentEpisodeRequest += 1 }
+
     private(set) var focusRequest: FocusRequest?
     @ObservationIgnored private var opener: NowPlayingFocusTarget = .artwork
     var tab: Tab = .chapters
@@ -89,6 +94,7 @@ final class NowPlayingPresentation {
         guard isOpen else { return }
         choosingPlaylist = false
         isOpen = false
+        isExpanded = false
         requestFocus(opener)
     }
 
@@ -386,6 +392,7 @@ struct NowPlayingSurface: SwiftUI.View {
             withAnimation(reduceMotion ? nil : .easeOut(duration: motionDuration), completionCriteria: .removed) {
                 expanded = open
             } completion: {
+                if open && presentation.isOpen { presentation.isExpanded = true }
                 if !open && !presentation.isOpen { retainingContents = false }
             }
         }

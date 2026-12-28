@@ -18,7 +18,7 @@ use super::SyncError;
 use super::reads::{ListPage, ReadCursors};
 use crate::domain::types::{Change, Operation, Playlist, State};
 use crate::domain::view_query::ViewQueryInput;
-use crate::storage::order::{follows_state, same_list};
+use crate::storage::order::same_list;
 use crate::storage::{
     BLOCK_SIZE, EpisodeListQuery, EpisodeOrder, EpisodeSummary, FirstPage, LocalDatabase,
     PAGE_SIZE, StorageError,
@@ -183,12 +183,32 @@ impl ListWindow {
 
     /// This page is from the list the rows in hand are from.
     fn continues(&self, page: &ListPage) -> bool {
-        let WindowSource::Server { input, cursors } = &self.source else {
+        let WindowSource::Server { cursors, .. } = &self.source else {
             return false;
         };
-        page.total == self.total
-            && page.cursors.library == cursors.library
-            && (!follows_state(input) || page.cursors.state == cursors.state)
+        page.total == self.total && page.cursors == *cursors
+    }
+
+    /// With the same catalogue, State can add an Episode to All Episodes only
+    /// by starring it or putting it in a Playlist. If all such Episodes were
+    /// already visible, an unchanged total rules out removals too.
+    fn retained_were_visible(&self, db: &LocalDatabase, state: i64) -> Result<bool, StorageError> {
+        let snapshot = db.connection().unchecked_transaction()?;
+        if db.get_meta("userCursor")? != Some(state.to_string()) || db.has_outbox()? {
+            return Ok(false);
+        }
+        let known: HashSet<_> = self.rows().map(|(_, row)| row.id.as_str()).collect();
+        let mut stmt = snapshot.prepare(
+            "SELECT episode_id FROM episode_state WHERE starred = 1
+             UNION ALL SELECT episode_id FROM entry_index",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if !known.contains(row.get::<_, String>(0)?.as_str()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The ranges are in order, apart, and inside the list.
@@ -436,10 +456,14 @@ impl LibraryPager {
         Some(self.open(input, near, true))
     }
 
-    /// Edits can move Episodes in or out of the server's list on screen.
+    /// Even an unfiltered server list can include unsubscribed Episodes only
+    /// because they are Starred or in a Playlist. The server doesn't report
+    /// whether all podcasts are subscribed.
     pub fn follows_state(&self) -> bool {
-        matches!(&self.window, Some(ListWindow { source: WindowSource::Server { input, .. }, .. })
-            if follows_state(input))
+        matches!(
+            self.window.as_ref().map(ListWindow::source),
+            Some(WindowSource::Server { .. })
+        )
     }
 
     /// The window is the server's version of this list.
@@ -460,6 +484,16 @@ impl LibraryPager {
         request: u64,
         result: Result<ListPage, SyncError>,
         keep: usize,
+    ) -> ListUpdate {
+        self.list_loaded_with_replica(request, result, keep, None)
+    }
+
+    pub(crate) fn list_loaded_with_replica(
+        &mut self,
+        request: u64,
+        result: Result<ListPage, SyncError>,
+        keep: usize,
+        db: Option<&LocalDatabase>,
     ) -> ListUpdate {
         let Some(pending) = self.pending.take_if(|p| p.server && p.request == request) else {
             return ListUpdate::Stale;
@@ -494,15 +528,27 @@ impl LibraryPager {
         if !window.blocks.contains_key(&window.near) {
             window.near = page.offset;
         }
-        // An unchanged answer to a recheck: keep every row in hand.
+        // Across versions the new page must cover every row we'd keep,
+        // unless the replica can prove that the order hasn't changed.
         if let Some(old) = &mut self.window
-            && let (WindowSource::Server { input: a, .. }, WindowSource::Server { input: b, .. }) =
-                (&old.source, &window.source)
+            && let (
+                WindowSource::Server { input: a, cursors },
+                WindowSource::Server { input: b, .. },
+            ) = (&old.source, &window.source)
             && same_list(a, b)
             && old.total == window.total
             && window
                 .rows()
                 .all(|(i, r)| old.at(i).is_none_or(|o| o.id == r.id))
+            && (*cursors == page.cursors
+                || old.rows().all(|(i, _)| window.at(i).is_some())
+                || (cursors.library == page.cursors.library
+                    && a.limit.is_none()
+                    && a.filter == Default::default()
+                    && db.is_some_and(|db| {
+                        old.retained_were_visible(db, page.cursors.state)
+                            .unwrap_or(false)
+                    })))
         {
             old.source = window.source;
             old.request = request;
@@ -793,13 +839,15 @@ impl UnmergedEdits {
 
     /// Only which facts an edit decides. The State has their values, with every edit
     /// applied in order. A rewind also clears Played, but before the merge only where
-    /// a `MarkPlayed` from here set it.
+    /// a playback finish from here set it.
     fn add(&mut self, change: Change) {
         match change {
             Change::SetStar { episode_id, .. } => {
                 self.facts.entry(episode_id).or_default().starred = true;
             }
-            Change::MarkPlayed { episode_id, .. } | Change::MarkUnplayed { episode_id } => {
+            Change::MarkPlayed { episode_id, .. }
+            | Change::FinishEntry { episode_id, .. }
+            | Change::MarkUnplayed { episode_id } => {
                 self.facts.entry(episode_id).or_default().played = true;
             }
             _ => {}
@@ -1057,11 +1105,18 @@ mod tests {
     fn a_page_of_another_version_is_never_mixed_in() {
         let edited = ReadCursors { state: 2, ..V1 };
         let (mut pager, request) = opened(list(ViewFilter::default()), 1_000);
-        // Edits don't reorder this list.
+        // Even an unfiltered list can trade one retained Episode for another
+        // when the stars on two unsubscribed Episodes change.
+        assert!(pager.follows_state());
+        let mut next = page(PAGE_SIZE, 1_000, edited);
+        next.rows[0] = row(PAGE_SIZE - 1);
         assert!(matches!(
-            pager.range_loaded(request, PAGE_SIZE, Ok(page(PAGE_SIZE, 1_000, edited)), 0),
-            RangeUpdate::Ready
+            pager.range_loaded(request, PAGE_SIZE, Ok(next), 0),
+            RangeUpdate::Moved(_)
         ));
+        assert!(pager.window().unwrap().at(PAGE_SIZE).is_none());
+
+        let (mut pager, request) = opened(list(ViewFilter::default()), 1_000);
         let grown = ReadCursors { library: 2, ..V1 };
         let far = PAGE_SIZE * 2;
         assert!(matches!(
@@ -1089,6 +1144,104 @@ mod tests {
             pager.range_loaded(request, PAGE_SIZE, Ok(page(PAGE_SIZE, 1_000, V1)), 0),
             RangeUpdate::Stale
         ));
+    }
+
+    #[test]
+    fn a_matching_recheck_cannot_confirm_another_page_after_an_edit() {
+        let (mut pager, request) = opened(unplayed(), 1_000);
+        let selected = [[PAGE_SIZE, PAGE_SIZE + 1]];
+        assert!(matches!(
+            pager.range_loaded(request, PAGE_SIZE, Ok(page(PAGE_SIZE, 1_000, V1)), 0),
+            RangeUpdate::Ready
+        ));
+        let recheck = pager.recheck().unwrap();
+        assert!(matches!(
+            pager.list_loaded(recheck.request, Ok(page(0, 1_000, V1)), PAGE_SIZE),
+            ListUpdate::Unchanged { .. }
+        ));
+        assert_eq!(
+            pager.window().unwrap().resolve(&selected).unwrap(),
+            [PAGE_SIZE.to_string()]
+        );
+
+        // Another Device played the selected Episode and unplayed an older one.
+        // The first page and total still match, but the selection is obsolete.
+        let edited = ReadCursors { state: 2, ..V1 };
+        let recheck = pager.recheck().unwrap();
+        assert!(matches!(
+            pager.list_loaded(recheck.request, Ok(page(0, 1_000, edited)), PAGE_SIZE),
+            ListUpdate::Replaced
+        ));
+        assert!(pager.window().unwrap().resolve(&selected).is_none());
+        let mut next = page(PAGE_SIZE, 1_000, edited);
+        next.rows = (PAGE_SIZE + 1..=2 * PAGE_SIZE).map(row).collect();
+        assert!(matches!(
+            pager.range_loaded(recheck.request, PAGE_SIZE, Ok(next), 0),
+            RangeUpdate::Ready
+        ));
+        assert_eq!(
+            pager.window().unwrap().resolve(&selected).unwrap(),
+            [(PAGE_SIZE + 1).to_string()]
+        );
+    }
+
+    #[test]
+    fn a_star_on_a_visible_episode_can_keep_the_unfiltered_order() {
+        let db = LocalDatabase::open_in_memory().unwrap();
+        db.set_meta("userCursor", "2").unwrap();
+        let edited = ReadCursors { state: 2, ..V1 };
+        let recheck = |input, cursors| {
+            let (mut pager, request) = opened(input, 1_000);
+            assert!(matches!(
+                pager.range_loaded(request, PAGE_SIZE, Ok(page(PAGE_SIZE, 1_000, V1)), 0),
+                RangeUpdate::Ready
+            ));
+            let ask = pager.recheck().unwrap();
+            pager.list_loaded_with_replica(ask.request, Ok(page(0, 1_000, cursors)), 0, Some(&db))
+        };
+        let all = || list(ViewFilter::default());
+        db.connection()
+            .execute(
+                "INSERT INTO episode_state (episode_id, starred) VALUES ('200', 1)",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            recheck(all(), edited),
+            ListUpdate::Unchanged { .. }
+        ));
+        assert!(matches!(recheck(unplayed(), edited), ListUpdate::Replaced));
+        assert!(matches!(
+            recheck(all(), ReadCursors { state: 3, ..V1 }),
+            ListUpdate::Replaced
+        ));
+        // An Entry outside the cached rows could have replaced another orphan.
+        db.connection()
+            .execute(
+                "INSERT INTO entry_index (playlist_id, episode_id, ordinal, position)
+                 VALUES ('default', '900', 0, 0)",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(recheck(all(), edited), ListUpdate::Replaced));
+        db.connection()
+            .execute("DELETE FROM entry_index", [])
+            .unwrap();
+        queue(&db, "unsent", star("200"));
+        assert!(matches!(recheck(all(), edited), ListUpdate::Replaced));
+    }
+
+    #[test]
+    fn a_disjoint_recheck_cannot_confirm_rows_from_an_older_catalogue() {
+        let (mut pager, _) = opened(list(ViewFilter::default()), 1_000);
+        assert!(matches!(pager.want(PAGE_SIZE), Want::Server(_)));
+        let ask = pager.recheck().unwrap();
+        let changed = ReadCursors { library: 2, ..V1 };
+        assert!(matches!(
+            pager.list_loaded(ask.request, Ok(page(PAGE_SIZE, 1_000, changed)), 0),
+            ListUpdate::Replaced
+        ));
+        assert!(pager.window().unwrap().at(0).is_none());
     }
 
     #[test]

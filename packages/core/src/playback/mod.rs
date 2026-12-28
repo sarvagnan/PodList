@@ -12,6 +12,7 @@ mod gain_map;
 mod gain_scan;
 pub mod media_controls;
 mod priming;
+mod seek_index;
 mod seek_table;
 mod speech;
 pub mod stream;

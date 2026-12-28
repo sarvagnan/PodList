@@ -179,6 +179,7 @@ public final class PlaybackController {
     @ObservationIgnored private let downloads: DownloadStore?
     @ObservationIgnored private let changed: @MainActor () async -> Void
     @ObservationIgnored private let syncRequested: @MainActor () -> Void
+    @ObservationIgnored var checkServerVersion: (@MainActor (Int) async throws -> Void)?
     @ObservationIgnored var syncNow: @MainActor () async -> Void = {}
     /// Periodic playing ReportPosition ticks persist locally every 15s, but only trigger
     /// a network sync push every 60s. Pause, seek, speed, end, flush, and user edits push immediately.
@@ -188,6 +189,7 @@ public final class PlaybackController {
     @ObservationIgnored private var queuedSequence = 0
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
+    @ObservationIgnored private var noteChapters: [Chapter] = []
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
     @ObservationIgnored private let looksUpChaptersItself: Bool
     @ObservationIgnored private var lookUpChapters: @Sendable (_ episodeID: String, _ stored: URL?) async throws -> [Chapter]
@@ -741,7 +743,9 @@ public final class PlaybackController {
             do {
                 let interval = PerformanceSignposts.begin("PositionReportCommit")
                 defer { PerformanceSignposts.end("PositionReportCommit", interval) }
-                try await db.recordPlaybackReport(report.changes, at: report.at, ids: report.ids, isPlaying: report.isPlaying)
+                try await retryWithCurrentServerVersion(checkServerVersion) {
+                    try await db.recordPlaybackReport(report.changes, at: report.at, ids: report.ids, isPlaying: report.isPlaying)
+                }
             } catch {
                 guard await db.isLosingLibrary else { throw error }
                 return
@@ -811,7 +815,7 @@ public final class PlaybackController {
                     if !amounts.isEmpty { changes.append(.recordListening(amounts: amounts)) }
                 case let .markPlayed(episode, playlist):
                     if !externallyPlayed {
-                        changes.append(.markPlayed(episodeId: episode, source: .playback(playlistId: playlist)))
+                        changes.append(.finishEntry(episodeId: episode, playlistId: playlist))
                     }
                 case .advance: advances = true
                 default: perform(effect)
@@ -939,6 +943,7 @@ public final class PlaybackController {
 
     /// Whether this Episode may play here now. Another Device that plays changes the answer, or a person.
     func ask(_ id: String, in playlist: String?, at place: Double? = nil) async -> PickOutcome {
+        guard !Task.isCancelled else { return .dropped }
         guard let playing else { return .play(PlayGrant()) }
         if let there = playing.there, there.controlling, there.device.item.episodeId == id,
            playlist == nil || playlist == there.device.item.playlistId {
@@ -946,7 +951,16 @@ public final class PlaybackController {
             if !there.playing { playing.press(.play) }
             return .elsewhere
         }
-        guard let read = try? await db.readEntry(id, in: playlist) else { return .play(PlayGrant()) }
+        let read: EntryRead
+        do { read = try await db.readEntry(id, in: playlist) }
+        catch {
+            if !Task.isCancelled, !(error is CancellationError), self.playing === playing {
+                // Retry Playback would resume the previously loaded Episode.
+                notify(LibraryMessages.failure(error, operation: .playEpisode))
+            }
+            return .dropped
+        }
+        guard !Task.isCancelled, self.playing === playing else { return .dropped }
         let effective = PlaybackPolicy.settings(read.settings, override: read.metadata.subscription?.playbackSettings ?? .init())
         let length = read.metadata.episode?.duration
         let position = place ?? PlaybackPolicy.startPosition(read.entry?.position ?? 0, duration: length, skipIntro: effective.skipIntro)
@@ -1307,6 +1321,8 @@ public final class PlaybackController {
                 // Listening so far belongs to the Podcast it was for.
                 if let old = episode?.subscriptionId, old != fresh.subscriptionId { try await report() }
                 episode = fresh; subscription = current.subscription
+                if oldURL != fresh.audioUrl { noteChapters = [] }
+                if fresh.chapters.isEmpty { episode?.chapters = noteChapters }
                 let effective = PlaybackPolicy.settings(latest.settings, override: subscription?.playbackSettings ?? .init())
                 audio.configure(latest.audioSettings.resolve(fresh.subscriptionId, legacyBoost: effective.volumeBoost))
                 if effective != previousSettings {
@@ -1393,6 +1409,13 @@ public final class PlaybackController {
         unloadAudio()
         playlistID = playlist; episodeID = id
         episode = metadata?.episode
+        noteChapters = []
+        if episode?.chapters.isEmpty == true,
+           let detail = try? await db.episodeStore.detail(id).value,
+           detail.episode.audioUrl == episode?.audioUrl {
+            noteChapters = detail.episode.chapters
+            episode?.chapters = noteChapters
+        }
         subscription = metadata?.subscription
         settings = PlaybackPolicy.settings(global, override: subscription?.playbackSettings ?? .init())
         if let speed { settings.speed = speed }

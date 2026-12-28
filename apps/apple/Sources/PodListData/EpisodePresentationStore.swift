@@ -59,11 +59,4 @@ extension EpisodeStore {
             }.first ?? []
         }
     }
-
-    package func snapshotAndSubscribe(_ list: EpisodeListQuery, firstScreenSize: Int, generation: UInt64) async throws
-        -> (snapshot: EpisodeQueryResult<[EpisodeSummary]>, subscription: LibraryChangeSubscription) {
-        let subscription = await database.subscribeToLibraryChanges()
-        let snapshot = try await firstScreen(list, size: firstScreenSize, generation: generation)
-        return (snapshot, subscription)
-    }
 }

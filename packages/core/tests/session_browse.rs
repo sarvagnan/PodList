@@ -2,21 +2,26 @@
 //! still being built, and the handover to it, against an in-process server over HTTP.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/profile.rs"]
+mod profile;
+#[path = "support/session.rs"]
+mod session;
+
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
-    Change, Entry, Episode, Operation, PlaybackSettings, Playlist, State, Subscription,
+    Change, Entry, Episode, HistoryItem, Operation, PlaybackSettings, Playlist, State, Subscription,
 };
 use podlist_core::session::{
-    Command, Episode as Row, Event, Library, OpenedRustSession, Player, RustSession,
-    SessionBackend, SessionConfig,
+    Command, Episode as Row, Event, Library, OpenedRustSession, Player, SessionBackend,
 };
 use podlist_core::storage::LocalDatabase;
+use profile::profile_dir;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use session::open_session;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -127,6 +132,7 @@ fn state(entries: &[usize]) -> State {
                 .collect(),
             cursor: None,
             clear_on_played: false,
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,
@@ -441,13 +447,7 @@ struct Session {
 
 impl Session {
     fn open(dir: PathBuf) -> Self {
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(dir.clone()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: None,
-            use_memory_secrets: true,
-        });
+        let opened = open_session(&dir);
         Self {
             opened,
             dir,
@@ -973,6 +973,34 @@ fn playlists_show_and_play_entries_ahead_of_their_catalogue() {
 }
 
 #[test]
+fn history_keeps_the_same_500_rows_through_catalogue_handover() {
+    let (origin, server) = serve(1_000);
+    let mut initial = state(&[]);
+    initial.playlists[0].rewind_history = true;
+    initial.playlists[0].history = (0..502)
+        .rev()
+        .map(|i| HistoryItem {
+            episode_id: id(i),
+            finished_at: i as i64,
+            followed_by: None,
+        })
+        .collect();
+    server.lock().unwrap().state = initial;
+    let mut s = Session::connect(&origin);
+    s.settled(&server);
+    s.send("browse", "history", "default", 0.0);
+    s.list("history", |l| l.scope == "history" && l.total > 0);
+    assert_eq!(s.library.total, 500);
+    assert_eq!(s.row(0).id, id(501));
+    assert_eq!(s.row(499).id, id(2));
+    release(&server);
+    s.list("handover", |l| !l.busy);
+    assert_eq!(s.library.total, 500);
+    assert_eq!(s.row(499).id, id(2));
+    s.quit();
+}
+
+#[test]
 fn an_older_server_pages_forward_and_answers_the_top_of_every_list() {
     let (origin, server) = serve(3_000);
     server.lock().unwrap().old = true;
@@ -1049,11 +1077,6 @@ fn a_slow_server_shows_the_partial_replica_of_a_saved_profile_meanwhile() {
     release(&server);
     s.list("done", |l| !l.busy && l.total == 1_000);
     s.quit();
-}
-
-fn profile_dir(dir: &Path, origin: &str) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(origin.as_bytes()));
-    dir.join(format!("server-{}", &hash[..16]))
 }
 
 fn populated_replica(total: usize, pending: bool) -> (Session, Shared) {

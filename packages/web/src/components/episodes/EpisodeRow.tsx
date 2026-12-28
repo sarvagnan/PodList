@@ -24,27 +24,24 @@ function IconButton({
   onClick,
   pressed,
   children,
-  className = "",
-  buttonProps
+  className = ""
 }: {
   readonly label: string
-  readonly onClick?: () => void
+  readonly onClick: () => void
   readonly pressed?: boolean
   readonly children: ReactNode
   readonly className?: string
-  readonly buttonProps?: React.ComponentProps<"button">
 }) {
   return (
     <GridCell className="relative z-10 shrink-0">
       <Tip label={label}>
         <button
           type="button"
-          {...buttonProps}
           data-cell=""
           tabIndex={-1}
           aria-label={label}
-          aria-pressed={buttonProps ? undefined : pressed}
-          onClick={onClick ?? buttonProps?.onClick}
+          aria-pressed={pressed}
+          onClick={onClick}
           className={`grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-input ${className}`}
         >
           {children}
@@ -81,7 +78,6 @@ export const EpisodeRow = memo(function EpisodeRow({
   act,
   onOpen,
   selected,
-  beforeSelected = false,
   checked,
   onCheck,
   showPodcast
@@ -97,8 +93,6 @@ export const EpisodeRow = memo(function EpisodeRow({
   readonly onOpen: (episodeId: string) => void
   /** Open in the panel beside the list. */
   readonly selected: boolean
-  /** Immediately precedes the selected row, so its bottom divider stays clear. */
-  readonly beforeSelected?: boolean
   /** Desktop: ticked for bulk actions. */
   readonly checked: boolean
   /** Desktop: tick or untick; with Shift, the range from the last tick. */
@@ -190,8 +184,6 @@ export const EpisodeRow = memo(function EpisodeRow({
   ]
   const link = `/episodes/${id}`
   const rowClass = `episode-row group @container relative mx-1 flex min-h-[76px] items-center gap-3 rounded-lg border-b border-transparent py-2 pr-2 pl-4 lg:cursor-pointer ${
-    beforeSelected ? "before-selected-row " : ""
-  }${
     selected
       ? "selected-row select-bar-tall bg-secondary"
       : checked

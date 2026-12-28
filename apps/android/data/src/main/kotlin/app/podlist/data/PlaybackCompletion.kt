@@ -4,17 +4,16 @@ import app.podlist.domain.*
 
 /** Record a playback batch. When it marks the loaded Entry Played, return the queue it left behind. */
 fun LocalDatabase.recordPlayback(changes: List<Change>, at: Long, triggerSync: Boolean = true): FinishedEntry? = synchronized(this) {
-    val played = changes.firstNotNullOfOrNull { it as? Change.MarkPlayed }
-    val playlist = (played?.source as? PlayedSource.Playback)?.playlistId
-    val finished = if (playlist == null) null else PlaybackPolicy.finishing(loadState(), playlist, played.episodeId)
+    val played = changes.firstNotNullOfOrNull { it as? Change.FinishEntry }
+    val finished = played?.let { PlaybackPolicy.finishing(loadState(), it.playlistId, it.episodeId) }
     // Fan out only a local playback completion. Never expand a replayed operation
     // or copy listening time, positions or stars between the two feed identities.
-    val batch = if (played != null && playlist != null) changes + matchingCopies(played) else changes
+    val batch = if (played != null) changes + matchingCopies(played) else changes
     recordAll(batch, at, triggerSync = triggerSync)
     finished
 }
 
-private fun LocalDatabase.matchingCopies(played: Change.MarkPlayed): List<Change.MarkPlayed> {
+private fun LocalDatabase.matchingCopies(played: Change.FinishEntry): List<Change.FinishEntry> {
     // Probe the unique (subscription_id, guid) index once per feed, rather
     // than scanning the catalogue. A queued copy can be an intentional replay.
     val rows = query("""

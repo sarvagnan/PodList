@@ -67,16 +67,6 @@ struct EpisodeTableLayout {
             + (showsLength ? length : 0) + (showsState ? state : 0)
         return max(Self.minimumTitleWidth, width - metadata - tableChrome)
     }
-
-    func playbackMark(for mark: EpisodePlaybackMark?) -> EpisodePlaybackMark? {
-        showsState ? nil : mark
-    }
-}
-
-extension TableColumn {
-    func width(_ limits: EpisodeTableLayout.ColumnWidth) -> Self {
-        width(min: limits.minimum, ideal: limits.ideal, max: limits.maximum)
-    }
 }
 
 /// Wait for a usable measurement before mounting the native table.

@@ -14,13 +14,6 @@ object StateRules {
         var current = state
         var episodeStatesDraft: LinkedHashMap<String, EpisodeState>? = null
         var playlistEpisodes: HashSet<String>? = null
-        var playlistEpisodesValid = false
-
-        fun materializeEpisodeStates(): State {
-            val draft = episodeStatesDraft ?: return current
-            current = current.copy(episodeStates = LinkedHashMap(draft))
-            return current
-        }
 
         fun ensureDraft(): LinkedHashMap<String, EpisodeState> {
             return episodeStatesDraft ?: LinkedHashMap(current.episodeStates).also { episodeStatesDraft = it }
@@ -33,21 +26,13 @@ object StateRules {
         }
 
         fun ensurePlaylistEpisodes(): HashSet<String> {
-            if (playlistEpisodesValid && playlistEpisodes != null) return playlistEpisodes!!
+            playlistEpisodes?.let { return it }
             val set = HashSet<String>()
             for (playlist in current.playlists) {
                 for (entry in playlist.entries) set.add(entry.episodeId)
             }
             playlistEpisodes = set
-            playlistEpisodesValid = true
             return set
-        }
-
-        fun pruneTrash(s: State, at: Long): State {
-            val trash = s.trash ?: return s
-            val cutoff = at - (s.trashDays ?: 30L) * 86_400_000.0
-            if (trash.all { it.deletedAt >= cutoff }) return s
-            return s.copy(trash = trash.filter { it.deletedAt >= cutoff })
         }
 
         for (operation in operations) {
@@ -65,7 +50,7 @@ object StateRules {
                     updateDraftFact(change.episodeId, null, prev?.starred ?: false)
                     current = pruneTrash(current, at)
                 }
-                is Change.MarkPlayed -> {
+                is Change.PlayedChange -> {
                     val prev = if (episodeStatesDraft != null) episodeStatesDraft!![change.episodeId] else current.episodeStates[change.episodeId]
                     updateDraftFact(change.episodeId, Played(at, change.source), prev?.starred ?: false)
                     val epSet = ensurePlaylistEpisodes()
@@ -73,21 +58,21 @@ object StateRules {
                         val updatedPlaylists = applyMarkPlayedToPlaylists(current.playlists, change, at)
                         if (updatedPlaylists !== current.playlists) {
                             current = current.copy(playlists = updatedPlaylists)
-                            playlistEpisodesValid = false
+                            playlistEpisodes = null
                         }
                     }
                     current = pruneTrash(current, at)
                 }
                 is Change.Rewind -> {
-                    current = materializeEpisodeStates()
+                    episodeStatesDraft?.let { current = current.copy(episodeStates = it) }
                     episodeStatesDraft = null
                     current = apply(current, change, at)
-                    playlistEpisodesValid = false
+                    playlistEpisodes = null
                 }
                 else -> {
                     val beforePlaylists = current.playlists
                     current = apply(current, change, at)
-                    if (current.playlists !== beforePlaylists) playlistEpisodesValid = false
+                    if (current.playlists !== beforePlaylists) playlistEpisodes = null
                     if (onTimelinePoint != null && change is Change.ReportPosition) {
                         val before = beforePlaylists.find { it.id == change.playlistId }?.timeline
                         val after = current.playlists.find { it.id == change.playlistId }?.timeline
@@ -101,8 +86,9 @@ object StateRules {
         return Replayed(finalState, seen)
     }
 
-    fun apply(state: State, change: Change, at: Long): State {
-        val next = applyChange(state, change, at)
+    fun apply(state: State, change: Change, at: Long): State = pruneTrash(applyChange(state, change, at), at)
+
+    private fun pruneTrash(next: State, at: Long): State {
         val trash = next.trash ?: return next
         val cutoff = at - (next.trashDays ?: 30L) * 86_400_000.0
         if (trash.all { it.deletedAt >= cutoff }) return next
@@ -118,7 +104,7 @@ object StateRules {
     private fun edited(before: Playlist, after: Playlist, kind: String, episodeId: String, at: Long): Playlist =
         if (before === after) before else TimelineRules.recordEdit(after, kind, episodeId, at)
 
-    private fun applyMarkPlayedToPlaylists(playlists: List<Playlist>, change: Change.MarkPlayed, at: Long): List<Playlist> {
+    private fun applyMarkPlayedToPlaylists(playlists: List<Playlist>, change: Change.PlayedChange, at: Long): List<Playlist> {
         var changed = false
         val mapped = ArrayList<Playlist>(playlists.size)
         for (playlist in playlists) {
@@ -131,7 +117,8 @@ object StateRules {
                 playlist,
                 change.episodeId,
                 (change.source as? PlayedSource.Playback)?.playlistId == playlist.id,
-                at
+                at,
+                retainForRewind = change is Change.FinishEntry
             )
             val result = if (change.source == PlayedSource.User) TimelineRules.recordEdit(next, "markedPlayed", change.episodeId, at) else next
             if (result !== playlist) changed = true
@@ -192,7 +179,7 @@ object StateRules {
         is Change.SetFeedRefreshInterval -> state.copy(feedRefreshMinutes = change.minutes)
         is Change.SetActivePlaylist -> if (state.playlists.none { it.id == change.playlistId }) state else state.copy(activePlaylistId = change.playlistId)
         is Change.SetStar -> state.copy(episodeStates = episodeFacts(state, change.episodeId, state.episodeStates[change.episodeId]?.played, change.starred))
-        is Change.MarkPlayed -> state.copy(
+        is Change.PlayedChange -> state.copy(
             episodeStates = episodeFacts(state, change.episodeId, Played(at, change.source), state.episodeStates[change.episodeId]?.starred ?: false),
             playlists = applyMarkPlayedToPlaylists(state.playlists, change, at)
         )

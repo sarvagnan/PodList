@@ -1,6 +1,8 @@
 package app.podlist.data
 
 import app.podlist.domain.*
+import uniffi.podlist_core_ffi.coreNoteTimes
+import uniffi.podlist_core_ffi.corePlainShowNotes
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Base64
@@ -54,16 +56,25 @@ fun LocalDatabase.withPlaybackDurations(rows: List<Row>): List<Row> {
     return rows.map { row -> durations[row["id"]]?.let { row + ("duration" to it) } ?: row }
 }
 
+fun noteChapters(description: String, duration: Double?): List<Chapter> {
+    if (':' !in description) return emptyList()
+    return coreNoteTimes(corePlainShowNotes(description), duration).mapNotNull { time ->
+        time.title?.let { Chapter(time.seconds.toDouble(), it, null, null) }
+    }
+}
+
 fun LocalDatabase.playbackMetadata(episodeId: String): PlaybackMetadata = readTransaction {
     val row = query("""SELECT e.*, s.title AS podcast, s.artwork_url AS podcast_artwork,
         s.playback_settings, s.played_threshold FROM episode e JOIN subscription s ON s.id = e.subscription_id WHERE e.id = ?""", listOf(episodeId)).firstOrNull()
     val pending = pendingSubscriptionOverrides().lastOrNull { it.subscriptionId == row?.get("subscription_id") }
     val url = (row?.get("audio_url") as? String)?.takeIf { it.isNotBlank() }
     val updatedAt = (row?.get("audio_updated_at") as? Number)?.toLong()
+    val duration = measuredDuration(getMeta("measuredDuration:$episodeId"), url, updatedAt) ?: (row?.get("duration") as? Number)?.toDouble()
     PlaybackMetadata(episodeId, row?.get("subscription_id") as? String, row?.get("title") as? String, row?.get("podcast") as? String,
-        url, measuredDuration(getMeta("measuredDuration:$episodeId"), url, updatedAt) ?: (row?.get("duration") as? Number)?.toDouble(),
+        url, duration,
         row?.get("artwork_url") as? String, row?.get("podcast_artwork") as? String,
-        (row?.get("chapters") as? String)?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty(),
+        (row?.get("chapters") as? String)?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty()
+            .ifEmpty { noteChapters(row?.get("description") as? String ?: "", duration) },
         pending?.playbackSettings ?: (row?.get("playback_settings") as? String)?.let { ProtocolJson.decodeFromString<PlaybackSettingsOverride>(it) } ?: PlaybackSettingsOverride(),
         if (pending != null) pending.playedThreshold else (row?.get("played_threshold") as? Number)?.toDouble(),
         published = (row?.get("published") as? Number)?.toLong(), audioUpdatedAt = updatedAt)

@@ -69,13 +69,11 @@ enum SubscriptionPlayedAction {
 }
 
 enum EpisodePlaybackAction {
-    @MainActor static func chapter(_ start: Double, episodeID: String, app: ApplicationModel, started: () -> Void = {}) async {
-        guard await app.editing?.add([episodeID], placement: .now, at: start) != nil else { return }
-        started()
+    @MainActor static func chapter(_ start: Double, episodeID: String, app: ApplicationModel) async {
+        _ = await app.editing?.add([episodeID], placement: .now, at: start)
     }
-    @MainActor static func resume(episodeID: String, playlistID: String, app: ApplicationModel, started: () -> Void = {}) async {
+    @MainActor static func resume(episodeID: String, playlistID: String, app: ApplicationModel) async {
         await app.editing?.playFromHere(playlistID: playlistID, episodeID: episodeID)
-        if app.editing?.error == nil { started() }
     }
 }
 

@@ -1,4 +1,4 @@
-// Minimal native-style protocol 12 client for service rehearsals. Synthetic data only.
+// Minimal native-style protocol 14 client for service rehearsals. Synthetic data only.
 // Bearer credentials, no Origin on HTTP, exact Origin on the WebSocket upgrade.
 //   node probe.mjs pair BASE SETUP_OR_LINK NAME        -> {"token","id"}
 //   node probe.mjs invite BASE TOKEN                   -> {"link"}
@@ -22,7 +22,7 @@ async function call(path, { token, body, headers = {}, method } = {}) {
     method: method ?? (body === undefined ? "GET" : "POST"),
     headers: {
       "content-type": "application/json",
-      "x-podlist-protocol-version": "13",
+      "x-podlist-protocol-version": "14",
       ...(token ? { authorization: "Bearer " + token } : {}),
       ...headers
     },
@@ -49,7 +49,7 @@ function socket(token) {
         "sec-websocket-key": randomBytes(16).toString("base64"),
         origin: url.origin,
         authorization: "Bearer " + token,
-        "x-podlist-protocol-version": "13"
+        "x-podlist-protocol-version": "14"
       },
       timeout: 10000
     })
@@ -131,7 +131,7 @@ switch (command) {
   }
   case "check": {
     const health = await json("/api/health")
-    assert.equal(health.protocolVersion, 13)
+    assert.equal(health.protocolVersion, 14)
     const e = await episode(arg, title(1))
     const pull = await json("/api/sync/pull?since=0", { token: arg })
     assert.equal(pull.snapshot.episodeStates[e.id]?.starred ?? false, rest[0] === "true")

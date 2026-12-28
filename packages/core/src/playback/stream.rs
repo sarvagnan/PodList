@@ -19,6 +19,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 use symphonia::core::io::MediaSource;
 
 const CHUNK_SIZE: u64 = 64 * 1024;
@@ -103,7 +104,10 @@ impl AudioInput {
         match self.stream() {
             Some(request) => {
                 let source = request.open()?;
-                let arrival = Arrival(source.loader.clone());
+                let arrival = Arrival {
+                    loader: source.loader.clone(),
+                    scan_budget: Duration::from_millis(150),
+                };
                 Ok((Box::new(source), Some(arrival)))
             }
             None => Ok((self.open()?, None)),
@@ -113,22 +117,52 @@ impl AudioInput {
 
 /// What is here of a file from a host.
 #[derive(Clone)]
-pub(super) struct Arrival(Arc<Loader>);
+pub(super) struct Arrival {
+    loader: Arc<Loader>,
+    pub(super) scan_budget: Duration,
+}
 
 impl Arrival {
+    pub fn bind_index(&self) -> Option<super::seek_index::Key> {
+        self.loader.bind_index()
+    }
+
+    pub fn extend_index(&self, index: &mut super::seek_index::Index, target: u64) {
+        // One budget for the entire seek, including waits between batches.
+        const SCAN: u64 = 8 * 1024 * 1024;
+        let deadline = Instant::now() + self.scan_budget;
+        let Some(start) = index.missing_before(target) else {
+            return;
+        };
+        let first = start / CHUNK_SIZE;
+        while let Some(at) = index.missing_before(target) {
+            let chunk = at / CHUNK_SIZE;
+            if chunk - first >= SCAN / CHUNK_SIZE {
+                break;
+            }
+            let Some(bytes) = self.loader.for_index(at, deadline) else {
+                break;
+            };
+            index.observe(chunk * CHUNK_SIZE, &bytes);
+            if index.missing_before(target) == Some(at) {
+                break;
+            }
+        }
+    }
+
     /// The rest is still on its way, and can't be asked for sooner.
     pub fn is_arriving(&self) -> bool {
-        self.0.is_arriving()
+        self.loader.is_arriving()
     }
 
     /// These bytes are here already.
     pub fn holds(&self, bytes: Range<u64>) -> bool {
-        self.0.holds(bytes)
+        self.loader.holds(bytes)
     }
 
     /// It ended without the host saying that this is the end.
     pub fn may_be_cut(&self) -> bool {
-        self.0.may_be_cut()
+        self.loader.may_be_cut()
     }
 }
 

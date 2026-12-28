@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 
-pub const PROTOCOL_VERSION: i64 = 13;
+pub const PROTOCOL_VERSION: i64 = 14;
 pub const LEGACY_VERSION: i64 = 4;
 pub const VERSION_HEADER: &str = "x-podlist-protocol-version";
 pub const WEBSITE_URLS_VERSION: i64 = 6;
@@ -45,6 +45,7 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "SetFeedRefreshInterval",
     "SetAudioSettings",
     "SetPlayChoices",
+    "FinishEntry",
 ];
 
 pub fn reader_version(declared: Option<&str>) -> i64 {
@@ -86,6 +87,7 @@ pub fn minimum_version(operation: &str) -> Option<i64> {
         "SetFeedRefreshInterval" => Some(8),
         "SetAudioSettings" => Some(12),
         "SetPlayChoices" => Some(13),
+        "FinishEntry" => Some(14),
         _ => None,
     }
 }
@@ -133,20 +135,13 @@ pub fn rebuild_with_seen(
 ) -> (State, State) {
     let base = snapshot.unwrap_or(previous);
     let confirmed_seen = if snapshot.is_some() { None } else { seen };
-    let mut combined_seen: HashSet<String> = confirmed_seen.cloned().unwrap_or_default();
-    let confirmed = if operations.is_empty() {
-        base.clone()
-    } else {
-        let replayed = reducer::apply_operations(base, operations, confirmed_seen);
-        combined_seen.extend(replayed.applied);
-        replayed.state
-    };
+    let confirmed = reducer::apply_operations(base, operations, confirmed_seen);
     let local = if pending.is_empty() {
-        confirmed.clone()
+        confirmed.state.clone()
     } else {
-        reducer::apply_operations(&confirmed, pending, Some(&combined_seen)).state
+        reducer::apply_operations(&confirmed.state, pending, Some(&confirmed.applied)).state
     };
-    (confirmed, local)
+    (confirmed.state, local)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

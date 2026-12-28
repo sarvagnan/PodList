@@ -7,6 +7,7 @@ import {
   type Playlist
 } from "./Playlist.ts"
 import * as PlaylistRules from "./PlaylistRules.ts"
+import { retainedHistory } from "./TimelineRules.ts"
 import { type EpochMillis, Seconds } from "./Units.ts"
 
 /** Listening to within this many seconds of the end counts as finishing (Q30). */
@@ -36,7 +37,8 @@ export const onPlayed = (
   playlist: Playlist,
   episodeId: EpisodeId,
   finishedHere: boolean,
-  at: EpochMillis
+  at: EpochMillis,
+  keepForRewind = true
 ): Playlist => {
   const index = playlist.entries.findIndex((e) => e.episodeId === episodeId)
   if (index === -1) return playlist
@@ -46,8 +48,14 @@ export const onPlayed = (
     const history = [
       makeHistoryItem({ episodeId, finishedAt: at, followedBy }),
       ...playlist.history
-    ].slice(0, historyLimit)
-    next = clonePlaylist(next, { history })
+    ]
+    // A queued v13 mark can arrive at exactly 500, even after a Rewind.
+    next = clonePlaylist(
+      next,
+      keepForRewind || playlist.rewindHistory
+        ? { rewindHistory: true, history: retainedHistory(history, playlist.timeline) }
+        : { history: history.slice(0, historyLimit) }
+    )
     if (!playlist.clearOnPlayed) {
       const entries = next.entries.map((e) =>
         e.episodeId === episodeId ? cloneEntry(e, { position: Seconds.make(0), positionAt: at }) : e

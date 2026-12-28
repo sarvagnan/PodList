@@ -60,8 +60,13 @@ pub fn resolve_audio_settings(
     }
 }
 
+fn trash_cutoff(state: &State, at: i64) -> i64 {
+    // A valid day count can exceed i64 in milliseconds. All deletion times are nonnegative.
+    at.saturating_sub(state.trash_days_or_default().saturating_mul(DAY_MILLIS))
+}
+
 pub fn available_trash(state: &State, at: i64) -> Vec<TrashedPlaylist> {
-    let cutoff = at - state.trash_days_or_default() * DAY_MILLIS;
+    let cutoff = trash_cutoff(state, at);
     state
         .trash_slice()
         .iter()
@@ -71,7 +76,7 @@ pub fn available_trash(state: &State, at: i64) -> Vec<TrashedPlaylist> {
 }
 
 fn purge_trash(state: &mut State, at: i64) {
-    let cutoff = at - state.trash_days_or_default() * DAY_MILLIS;
+    let cutoff = trash_cutoff(state, at);
     let Some(trash) = state.trash.as_mut() else {
         return;
     };
@@ -102,6 +107,33 @@ fn set_episode_state(
             },
         );
     }
+}
+
+fn mark_played(
+    state: &mut State,
+    episode_id: &str,
+    source: PlayedSource,
+    at: i64,
+    finish: playlist::Finish,
+) {
+    for p in &mut state.playlists {
+        let here = match &source {
+            PlayedSource::Playback { playlist_id } => (playlist_id == &p.id).then_some(finish),
+            PlayedSource::User {} => {
+                if p.entries.iter().any(|e| e.episode_id == episode_id) {
+                    playlist::record_edit_of(p, PlaylistEditKind::MarkedPlayed, episode_id, at);
+                }
+                None
+            }
+        };
+        playlist::on_played_in(p, episode_id, here, at);
+    }
+    set_episode_state(
+        &mut state.episode_states,
+        episode_id,
+        Some(Some(Played { at, source })),
+        None,
+    );
 }
 
 /// Applies one change at timestamp `at`.
@@ -171,6 +203,7 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
                     clear_on_played: *clear_on_played,
                     entries: Vec::new(),
                     cursor: None,
+                    rewind_history: false,
                     history: Vec::new(),
                     timeline: Vec::new(),
                     edits: None,
@@ -203,16 +236,15 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             if state.active_playlist_id == *playlist_id {
                 state.active_playlist_id = DEFAULT_PLAYLIST_ID.into();
             }
-            let mut trash = state.trash_slice().to_vec();
+            let trash = state.trash.get_or_insert_default();
             trash.retain(|t| t.playlist.id != *playlist_id);
             trash.push(TrashedPlaylist {
                 playlist,
                 deleted_at: at,
             });
-            state.trash = Some(trash);
         }
         Change::RestorePlaylist { playlist_id } => {
-            let cutoff = at - state.trash_days_or_default() * DAY_MILLIS;
+            let cutoff = trash_cutoff(state, at);
             let Some(trash) = state.trash.as_mut() else {
                 return;
             };
@@ -250,29 +282,22 @@ fn apply_change_in_place(state: &mut State, change: &Change, at: i64) {
             set_episode_state(&mut state.episode_states, episode_id, None, Some(*starred));
         }
         Change::MarkPlayed { episode_id, source } => {
-            let played = Played {
-                at,
-                source: source.clone(),
-            };
-            set_episode_state(
-                &mut state.episode_states,
+            mark_played(
+                state,
                 episode_id,
-                Some(Some(played)),
-                None,
+                source.clone(),
+                at,
+                playlist::Finish::Legacy,
             );
-            for p in &mut state.playlists {
-                let finished_here = matches!(
-                    source,
-                    PlayedSource::Playback { playlist_id } if playlist_id == &p.id
-                );
-                if !p.entries.iter().any(|e| e.episode_id == *episode_id) {
-                    continue;
-                }
-                playlist::on_played_in(p, episode_id, finished_here, at);
-                if matches!(source, PlayedSource::User {}) {
-                    playlist::record_edit_of(p, PlaylistEditKind::MarkedPlayed, episode_id, at);
-                }
-            }
+        }
+        Change::FinishEntry {
+            episode_id,
+            playlist_id,
+        } => {
+            let source = PlayedSource::Playback {
+                playlist_id: playlist_id.clone(),
+            };
+            mark_played(state, episode_id, source, at, playlist::Finish::Entry);
         }
         Change::MarkUnplayed { episode_id } => {
             set_episode_state(&mut state.episode_states, episode_id, Some(None), None);
@@ -403,31 +428,20 @@ fn rewind_in_place(state: &mut State, playlist_id: &str, to: i64, at: i64) {
     }
 
     let playlist = &mut state.playlists[playlist_index];
-    let mut entries = playlist.entries.clone();
+    let entries = &mut playlist.entries;
     let mut present: HashSet<String> = entries.iter().map(|e| e.episode_id.clone()).collect();
-    let cursor_snapshot = playlist.cursor.clone();
+    let cursor = playlist.cursor.as_deref();
 
     let mut restore = |episode_id: &str, followed_by: Option<&str>| {
         if present.contains(episode_id) {
             return;
         }
-        let anchor = if let Some(fb) = followed_by
-            && present.contains(fb)
-        {
-            entries
-                .iter()
-                .position(|e| e.episode_id == fb)
-                .unwrap_or(entries.len())
-        } else if let Some(cur) = cursor_snapshot.as_deref()
-            && present.contains(cur)
-        {
-            entries
-                .iter()
-                .position(|e| e.episode_id == cur)
-                .unwrap_or(entries.len())
-        } else {
-            entries.len()
-        };
+        let anchor = [followed_by, cursor]
+            .into_iter()
+            .flatten()
+            .find(|id| present.contains(*id))
+            .and_then(|id| entries.iter().position(|e| e.episode_id == id))
+            .unwrap_or(entries.len());
         entries.insert(
             anchor,
             Entry {
@@ -455,7 +469,7 @@ fn rewind_in_place(state: &mut State, playlist_id: &str, to: i64, at: i64) {
         }
     }
 
-    for entry in &mut entries {
+    for entry in entries {
         if entry.episode_id == point.episode_id {
             entry.position = point.position;
             entry.position_at = at;
@@ -468,7 +482,6 @@ fn rewind_in_place(state: &mut State, playlist_id: &str, to: i64, at: i64) {
         }
     }
 
-    playlist.entries = entries;
     playlist.cursor = Some(point.episode_id);
     playlist.history.retain(|h| h.finished_at <= to);
 }
@@ -491,11 +504,137 @@ pub fn apply_operations(
         if !seen.insert(op.id.clone()) {
             continue;
         }
-        apply_change_in_place(&mut current, &op.change, op.recorded_at);
-        purge_trash(&mut current, op.recorded_at);
+        apply_in_place(&mut current, &op.change, op.recorded_at);
     }
     Replayed {
         state: current,
         applied: seen,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::types::{HISTORY_LIMIT, Placement};
+
+    #[test]
+    fn a_queued_legacy_finish_cannot_erase_the_first_v14_finish_at_the_limit()
+    -> serde_json::Result<()> {
+        let mut state = State::default();
+        let playlist_id = String::from(DEFAULT_PLAYLIST_ID);
+        let episode_id = String::from("ep_repeated");
+        state.playlists[0].clear_on_played = false;
+        let add = Change::AddEntry {
+            episode_id: episode_id.clone(),
+            playlist_id: playlist_id.clone(),
+            placement: Placement::Last,
+        };
+        apply_in_place(&mut state, &add, 0);
+        assert!(
+            serde_json::json!(&state.playlists[0])
+                .get("rewindHistory")
+                .is_none()
+        );
+        let finish = Change::FinishEntry {
+            episode_id: episode_id.clone(),
+            playlist_id: playlist_id.clone(),
+        };
+        apply_in_place(&mut state, &finish, 1);
+        let legacy = Change::MarkPlayed {
+            episode_id,
+            source: PlayedSource::Playback { playlist_id },
+        };
+        for at in (2..).take(HISTORY_LIMIT - 1) {
+            apply_in_place(&mut state, &legacy, at);
+        }
+        let snapshot = serde_json::json!(&state);
+        assert_eq!(snapshot["playlists"][0]["rewindHistory"], true);
+        let mut restored: State = serde_json::from_value(snapshot)?;
+        apply_in_place(&mut restored, &legacy, 501);
+        assert_eq!(restored.playlists[0].history.len(), HISTORY_LIMIT + 1);
+        assert_eq!(restored.playlists[0].history[HISTORY_LIMIT].finished_at, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn old_finishes_obey_their_cap_but_do_not_truncate_extended_history() {
+        let playlist_id = String::from(DEFAULT_PLAYLIST_ID);
+        let mut state = State::default();
+        state.playlists[0].clear_on_played = false;
+        let episode_id = String::from("ep_repeat");
+        let add = Change::AddEntry {
+            playlist_id: playlist_id.clone(),
+            episode_id: episode_id.clone(),
+            placement: Placement::Last,
+        };
+        apply_in_place(&mut state, &add, 0);
+        let legacy = Change::MarkPlayed {
+            episode_id: episode_id.clone(),
+            source: PlayedSource::Playback {
+                playlist_id: playlist_id.clone(),
+            },
+        };
+        for at in (0..).take(HISTORY_LIMIT + 1) {
+            apply_in_place(&mut state, &legacy, at);
+        }
+        assert_eq!(state.playlists[0].history.len(), HISTORY_LIMIT);
+        let finish = Change::FinishEntry {
+            playlist_id: playlist_id.clone(),
+            episode_id: episode_id.clone(),
+        };
+        let newest = playlist::TIMELINE_RETENTION_MILLIS + 1;
+        apply_in_place(&mut state, &finish, newest);
+        apply_in_place(&mut state, &legacy, 0);
+        let history = &state.playlists[0].history;
+        assert_eq!(history.len(), HISTORY_LIMIT + 2);
+        assert_eq!(history.last().map(|h| h.finished_at), Some(1));
+        let position = Change::ReportPosition {
+            playlist_id,
+            episode_id,
+            position: 5.0,
+            listened_at: newest + 1,
+            listening: None,
+        };
+        apply_in_place(&mut state, &position, newest + 1);
+        let history = &state.playlists[0].history;
+        assert_eq!(history.len(), HISTORY_LIMIT + 1);
+        assert_eq!(history.last().map(|h| h.finished_at), Some(2));
+        assert_eq!(history[0].finished_at, 0);
+    }
+
+    #[test]
+    fn large_trash_retention_keeps_deleted_playlists_visible_and_restorable() {
+        let now = 1_800_000_000_000;
+        let created = apply(
+            &State::default(),
+            &Change::CreatePlaylist {
+                playlist_id: "morning".into(),
+                name: "Morning".into(),
+                clear_on_played: true,
+            },
+            now,
+        );
+        let deleted = apply(
+            &created,
+            &Change::DeletePlaylist {
+                playlist_id: "morning".into(),
+            },
+            now + 1,
+        );
+        for days in [120_000_000_000, 9_007_199_254_740_991] {
+            let retained = apply(&deleted, &Change::SetTrashDays { days }, now + 2);
+            assert_eq!(retained.trash_days, Some(days));
+            assert_eq!(retained.trash, deleted.trash);
+            assert_eq!(available_trash(&retained, now + 3), deleted.trash_slice());
+            let restored = apply(
+                &retained,
+                &Change::RestorePlaylist {
+                    playlist_id: "morning".into(),
+                },
+                now + 4,
+            );
+            assert_eq!(restored.playlists, created.playlists);
+            assert!(restored.trash_slice().is_empty());
+        }
     }
 }

@@ -1,5 +1,4 @@
 import { type BrowserContext, expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: shared demo server fixture
 import { startDemo } from "../ui-flows/demo.mjs"
 
 test.use({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true })
@@ -28,7 +27,7 @@ for (const width of [390, 1440]) {
     page,
     context
   }) => {
-    const demo: { base: string; stop: () => void } = await startDemo()
+    const demo = await startDemo()
     try {
       await page.emulateMedia({ reducedMotion: "reduce" })
       await page.setViewportSize({ width, height: 740 })
@@ -66,7 +65,7 @@ for (const width of [390, 1440]) {
   test(`refresh feedback stays in view at the bottom of the Library at ${width}px`, async ({
     page
   }) => {
-    const demo: { base: string; stop: () => void } = await startDemo()
+    const demo = await startDemo()
     const held = Promise.withResolvers<void>()
     try {
       await page.setViewportSize({ width, height: 700 })
@@ -111,7 +110,7 @@ test("a Subscription pull shows its indicator above expanded Settings on a phone
   page,
   context
 }) => {
-  const demo: { base: string; stop: () => void } = await startDemo()
+  const demo = await startDemo()
   try {
     await page.goto(`${demo.base}/library`)
     await page.getByRole("link", { name: "Deep Field", exact: true }).click()
@@ -136,7 +135,7 @@ test("a touch pull refreshes the feeds once and shows the result on a phone", as
   page,
   context
 }) => {
-  const demo: { base: string; stop: () => void } = await startDemo()
+  const demo = await startDemo()
   const held = Promise.withResolvers<void>()
   try {
     let requests = 0
@@ -191,7 +190,7 @@ test.describe("wide browser", () => {
   test.use({ viewport: { width: 1440, height: 800 }, isMobile: false })
 
   test("a reduced-motion trackpad pull refreshes without waiting for release", async ({ page }) => {
-    const demo: { base: string; stop: () => void } = await startDemo()
+    const demo = await startDemo()
     try {
       await page.emulateMedia({ reducedMotion: "reduce" })
       await page.goto(`${demo.base}/library`)
@@ -214,7 +213,7 @@ test.describe("wide browser", () => {
     page,
     context
   }) => {
-    const demo: { base: string; stop: () => void } = await startDemo({ large: true })
+    const demo = await startDemo({ large: true })
     try {
       const requests: string[] = []
       await page.route(feedRequest, (route) => {
@@ -292,7 +291,7 @@ test.describe("wide browser", () => {
     page,
     context
   }) => {
-    const demo: { base: string; stop: () => void } = await startDemo()
+    const demo = await startDemo()
     const held = Promise.withResolvers<void>()
     try {
       const requests: string[] = []
@@ -330,7 +329,7 @@ test.describe("wide browser", () => {
     page,
     context
   }) => {
-    const demo: { base: string; stop: () => void } = await startDemo()
+    const demo = await startDemo()
     try {
       const requests: string[] = []
       await page.route(feedRequest, (route) => {
@@ -362,7 +361,7 @@ test.describe("wide browser", () => {
 })
 
 test("a short pull and a pull starting below the top do not refresh", async ({ page, context }) => {
-  const demo: { base: string; stop: () => void } = await startDemo({ large: true })
+  const demo = await startDemo({ large: true })
   try {
     let requests = 0
     await page.route(feedRequest, async (route) => {
@@ -394,7 +393,7 @@ test("a short pull and a pull starting below the top do not refresh", async ({ p
 })
 
 test("a pull on the empty page below a short list also counts", async ({ page, context }) => {
-  const demo: { base: string; stop: () => void } = await startDemo()
+  const demo = await startDemo()
   try {
     await page.goto(`${demo.base}/library`)
     await expect(page.getByRole("link", { name: "Deep Field", exact: true })).toBeVisible()
@@ -413,7 +412,7 @@ test("a pull on the empty page below a short list also counts", async ({ page, c
 })
 
 test("dragging a zoomed page pans it and does not refresh", async ({ page, context }) => {
-  const demo: { base: string; stop: () => void } = await startDemo()
+  const demo = await startDemo()
   try {
     await page.goto(`${demo.base}/library`)
     await expect(page.getByRole("link", { name: "Deep Field", exact: true })).toBeVisible()
@@ -440,7 +439,7 @@ test("dragging a zoomed page pans it and does not refresh", async ({ page, conte
 })
 
 test("a checked podcast retries only the failed Library sync", async ({ page }) => {
-  const demo: { base: string; stop: () => void } = await startDemo()
+  const demo = await startDemo()
   try {
     let checks = 0
     let failSync = false

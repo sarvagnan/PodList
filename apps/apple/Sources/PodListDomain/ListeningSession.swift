@@ -84,6 +84,6 @@ public struct ListeningSession: Sendable {
     private mutating func finish(at: Int64, into changes: inout [Change]) {
         guard !finished else { return }
         report(at: at, into: &changes); finished = true
-        changes.append(.markPlayed(episodeId: episodeId, source: .playback(playlistId: playlistId)))
+        changes.append(.finishEntry(episodeId: episodeId, playlistId: playlistId))
     }
 }

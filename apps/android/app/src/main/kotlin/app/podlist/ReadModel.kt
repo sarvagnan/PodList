@@ -291,8 +291,6 @@ private fun LocalDatabase.screenEpisodes(state: State, route: String?, episodeLi
             (listed as? Listed.InView)?.takeIf { it.view == view }?.let { pagedRows(it.page) }
                 ?: evaluatePaged(view, System.currentTimeMillis(), episodeLimit)
         }
-        // PodcastPageScreen loads and filters its own local/remote podcast rows.
-        route?.startsWith("subscription:") == true -> all(emptyList())
         (route?.startsWith("playlist:") == true || route?.startsWith("playlist-settings:") == true) -> {
             // The Playlist itself decides the order. A row only describes its Episode.
             val ids = state.playlists.find { it.id == id }?.episodeIds().orEmpty()
@@ -306,6 +304,7 @@ private fun LocalDatabase.screenEpisodes(state: State, route: String?, episodeLi
         route?.startsWith("episode:") == true -> {
             all(episodeRows(listOf(id!!)))
         }
+        // PodcastPageScreen loads and filters its own local/remote podcast rows.
         else -> all(emptyList())
     }
 }

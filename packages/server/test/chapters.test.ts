@@ -4,14 +4,8 @@ import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import vectors from "../../domain/protocol/id3-chapters.json" with { type: "json" }
-import {
-  Chapters,
-  fromId3,
-  fromJsonChapters,
-  id3TagByteLength,
-  initialProbeBytes,
-  readPrefix
-} from "../src/Chapters.ts"
+import { fromId3, id3TagByteLength, initialProbeBytes } from "@podlist/feeds/id3"
+import { Chapters, fromJsonChapters, readPrefix } from "../src/Chapters.ts"
 import * as Database from "../src/Database.ts"
 import { parseFeed } from "../src/FeedParser.ts"
 import { episodeId, Library } from "../src/Library.ts"
@@ -542,12 +536,12 @@ describe("two-stage adaptive ID3 probe and in-flight dedup", () => {
           changed: 1
         })
 
-        // Join the old probe so the next play happens after its attempt to store chapters.
+        // A caller that knows the replacement must not receive the old probe’s answer.
         const pending = yield* chapters
           .forEpisode(id)
-          .pipe(Effect.forkChild({ startImmediately: true }))
+          .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
         yield* Deferred.succeed(release, undefined)
-        yield* Fiber.join(pending)
+        expect((yield* Fiber.join(pending))._tag).toBe("ChaptersUnavailable")
         expect(yield* sql`SELECT chapters_fetched_at FROM episode WHERE id = ${id}`).toEqual([
           { chapters_fetched_at: null }
         ])

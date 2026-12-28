@@ -8,7 +8,11 @@
 //! what was shown before to what is expected next.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use podlist_core::automation::{Endpoint, PROTOCOL_VERSION, bridge_endpoint};
+#[path = "support/cli.rs"]
+mod cli;
+#[path = "support/http.rs"]
+pub mod http;
+
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
     Change, Entry, EpisodeState, HistoryItem, Operation, Placement, PlaybackSettings, Played,
@@ -22,7 +26,7 @@ use podlist_core::storage::order::{BLOCK_SIZE, PAGE_SIZE};
 use podlist_core::storage::{EpisodeListQuery, LocalDatabase};
 use podlist_core::sync::{SyncClient, SyncError, SyncTransport};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -114,6 +118,7 @@ impl Server {
     fn answer(&self, route: &str, body: &Value, hold: bool) -> (u16, Value) {
         let mut library = self.library.lock().unwrap();
         let value = match route {
+            "/api/health" => json!({ "status": "ok", "protocolVersion": 14 }),
             "/api/devices" => body.clone(),
             "/api/sync/push" => {
                 let sent: Vec<Operation> =
@@ -190,41 +195,15 @@ impl Server {
 
     fn respond(&self, stream: TcpStream) -> std::io::Result<()> {
         let mut reader = BufReader::new(stream.try_clone()?);
-        let mut out = stream;
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line)? == 0 {
-                return Ok(());
-            }
-            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                if reader.read_line(&mut header)? == 0 || header == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = header.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body)?;
-            let body = serde_json::from_slice(&body).unwrap_or_default();
-            let route = path.split('?').next().unwrap();
+        while let Some(request) = http::request(&mut reader)? {
+            let route = request.path.split('?').next().unwrap();
             if self.library.lock().unwrap().down {
                 return Ok(());
             }
-            let (status, value) = self.answer(route, &body, true);
-            let text = value.to_string();
-            write!(
-                out,
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-PodList-Pairing: paired\r\n\r\n{text}",
-                text.len()
-            )?;
-            out.flush()?;
+            let reply = self.answer(route, &request.body, true);
+            http::reply(&stream, reply, http::Connection::KeepAlive)?;
         }
+        Ok(())
     }
 }
 
@@ -395,13 +374,7 @@ impl Shell {
 
     /// A tool of the `podlist` command, as another program calls it.
     fn automate(&self, tool: &str, arguments: Value) -> Value {
-        let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": tool, "arguments": arguments, "_meta": {
-                "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-                "io.modelcontextprotocol/clientCapabilities": {} } } });
-        let (input, mut output) = (format!("{line}\n"), Vec::new());
-        bridge_endpoint(&self.dir, Endpoint::Cli, input.as_bytes(), &mut output).unwrap();
-        let reply: Value = serde_json::from_slice(&output).unwrap();
+        let reply = cli::call(&self.dir, tool, &arguments);
         assert_eq!(reply["result"]["isError"], false, "{tool}: {reply}");
         reply["result"]["structuredContent"].clone()
     }
@@ -1534,11 +1507,9 @@ fn listen(shell: &mut Shell, now: i64, later: Vec<Change>) {
         episode_id: id(i),
         placement: Placement::Last,
     };
-    let finished = Change::MarkPlayed {
+    let finished = Change::FinishEntry {
         episode_id: id(0),
-        source: PlayedSource::Playback {
-            playlist_id: default.clone(),
-        },
+        playlist_id: default.clone(),
     };
     let edits = [
         (add(0), now - 9 * MINUTE),

@@ -142,3 +142,29 @@ fn fold_char(ch: char, table: &Table, out: &mut String) {
         Folded::Text(at) => out.push_str(&table.texts[usize::from(at)]),
     }
 }
+
+/// Indexes into the caller's active subscriptions, independent of Episode paging.
+pub fn matching_podcasts(query: &str, titles: &[String]) -> Vec<u32> {
+    let query = fold(query.trim());
+    let words: Vec<_> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut results = Vec::new();
+    for (i, title) in titles.iter().enumerate() {
+        let title = fold(title);
+        if words.iter().all(|word| title.contains(word)) {
+            results.push((title != query, !title.starts_with(&query), i as u32));
+        }
+    }
+    results.sort_unstable();
+    results.into_iter().map(|(_, _, i)| i).collect()
+}
+
+#[test]
+fn podcast_matches_are_folded_and_prioritize_exact_names() {
+    let names = ["Late Café Show", "Cafe Show Daily", "CAFÉ SHOW", "Daily"].map(String::from);
+    assert_eq!(matching_podcasts(" café Show ", &names), [2, 1, 0]);
+    assert_eq!(matching_podcasts("show late", &names), [0]);
+    assert!(matching_podcasts(" ", &names).is_empty());
+}

@@ -33,6 +33,10 @@ struct StateVector {
 
 #[test]
 fn all_state_operation_vectors_match_exactly() {
+    fn keys(change: &Value) -> HashSet<&String> {
+        change.as_object().unwrap().keys().collect()
+    }
+
     let dir = protocol_dir().join("vectors");
     let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("read vectors dir")
@@ -40,12 +44,20 @@ fn all_state_operation_vectors_match_exactly() {
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
         .collect();
     entries.sort();
-    assert_eq!(entries.len(), 26, "expected all state merge vectors");
+    assert_eq!(entries.len(), 27, "expected all state merge vectors");
 
     for path in entries {
         let raw = fs::read_to_string(&path).unwrap();
         let vector: StateVector =
             serde_json::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+        // Check emitted wire keys too. Numeric values may be written as 1.0 for 1.
+        let wire: Value = serde_json::from_str(&raw).unwrap();
+        for (index, operation) in vector.operations.iter().enumerate() {
+            let original = &wire["operations"][index]["change"];
+            let encoded = serde_json::to_value(&operation.change).unwrap();
+            assert_eq!(keys(&encoded), keys(original), "{}", operation.id);
+            assert_eq!(encoded["_tag"], original["_tag"], "{}", operation.id);
+        }
         let replayed = reducer::apply_operations(&vector.initial, &vector.operations, None);
         assert_eq!(
             replayed.state, vector.expected,

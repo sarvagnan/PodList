@@ -7,7 +7,6 @@
 //! Library, never overwrites the status a person sees.
 
 use super::{InternalMsg, SessionActor, now_millis};
-use crate::domain::feeds::parse_feed;
 use crate::domain::opml::{SIZE_LIMIT, SIZE_MESSAGE};
 use crate::domain::show_notes::plain_show_notes;
 use crate::domain::types::Subscription;
@@ -18,9 +17,10 @@ use crate::session::feeds::{
 };
 use crate::session::{Command, DirectoryEntry, Event, PanelState};
 use crate::storage::LocalDatabase;
+use crate::sync::standalone::preview_feed;
 use crate::sync::{
-    FEEDS_AT_ONCE, FeedRefresh, HttpTransport, ServerAccess, ServerAddress, SyncError,
-    SyncTransport, check_feeds, refresh_subscription_with_db_mutex, search_directory,
+    FEEDS_AT_ONCE, FeedRefresh, HttpTransport, ServerAccess, ServerAddress, StandaloneError,
+    SyncError, SyncTransport, check_feeds, refresh_subscription_with_db_mutex, search_directory,
     subscribe_feed,
 };
 use serde_json::{Value, json};
@@ -91,7 +91,7 @@ pub(super) struct FeedJobs {
 enum CheckError {
     /// The Podcast is no longer subscribed.
     Gone,
-    Failed(String),
+    Failed,
 }
 
 impl SessionActor {
@@ -197,7 +197,7 @@ impl SessionActor {
                 if epoch != self.profile_epoch {
                     return;
                 }
-                let subscribed = self.subscribed_feed_urls();
+                let subscribed = Self::subscribed_feed_urls(self.db.as_ref());
                 if let PanelState::Subscribe {
                     preview: Some(shown),
                     ..
@@ -249,30 +249,28 @@ impl SessionActor {
         let (Some(db), Some(db_path)) = (self.db.as_ref(), self.db_path.clone()) else {
             return;
         };
-        let active = db.list_subscriptions(false).unwrap_or_default();
-        let one = (!subscription_id.is_empty()).then(|| {
-            active
-                .iter()
-                .find(|s| s.id == subscription_id)
-                .cloned()
-                .ok_or_else(|| {
-                    self.state_subscription_title(subscription_id)
-                        .unwrap_or_else(|| "this podcast".into())
-                })
-        });
-        if let Some(Err(title)) = &one {
-            self.feeds.refresh = FeedRefreshStatus::finished(
-                format!("You’re no longer subscribed to “{title}”."),
-                false,
-            );
-            self.emit_feed_refresh();
-            return;
-        }
-        let one = one.and_then(Result::ok);
+        let one = if subscription_id.is_empty() {
+            None
+        } else {
+            match self.find_subscription(subscription_id) {
+                Some(sub) if sub.unsubscribed_at.is_none() => Some(sub),
+                missing => {
+                    let title = missing
+                        .map(|s| s.title)
+                        .unwrap_or_else(|| "this podcast".into());
+                    self.feeds.refresh = FeedRefreshStatus::finished(
+                        format!("You’re no longer subscribed to “{title}”."),
+                        false,
+                    );
+                    self.emit_feed_refresh();
+                    return;
+                }
+            }
+        };
         let interval = self.state.feed_refresh_minutes_or_default() * 60_000;
         let subs = match &one {
             Some(sub) => vec![sub.clone()],
-            None => active,
+            None => db.list_subscriptions(false).unwrap_or_default(),
         };
         self.feeds.job += 1;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -321,7 +319,7 @@ impl SessionActor {
                 let check = |sub: &Subscription| match (&transport, &db) {
                     (Some(t), _) => check_connected(t, &sub.id, force),
                     (None, Some(db)) => check_standalone(db, sub, force, interval),
-                    (None, None) => Err(CheckError::Failed(String::new())),
+                    (None, None) => Err(CheckError::Failed),
                 };
                 let total = subs.len();
                 let status = if let Some(sub) = &one {
@@ -334,7 +332,7 @@ impl SessionActor {
                             format!("You’re no longer subscribed to “{}”.", sub.title),
                             false,
                         ),
-                        Err(CheckError::Failed(_)) => FeedRefreshStatus {
+                        Err(CheckError::Failed) => FeedRefreshStatus {
                             podcast_id: sub.id.clone(),
                             podcast_title: sub.title.clone(),
                             ..FeedRefreshStatus::finished(
@@ -367,7 +365,7 @@ impl SessionActor {
                         match result {
                             // A Podcast unsubscribed meanwhile isn't counted.
                             Err(CheckError::Gone) => {}
-                            Err(CheckError::Failed(reason)) => tally.record(Err(reason)),
+                            Err(CheckError::Failed) => tally.failed += 1,
                             Ok(result) => tally.record(Ok(result)),
                         }
                         *checked += 1;
@@ -384,16 +382,6 @@ impl SessionActor {
                     connected,
                 });
             });
-    }
-
-    fn state_subscription_title(&self, id: &str) -> Option<String> {
-        self.db
-            .as_ref()?
-            .list_subscriptions(true)
-            .ok()?
-            .into_iter()
-            .find(|s| s.id == id)
-            .map(|s| s.title)
     }
 
     /// Starts no other feed. Those already being read finish and are kept.
@@ -445,7 +433,11 @@ impl SessionActor {
             self.open_settings_panel();
         }
         self.feeds.opml = match read_opml(path) {
-            Ok(podcasts) => OpmlImportStatus::review(&name, podcasts, &self.subscribed_feed_urls()),
+            Ok(podcasts) => OpmlImportStatus::review(
+                &name,
+                podcasts,
+                &Self::subscribed_feed_urls(self.db.as_ref()),
+            ),
             Err(err) => OpmlImportStatus::failed(&name, err),
         };
         self.emit_opml();
@@ -464,9 +456,9 @@ impl SessionActor {
         self.emit_opml();
         let rows: Vec<(usize, OpmlImportRow)> = targets
             .into_iter()
-            .filter_map(|i| self.feeds.opml.podcasts.get(i).cloned().map(|r| (i, r)))
+            .map(|i| (i, self.feeds.opml.podcasts[i].clone()))
             .collect();
-        let mut known = self.subscribed_feed_urls();
+        let known = Self::subscribed_feed_urls(self.db.as_ref());
         let epoch = self.profile_epoch;
         let job = self.feeds.opml_job;
         let msg_tx = self.msg_tx.clone();
@@ -501,7 +493,6 @@ impl SessionActor {
                         };
                         match result {
                             Ok(()) => {
-                                known.insert(row.feed_url.clone());
                                 row.result = "added".into();
                                 added = true;
                             }
@@ -532,22 +523,15 @@ impl SessionActor {
     fn preview_podcast(&mut self, feed_url: &str) {
         let feed_url = feed_url.trim().to_owned();
         let preview = (!feed_url.is_empty()).then(|| PodcastPreview::loading(&feed_url));
-        match &mut self.active_panel {
-            PanelState::Subscribe { preview: shown, .. } => *shown = preview.clone(),
-            _ => {
-                self.active_panel = PanelState::Subscribe {
-                    query: String::new(),
-                    busy: false,
-                    error: String::new(),
-                    results: Vec::new(),
-                    preview: preview.clone(),
-                }
-            }
+        if let PanelState::Subscribe { preview: shown, .. } = &mut self.active_panel {
+            *shown = preview;
+            let _ = self
+                .events
+                .try_send(Event::Panel(self.active_panel.clone()));
+        } else {
+            self.open_subscribe_panel(preview);
         }
-        let _ = self
-            .events
-            .try_send(Event::Panel(self.active_panel.clone()));
-        if preview.is_none() {
+        if feed_url.is_empty() {
             return;
         }
         let epoch = self.profile_epoch;
@@ -583,7 +567,7 @@ fn check_standalone(
         Ok(FeedRefresh::NotModified) => Ok(FeedCheck::Checked { added: 0 }),
         Ok(FeedRefresh::NotDue { checked_at }) => Ok(FeedCheck::NotDue { checked_at }),
         Ok(FeedRefresh::Gone) => Err(CheckError::Gone),
-        Err(err) => Err(CheckError::Failed(err.to_string())),
+        Err(_) => Err(CheckError::Failed),
     }
 }
 
@@ -597,10 +581,9 @@ fn check_connected(
         path.push_str("?force=true");
     }
     match transport.request("POST", &path, None) {
-        Ok(body) => parse_refresh_result(&body)
-            .ok_or_else(|| CheckError::Failed("Unexpected refresh answer".into())),
+        Ok(body) => parse_refresh_result(&body).ok_or(CheckError::Failed),
         Err(SyncError::HttpStatus(404)) => Err(CheckError::Gone),
-        Err(err) => Err(CheckError::Failed(err.to_string())),
+        Err(_) => Err(CheckError::Failed),
     }
 }
 
@@ -688,68 +671,35 @@ fn read_preview(
             Err(err) => PodcastPreview::failed(feed_url, adding_message(&err)),
         };
     }
-    match fetch_feed(feed_url) {
-        Err(()) => PodcastPreview::failed(feed_url, FEED_UNREADABLE),
-        Ok(xml) => match parse_feed(&xml) {
-            Err(_) => PodcastPreview::failed(feed_url, NOT_A_PODCAST),
-            Ok(feed) => PodcastPreview {
-                feed_url: feed_url.into(),
-                phase: "loaded".into(),
-                message: String::new(),
-                title: feed.title,
-                author: feed.author.unwrap_or_default(),
-                description: feed
-                    .description
-                    .as_deref()
-                    .map(plain_show_notes)
-                    .unwrap_or_default(),
-                artwork_url: feed.artwork_url.unwrap_or_default(),
-                website: publisher_link(feed.link.as_deref()),
-                subscribed: false,
-                episodes: preview_episodes(
-                    feed.episodes
-                        .into_iter()
-                        .map(|e| PreviewEpisode {
-                            guid: e.guid,
-                            title: e.title,
-                            published: e.published,
-                            date: String::new(),
-                            duration: e.duration.unwrap_or(0.0),
-                        })
-                        .collect(),
-                ),
-            },
+    match preview_feed(feed_url) {
+        Err(StandaloneError::Parse(_)) => PodcastPreview::failed(feed_url, NOT_A_PODCAST),
+        Err(_) => PodcastPreview::failed(feed_url, FEED_UNREADABLE),
+        Ok(feed) => PodcastPreview {
+            feed_url: feed_url.into(),
+            phase: "loaded".into(),
+            message: String::new(),
+            title: feed.title,
+            author: feed.author.unwrap_or_default(),
+            description: feed
+                .description
+                .as_deref()
+                .map(plain_show_notes)
+                .unwrap_or_default(),
+            artwork_url: feed.artwork_url.unwrap_or_default(),
+            website: publisher_link(feed.link.as_deref()),
+            subscribed: false,
+            episodes: preview_episodes(
+                feed.episodes
+                    .into_iter()
+                    .map(|e| PreviewEpisode {
+                        guid: e.guid,
+                        title: e.title,
+                        published: e.published,
+                        date: String::new(),
+                        duration: e.duration.unwrap_or(0.0),
+                    })
+                    .collect(),
+            ),
         },
     }
-}
-
-fn fetch_feed(feed_url: &str) -> Result<String, ()> {
-    let url = url::Url::parse(feed_url.trim()).map_err(|_| ())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.host_str().is_none()
-    {
-        return Err(());
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(crate::http::tls_config())
-        .timeout_global(Some(Duration::from_secs(20)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let response = agent
-        .get(url.as_str())
-        .header("User-Agent", "PodList Desktop")
-        .call()
-        .map_err(|_| ())?;
-    if !(200..300).contains(&response.status().as_u16()) {
-        return Err(());
-    }
-    response
-        .into_body()
-        .with_config()
-        .limit(32 * 1024 * 1024)
-        .read_to_string()
-        .map_err(|_| ())
 }

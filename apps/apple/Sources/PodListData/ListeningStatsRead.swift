@@ -1,11 +1,5 @@
 import PodListDomain
 
-extension LocalDatabase {
-    package nonisolated func listeningStatsData() async throws -> (log: ListeningLog, played: [Played], podcastTitles: [String: String]) {
-        try await episodeStore.listeningStatsSnapshot().value
-    }
-}
-
 extension EpisodeStore {
     package func listeningStatsSnapshot()
         async throws -> EpisodeQueryResult<(log: ListeningLog, played: [Played], podcastTitles: [String: String])> {

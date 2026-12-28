@@ -1,17 +1,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! The `podlist` command's own listener: separate from MCP, off by default,
 //! with a private extended action set that MCP never lists or accepts.
+#[path = "support/events.rs"]
+mod events;
+
+use events::wait_for_event;
 use podlist_core::automation::{
     BridgeError, CLI_TOOLS, Endpoint, PROTOCOL_VERSION, bridge_endpoint, cli_tool_catalog,
-    handle_jsonrpc_line, handle_jsonrpc_line_for, tool_catalog,
+    handle_jsonrpc_line, handle_jsonrpc_line_for, start_listener, tool_catalog,
 };
 use podlist_core::session::{
     Command, Event, PanelState, RustSession, SessionBackend, SessionConfig, local_source_label,
 };
 use serde_json::{Value, json};
-use std::io::Cursor;
+use std::io::{self, Cursor, Write};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 fn names(tools: &[Value]) -> Vec<String> {
     tools
@@ -112,22 +115,6 @@ fn cli_validates_speed_and_seek_arguments() {
     assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 20);
 }
 
-fn wait_for_event(
-    rx: &async_channel::Receiver<Event>,
-    mut pred: impl FnMut(&Event) -> bool,
-) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(evt) = rx.try_recv()
-            && pred(&evt)
-        {
-            return evt;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for event");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 fn bridge(dir: &Path, endpoint: Endpoint, line: String) -> Result<Value, BridgeError> {
     let mut output = Vec::new();
     bridge_endpoint(dir, endpoint, Cursor::new(line + "\n"), &mut output)?;
@@ -149,6 +136,84 @@ fn playlist_names(event: &Event) -> Option<Vec<String>> {
             .map(|i| i.name.clone())
             .collect(),
     )
+}
+
+#[test]
+fn stopping_an_old_listener_cannot_remove_its_replacement() {
+    let dir = std::env::temp_dir().join(format!("podlist-restart-{}", uuid::Uuid::new_v4()));
+    let (calls, drained) = async_channel::unbounded();
+    let old = start_listener(Endpoint::Mcp, dir.clone(), calls).unwrap();
+    old.stop();
+    let (calls, _rx) = async_channel::unbounded();
+    let new = start_listener(Endpoint::Mcp, dir.clone(), calls).unwrap();
+    // The old accept loop has exited and dropped its sender.
+    assert!(drained.recv_blocking().is_err());
+    drop(old);
+    let tools = bridge(&dir, Endpoint::Mcp, request(1, "tools/list", json!({}))).unwrap();
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+    drop(new);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn toggling_cli_revokes_existing_connections_even_after_restart() {
+    let dir = std::env::temp_dir().join(format!("podlist-toggle-{}", uuid::Uuid::new_v4()));
+    let opened = RustSession::open_with_config(SessionConfig {
+        data_dir: Some(dir.clone()),
+        muted: true,
+        mcp_enabled: Some(true),
+        cli_enabled: Some(true),
+        use_memory_secrets: true,
+    });
+    for action in ["start", "standalone", "settings"] {
+        opened.backend.send(Command::new(action, "", "", 0.0));
+    }
+    let settings = |enabled| {
+        wait_for_event(
+            &opened.events,
+            |e| matches!(e, Event::Panel(PanelState::Settings(s)) if s.cli_enabled == enabled && s.mcp_enabled),
+        );
+    };
+    settings(true);
+
+    // The bridge flushes each reply before sending the next call on the same connection.
+    struct Replies<F>(Vec<u8>, F);
+    impl<F: FnMut(Value)> Write for Replies<F> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.1(serde_json::from_slice(&self.0).unwrap());
+            self.0.clear();
+            Ok(())
+        }
+    }
+    let mut count = 0;
+    let mut replies = Replies(Vec::new(), |reply: Value| {
+        count += 1;
+        assert_eq!(reply["result"]["isError"], count != 1, "{reply}");
+        if count <= 2 {
+            let enable = count == 2;
+            opened.backend.send(Command::new(
+                "cliToggle",
+                "",
+                "",
+                if enable { 1.0 } else { 0.0 },
+            ));
+            settings(enable);
+        }
+    });
+    let input = format!("{}\n", call("list_playlists", json!({}))).repeat(3);
+    bridge_endpoint(&dir, Endpoint::Cli, Cursor::new(input), &mut replies).unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(cli(&dir, "list_playlists", json!({}))["isError"], false);
+    let other = bridge(&dir, Endpoint::Mcp, call("list_playlists", json!({}))).unwrap();
+    assert_eq!(other["result"]["isError"], false);
+    opened.backend.send(Command::new("quit", "", "", 0.0));
+    opened.closed.recv_blocking().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

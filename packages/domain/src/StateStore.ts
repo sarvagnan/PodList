@@ -166,7 +166,12 @@ export const saveChanges = (
         for (const id of Object.keys(after.episodeStates)) ids.add(id)
       } else {
         for (const c of changes) {
-          if (c._tag === "SetStar" || c._tag === "MarkPlayed" || c._tag === "MarkUnplayed")
+          if (
+            c._tag === "SetStar" ||
+            c._tag === "FinishEntry" ||
+            c._tag === "MarkPlayed" ||
+            c._tag === "MarkUnplayed"
+          )
             ids.add(c.episodeId)
         }
       }

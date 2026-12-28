@@ -300,11 +300,7 @@ final class SQLite {
         }
     }
 
-    func currentDataVersion() throws -> Int64 {
-        try dataVersion()
-    }
-
-    private func dataVersion() throws -> Int64 {
+    func dataVersion() throws -> Int64 {
         try read("PRAGMA data_version") { $0.int(0)! }.first!
     }
 
@@ -549,15 +545,7 @@ final class SQLite {
             var row: Row = [:]
             for i in 0..<sqlite3_column_count(statement) {
                 let name = String(cString: sqlite3_column_name(statement, i))
-                switch sqlite3_column_type(statement, i) {
-                case SQLITE_INTEGER: row[name] = .integer(sqlite3_column_int64(statement, i))
-                case SQLITE_FLOAT: row[name] = .real(sqlite3_column_double(statement, i))
-                case SQLITE_TEXT:
-                    row[name] = .text(columns.text(i)!)
-                case SQLITE_BLOB:
-                    row[name] = .blob(Data(bytes: sqlite3_column_blob(statement, i), count: Int(sqlite3_column_bytes(statement, i))))
-                default: row[name] = .null
-                }
+                row[name] = columns.value(i)
             }
             return row
         }
@@ -575,14 +563,7 @@ final class SQLite {
     }
 
     func execute(_ sql: String, _ params: [SQLValue] = []) throws {
-        try withStatement(sql, params) { statement in
-            while true {
-                let status = sqlite3_step(statement)
-                if status == SQLITE_DONE { return }
-                if status == SQLITE_INTERRUPT { throw CancellationError() }
-                guard status == SQLITE_ROW else { throw failure() }
-            }
-        }
+        try scan(sql, params) { _ in }
     }
 
     /// Runs one statement for many rows. Text is bound where it is, so it has to stay there until `run` returns.

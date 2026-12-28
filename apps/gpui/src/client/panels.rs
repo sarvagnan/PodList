@@ -11,7 +11,6 @@ use gpui::{prelude::*, *};
 pub struct PromptState {
     pub kind: String,
     pub title: String,
-    pub value: String,
     pub target_id: String,
 }
 
@@ -38,8 +37,7 @@ impl PromptState {
         }
     }
 
-    pub fn submit(&self) {
-        let value = self.value.trim();
+    pub fn submit(&self, value: &str) {
         match self.kind.as_str() {
             "connect" => send("connect", "", value, 0.),
             "filter" => send("filter", "", value, 0.),
@@ -377,7 +375,7 @@ impl Client {
                     .flex()
                     .gap_2()
                     .child(
-                        p.simple_pub("Add Podcasts…", "subscribe")
+                        p.action("Add Podcasts…", "subscribe", "", "", 0.)
                             .bg(rgb(p.accent))
                             .text_color(rgb(p.bg)),
                     )
@@ -677,17 +675,7 @@ impl Client {
                             .child(self.edit_button("view", "views", &v.id, cx))
                             .child(self.confirm_button(
                                 format!("del-view-{}", v.id),
-                                Confirm {
-                                    title: format!("Delete the View “{}”?", v.name),
-                                    detail: "Its Episodes stay in the Library. Undo brings the View back.".into(),
-                                    button: "Delete View",
-                                    action: "deleteView",
-                                    id: v.id.clone(),
-                                    value: String::new(),
-                                    number: 0.,
-                                    done: "Deleted View".into(),
-                                    undoable: true,
-                                },
+                                Confirm::delete_view(v.id.clone(), &v.name),
                                 cx,
                             )),
                     );
@@ -739,23 +727,16 @@ impl Client {
                                 .id(format!("cop-pl-{}", pl.id)),
                             )
                             .child(self.edit_button("playlist", "playlists", &pl.id, cx))
-                            .when(pl.id != podlist_core::domain::types::DEFAULT_PLAYLIST_ID, |d| {
-                                d.child(self.confirm_button(
-                                    format!("del-pl-{}", pl.id),
-                                    Confirm {
-                                        title: format!("Delete the Playlist “{}”?", pl.name),
-                                        detail: "It moves to Trash with its Entries and History. Restore it from Trash, or Undo now.".into(),
-                                        button: "Delete Playlist",
-                                        action: "deletePlaylist",
-                                        id: pl.id.clone(),
-                                        value: String::new(),
-                                        number: 0.,
-                                        done: "Moved Playlist to Trash".into(),
-                                        undoable: true,
-                                    },
-                                    cx,
-                                ))
-                            }),
+                            .when(
+                                pl.id != podlist_core::domain::types::DEFAULT_PLAYLIST_ID,
+                                |d| {
+                                    d.child(self.confirm_button(
+                                        format!("del-pl-{}", pl.id),
+                                        Confirm::delete_playlist(pl.id.clone(), &pl.name),
+                                        cx,
+                                    ))
+                                },
+                            ),
                     );
                 }
             }
@@ -766,11 +747,9 @@ impl Client {
                     ));
                 } else {
                     body = body.child(self.library_bulk_bar(t, cx));
-                }
-                // Build an index, not a view or artwork request per subscription.
-                // The labels share a row height with the covers so only the visible
-                // slice needs to be laid out when scrolling a large Library.
-                if !t.podcasts.is_empty() {
+                    // Build an index, not a view or artwork request per subscription.
+                    // The labels share a row height with the covers so only the visible
+                    // slice needs to be laid out when scrolling a large Library.
                     enum Item {
                         Group(String),
                         Podcast(usize),
@@ -829,10 +808,7 @@ impl Client {
                 }
             }
             _ => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or_default();
+                let now = super::drafts::now_ms();
                 if t.trash.is_empty() {
                     body = body.child(p.sub("Trash is empty."));
                 } else {

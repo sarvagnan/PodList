@@ -33,13 +33,13 @@ destroy()                         once, after the last call
 ```
 
 - **`write` returns the frames it took.** It stops once about 100 ms of output waits. Keep the rest and offer it again after reading. Any frame count works, including 1 and 0. It takes nothing after `finish` until a `reset`.
-- **`read` returns one linear piece.** It never spans a removed pause or a change of pace. Away from 1× that is one 20 ms scaler step, so expect about 50 pieces a second and fewer frames than you asked for. Call it until it returns 0. 0 means "needs input", or the end if `ended()`.
+- **`read` returns one linear piece.** It never spans a removed pause or a change of pace. At 48 kHz the scaler uses 20 ms steps through 2×, 16 ms through 2.5× and 12 ms above 2.5×. Pitch-aligned joins may split a step into several pieces. Call it until it returns 0. 0 means "needs input", or the end if `ended()`.
 - **`source` holds the piece's start and end time**, in the seconds passed to `reset`. Frame `i` of `n` plays `start + (end - start) * i / n`. A gap between one piece's end and the next piece's start is a removed pause. Times never go backwards.
 - **`finish` plays everything held.** Skipping it loses the last tenth of a second or more.
 - **`reset` discards everything held** and keeps speed, trim and effects. Do not call it for a speed change.
 - **`position` is the source time of the next frame `read` returns**, not of the frame being heard. Audio already handed to the device is the host's to subtract. Keep a queue of `(frames, start, end)` pieces and look up the heard frame.
 
-Piece times say where the audio came from, not where the speed alone would put it. Each step's pace therefore varies by up to 7 ms around the speed. On the synthetic sweep, times stayed within about 4 ms of the audio at 1.5× to 2.5× and through speed changes. An ending below 1× can differ by 11 ms.
+Piece times say where the audio came from, not where the speed alone would put it. At 48 kHz regular joins search about 7 ms around the expected position. A strong periodic match at a low pitch can extend the search to about 13 ms. An isolated attack can move a join farther within the step. In the [timing sweep](../../docs/performance/hybrid-speech-validation.md#verification-after-fixes), times stayed within 6 ms of the audio at 1× to 3×. An ending below 1× can differ by 11 ms.
 
 Away from 1× the renderer holds about 120 ms of source before the first output, and up to 70 ms more while trimming. At 1× without trim it holds nothing.
 
@@ -101,7 +101,9 @@ Input and output share those buffers, so copy each result out before the next ca
 
 ## Quality
 
-The speed stage is the desktop player's WSOLA scaler, unchanged. It keeps pitch and length, but fast speeds can drop very short isolated sounds. On the [comparison fixture](../../docs/performance/playback-speed.md) it lost 1 of 30 isolated 8 ms bursts at 1.5×, 8 at 2× and 16 at 2.5×. Judge speech by listening before making this a default.
+The default speed stage uses the desktop player's WSOLA scaler. The Rust API also offers [experimental pitch-aligned joins](../../docs/performance/audio-experiments.md#compare-speech-at-the-same-speed) with `Renderer::set_experimental_hybrid(true)`.
+
+Both modes check for isolated attacks across each source step at 1.5× and above. They retained all 30 isolated bursts in the [renderer test](tests/render.rs) at 8, 44.1 and 48 kHz. The [speech comparison](../../docs/performance/audio-experiments.md#speech-check) also measures recognition at 2.5× and 3×. Listening tests remain necessary for natural speech.
 
 ## Checks
 

@@ -3,21 +3,14 @@ import { createServer } from "node:http"
 import { dirname, join } from "node:path"
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
 import { Effect, Layer, Option } from "effect"
-import { FetchHttpClient, HttpRouter } from "effect/http"
+import { HttpRouter } from "effect/http"
 import * as Backup from "./Backup.ts"
-import { Catalogue } from "./Catalogue.ts"
-import { Chapters } from "./Chapters.ts"
 import { wireCompressionMiddleware } from "./Compression.ts"
 import { ServerConfig } from "./Config.ts"
-import * as Database from "./Database.ts"
-import { Directory } from "./Directory.ts"
 import { serverRoutes } from "./Http.ts"
-import { Library } from "./Library.ts"
 import { liveWebSocketOptions } from "./LiveSocket.ts"
 import { Poller } from "./Poller.ts"
-import { Subscriptions } from "./Subscriptions.ts"
-import { SyncStore } from "./SyncStore.ts"
-
+import { serverServices } from "./Services.ts"
 import { serverAccess } from "./ServerAccess.ts"
 
 export const startServer = (fixture = false) => {
@@ -38,18 +31,6 @@ export const startServer = (fixture = false) => {
             owner: process.env.PODLIST_TAILSCALE_OWNER,
             manage: process.env.PODLIST_MANAGE_TAILSCALE === "1"
           })
-      const Services = Layer.mergeAll(
-        SyncStore.layer,
-        Poller.layer,
-        Subscriptions.layer,
-        Catalogue.layer,
-        Directory.layer,
-        Chapters.layer
-      ).pipe(
-        Layer.provideMerge(Library.layer),
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provideMerge(Database.layer(config.databasePath))
-      )
       const artworkDir = Option.getOrElse(config.artworkDir, () =>
         join(dirname(config.databasePath), "artwork")
       )
@@ -69,7 +50,7 @@ export const startServer = (fixture = false) => {
             host
           })
         ),
-        Layer.provide(Services)
+        Layer.provide(serverServices(config.databasePath))
       )
     })
   )

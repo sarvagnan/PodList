@@ -161,6 +161,33 @@ async function until(label, check, timeout = 90_000, signal = interrupt.signal) 
   throw new Error(`Timed out waiting for ${label}`, { cause: last })
 }
 
+async function waitForMacRelay(online) {
+  await until(
+    online ? "Mac relay back online" : "Mac relay offline",
+    async () => {
+      try {
+        await command(
+          "tart",
+          [
+            "exec",
+            vm,
+            "/usr/bin/curl",
+            "-fsS",
+            "--max-time",
+            "3",
+            `http://127.0.0.1:${port}/api/health`
+          ],
+          online ? "mac-online-probe" : "mac-offline-probe"
+        ).result
+        return online
+      } catch {
+        return !online
+      }
+    },
+    30_000
+  )
+}
+
 let apiOrigin
 let versionHeaders
 let fixtureFeed
@@ -259,6 +286,14 @@ async function checkClients(phase, state) {
   await mac(phase)
 }
 
+const notebookReports = (operations) =>
+  operations.filter(
+    ({ change }) =>
+      change._tag === "ReportPosition" &&
+      change.playlistId === "workshop" &&
+      change.episodeId === episode(book)
+  )
+
 async function playback(phase, play) {
   const before = await pull()
   const from = workshopEntry(before.snapshot).position
@@ -268,12 +303,7 @@ async function playback(phase, play) {
   const operations = (await pull(before.cursor)).operations
   const seconds = verifyListening(before.snapshot, after.snapshot, operations)
   const skip = phase === "handoff-edit" ? 60 : 30
-  const reports = operations.filter(
-    ({ change }) =>
-      change._tag === "ReportPosition" &&
-      change.playlistId === "workshop" &&
-      change.episodeId === episode(book)
-  )
+  const reports = notebookReports(operations)
   assert.ok(
     reports.some(({ change }) => change.position === to),
     "No new Notebook position"
@@ -529,30 +559,7 @@ try {
     const { cursor: before, snapshot: initial } = await pull()
     await macOffline(true)
     writeFileSync(androidOffline, "")
-    await until(
-      "Mac relay offline",
-      async () => {
-        try {
-          await command(
-            "tart",
-            [
-              "exec",
-              vm,
-              "/usr/bin/curl",
-              "-fsS",
-              "--max-time",
-              "3",
-              `http://127.0.0.1:${port}/api/health`
-            ],
-            "mac-offline-probe"
-          ).result
-          return false
-        } catch {
-          return true
-        }
-      },
-      30_000
-    )
+    await waitForMacRelay(false)
     await until(
       "host relay offline",
       async () => {
@@ -574,15 +581,8 @@ try {
     rmSync(androidOffline)
     await android("offline-flush")
     const androidChanges = (await pull(before)).operations
-    const reports = (operations) =>
-      operations.filter(
-        ({ change }) =>
-          change._tag === "ReportPosition" &&
-          change.playlistId === "workshop" &&
-          change.episodeId === episode(book)
-      )
     const mostRecent = (operations) =>
-      reports(operations).reduce(
+      notebookReports(operations).reduce(
         (latest, operation) =>
           !latest || operation.change.listenedAt >= latest.change.listenedAt ? operation : latest,
         undefined
@@ -603,30 +603,7 @@ try {
     const androidSeconds = verifyListening(initial, androidState, androidChanges)
 
     await macOffline(false)
-    await until(
-      "Mac relay back online",
-      async () => {
-        try {
-          await command(
-            "tart",
-            [
-              "exec",
-              vm,
-              "/usr/bin/curl",
-              "-fsS",
-              "--max-time",
-              "3",
-              `http://127.0.0.1:${port}/api/health`
-            ],
-            "mac-online-probe"
-          ).result
-          return true
-        } catch {
-          return false
-        }
-      },
-      30_000
-    )
+    await waitForMacRelay(true)
     await mac("offline-flush")
     const macChanges = (await pull(androidCursor)).operations
     const macListen = mostRecent(macChanges)

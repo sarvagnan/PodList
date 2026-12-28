@@ -1,7 +1,7 @@
 {
   "name": "play-choices-first-carry-wins",
   "description": "The shared Play choices are absent until set. A choice carried over from one Device (ifUnset) only fills a field nobody has chosen, also when it equals the default; a later edit replaces just its own field; an empty one changes nothing.",
-  "protocolVersion": 13,
+  "protocolVersion": 14,
   "initial": {
     "playlists": [
       {

@@ -108,28 +108,36 @@ fn pairing_link_and_server_identity_verification() {
     assert!(access.bearer_header(addr.origin()).is_none());
 }
 
+#[derive(Deserialize)]
 struct MockStep {
-    expected_path: String,
-    response: Result<String, SyncError>,
+    path: String,
+    sent: Option<Value>,
+    response: Option<Value>,
+    failure: Option<String>,
     during: Option<Operation>,
 }
 
 struct MockTransport {
     queue: Mutex<VecDeque<MockStep>>,
-    db_path: Option<PathBuf>,
+    db_path: PathBuf,
 }
 
 impl SyncTransport for MockTransport {
-    fn request(&self, _method: &str, path: &str, _body: Option<&str>) -> Result<String, SyncError> {
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<String, SyncError> {
         let step = self
             .queue
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| panic!("unexpected request to {path}"));
-        assert_eq!(path, step.expected_path, "request path mismatch");
-        if let (Some(op), Some(db_path)) = (step.during, &self.db_path) {
-            let mut conn = LocalDatabase::open(db_path).unwrap();
+        assert_eq!(path, step.path, "request path mismatch");
+        if let Some(sent) = step.sent {
+            assert_eq!(method, "POST");
+            let push: Value = serde_json::from_str(body.expect("missing push body")).unwrap();
+            assert_eq!(push["operations"], sent, "wrong operations sent to {path}");
+        }
+        if let Some(op) = step.during {
+            let mut conn = LocalDatabase::open(&self.db_path).unwrap();
             let replica = SyncClient::<MockTransport>::load_replica(&conn).unwrap();
             let next = replica.commit(ReplicaEvent::Edit {
                 operation: Box::new(op.clone()),
@@ -138,20 +146,23 @@ impl SyncTransport for MockTransport {
             conn.append_outbox(&op).unwrap();
             conn.save_state(&next.local).unwrap();
         }
-        step.response
+        match step.failure.as_deref() {
+            None => Ok(step.response.unwrap().to_string()),
+            Some("offline") => Err(SyncError::Network("offline".into())),
+            Some(tag @ ("UpdateRequired" | "UnsupportedOperation")) => {
+                Err(SyncError::Compatibility(SyncCompatibilityFailure {
+                    tag: tag.into(),
+                    minimum_protocol_version: None,
+                    server_protocol_version: None,
+                }))
+            }
+            Some(other) => panic!("unrecognized sync failure {other}"),
+        }
     }
 }
 
 #[test]
 fn sync_engine_vectors_match() {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RawRequest {
-        path: String,
-        response: Option<Value>,
-        failure: Option<Value>,
-        during: Option<Operation>,
-    }
     #[derive(Deserialize)]
     struct ExpectedReplica {
         confirmed: State,
@@ -166,8 +177,8 @@ fn sync_engine_vectors_match() {
         operation: Option<Operation>,
         version: Option<i64>,
         refused: Option<bool>,
-        requests: Option<Vec<RawRequest>>,
-        failure: Option<Value>,
+        requests: Option<Vec<MockStep>>,
+        failure: Option<String>,
         expected: ExpectedReplica,
     }
     #[derive(Deserialize)]
@@ -194,19 +205,10 @@ fn sync_engine_vectors_match() {
     )
     .unwrap();
 
-    let transport = Arc::new(MockTransport {
+    let mut client = SyncClient::new(MockTransport {
         queue: Mutex::new(VecDeque::new()),
-        db_path: Some(tmp_db.clone()),
+        db_path: tmp_db.clone(),
     });
-
-    struct SharedMock(Arc<MockTransport>);
-    impl SyncTransport for SharedMock {
-        fn request(&self, m: &str, p: &str, b: Option<&str>) -> Result<String, SyncError> {
-            self.0.request(m, p, b)
-        }
-    }
-
-    let mut client = SyncClient::new(SharedMock(transport.clone()));
 
     for (idx, step) in file.steps.into_iter().enumerate() {
         match step.action.as_str() {
@@ -215,7 +217,7 @@ fn sync_engine_vectors_match() {
                 let ver = step.version.unwrap();
                 db.set_meta("serverProtocolVersion", &ver.to_string())
                     .unwrap();
-                let replica = SyncClient::<SharedMock>::load_replica(&db).unwrap();
+                let replica = SyncClient::<MockTransport>::load_replica(&db).unwrap();
                 let before_len = replica.outbox.len();
                 let next = replica.commit(ReplicaEvent::Edit {
                     operation: Box::new(op.clone()),
@@ -236,51 +238,30 @@ fn sync_engine_vectors_match() {
                 if step.action == "retry" {
                     client.retry();
                 }
-                let reqs = step.requests.unwrap_or_default();
-                {
-                    let mut q = transport.queue.lock().unwrap();
-                    q.clear();
-                    for r in reqs {
-                        let response = if let Some(fail) = r.failure {
-                            if fail.as_str() == Some("offline") {
-                                Err(SyncError::Network("offline".into()))
-                            } else if let Some(tag) = fail
-                                .as_str()
-                                .filter(|s| matches!(*s, "UpdateRequired" | "UnsupportedOperation"))
-                            {
-                                Err(SyncError::Compatibility(SyncCompatibilityFailure {
-                                    tag: tag.to_string(),
-                                    minimum_protocol_version: None,
-                                    server_protocol_version: None,
-                                }))
-                            } else if let Ok(compat) =
-                                serde_json::from_value::<SyncCompatibilityFailure>(fail.clone())
-                            {
-                                Err(SyncError::Compatibility(compat))
-                            } else {
-                                Err(SyncError::Network(fail.to_string()))
-                            }
-                        } else {
-                            Ok(serde_json::to_string(&r.response.unwrap()).unwrap())
-                        };
-                        q.push_back(MockStep {
-                            expected_path: r.path,
-                            response,
-                            during: r.during,
-                        });
-                    }
-                }
-                let res = client.sync(&mut db, "Test Device");
-                if step.failure.is_some() {
-                    assert!(res.is_err(), "expected failure at step {idx}");
-                } else {
-                    res.unwrap_or_else(|e| panic!("sync failed at step {idx}: {e}"));
-                }
+                client
+                    .transport()
+                    .queue
+                    .lock()
+                    .unwrap()
+                    .extend(step.requests.unwrap());
+                let failure = match client.sync(&mut db, "Test Device") {
+                    Ok(()) => None,
+                    Err(SyncError::Network(message)) if message == "offline" => Some(message),
+                    Err(SyncError::Compatibility(error)) => Some(error.tag),
+                    Err(error) => panic!("unexpected sync error at step {idx}: {error}"),
+                };
+                assert_eq!(failure, step.failure, "failure mismatch at step {idx}");
+                let remaining = client.transport().queue.lock().unwrap();
+                assert!(
+                    remaining.is_empty(),
+                    "missed requests at step {idx}: {:?}",
+                    remaining.iter().map(|req| &req.path).collect::<Vec<_>>()
+                );
             }
             other => panic!("unknown sync-engine action '{other}'"),
         }
 
-        let got: Replica = SyncClient::<SharedMock>::load_replica(&db).unwrap();
+        let got: Replica = SyncClient::<MockTransport>::load_replica(&db).unwrap();
         assert_eq!(
             got.confirmed, step.expected.confirmed,
             "confirmed mismatch at step {idx}"

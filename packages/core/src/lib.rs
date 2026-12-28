@@ -1,6 +1,6 @@
 //! Portable Rust core for PodList clients.
 //!
-//! `podlist-core` owns domain rules, local SQLite storage, protocol 13 sync,
+//! `podlist-core` owns domain rules, local SQLite storage, protocol 14 sync,
 //! playback orchestration, OS capability traits, and the session command/event
 //! actor. It intentionally has zero UI or OS-toolkit dependencies so desktop
 //! (GPUI) and future mobile (UniFFI) shells can share one core.
@@ -36,27 +36,15 @@ mod miri_unit_tests {
     use crate::domain::mentions::fold;
     use crate::domain::playlist::{add_entry, move_entry, remove_entry};
     use crate::domain::reducer::apply;
-    use crate::domain::types::{
-        Change, DEFAULT_PLAYLIST_ID, Placement, PlaybackSettings, Playlist, State,
-    };
+    use crate::domain::types::{Change, Placement, State};
     use crate::playback::{WsolaTimeScaler, audio_dsp_available};
 
     #[test]
     fn pure_domain_and_dsp_under_miri() {
         assert!(audio_dsp_available());
 
-        let pl = Playlist {
-            id: DEFAULT_PLAYLIST_ID.into(),
-            name: "Default".into(),
-            is_default: true,
-            clear_on_played: true,
-            entries: Vec::new(),
-            cursor: None,
-            history: Vec::new(),
-            timeline: Vec::new(),
-            edits: None,
-        };
-        let (pl, changed) = add_entry(&pl, "ep-1", Placement::Now, 1_000);
+        let st = State::default();
+        let (pl, changed) = add_entry(&st.playlists[0], "ep-1", Placement::Now, 1_000);
         assert!(changed);
         let (pl, _) = add_entry(&pl, "ep-2", Placement::Last, 2_000);
         let (pl, moved) = move_entry(&pl, "ep-2", None);
@@ -66,7 +54,6 @@ mod miri_unit_tests {
         assert!(removed);
         assert_eq!(pl.entries.len(), 1);
 
-        let st = State::initial(PlaybackSettings::default());
         let ch = Change::SetStar {
             episode_id: "ep-1".into(),
             starred: true,

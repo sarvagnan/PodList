@@ -4,13 +4,14 @@ import ProtocolTestSupport
 import PodListDomain
 @testable import PodListData
 
+private func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
+private func safe(_ n: Int) -> [UInt8] { [UInt8((n >> 21) & 127), UInt8((n >> 14) & 127), UInt8((n >> 7) & 127), UInt8(n & 127)] }
+private func frame(_ name: String, _ body: [UInt8], version: UInt8 = 3) -> [UInt8] { Array(name.utf8) + (version == 4 ? safe(body.count) : big(body.count)) + [0, 0] + body }
+
 private func id3Tag(version: UInt8 = 3) -> Data {
-    func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
-    func safe(_ n: Int) -> [UInt8] { [UInt8((n >> 21) & 127), UInt8((n >> 14) & 127), UInt8((n >> 7) & 127), UInt8(n & 127)] }
-    func frame(_ name: String, _ body: [UInt8]) -> [UInt8] { Array(name.utf8) + (version == 4 ? safe(body.count) : big(body.count)) + [0, 0] + body }
-    let title = frame("TIT2", [3] + Array("Chapter Two".utf8))
+    let title = frame("TIT2", [3] + Array("Chapter Two".utf8), version: version)
     let body = Array("id".utf8) + [0] + big(60_000) + big(120_000) + big(0) + big(0) + title
-    let chapter = frame("CHAP", body)
+    let chapter = frame("CHAP", body, version: version)
     return Data(Array("ID3".utf8) + [version, 0, 0] + safe(chapter.count) + chapter)
 }
 @Test(arguments: try Fixtures.document("id3-chapters.json")["cases"].array)
@@ -218,13 +219,10 @@ private func fetchedAt(_ db: LocalDatabase) async throws -> SQLValue? {
 }
 
 private func paddedID3Tag(version: UInt8 = 3, paddingBytes: Int, footer: Bool = false) -> Data {
-    func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
-    func safe(_ n: Int) -> [UInt8] { [UInt8((n >> 21) & 127), UInt8((n >> 14) & 127), UInt8((n >> 7) & 127), UInt8(n & 127)] }
-    func frame(_ name: String, _ body: [UInt8]) -> [UInt8] { Array(name.utf8) + (version == 4 ? safe(body.count) : big(body.count)) + [0, 0] + body }
-    let apic = paddingBytes > 0 ? frame("APIC", [UInt8](repeating: 0xAA, count: paddingBytes)) : []
-    let title = frame("TIT2", [3] + Array("Late Chapter".utf8))
+    let apic = paddingBytes > 0 ? frame("APIC", [UInt8](repeating: 0xAA, count: paddingBytes), version: version) : []
+    let title = frame("TIT2", [3] + Array("Late Chapter".utf8), version: version)
     let body = Array("late".utf8) + [0] + big(90_000) + big(180_000) + big(0) + big(0) + title
-    let chapter = frame("CHAP", body)
+    let chapter = frame("CHAP", body, version: version)
     let payload = apic + chapter
     let flags: UInt8 = (version == 4 && footer) ? 0x10 : 0
     let header = Array("ID3".utf8) + [version, 0, flags] + safe(payload.count)
@@ -262,7 +260,7 @@ private actor TwoStageProbePublisher: PublisherReader {
     #expect(try ID3Chapters.tagSize(v4Footer) == v4Footer.count)
 }
 
-@Test func twoStageID3ProbeFetchesExactRemainderForLargeTagAndCapsAtMax() async throws {
+@Test func twoStageID3ProbeFetchesExactRemainderAndRejectsIncompleteTags() async throws {
     // Large ID3 tag (~40 KiB): Stage 1 (16 KiB) + Stage 2 (exact remaining bytes up to tagSize).
     let db1 = try await chapterDatabase()
     let largeTag = paddedID3Tag(version: 3, paddingBytes: 40_000)
@@ -300,16 +298,13 @@ private func jpeg(side: Int, fill: UInt8) -> [UInt8] {
     return [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8] + size + size + [1, 0, 0] + [UInt8](repeating: fill, count: 700_000)
 }
 private func picturedTag() -> (audio: Data, cover: [UInt8], chapter: [UInt8]) {
-    func big(_ n: Int) -> [UInt8] { [UInt8((n >> 24) & 255), UInt8((n >> 16) & 255), UInt8((n >> 8) & 255), UInt8(n & 255)] }
-    func frame(_ name: String, _ body: [UInt8]) -> [UInt8] { Array(name.utf8) + big(body.count) + [0, 0] + body }
     func picture(_ kind: UInt8, _ image: [UInt8]) -> [UInt8] { frame("APIC", [0] + Array("image/jpeg".utf8) + [0, kind, 0] + image) }
     func chapter(_ n: Int, _ more: [UInt8]) -> [UInt8] {
         frame("CHAP", [99, 0] + big(n * 60_000) + [UInt8](repeating: 255, count: 12) + frame("TIT2", [3] + Array("Part \(n)".utf8)) + more)
     }
     let own = jpeg(side: 800, fill: 1), cover = jpeg(side: 1400, fill: 2)
     let body = chapter(0, picture(0, own)) + chapter(1, []) + chapter(2, []) + picture(3, cover)
-    let size = [UInt8((body.count >> 21) & 127), UInt8((body.count >> 14) & 127), UInt8((body.count >> 7) & 127), UInt8(body.count & 127)]
-    return (Data(Array("ID3".utf8) + [3, 0, 0] + size + body), cover, own)
+    return (Data(Array("ID3".utf8) + [3, 0, 0] + safe(body.count) + body), cover, own)
 }
 private func savedArtwork(_ db: LocalDatabase) async throws -> String? {
     try await db.query("SELECT artwork_url FROM episode").first?["artwork_url"]?.string

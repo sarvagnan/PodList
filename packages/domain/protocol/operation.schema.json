@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://podlist.local/protocol/v13/operation.schema.json",
-  "$comment": "PodList sync protocol v13. Generated from packages/domain/src/Operation.ts; do not edit.",
+  "$id": "https://podlist.local/protocol/v14/operation.schema.json",
+  "$comment": "PodList sync protocol v14. Generated from packages/domain/src/Operation.ts; do not edit.",
   "$ref": "#/$defs/@podlist~1domain~1OperationEncoded",
   "$defs": {
     "@podlist/domain/ViewEncoded": {
@@ -441,7 +441,8 @@
                     "type": "object",
                     "properties": {
                       "day": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
                       },
                       "subscriptionId": {
                         "type": "string",
@@ -485,7 +486,8 @@
                     "type": "object",
                     "properties": {
                       "day": {
-                        "type": "string"
+                        "type": "string",
+                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
                       },
                       "subscriptionId": {
                         "type": "string",
@@ -508,6 +510,31 @@
               "required": [
                 "_tag",
                 "amounts"
+              ],
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "_tag": {
+                  "type": "string",
+                  "enum": [
+                    "FinishEntry"
+                  ]
+                },
+                "episodeId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "playlistId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "_tag",
+                "episodeId",
+                "playlistId"
               ],
               "additionalProperties": true
             },

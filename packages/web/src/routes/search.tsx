@@ -1,13 +1,17 @@
 import { useAtomValue } from "@effect/atom-react"
 import { createFileRoute, useRouter } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
-import { ChevronRight, Search as SearchIcon, X } from "lucide-react"
+import { ChevronRight, Search as SearchIcon } from "lucide-react"
 import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react"
-import { filterEpisodesAtom } from "../app/data.ts"
+import { Mentions } from "@podlist/domain"
+import { getCoreWasm } from "../platform/CoreWasm.ts"
+import { PodcastLink } from "../components/episodes/PodcastLink.tsx"
+import { filterEpisodesAtom, subscriptionsAtom } from "../app/data.ts"
 import { useCanEdit } from "../app/hooks.ts"
 import { BulkBar } from "../components/episodes/BulkBar.tsx"
 import { DetailColumn } from "../components/episodes/DetailColumn.tsx"
-import { EpisodeDetail } from "../components/episodes/EpisodeDetail.tsx"
+import { EpisodePanelContent } from "../components/episodes/EpisodePanelContent.tsx"
+import { useEpisodeSelection } from "../components/episodes/useEpisodeSelection.ts"
 import { EpisodeList } from "../components/episodes/EpisodeList.tsx"
 import { EmptyState } from "../components/lists/ListRow.tsx"
 import { PageHeader } from "../components/shell/PageHeader.tsx"
@@ -201,7 +205,6 @@ function SearchPage() {
       searchRefineOpen.get() ??
       Object.keys(fromParams(search as Record<string, unknown>).filter).length > 0
   )
-  const [checked, setCheckedState] = useState<ReadonlySet<string>>(new Set())
   const input = useRef<HTMLInputElement>(null)
   const words = text.trim()
   const [debouncedWords, setDebouncedWords] = useState(words)
@@ -214,6 +217,23 @@ function SearchPage() {
     return () => clearTimeout(timer)
   }, [words, q])
   const effectiveWords = words === "" || words === q ? words : debouncedWords
+  const subscriptions = usePagedItems(
+    AsyncResult.getOrElse(useAtomValue(subscriptionsAtom), () => [])
+  )
+  const { more, loading, error, loadMore } = subscriptions
+  useEffect(() => {
+    if (effectiveWords && more && !loading && !error) loadMore()
+  }, [effectiveWords, more, loading, error, loadMore])
+  const podcasts = useMemo(() => {
+    if (!words) return []
+    const titles = subscriptions.items.map((s) => s.title)
+    const indices = getCoreWasm()?.call<number[]>("matching_podcasts", { query: words, titles })
+    if (indices) return indices.map((i) => subscriptions.items[i]!)
+    const terms = Mentions.fold(words).split(/\s+/)
+    return subscriptions.items.filter((s) =>
+      terms.every((term) => Mentions.fold(s.title).includes(term))
+    )
+  }, [words, subscriptions.items])
   const resultWords = useDeferredValue(effectiveWords)
   const refinement = useMemo(
     () =>
@@ -289,6 +309,11 @@ function SearchPage() {
   const settled = AsyncResult.isSuccess(result) && !AsyncResult.isWaiting(result)
   const paging = usePagedItems(resultsActive ? AsyncResult.getOrElse(result, () => []) : [])
   const episodes = paging.items
+  // While Search catches up with typing, the list still belongs to the old query.
+  const { checked, setChecked } = useEpisodeSelection(
+    words === resultWords ? filterKey : null,
+    episodes
+  )
   const selectedSummary = useMemo(
     () => (selected ? episodes.find((e) => e.id === selected) : undefined),
     [episodes, selected]
@@ -340,12 +365,7 @@ function SearchPage() {
     },
     [navigate]
   )
-  const setChecked = useCallback(
-    (update: (current: ReadonlySet<string>) => ReadonlySet<string>) =>
-      setCheckedState((previous) => update(previous)),
-    []
-  )
-
+  const closePanel = () => void navigate({ search: ({ episode: _, ...rest }) => rest })
   const count = `${paging.total} ${paging.total === 1 ? "Episode" : "Episodes"}`
   return (
     <>
@@ -362,7 +382,7 @@ function SearchPage() {
               <div className="min-w-0 flex-1 overflow-x-auto">
                 <div className="flex min-h-[max(48px,2.75rem)] min-w-full w-max items-center justify-end">
                   {checked.size > 0 ? (
-                    <BulkBar selected={[...checked]} onClear={() => setCheckedState(new Set())} />
+                    <BulkBar selected={[...checked]} onClear={() => setChecked(new Set())} />
                   ) : (
                     <button
                       type="button"
@@ -402,6 +422,18 @@ function SearchPage() {
               />
             </div>
             {/* What is searched stays in view; the count joins it once there are words. */}
+            {podcasts.length > 0 && (
+              <section className="mt-3">
+                <h2 className="text-small font-semibold">Podcasts</h2>
+                <ul className="max-h-36 overflow-y-auto">
+                  {podcasts.map((s) => (
+                    <li key={s.id} className="py-2">
+                      <PodcastLink podcast={s.title} subscriptionId={s.id} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
             <p id={`${id}-count`} className="mt-2 text-small text-muted-foreground">
               <span aria-live="polite">{active && ready ? `${count} · ` : ""}</span>
               Every word must appear in the title, the show notes or the podcast’s name.
@@ -438,11 +470,13 @@ function SearchPage() {
               Type words above, or narrow by Played, Podcasts, Length and more with Refine.
             </EmptyState>
           ) : ready && episodes.length === 0 ? (
-            <EmptyState title="Nothing matches">
+            <EmptyState title={podcasts.length ? "No matching Episodes" : "Nothing matches"}>
               Try fewer or different words{narrowed ? ", or set a condition back to Any" : ""}.
             </EmptyState>
           ) : (
+            // Shift-click and Shift-arrow anchors belong to one result set.
             <EpisodeList
+              key={filterKey}
               paging={paging}
               episodes={episodes}
               label="Search results"
@@ -457,22 +491,14 @@ function SearchPage() {
         <DetailColumn
           label={selected ? "Episode" : "Refine"}
           openOnNarrow={!!selected}
-          onClose={() => void navigate({ search: ({ episode: _, ...rest }) => rest })}
+          onClose={closePanel}
         >
           {selected ? (
-            <>
-              <div className="flex justify-end px-3">
-                <button
-                  type="button"
-                  aria-label="Close Episode"
-                  onClick={() => void navigate({ search: ({ episode: _, ...rest }) => rest })}
-                  className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
-                >
-                  <X aria-hidden="true" className="size-5" />
-                </button>
-              </div>
-              <EpisodeDetail episodeId={selected} summary={selectedSummary} />
-            </>
+            <EpisodePanelContent
+              episodeId={selected}
+              summary={selectedSummary}
+              onClose={closePanel}
+            />
           ) : (
             <div className="px-4 pt-2">
               <h2 className="pb-3 font-heading text-xl font-semibold">Refine</h2>

@@ -9,16 +9,17 @@ public final class AutomationActions {
     private weak var app: ApplicationModel?
     public init(app: ApplicationModel) { self.app = app }
 
+    nonisolated private static func tool(_ name: String, _ description: String, _ properties: [String: JSONValue] = [:], _ required: [String] = []) -> JSONValue {
+        ["name": .string(name), "description": .string(description),
+         "inputSchema": ["type": "object", "properties": .object(properties),
+                         "required": .array(required.map(JSONValue.string)), "additionalProperties": false]]
+    }
+
     nonisolated public static let tools: [JSONValue] = {
         let text: JSONValue = ["type": "string", "minLength": 1]
         let ids: JSONValue = ["type": "array", "items": text, "minItems": 1, "maxItems": 200]
         let page: [String: JSONValue] = ["offset": ["type": "integer", "minimum": 0, "maximum": 1000000],
                                         "limit": ["type": "integer", "minimum": 1, "maximum": 200]]
-        func tool(_ name: String, _ description: String, _ properties: [String: JSONValue] = [:], _ required: [String] = []) -> JSONValue {
-            ["name": .string(name), "description": .string(description),
-             "inputSchema": ["type": "object", "properties": .object(properties),
-                             "required": .array(required.map(JSONValue.string)), "additionalProperties": false]]
-        }
         return [
             tool("play", "Resume the Active Playlist."), tool("pause", "Pause playback."),
             tool("toggle", "Toggle playback."), tool("skip_back", "Skip back 15 seconds."),
@@ -41,11 +42,6 @@ public final class AutomationActions {
 
     /// The MCP tools plus actions served only to the podlist command on its own listener.
     nonisolated public static let cliTools: [JSONValue] = {
-        func tool(_ name: String, _ description: String, _ properties: [String: JSONValue] = [:], _ required: [String] = []) -> JSONValue {
-            ["name": .string(name), "description": .string(description),
-             "inputSchema": ["type": "object", "properties": .object(properties),
-                             "required": .array(required.map(JSONValue.string)), "additionalProperties": false]]
-        }
         return (tools + [
             tool("set_speed", "Set the playback speed.", ["speed": ["type": "number", "minimum": .number(0.5), "maximum": 3]], ["speed"]),
             tool("seek", "Seek to a Position in seconds, or by a signed offset. Supply exactly one.",

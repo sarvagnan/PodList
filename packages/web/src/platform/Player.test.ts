@@ -123,15 +123,7 @@ describe("Player source fallback", () => {
     const fake = fixture((url) => url === "/proxy")
     return Effect.gen(function* () {
       const player = yield* Player
-      const events: PlayerEvent[] = []
-      yield* player.events.pipe(
-        Stream.runForEach((e) =>
-          Effect.sync(() => {
-            events.push(e)
-          })
-        ),
-        Effect.forkScoped
-      )
+      const events = yield* collect(player)
       yield* player.load({ ...track, volumeBoost: true })
       expect(fake.sources).toHaveLength(0)
       yield* player.play
@@ -154,15 +146,7 @@ describe("Player source fallback", () => {
     const fake = fixture(() => true)
     return Effect.gen(function* () {
       const player = yield* Player
-      const events: PlayerEvent[] = []
-      yield* player.events.pipe(
-        Stream.runForEach((e) =>
-          Effect.sync(() => {
-            events.push(e)
-          })
-        ),
-        Effect.forkScoped
-      )
+      const events = yield* collect(player)
       yield* player.load(track)
       yield* player.play
       yield* Effect.sleep("10 millis")

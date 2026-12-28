@@ -76,12 +76,6 @@ struct SharedLibraryCopiesTests {
         }
     }
 
-    private static func populated() async throws -> Profile {
-        let profile = try Profile()
-        try await profile.populate()
-        return profile
-    }
-
     private static func open(_ profile: Profile, sharing: Bool, declined: @Sendable (any Error) -> Void = { _ in }) async throws -> LocalDatabase {
         try await LocalDatabase.open(profile.handoff, sharing: sharing, secrets: RustUpgradeSecrets(), declined: declined)
     }
@@ -90,23 +84,18 @@ struct SharedLibraryCopiesTests {
         Set(try await db.loadState().episodeStates.filter { $0.value.starred == true }.keys)
     }
 
-    private static func refusal(_ body: () async throws -> Void) async -> Handoff.Refused.Reason? {
-        do { try await body() } catch { return (error as? Handoff.Refused)?.reason }
-        return nil
-    }
-
     @Test("A copy without the shared engine leaves the Library to one that has it, until that one quits or is killed", arguments: [false, true])
     func inUse(killed: Bool) async throws {
-        let profile = try await Self.populated(), other = try OtherCopy(profile)
+        let profile = try await Profile.populated(), other = try OtherCopy(profile)
         async let running: Void = Self.run(other, on: profile, sharing: true, killed: killed)
         #expect(try await other.opened() == "shared")
         #expect(try await other.star("episode-14") == "saved")
 
         // Not as a lost copy either, which the app would offer to go on without.
-        #expect(await Self.refusal { _ = try await Self.open(profile, sharing: false) } == .inUse)
-        #expect(await Self.refusal { try await profile.handoff.settleOrReportLoss() } == .inUse)
-        #expect(await Self.refusal { try profile.handoff.abandonCopy() } == .inUse)
-        #expect(await Self.refusal { _ = try await profile.handoff.rehearse() } == .inUse)
+        #expect(await SharedLibraryHandoffTests.refusal { _ = try await Self.open(profile, sharing: false) } == .inUse)
+        #expect(await SharedLibraryHandoffTests.refusal { try await profile.handoff.settleOrReportLoss() } == .inUse)
+        #expect(await SharedLibraryHandoffTests.refusal { try profile.handoff.abandonCopy() } == .inUse)
+        #expect(await SharedLibraryHandoffTests.refusal { _ = try await profile.handoff.rehearse() } == .inUse)
         #expect(try await other.star("episode-15") == "saved")
 
         if killed { try await other.kill() } else { try other.quit() }
@@ -118,11 +107,11 @@ struct SharedLibraryCopiesTests {
 
     @Test("A copy that is in use isn't given up, even if its file was deleted meanwhile")
     func deletedInUse() async throws {
-        let profile = try await Self.populated(), other = try OtherCopy(profile)
+        let profile = try await Profile.populated(), other = try OtherCopy(profile)
         async let running: Void = Self.run(other, on: profile, sharing: true, killed: true)
         #expect(try await other.opened() == "shared")
         try Handoff.remove(profile.handoff.copy)
-        #expect(await Self.refusal { _ = try await Self.open(profile, sharing: false) } == .inUse)
+        #expect(await SharedLibraryHandoffTests.refusal { _ = try await Self.open(profile, sharing: false) } == .inUse)
         try await other.kill()
         await running
         await #expect(throws: SharedCopyLost.self) { try await profile.handoff.settleOrReportLoss() }
@@ -130,7 +119,7 @@ struct SharedLibraryCopiesTests {
 
     @Test("Two copies with the shared engine both edit, and either can end first", arguments: [false, true])
     func together(killed: Bool) async throws {
-        let profile = try await Self.populated(), other = try OtherCopy(profile)
+        let profile = try await Profile.populated(), other = try OtherCopy(profile)
         async let running: Void = Self.run(other, on: profile, sharing: true, killed: killed)
         #expect(try await other.opened() == "shared")
         let db = try await Self.open(profile, sharing: true)
@@ -140,7 +129,7 @@ struct SharedLibraryCopiesTests {
         #expect(try await Self.starred(db).isSuperset(of: ["episode-13", "episode-14"]))
 
         // This one is done with it, and the other one isn't.
-        #expect(await Self.refusal { try await db.handBack() } == .inUse)
+        #expect(await SharedLibraryHandoffTests.refusal { try await db.handBack() } == .inUse)
         #expect(try await other.star("episode-15") == "saved")
         let again = try await Self.open(profile, sharing: true)
         #expect(again.isShared && again !== db)
@@ -154,7 +143,7 @@ struct SharedLibraryCopiesTests {
     /// The other copy doesn't use anything here that an older build lacks.
     @Test("A copy with the shared engine joins one that has the Library open without it, and moves the Library once it is alone")
     func reversed() async throws {
-        let profile = try await Self.populated(), other = try OtherCopy(profile), reasons = Mutex<[Handoff.Refused.Reason?]>([])
+        let profile = try await Profile.populated(), other = try OtherCopy(profile), reasons = Mutex<[Handoff.Refused.Reason?]>([])
         async let running: Void = Self.run(other, on: profile, sharing: false)
         #expect(try await other.opened() == "own")
         do {
@@ -175,7 +164,7 @@ struct SharedLibraryCopiesTests {
 
     @Test("One process can take back what it has open itself, and then nothing of it keeps others out")
     func ownProcess() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         let one = try await SharedLibrary.open(profile.handoff, secrets: RustUpgradeSecrets())
         let two = try await Self.open(profile, sharing: true)
         _ = try await two.record(.setStar(episodeId: "episode-14", starred: true), at: 1_000)
@@ -193,7 +182,7 @@ struct SharedLibraryCopiesTests {
     /// A take-back in this process skips the lock, as one by an older build does.
     @Test("A copy whose Library an older build took back notices, lets go of it and opens it again")
     func takenBack() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         let db = try await Self.open(profile, sharing: true)
         _ = try await db.record(.setStar(episodeId: "episode-14", starred: true), at: 1_000)
         #expect(await !db.releaseIfTakenBack())
@@ -219,7 +208,7 @@ struct SharedLibraryCopiesTests {
     @Test("A return that fails leaves the copy that was using the Library as it was")
     func failedReturn() async throws {
         struct Stop: Error {}
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         let db = try await Self.open(profile, sharing: true)
         await #expect(throws: Stop.self) { try await profile.handoff.takeBack { if $0 == .merged { throw Stop() } } }
         #expect(await !db.releaseIfTakenBack())
@@ -230,7 +219,7 @@ struct SharedLibraryCopiesTests {
 
     @Test("An empty file that the shared engine made after a return isn't taken for a damaged copy", arguments: [false, true])
     func emptyCopy(sharing: Bool) async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         try profile.handoff.lend()
         try await profile.handoff.takeBack()
         try SQLite(path: profile.handoff.copy).execute("PRAGMA journal_mode = WAL")

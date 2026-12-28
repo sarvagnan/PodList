@@ -10,13 +10,11 @@ export const KeyboardReorderContext = createContext<
 export function useKeyboardReorder({
   ids,
   label,
-  onMove,
-  enabled
+  onMove
 }: {
   readonly ids: readonly string[]
   readonly label: (id: string) => string
   readonly onMove: (id: string, after: string | null) => void
-  readonly enabled: boolean
 }) {
   const instructions = useId()
   const current = useRef<Drag | null>(null)
@@ -52,7 +50,6 @@ export function useKeyboardReorder({
     "aria-describedby": instructions,
     onPointerDownCapture: () => finish(true),
     onKeyDown: (event) => {
-      if (!enabled) return
       const moving = current.current
       if (moving === null) {
         if (event.code !== "Space" && event.code !== "Enter") return

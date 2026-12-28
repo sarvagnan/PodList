@@ -24,9 +24,9 @@ const TABLE: &str = "first_merge_fact";
 const EFFECTIVE: &str = "WITH edited AS (
     SELECT json_extract(operation, '$.change.episodeId') AS id,
         max(json_extract(operation, '$.change._tag') = 'SetStar') AS starred,
-        max(json_extract(operation, '$.change._tag') IN ('MarkPlayed', 'MarkUnplayed')) AS played
+        max(json_extract(operation, '$.change._tag') IN ('MarkPlayed', 'FinishEntry', 'MarkUnplayed')) AS played
     FROM outbox
-    WHERE json_extract(operation, '$.change._tag') IN ('SetStar', 'MarkPlayed', 'MarkUnplayed')
+    WHERE json_extract(operation, '$.change._tag') IN ('SetStar', 'MarkPlayed', 'FinishEntry', 'MarkUnplayed')
     GROUP BY 1
 ), effective_state AS MATERIALIZED (
     SELECT k.id AS episode_id,
@@ -106,7 +106,7 @@ mod tests {
     use serde_json::json;
 
     /// Episodes 0 to 7 of one Podcast. The server said Played for 0 and 1 and Starred for 1
-    /// and 2, and that 3 is neither. Here 0 was marked Unplayed, 2 unstarred and 4 Played.
+    /// and 2, and that 3 is neither. Here 0 was marked Unplayed, 2 unstarred, 4 Played and 5 finished.
     fn library() -> LocalDatabase {
         let mut db = LocalDatabase::open_in_memory().unwrap();
         let podcast = json!({ "id": "pod", "feedUrl": "https://a.test/feed", "title": "Podcast",
@@ -132,6 +132,10 @@ mod tests {
             Change::MarkPlayed {
                 episode_id: "4".into(),
                 source: PlayedSource::User {},
+            },
+            Change::FinishEntry {
+                episode_id: "5".into(),
+                playlist_id: "default".into(),
             },
         ];
         let edits = (0..).zip(edits).map(|(sequence, change)| Operation {
@@ -178,17 +182,17 @@ mod tests {
     #[test]
     fn filters_follow_edits_first_then_what_the_server_said() {
         let db = library();
-        assert_eq!(listed(&db, Some(PlayedFilter::Unplayed), None), "023567");
-        assert_eq!(listed(&db, Some(PlayedFilter::Played), None), "14");
+        assert_eq!(listed(&db, Some(PlayedFilter::Unplayed), None), "02367");
+        assert_eq!(listed(&db, Some(PlayedFilter::Played), None), "145");
         assert_eq!(listed(&db, None, Some(true)), "1");
         assert_eq!(listed(&db, None, Some(false)), "0234567");
         assert_eq!(listed(&db, None, None), "01234567");
-        assert_eq!(db.count_podcasts().unwrap()["pod"].unplayed, 6);
+        assert_eq!(db.count_podcasts().unwrap()["pod"].unplayed, 5);
 
         db.drop_provisional().unwrap();
         db.drop_provisional().unwrap();
         assert!(db.provisional().unwrap().is_empty());
-        assert_eq!(listed(&db, Some(PlayedFilter::Played), None), "4");
-        assert_eq!(db.count_podcasts().unwrap()["pod"].unplayed, 7);
+        assert_eq!(listed(&db, Some(PlayedFilter::Played), None), "45");
+        assert_eq!(db.count_podcasts().unwrap()["pod"].unplayed, 6);
     }
 }

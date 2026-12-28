@@ -70,7 +70,7 @@ internal class StreamCache(
     val bytes get() = cache.cacheSpace
 
     fun key(library: String, url: String, updatedAt: Long?): String? =
-        if (url.toUri().scheme !in setOf("http", "https")) null else digest("$library\n$updatedAt\n$url")
+        if (url.toUri().scheme !in setOf("http", "https")) null else sha256Hex("$library\n$updatedAt\n$url")
 
     private val validated = DataSource.Factory { ValidatedSource(http.createDataSource()) }
     private fun cached(write: Boolean) = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(validated)

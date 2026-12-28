@@ -2,6 +2,7 @@
 
 package app.podlist
 
+import app.podlist.data.noteChapters
 import app.podlist.data.DirectoryLayout
 import app.podlist.data.DirectoryPage
 import androidx.compose.foundation.background
@@ -559,7 +560,7 @@ private fun Directory(destination: Destination, data: ScreenData, session: Sessi
     val trashCount = rememberAvailableTrash(data.state).size
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val columns = directoryColumns(layout.style, maxWidth, LocalDensity.current.fontScale)
-    val directoryRows = remember(directory, columns) { directoryRows(directory, columns) }
+    val directoryRows = remember(directory, columns) { directory.chunked(columns) }
     val keys = remember(destination, data, session.deviceId, hasOpmlProgress, inlineGuide, showHeader, directoryRows) {
         buildList {
             when (destination) {
@@ -677,7 +678,6 @@ private fun Detail(route: String?, data: ScreenData, session: Session, nameFocus
                 data,
                 session,
                 open,
-                empty = R.string.no_matches,
                 hasMore = data.episodes.size < data.totalEpisodeCount,
                 onLoadMore = onLoadMore,
                 partial = data.partial,
@@ -710,7 +710,6 @@ internal fun EpisodeList(
     data: ScreenData,
     session: Session,
     open: (String) -> Unit,
-    empty: Int,
     hasMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
     /** [rows] are the first of a list that is still being read. */
@@ -746,7 +745,6 @@ internal fun EpisodeList(
     }
     EpisodeResults(list, listKeys, Modifier.fillMaxSize().listSelectionKeys(selection)) {
         if (summary != null) item(key = "summary", contentType = "summary") { Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = ListHeaderGap), verticalArrangement = Arrangement.spacedBy(8.dp)) { summary() } }
-        if (rows.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(empty) }
         items(rows, key = { it["id"] as String }, contentType = { "episode" }) { row ->
             val episodeId = row["id"] as String
             val onClick = remember(open, episodeId) { { open("episode:$episodeId") } }
@@ -996,7 +994,7 @@ internal fun ShareEpisodeAction(data: ScreenData) {
 
 @Composable
 internal fun EpisodeDetail(data: ScreenData, session: Session,
-    resolve: ((Row, (String) -> Unit) -> Unit)? = null, actionsEnabled: Boolean = true,
+    returnToPodcast: (() -> Unit)? = null, resolve: ((Row, (String) -> Unit) -> Unit)? = null, actionsEnabled: Boolean = true,
     actionBusy: Boolean = false, actionError: @Composable () -> Unit = {}) {
     val row = data.episodes.firstOrNull()
     if (row == null) { EmptyState(R.string.metadata_pending); return }
@@ -1009,13 +1007,33 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
     val active = entries.firstOrNull { it.first.id == data.state.activePlaylistId }
     val resume = active?.second?.position?.let { it > 0.0 } == true
     val chapterJson = row["chapters"] as? String
-    val chapters = remember(chapterJson) { chapterJson?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty() }
-    val notes = showNotes(row["description"] as? String ?: "")
+    val description = row["description"] as? String ?: ""
+    val length = (row["duration"] as? Number)?.toDouble()
+    val chapters = remember(chapterJson, description, length) {
+        chapterJson?.let { ProtocolJson.decodeFromString<List<Chapter>>(it) }.orEmpty()
+            .ifEmpty { noteChapters(description, length) }
+    }
+    fun jump(seconds: Double) {
+        if (!actionsEnabled) return
+        act { episode ->
+            if (model.playback.value?.metadata?.episodeId == episode) model.seek(seconds, episode)
+            else model.playNow(episode, seconds)
+            started()
+        }
+    }
+    val notes = timedNotes(showNotes(description), length, ::jump)
+    val subscription = (row["subscription_id"] as? String)?.takeIf { it in data.subscriptionsById }
+    val openPodcast = returnToPodcast ?: subscription?.let { { model.requestReveal(Reveal("subscription:$it")) } }
     val collapsingTitle = LocalCollapsingTitle.current
     LazyColumn(state = rememberBrowsingListState(), modifier = Modifier.fillMaxSize().titleViewport(collapsingTitle)) {
         item {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = androidx.compose.ui.Alignment.Start) {
-                ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, 112.dp, direct = resolve != null, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String)
+                val label = stringResource(R.string.open_episode_podcast, row["podcast"] as? String ?: "")
+                Box(if (openPodcast == null) Modifier else Modifier.keyboardOutline()
+                    .clickable(role = Role.Button, onClick = openPodcast).semantics { contentDescription = label }) {
+                    ArtworkImage(session, row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String,
+                        112.dp, direct = resolve != null, placeholderTitle = row["podcast"] as? String, subscriptionId = subscription)
+                }
             }
             EpisodeRow(row, data, session, showActions = false, showArtwork = false, detail = true, actionBusy = actionBusy, reserveBusySlot = resolve != null)
             Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1074,7 +1092,7 @@ internal fun EpisodeDetail(data: ScreenData, session: Session,
         itemsIndexed(chapters, key = { index, chapter -> "chapter:$index:${chapter.start}" },
             contentType = { _, _ -> "chapter" }) { _, chapter ->
             ListItem(colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent), content = { Text(chapter.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = { Text(duration(chapter.start)) }, leadingContent = { ArtworkImage(session, chapter.artwork?.url ?: row["artwork_url"] as? String ?: row["podcast_artwork_url"] as? String, placeholderTitle = row["podcast"] as? String, subscriptionId = row["subscription_id"] as? String) }, trailingContent = {
-                ContentTextButton(onClick = { model.playNow(id, chapter.start); started() }) { Text(stringResource(R.string.play)) }
+                ContentTextButton(onClick = { jump(chapter.start) }) { Text(stringResource(R.string.play)) }
             })
         }
 
@@ -1090,11 +1108,10 @@ internal fun SubscriptionSelectionRow(tabletop: Boolean, selected: Boolean, open
 }
 
 @Composable
-internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, actionLabel: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)?) {
+internal fun NameRow(title: String, subtitle: String, artwork: String? = null, session: Session? = null, subscriptionId: String? = null, icon: Int? = null, selected: Boolean = false, actionLabel: String? = null, onClick: (() -> Unit)?) {
     val background = if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
     ListItem(colors = ListItemDefaults.colors(containerColor = background),
         modifier = Modifier.keyboardOutline().selectionMark(selected).clickable(enabled = onClick != null, onClickLabel = actionLabel) { onClick?.invoke() }.semantics { this.selected = selected }, content = { Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis) }, supportingContent = subtitle.takeIf { it.isNotBlank() }?.let { { Text(it) } },
-        trailingContent = trailing,
         leadingContent = if (session != null) { { ArtworkImage(session, artwork, placeholderTitle = title, subscriptionId = subscriptionId) } } else icon?.let { { Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Icon(painterResource(it), null) } } })
     ContentDivider()
 }

@@ -67,6 +67,7 @@ fn named_by<'a>(change: &'a Change, state: &'a State) -> Vec<&'a str> {
     match change {
         Change::SetStar { episode_id, .. }
         | Change::MarkPlayed { episode_id, .. }
+        | Change::FinishEntry { episode_id, .. }
         | Change::MarkUnplayed { episode_id } => vec![episode_id],
         // It takes back what this Playlist finished, which may be in Trash until an edit before
         // this one restores it.
@@ -417,7 +418,8 @@ mod tests {
                 json!([{"day": "2026-12-01", "subscriptionId": subscription, "seconds": 5.0}]);
             serde_json::from_value(match self.roll(27) {
                 0 | 1 => json!({"_tag": "SetStar", "episodeId": episode, "starred": yes}),
-                2..=4 => json!({"_tag": "MarkPlayed", "episodeId": episode, "source": source}),
+                2..=3 => json!({"_tag": "MarkPlayed", "episodeId": episode, "source": source}),
+                4 => json!({"_tag": "FinishEntry", "episodeId": episode, "playlistId": playlist}),
                 5 => json!({"_tag": "MarkUnplayed", "episodeId": episode}),
                 6..=8 => json!({"_tag": "AddEntry", "playlistId": playlist, "episodeId": episode,
                     "placement": placement}),
@@ -494,7 +496,7 @@ mod tests {
             let mut dice = Dice(seed * 7_919 + 1);
             let mut edited = LocalDatabase::open_in_memory().unwrap();
             let mut whole = LocalDatabase::open_in_memory().unwrap();
-            edited.set_meta("serverProtocolVersion", "13").unwrap();
+            edited.set_meta("serverProtocolVersion", "14").unwrap();
             for round in 0..60 {
                 let at = 1_000_000_000 + round * 70_000;
                 let changes: Vec<_> = (0..1 + dice.roll(3)).map(|_| dice.change(at)).collect();
@@ -518,7 +520,7 @@ mod tests {
             let mut dice = Dice(seed * 104_729 + 3);
             let mut edited = LocalDatabase::open_in_memory().unwrap();
             let mut whole = LocalDatabase::open_in_memory().unwrap();
-            edited.set_meta("serverProtocolVersion", "13").unwrap();
+            edited.set_meta("serverProtocolVersion", "14").unwrap();
             for round in 0..30 {
                 let at = 1_000_000_000 + round * 70_000;
                 let step: Vec<_> = (0..1 + dice.roll(3))
@@ -543,6 +545,61 @@ mod tests {
                 assert_same(&edited, &whole, &format!("seed {seed}, round {round}"));
             }
         }
+    }
+
+    #[test]
+    fn history_shows_only_500_but_rewind_reads_every_finish_from_sqlite() {
+        use crate::domain::types::{Entry, TimelinePoint};
+        use crate::storage::EpisodeListQuery;
+
+        let mut db = LocalDatabase::open_in_memory().unwrap();
+        let mut state = State::default();
+        let playlist = &mut state.playlists[0];
+        playlist.entries = (0..502)
+            .map(|i| Entry {
+                episode_id: format!("e{i}"),
+                position: 0.0,
+                position_at: 0,
+            })
+            .collect();
+        playlist.cursor = Some("e0".into());
+        playlist.timeline.push(TimelinePoint {
+            episode_id: "e0".into(),
+            position: 8.0,
+            at: 10,
+        });
+        let finishes = playlist
+            .entries
+            .iter()
+            .map(|e| Change::FinishEntry {
+                episode_id: e.episode_id.clone(),
+                playlist_id: playlist.id.clone(),
+            })
+            .collect();
+        db.save_state(&state).unwrap();
+        db.set_meta("serverProtocolVersion", "14").unwrap();
+        Client::record_edits(&mut db, "d", finishes, 20, false).unwrap();
+        let history = EpisodeListQuery::History {
+            playlist_id: "default".into(),
+        };
+        let shown = db.list_episode_ids(&history).unwrap();
+        assert_eq!(shown.len(), 500);
+        assert_eq!(shown[0], "e501");
+        assert_eq!(shown[499], "e2");
+        let rewind = Change::Rewind {
+            playlist_id: "default".into(),
+            to: 10,
+        };
+        Client::record_edit(&mut db, "d", rewind, 30, false).unwrap();
+        let restored = db.load_state().unwrap();
+        let entries = &restored.playlists[0].entries;
+        assert_eq!(entries.len(), 502);
+        assert_eq!(entries[0].position, 8.0);
+        for (i, entry) in entries.iter().enumerate() {
+            assert_eq!(entry.episode_id, format!("e{i}"));
+        }
+        assert!(restored.episode_states.values().all(|e| e.played.is_none()));
+        assert!(db.list_episode_ids(&history).unwrap().is_empty());
     }
 
     #[test]

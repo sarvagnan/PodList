@@ -1,22 +1,11 @@
 import { expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: a plain .mjs helper shared with the UI flow runs
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
+import { titles } from "./support/playlist.ts"
 
 // Entries can be removed, and every step can be taken back after its toast has gone
 // (DATA-04, WDATA-04 in docs/ui-grade/round-2.md).
 
-let demo: { base: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
-
-const titles = (page: Page) =>
-  page
-    .locator("main [role=row]")
-    .evaluateAll((items) =>
-      items.map((li) => li.querySelector("[data-cell=title], .line-clamp-2")?.textContent ?? "")
-    )
+const demo = demoPerTest()
 
 test("removes an Entry, and Cmd/Ctrl-Z puts it back after the toast", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

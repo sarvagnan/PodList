@@ -92,10 +92,7 @@ def captured(path, engine, source, speed):
     pcm = base.stereo(path)
     if engine == "samples":
         return pcm
-    # The tap runs before the first sound arrives and after the last one.
-    heard, own = (np.flatnonzero(np.abs(x).max(axis=1) > 1e-5) for x in (pcm, source))
-    lead = np.zeros((round(own[0] / speed), 2))
-    return np.concatenate((lead, pcm[heard[0] : heard[-1] + 1]))
+    return speech.trimmed(pcm, source, speed, source_threshold=1e-5)
 
 
 def measure(job):

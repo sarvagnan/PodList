@@ -91,10 +91,9 @@ use axum::extract::Query;
 use podlist_core::domain::types::View;
 use serde_json::Value as Data;
 
-fn validate(input: &ViewQueryInput, size: i64) -> Result<()> {
+fn validate(input: &ViewQueryInput) -> Result<()> {
     let filter = &input.filter;
-    if !(1..=200).contains(&size)
-        || input.limit.is_some_and(|n| n < 1)
+    if input.limit.is_some_and(|n| n < 1)
         || filter.text.as_ref().is_some_and(|q| {
             q.is_empty() || q.encode_utf16().count() > 1024 || q.split_whitespace().count() > 32
         })
@@ -120,7 +119,7 @@ fn input(v: &View) -> ViewQueryInput {
     }
 }
 fn count(db: &Connection, v: &ViewQueryInput, now: i64, all_subscribed: bool) -> Result<i64> {
-    validate(v, 100)?;
+    validate(v)?;
     let q = view_query::compile_count(
         v,
         now,
@@ -141,7 +140,7 @@ fn all(db: &Connection) -> Result<bool> {
     )?)
 }
 pub async fn counts(State(app): State<Shared>) -> Result<Response> {
-    run(app, |s| {
+    query(app, |s| {
         let tx = s.db.transaction()?;
         db::refresh(&tx, &mut s.state, &mut s.data_version)?;
         let now = now_ms();
@@ -240,7 +239,7 @@ async fn page(
         let input = selection.ok_or_else(invalid_query)?;
         return offset_page(app, input, size, offset).await;
     }
-    run(app, move |s| {
+    query(app, move |s| {
         let tx = s.db.transaction()?;
         if let Some(id) = kind.strip_prefix("view:") {
             db::refresh(&tx, &mut s.state, &mut s.data_version)?;
@@ -406,13 +405,9 @@ async fn offset_page(
     let read = async {
         let _permit = READS.acquire().await.map_err(internal)?;
         let shared = app.clone();
-        let (db, announcements, cached) = query(app.clone(), |s| {
+        let (db, cached) = query(app.clone(), |s| {
             let path = s.db.path().ok_or_else(|| internal("no database path"))?;
-            Ok((
-                db::open_read_only(path)?,
-                s.announcements.clone(),
-                s.page_total.clone(),
-            ))
+            Ok((db::open_read_only(path)?, s.page_total.clone()))
         })
         .await?;
         let _interrupt = Interrupt(db.get_interrupt_handle());
@@ -444,7 +439,7 @@ async fn offset_page(
                 "total": total,
                 "continuation": null,
                 "offset": offset,
-                "cursors": announcements.visible(rev)
+                "cursors": rev
             }))
             .into_response())
         })
@@ -467,7 +462,7 @@ fn rows_at(
     offset: i64,
     known: Option<i64>,
 ) -> Result<(i64, Vec<Data>)> {
-    validate(input, size)?;
+    validate(input)?;
     let query = view_query::compile_page_ids(
         input,
         now,
@@ -545,7 +540,7 @@ fn detail(r: &rusqlite::Row) -> rusqlite::Result<Data> {
     }))
 }
 pub async fn subscription(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response> {
-    run(app, move |s| {
+    query(app, move |s| {
         Ok(Json(
             s.db.query_row(SINGLE, [id], detail)
                 .optional()?
@@ -561,7 +556,7 @@ pub async fn summaries(
     Json(v): Json<Data>,
 ) -> Result<Response> {
     let body: Data = decode("summaries", v)?;
-    run(app, move |s| {
+    query(app, move |s| {
         let sql =
             "SELECT e.id, e.title, s.title, e.duration, e.artwork_url AS artwork_url, s.artwork_url
             AS podcast_artwork_url, e.subscription_id FROM episode e JOIN subscription s ON
@@ -609,7 +604,7 @@ fn artwork(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<String>> {
 }
 
 pub(super) async fn episode(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response> {
-    run(app, move |s| load_episode(&s.db, id)).await
+    query(app, move |s| load_episode(&s.db, id)).await
 }
 
 fn load_episode(db: &Connection, id: String) -> Result<Response> {
@@ -646,57 +641,7 @@ fn load_episode(db: &Connection, id: String) -> Result<Response> {
     Ok(Json(item).into_response())
 }
 
-// Read both ends of the episode index with explicit limits. When all
-// episodes belong to one show, SQLite can count the whole index and match plays
-// by episode ID alone. The join still excludes state for missing episodes.
-// If retained plays outnumber the page's episodes, probe by episode instead.
-// With multiple shows, grouping plays costs an extra table lookup and sort,
-// so switch to probes sooner (the measured crossover is about one third).
-const LIST: &str = "WITH page AS (
-  SELECT id FROM subscription WHERE unsubscribed_at IS NULL
-  ORDER BY title COLLATE NOCASE, id LIMIT ? OFFSET ?
-), only_show AS MATERIALIZED (
-  SELECT id FROM (SELECT subscription_id AS id FROM episode ORDER BY subscription_id LIMIT 1)
-  WHERE id = (SELECT subscription_id FROM episode ORDER BY subscription_id DESC LIMIT 1)
-), counts AS MATERIALIZED (
-  SELECT p.id, CASE WHEN p.id = (SELECT id FROM only_show)
-    THEN (SELECT count(*) FROM episode)
-    ELSE (SELECT count(*) FROM episode WHERE subscription_id = p.id)
-  END AS episodes
-  FROM page p
-), sparse_played AS MATERIALIZED (
-  SELECT e.subscription_id, count(*) AS played
-  FROM episode_state st INDEXED BY episode_state_played
-  CROSS JOIN episode e ON e.id = st.episode_id
-  WHERE st.played_at IS NOT NULL
-  GROUP BY e.subscription_id
-)
-SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
-  s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
-  s.played_threshold AS playedThreshold, s.playback_settings AS playbackSettings,
-  c.episodes, c.episodes - CASE
-    WHEN c.episodes = 0 THEN 0
-    WHEN EXISTS (
-      SELECT 1 FROM episode_state INDEXED BY episode_state_played
-      WHERE played_at IS NOT NULL LIMIT 1 OFFSET (
-        SELECT coalesce(sum(episodes), 0) /
-          CASE WHEN EXISTS (SELECT 1 FROM only_show) THEN 1 ELSE 3 END
-        FROM counts
-      )
-    ) THEN (
-      SELECT count(*) FROM episode e
-      CROSS JOIN episode_state st INDEXED BY episode_state_played ON st.episode_id = e.id
-      WHERE e.subscription_id = s.id AND st.played_at IS NOT NULL
-    )
-    WHEN c.id = (SELECT id FROM only_show) THEN (
-      SELECT count(*) FROM episode_state st INDEXED BY episode_state_played
-      CROSS JOIN episode e ON e.id = st.episode_id
-      WHERE st.played_at IS NOT NULL
-    )
-    ELSE coalesce((SELECT played FROM sparse_played WHERE subscription_id = s.id), 0)
-  END AS unplayed
-FROM counts c JOIN subscription s ON s.id = c.id
-ORDER BY s.title COLLATE NOCASE, s.id";
+const LIST: &str = include_str!("../../server/src/subscriptions.sql");
 
 const SINGLE: &str = "SELECT s.id, s.feed_url AS feedUrl, s.title, s.author, s.description,
   s.artwork_url AS artworkUrl, s.unsubscribed_at IS NULL AS subscribed,
@@ -919,5 +864,29 @@ mod tests {
             let body = json!({"filter": {}, "sort": "publishedDesc", "limit": null, "offset": bad});
             assert_eq!(read(body).await.unwrap_err(), StatusCode::BAD_REQUEST);
         }
+
+        // One feed moves an episode to the front while the rest of the sweep
+        // is still running. The same row at the next offset must signal a new list.
+        let page = |offset: i64| {
+            json!({
+                "filter": {}, "sort": "publishedDesc", "limit": null,
+                "pageSize": 1, "offset": offset
+            })
+        };
+        let first = read(page(0)).await.unwrap();
+        let sweep = {
+            let s = app.lock().unwrap();
+            let sweep = s.announcements.begin(&s.db).unwrap();
+            s.db.execute("UPDATE episode SET published=1000 WHERE id='ep-001'", [])
+                .unwrap();
+            sweep
+        };
+        let second = read(page(1)).await.unwrap();
+        assert_eq!(first["items"][0]["id"], second["items"][0]["id"]);
+        assert_ne!(first["cursors"]["library"], second["cursors"]["library"]);
+        drop(sweep);
+        let restarted = read(page(0)).await.unwrap();
+        assert_eq!(restarted["items"][0]["id"], "ep-001");
+        assert_eq!(restarted["cursors"], second["cursors"]);
     }
 }

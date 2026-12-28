@@ -379,13 +379,16 @@ func refreshAllExcludesMissingPodcastsButKeepsPublisherFailures(otherFails: Bool
 
     #expect(try await db.getMeta("serverProtocolVersion") == "7")
     #expect(await editing.edit([change], name: "Feed Check Interval") == false)
+    #expect(editing.error == "Update the PodList server to save this change.")
     #expect(try await db.outbox().isEmpty)
     #expect(try await db.feedRefreshMinutes() == FeedRefreshInterval.defaultMinutes)
 
     await transport.setHealth(#"{"status":"ok","protocolVersion":8}"#)
     #expect(await editing.edit([change], name: "Feed Check Interval"))
+    #expect(editing.error == nil)
     #expect(try await db.outbox().map(\.change) == [change])
     #expect(try await db.feedRefreshMinutes() == 60)
+    #expect(try await db.loadState().feedRefreshMinutes == 60)
     #expect(try await db.getMeta("serverProtocolVersion") == "8")
     #expect(Array(await transport.paths.dropFirst(initialRequests)) == ["/api/health", "/api/health"])
 }
@@ -470,29 +473,6 @@ func refreshAllExcludesMissingPodcastsButKeepsPublisherFailures(otherFails: Bool
     #expect(app.syncError == nil)
     #expect(try await db.outbox().isEmpty)
     #expect(try await db.loadState().trash?.contains { $0.playlist.id == id } == false)
-    app.disconnect()
-}
-
-@MainActor @Test func checkFeedsSavesAfterThePairedServerUpdatesAndIsRefusedWhileItHasnt() async throws {
-    let db = try LocalDatabase(path: ":memory:")
-    let transport = FakeTransport()
-    await transport.setHealth(#"{"status":"ok","protocolVersion":7}"#)
-    let app = ApplicationModel(store: MemoryConnectionStore(), automaticSync: false, databaseFactory: { _ in db }, transportFactory: { _ in transport })
-    app.serverInput = "https://example.com"
-    await app.connect()
-    let editing = try #require(app.editing)
-    #expect(try await db.getMeta("serverProtocolVersion") == "7")
-    // The server hasn't been updated: the save is refused with the existing message.
-    #expect(await editing.edit([.setFeedRefreshInterval(minutes: 60)], name: "Check Feeds") == false)
-    #expect(editing.error == "Update the PodList server to save this change.")
-    #expect(try await db.outbox().isEmpty)
-    // The server moved to v8 after pairing; the stale stored version is refreshed before refusing.
-    await transport.setHealth(#"{"status":"ok","protocolVersion":8}"#)
-    #expect(await editing.edit([.setFeedRefreshInterval(minutes: 60)], name: "Check Feeds"))
-    #expect(editing.error == nil)
-    #expect(try await db.getMeta("serverProtocolVersion") == "8")
-    #expect(try await db.outbox().map(\.change) == [.setFeedRefreshInterval(minutes: 60)])
-    #expect(try await db.loadState().feedRefreshMinutes == 60)
     app.disconnect()
 }
 

@@ -164,9 +164,12 @@ func randomizedStoreMatchesViewRulesAndPlaylistSearch(seed: UInt64) async throws
     #expect(try await store.selectionSummary(nil, in: list, generation: 7).value == .init(count: 3, duration: 50, knownLengths: 2, available: 3, starred: 0, played: 0))
     #expect(try await store.detail(a.id).value?.episode.description == "Show notes")
     #expect(try await store.chapters(for: a.id, generation: 7).value.isEmpty)
-    #expect(try await store.nextTitle(prefix: "a", after: nil, in: list, generation: 7).value == 0)
-    #expect(try await store.nextTitle(prefix: "A", after: 0, in: list, generation: 7).value == 2)
-    #expect(try await store.nextTitle(prefix: "a", after: 2, in: list, generation: 7).value == 0)
+    #expect(try await store.nextTitle(prefix: "a", fallback: "a", after: nil,
+                                      rowIDs: order.value, list: list, generation: 7).value?.position == 0)
+    #expect(try await store.nextTitle(prefix: "A", fallback: "A", after: 0,
+                                      rowIDs: order.value, list: list, generation: 7).value?.position == 2)
+    #expect(try await store.nextTitle(prefix: "a", fallback: "a", after: 2,
+                                      rowIDs: order.value, list: list, generation: 7).value?.position == 0)
 
     var cache = EpisodeSummaryCache()
     cache.pin([a.id, b.id], for: .visible)
@@ -252,8 +255,9 @@ func pendingProgressOnlyCollectsSmallCandidateSets(entries: Int) async throws {
     try await db.ensureState()
     let store = db.episodeStore
     let list = EpisodeListQuery.view(.init(id: "v", name: "View", filter: .init(), sort: .publishedDesc, limit: 1), now: 0)
-    let initial = try await store.snapshotAndSubscribe(list, firstScreenSize: 1, generation: 1)
-    var updates = initial.subscription.updates.makeAsyncIterator()
+    let subscribed = await db.subscribeToLibraryChanges()
+    let initial = try await store.firstScreen(list, size: 1, generation: 1)
+    var updates = subscribed.updates.makeAsyncIterator()
     let e = episode(1)
     try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [e])
     #expect(await updates.next() != nil)
@@ -262,7 +266,7 @@ func pendingProgressOnlyCollectsSmallCandidateSets(entries: Int) async throws {
     var changed = e
     changed.description = "Only the notes changed"
     try await db.upsertLibrary(subscriptions: [subscription(0)], episodes: [changed], cursor: 2, catalogueComplete: true)
-    let batch = await db.libraryChanges(since: initial.snapshot.revision)
+    let batch = await db.libraryChanges(since: initial.revision)
     guard case let .changes(through: latest, changes) = batch else { Issue.record("Expected the committed changes"); return }
     #expect(changes.count == 3)
     #expect(changes[0].insertedEpisodes == [inserted.rowID])
@@ -270,8 +274,8 @@ func pendingProgressOnlyCollectsSmallCandidateSets(entries: Int) async throws {
     #expect(changes[1].insertedEpisodes.isEmpty && changes[1].updatedEpisodes.isEmpty && changes[1].subscriptions.isEmpty)
     #expect(changes[2].updatedEpisodes == [inserted.rowID])
     #expect(changes[2].catalogueComplete)
-    #expect(!initial.snapshot.isCurrent(generation: 1, since: latest))
-    #expect(!initial.snapshot.isCurrent(generation: 2, since: initial.snapshot.revision))
+    #expect(!initial.isCurrent(generation: 1, since: latest))
+    #expect(!initial.isCurrent(generation: 2, since: initial.revision))
 
     let invalid = episode(2, subscription: 8)
     await #expect(throws: DatabaseFailure.self) {
@@ -452,4 +456,61 @@ func singleWriterAndExternalCommitWakeAndResetSubscriber() async throws {
     #expect(plan.batches.flatMap(\.episodes).map(\.id) == ["e1"])
     try await db.record(.reportPosition(playlistId: defaultPlaylistId, episodeId: "e1", position: 10, listenedAt: 3), at: 3)
     #expect(try await db.downloadScope(since: scope.revision).subscriptions == [])
+}
+
+@Test func historyShowsTheLatest500WhileRewindUsesEveryFinishInTheLast30Days() async throws {
+    let db = try LocalDatabase(path: ":memory:", standalone: true)
+    var state = State.initial()
+    let id = state.activePlaylistId
+    state.playlists[0].clearOnPlayed = true
+    state.playlists[0].entries = (0..<502).map { Entry(episodeId: "e\($0)", position: 0, positionAt: 0) }
+    state.playlists[0].cursor = "e0"
+    state.playlists[0].timeline = [.init(at: 1, episodeId: "e0", position: 5)]
+    try await db.saveState(state)
+    let changes = state.playlists[0].entries.map { Change.finishEntry(episodeId: $0.episodeId, playlistId: id) }
+    let now = TimelineRules.retentionMillis + 1
+    try await db.recordAll(changes, at: now)
+    let store = db.episodeStore
+    #expect(try await store.count(.history(id), generation: 0).value == 500)
+    let rows = try await store.rows(.history(id), range: 0..<502, generation: 0).value
+    #expect(rows.map(\.id) == (2..<502).map { "e\($0)" })
+    let edge = try await store.summaries(.history(id), rowIDs: [499, 500], generation: 0).value
+    #expect(edge.map(\.id) == ["e2"])
+    let rewind = try await store.rewind(playlistID: id, target: 1, now: now).value
+    #expect(rewind?.preview.unplayed.count == 502)
+    #expect(rewind?.preview.restored == state.playlists[0].entries.map(\.episodeId))
+    try await db.record(.rewind(playlistId: id, to: 1), at: now)
+    let after = try await db.loadState()
+    #expect(after.episodeStates.isEmpty)
+    #expect(after.playlists[0].rewindHistory == true)
+    #expect(after.playlists[0].entries.map(\.episodeId) == state.playlists[0].entries.map(\.episodeId))
+}
+
+@Test func undoRewindRestoresRepeatedFinishesInOrderAtTheirOriginalTimes() async throws {
+    let db = try LocalDatabase(path: ":memory:")
+    try await db.setMeta("serverProtocolVersion", "14")
+    var state = State.initial()
+    let id = state.activePlaylistId
+    state.playlists[0].entries = ["z", "a"].map { Entry(episodeId: $0, position: 0, positionAt: 0) }
+    state.playlists[0].timeline = [.init(at: 1, episodeId: "z", position: 5)]
+    try await db.saveState(state)
+    try await db.record(.finishEntry(episodeId: "z", playlistId: id), at: 2)
+    try await db.record(.finishEntry(episodeId: "a", playlistId: id), at: 3)
+    try await db.record(.addEntry(playlistId: id, episodeId: "z", placement: .last), at: 4)
+    try await db.record(.finishEntry(episodeId: "z", playlistId: id), at: 5)
+    try await db.record(.markPlayed(episodeId: "a", source: .user), at: 6)
+    let before = try await db.loadState()
+    let undo = try await db.reversibleEdit(at: 7) { _ in [.rewind(playlistId: id, to: 1)] }
+    let redo = try await db.reverseEdit(undo, at: 8)
+    let restored = try await db.loadState()
+    #expect(restored.playlists[0].history == before.playlists[0].history)
+    #expect(restored.playlists[0].entries.isEmpty)
+    #expect(restored.episodeStates == before.episodeStates)
+    let finishes = try await db.outbox().dropFirst(6).compactMap { operation -> Int64? in
+        if case .finishEntry = operation.change { return operation.recordedAt }
+        return nil
+    }
+    #expect(finishes == [2, 3, 5])
+    _ = try await db.reverseEdit(redo.inverse, at: 9)
+    #expect(try await db.loadState().playlists[0].history.isEmpty)
 }

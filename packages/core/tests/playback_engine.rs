@@ -1,4 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "audio_fixtures/pcm.rs"]
+mod pcm;
+
 use podlist_core::domain::types::{Chapter, EnhanceSpeech, ResolvedAudioSettings, TrimSilence};
 use podlist_core::playback::{
     AudioDecoder, AudioInput, AudioTrack, PlaybackCommand, PlaybackEngine, PlaybackEvent,
@@ -10,27 +13,8 @@ use std::time::{Duration, Instant};
 /// Build a valid 16-bit PCM stereo WAV containing a 440 Hz sine tone.
 fn synth_wav(sample_rate: u32, duration_secs: f32) -> Vec<u8> {
     let frames = (sample_rate as f32 * duration_secs) as u32;
-    let channels: u16 = 2;
-    let bits_per_sample: u16 = 16;
-    let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample) / 8;
-    let block_align = channels * bits_per_sample / 8;
-    let data_bytes = frames * u32::from(block_align);
-
-    let mut out = Vec::with_capacity((44 + data_bytes) as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&bits_per_sample.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-
+    let mut out = Vec::new();
+    pcm::write_header(&mut out, sample_rate, 2, frames * 4);
     for i in 0..frames {
         let t = i as f32 / sample_rate as f32;
         let sample = ((TAU * 440.0 * t).sin() * 0.25 * i16::MAX as f32) as i16;
@@ -112,11 +96,11 @@ fn symphonia_decoder_decodes_seeks_and_applies_podlist_dsp() {
     assert!((seeked - 1.5).abs() < 0.1, "seek landed at {seeked}");
 }
 
-#[test]
-fn playback_engine_headless_play_seek_chapter_speed_sleep_pause() {
+fn play_chapters(
+    chapters: &[(f64, &str)],
+) -> (PlaybackEngine, async_channel::Receiver<PlaybackEvent>) {
     let wav = synth_wav(44_100, 4.0);
     let (engine, events) = PlaybackEngine::spawn_headless(true);
-
     engine.send(PlaybackCommand::Load(Box::new(AudioTrack {
         episode_id: "ep-1".into(),
         playlist_id: "default".into(),
@@ -132,23 +116,23 @@ fn playback_engine_headless_play_seek_chapter_speed_sleep_pause() {
         speed: 1.0,
         skip_outro: 0.,
         audio_settings: default_audio(),
-        chapters: vec![
-            Chapter {
-                start: 0.0,
-                title: "Intro".into(),
+        chapters: chapters
+            .iter()
+            .map(|&(start, title)| Chapter {
+                start,
+                title: title.into(),
                 artwork: None,
                 url: None,
-            },
-            Chapter {
-                start: 2.0,
-                title: "Middle".into(),
-                artwork: None,
-                url: None,
-            },
-        ],
+            })
+            .collect(),
         autoplay: true,
     })));
+    (engine, events)
+}
 
+#[test]
+fn playback_engine_headless_play_seek_chapter_speed_sleep_pause() {
+    let (engine, events) = play_chapters(&[(0.0, "Intro"), (2.0, "Middle")]);
     let wait_until = |pred: &dyn Fn(&PlaybackEvent) -> bool| -> PlaybackEvent {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -185,36 +169,7 @@ fn playback_engine_headless_play_seek_chapter_speed_sleep_pause() {
 
 #[test]
 fn playback_engine_sleeps_at_the_end_of_the_playing_chapter() {
-    let wav = synth_wav(44_100, 4.0);
-    let (engine, events) = PlaybackEngine::spawn_headless(true);
-    let chapter = |start: f64, title: &str| Chapter {
-        start,
-        title: title.into(),
-        artwork: None,
-        url: None,
-    };
-    engine.send(PlaybackCommand::Load(Box::new(AudioTrack {
-        episode_id: "ep-1".into(),
-        playlist_id: "default".into(),
-        title: "Test Episode".into(),
-        podcast: "Test Podcast".into(),
-        artwork_url: String::new(),
-        input: AudioInput::Memory {
-            bytes: wav,
-            hint: Some("wav".into()),
-        },
-        start_position: 0.0,
-        duration_hint: None,
-        speed: 1.0,
-        skip_outro: 0.,
-        audio_settings: default_audio(),
-        chapters: vec![
-            chapter(0.0, "Intro"),
-            chapter(1.5, "Middle"),
-            chapter(3.0, "End"),
-        ],
-        autoplay: true,
-    })));
+    let (engine, events) = play_chapters(&[(0.0, "Intro"), (1.5, "Middle"), (3.0, "End")]);
     let wait_until = |pred: &dyn Fn(&PlaybackEvent) -> bool| -> PlaybackEvent {
         let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {

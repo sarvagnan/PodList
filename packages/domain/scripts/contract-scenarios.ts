@@ -29,6 +29,36 @@ const rule = (deviceId: string, mode: string) => ({
 
 export const contractScenarios: ReadonlyArray<Scenario> = [
   {
+    name: "rewind-across-history-limit",
+    description:
+      "A v13 snapshot contains 500 finishes. FinishEntry keeps the oldest successor and Playback fact available for Rewind on day 30.",
+    setup: [
+      add("A"),
+      add("B"),
+      add("C"),
+      report(42, 0),
+      step(
+        { _tag: "MarkPlayed", episodeId: "A", source: { _tag: "Playback", playlistId: "default" } },
+        1
+      ),
+      step({ _tag: "SetClearOnPlayed", playlistId: "default", clearOnPlayed: false }),
+      ...Array.from({ length: 499 }, (_, i) =>
+        step(
+          {
+            _tag: "MarkPlayed",
+            episodeId: "B",
+            source: { _tag: "Playback", playlistId: "default" }
+          },
+          i + 2
+        )
+      )
+    ],
+    changes: [
+      step({ _tag: "FinishEntry", episodeId: "C", playlistId: "default" }, 30 * 1440),
+      step({ _tag: "Rewind", playlistId: "default", to: 0 }, 30 * 1440, "mac")
+    ]
+  },
+  {
     name: "all-new-activation-per-device",
     description:
       "All New keeps its activation time for cap edits, clears it on Stream or Entries, and starts again on re-entry. Arrival order wins over recording time, Devices are independent and duplicate delivery does nothing.",

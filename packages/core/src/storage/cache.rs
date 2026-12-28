@@ -19,14 +19,7 @@ pub fn default_data_dir() -> PathBuf {
 }
 
 fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    hex
+    format!("{:x}", Sha256::digest(input.as_bytes()))
 }
 
 /// Content-addressed disk cache for downloaded podcast/episode artwork images.

@@ -9,6 +9,10 @@ import { useCallback, useEffect, useMemo, useRef } from "react"
 import { entryEpisodesAtom } from "../../app/data.ts"
 import { useAppState, useCanEdit, useLibraryReady, useNowPlayingValue } from "../../app/hooks.ts"
 import { playbackAtom, recordAtom } from "../../app/runtime.ts"
+import {
+  EpisodePanelContent,
+  focusEpisodeRow
+} from "../../components/episodes/EpisodePanelContent.tsx"
 import { EpisodeDetail } from "../../components/episodes/EpisodeDetail.tsx"
 import { episodeToggleCommands } from "../../components/episodes/episodeSwipeCommands.ts"
 import { PodcastLink } from "../../components/episodes/PodcastLink.tsx"
@@ -25,6 +29,7 @@ import {
   type EntryScroller,
   VirtualSortableList
 } from "../../components/lists/VirtualSortableList.tsx"
+import { moveCommands } from "../../components/playlists/moveCommands.ts"
 import { PlaylistHistory, PlaylistTimeline } from "../../components/playlists/PlaylistHistory.tsx"
 import { Artwork } from "../../components/shell/Artwork.tsx"
 import { PageHeader } from "../../components/shell/PageHeader.tsx"
@@ -195,10 +200,7 @@ function PlaylistDetail() {
     }
   })
   const closePanel = () => {
-    const shown = selected
-    void navigate({ search: {} }).then(() =>
-      document.querySelector<HTMLElement>(`[data-episode-title="${shown}"]`)?.focus()
-    )
+    void navigate({ search: {} }).then(() => focusEpisodeRow(selected))
   }
   const onEscape = useRef(() => {})
   onEscape.current = () => {
@@ -305,19 +307,9 @@ function PlaylistDetail() {
       aria-label="Episode"
       className="sticky top-0 max-h-dvh self-start overflow-y-auto border-l pt-2 pr-4 pb-28"
     >
-      {selected && (
-        <div className="flex justify-end px-3">
-          <button
-            type="button"
-            aria-label="Close Episode"
-            onClick={closePanel}
-            className="grid size-10 place-items-center rounded-full text-muted-foreground hover:bg-secondary active:bg-input"
-          >
-            <X aria-hidden="true" className="size-5" />
-          </button>
-        </div>
-      )}
-      {panelEpisode ? (
+      {selected ? (
+        <EpisodePanelContent episodeId={selected} summary={undefined} onClose={closePanel} />
+      ) : panelEpisode ? (
         <EpisodeDetail episodeId={panelEpisode} />
       ) : (
         <div className="p-5">
@@ -504,7 +496,6 @@ function PlaylistDetail() {
                 const commands = (): ReadonlyArray<RowCommand> => {
                   const latestEntries = entriesRef.current
                   const latestIndex = entryIndexByIdRef.current.get(entry.episodeId) ?? index
-                  const latestLast = latestEntries[latestEntries.length - 1]?.episodeId ?? null
                   return [
                     ...(livePlaying
                       ? [{ label: "Pause", run: () => control({ _tag: "toggle" }) }]
@@ -514,41 +505,9 @@ function PlaylistDetail() {
                             { label: "Play from here", run: playFromHere }
                           ]
                         : [{ label: "Play from here", swipe: "play" as const, run: playFromHere }]),
-                    // Every move a drag makes, without a drag (AX-04).
-                    ...(latestIndex > 0
-                      ? [
-                          {
-                            label: "Move to top",
-                            run: () => moveEntryRef.current(entry.episodeId, null, true)
-                          },
-                          {
-                            label: "Move up",
-                            run: () =>
-                              moveEntryRef.current(
-                                entry.episodeId,
-                                latestEntries[latestIndex - 2]?.episodeId ?? null,
-                                true
-                              )
-                          }
-                        ]
-                      : []),
-                    ...(latestIndex >= 0 && latestIndex < latestEntries.length - 1
-                      ? [
-                          {
-                            label: "Move down",
-                            run: () =>
-                              moveEntryRef.current(
-                                entry.episodeId,
-                                latestEntries[latestIndex + 1]?.episodeId ?? null,
-                                true
-                              )
-                          },
-                          {
-                            label: "Move to bottom",
-                            run: () => moveEntryRef.current(entry.episodeId, latestLast, true)
-                          }
-                        ]
-                      : []),
+                    ...moveCommands(latestEntries, latestIndex, (after) =>
+                      moveEntryRef.current(entry.episodeId, after, true)
+                    ),
                     { separator: true },
                     ...episodeToggleCommands(entry.episodeId, starred, played, act),
                     { separator: true },

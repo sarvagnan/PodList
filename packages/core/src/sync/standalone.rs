@@ -240,6 +240,15 @@ fn read_feed(url: &str, known: Option<FeedValidators>) -> Result<Answer, Standal
     })
 }
 
+/// Read a feed for Add Podcasts without subscribing or saving validators.
+#[cfg(feature = "desktop")]
+pub(crate) fn preview_feed(raw: &str) -> Result<ParsedFeed, StandaloneError> {
+    let url = validate_feed_url(raw)?;
+    read_feed(url.as_str(), None)?
+        .feed
+        .ok_or_else(|| StandaloneError::Network("Missing feed".into()))
+}
+
 fn last_check(db: &LocalDatabase, id: &str) -> Result<FeedPollRecord, StorageError> {
     Ok(db.get_feed_poll(id)?.unwrap_or(FeedPollRecord {
         subscription_id: id.to_string(),

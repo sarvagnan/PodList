@@ -25,6 +25,26 @@ pub(super) struct PlaybackDetail {
     pub playback_settings: PlaybackSettingsOverride,
 }
 
+impl PlaybackDetail {
+    fn with_note_chapters(mut self) -> Self {
+        if self.chapters.is_empty() && self.description.contains(':') {
+            use crate::domain::show_notes::{plain_show_notes, timestamps};
+            self.chapters = timestamps(&plain_show_notes(&self.description), self.duration)
+                .into_iter()
+                .filter_map(|m| {
+                    Some(Chapter {
+                        start: m.seconds as f64,
+                        title: m.title?,
+                        url: None,
+                        artwork: None,
+                    })
+                })
+                .collect();
+        }
+        self
+    }
+}
+
 impl From<EpisodeDetail> for PlaybackDetail {
     fn from(detail: EpisodeDetail) -> Self {
         let e = detail.episode;
@@ -41,6 +61,7 @@ impl From<EpisodeDetail> for PlaybackDetail {
             played_threshold: detail.played_threshold,
             playback_settings: detail.playback_settings,
         }
+        .with_note_chapters()
     }
 }
 
@@ -58,15 +79,12 @@ pub(super) fn fetch(transport: &impl SyncTransport, id: &str) -> Option<Playback
         .ok()?;
     let track: PlaybackDetail = serde_json::from_str(&text).ok()?;
     let url = url::Url::parse(&track.audio_url).ok()?;
-    (track.id == id && matches!(url.scheme(), "https" | "http")).then_some(track)
+    (track.id == id && matches!(url.scheme(), "https" | "http")).then(|| track.with_note_chapters())
 }
 
 impl SessionActor {
     pub(super) fn has_entry(&self, playlist: &str, episode: &str) -> bool {
-        self.state
-            .playlists
-            .iter()
-            .any(|p| p.id == playlist && p.entries.iter().any(|e| e.episode_id == episode))
+        self.entry(playlist, episode).is_some()
     }
 
     /// What playing an Episode needs, from the replica or as the server last sent it.

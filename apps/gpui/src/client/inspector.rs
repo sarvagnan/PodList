@@ -39,8 +39,8 @@ impl Client {
             .overflow_y_scroll()
             .pt_2()
             .pb_6();
-        if let Some(t) = self.docked().cloned() {
-            return body.child(self.docked_editor(&t, cx));
+        if let Some(t) = self.docked() {
+            return body.child(self.docked_editor(t, cx));
         }
         if self.multi.is_batch() || self.menu {
             return body.child(self.batch_panel(cx));
@@ -67,25 +67,9 @@ impl Client {
         };
         let id = r.id.clone();
         let list = self.playlist().to_owned();
-        let playing =
-            self.player.id == id && self.plays() && (list.is_empty() || self.player.key == list);
-        let (download_icon, download_label, download_caption, operation) = match r.download.as_str()
-        {
-            "stored" => (
-                "circle-check",
-                "Remove download",
-                "Remove",
-                "removeDownload",
-            ),
-            "queued" | "transferring" => (
-                "loader-circle",
-                "Cancel download",
-                "Cancel",
-                "removeDownload",
-            ),
-            "failed" => ("refresh-cw", "Retry download", "Retry", "download"),
-            _ => ("download", "Download", "Download", "download"),
-        };
+        let playing = self.matches_player(&id) && self.plays();
+        let (download_icon, download_label, download_caption, operation) =
+            ui::download_action(&r.download);
         let send_on = |op: &'static str, value: &str, n: f64| {
             let (id, value) = (id.clone(), value.to_owned());
             move |_: &ClickEvent, _: &mut Window, _: &mut App| send(op, &id, &value, n)
@@ -327,7 +311,7 @@ impl Client {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Show notes"),
             )
-            .child(self.notes_body(self.shown_notes()));
+            .child(self.notes_body(self.shown_notes(), &r.id, r.duration));
         // Browsing: the Episode replaced the target Playlist; Close returns it.
         body.when(
             (list.is_empty() || !self.three_pane()) && self.opened,
@@ -358,15 +342,7 @@ impl Client {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         selected.apply(op, &target, None);
                         if op == "remove" {
-                            let n = selected.rows_count();
-                            this.show_toast(
-                                if n == 1 {
-                                    "Removed 1 Entry".into()
-                                } else {
-                                    format!("Removed {n} Entries")
-                                },
-                                true,
-                            );
+                            this.removed_toast(selected.rows.count());
                         }
                         this.multi = Selection::default();
                         this.menu = false;
@@ -375,7 +351,7 @@ impl Client {
                     }))
             };
         let pair = |a: Stateful<Div>, b: Stateful<Div>| line().flex_wrap().child(a).child(b);
-        let count = batch.rows_count();
+        let count = batch.rows.count();
         let mut panel = div()
             .id("episode-actions")
             .flex()

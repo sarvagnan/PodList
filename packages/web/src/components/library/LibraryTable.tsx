@@ -30,7 +30,6 @@ const byName = (a: SubscriptionSummary, b: SubscriptionSummary) =>
 export function LibraryTable({
   subscriptions,
   canEdit,
-  wide,
   defaultSpeed,
   commandsFor,
   ticked,
@@ -38,11 +37,10 @@ export function LibraryTable({
   sort,
   setSort,
   showExtras,
-  complete = true
+  complete
 }: {
   readonly subscriptions: ReadonlyArray<SubscriptionSummary>
   readonly canEdit: boolean
-  readonly wide: boolean
   readonly defaultSpeed: number
   readonly commandsFor: (subscription: SubscriptionSummary) => ReadonlyArray<RowCommand>
   readonly ticked: ReadonlySet<string>
@@ -53,7 +51,7 @@ export function LibraryTable({
   /** Speed, when there's room for it beside the podcast's name. */
   readonly showExtras: boolean
   /** Server continuation pages have a global order. Sort only once all rows are here. */
-  readonly complete?: boolean
+  readonly complete: boolean
 }) {
   // Sorted by a column's header, A–Z by name until one is chosen.
   const sorted = useMemo(
@@ -160,7 +158,7 @@ export function LibraryTable({
               return (
                 <RowMenu
                   canEdit={canEdit}
-                  wide={wide}
+                  wide
                   key={s.id}
                   commands={commandsFor(s)}
                   link={`/library/${s.id}`}

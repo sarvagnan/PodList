@@ -33,7 +33,11 @@ object EpisodeActions {
             // A playback mark with an Entry in its source would append another finish.
             if (source != null && before.playlists.any { it.id == source.playlistId && it.entries.any { e -> e.episodeId == id } })
                 add(Change.RemoveEntry(source.playlistId, id))
-            add(if (played == null) Change.MarkUnplayed(id) else Change.MarkPlayed(id, played.source, played.at))
+            add(when {
+                played == null -> Change.MarkUnplayed(id)
+                source != null -> Change.FinishEntry(id, source.playlistId, played.at)
+                else -> Change.MarkPlayed(id, played.source, played.at)
+            })
         }
         before.playlists.forEach { playlist ->
             playlist.entries.forEachIndexed { index, entry -> if (entry.episodeId in ids) {

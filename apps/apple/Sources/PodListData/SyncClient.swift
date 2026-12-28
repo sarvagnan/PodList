@@ -106,8 +106,7 @@ public actor SyncClient {
         measurement = handler
     }
     public func health() async throws -> Health {
-        // Invalidate before the request so failed refreshes cannot leave a stale grant.
-        try await db.setMeta("serverProtocolVersion", String(SyncProtocol.legacyVersion))
+        // Keep the last known version for offline edits. A push still requires a fresh successful check.
         let health: Health = try ProtocolJSON.decode(from: await transport.request(method: "GET", path: "/api/health", body: nil))
         guard health.status == "ok" else { throw SyncResponseFailure() }
         try await db.setMeta("serverProtocolVersion", String(health.protocolVersion))

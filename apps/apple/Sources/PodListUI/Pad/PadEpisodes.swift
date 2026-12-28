@@ -1,5 +1,4 @@
 #if os(iOS)
-import enum PodListDomain.PlaylistPlay
 import SwiftUI
 
 /// The middle column: one View, Playlist, podcast or Search. A pointer or
@@ -18,6 +17,7 @@ struct PadEpisodes: View {
     let playlistPanel: (PhonePlaylistPanel) -> Void
     let editView: (String?, String?) -> Void
     let findEpisodes: () -> Void
+    let showPodcast: (String) -> Void
     let perform: (BrowseEpisodeActions.Item, BrowseEpisode) -> Void
 
     @State private var summary = ""
@@ -66,10 +66,13 @@ struct PadEpisodes: View {
     private var search: some View {
         Group {
             if query.isEmpty {
-                ContentUnavailableView("Search Episodes", systemImage: "magnifyingglass",
-                    description: Text("Find episodes by title, podcast or show notes."))
+                ContentUnavailableView("Search Library", systemImage: "magnifyingglass",
+                    description: Text("Find podcasts by name and episodes by title, podcast or show notes."))
             } else {
-                rows(.search)
+                VStack(spacing: 0) {
+                    PhonePodcastMatches(sections: sections, query: query, open: showPodcast)
+                    rows(.search)
+                }
             }
         }
         .navigationTitle(PhoneTab.search.rawValue)
@@ -166,7 +169,7 @@ struct PadEpisodes: View {
 
     private func emptyPlaylist(_ id: String) -> some View {
         VStack {
-            playlistHeader(id).padding()
+            CompactPlaylistHeader(app: app, id: id).padding()
             ContentUnavailableView {
                 Label("Empty Playlist", systemImage: "music.note.list")
             } description: {
@@ -200,7 +203,7 @@ struct PadEpisodes: View {
                     }
                 }
                 if case let .playlist(id) = destination {
-                    playlistHeader(id)
+                    CompactPlaylistHeader(app: app, id: id)
                     entries(id)
                 } else {
                     ForEach(list.episodes) { row($0, playlistID: nil) }
@@ -224,7 +227,7 @@ struct PadEpisodes: View {
 
     private func entries(_ id: String) -> some View {
         ForEach(list.episodes) { row($0, playlistID: id) }
-            .onMove { offsets, target in reorder(offsets, to: target, playlistID: id) }
+            .onMove { offsets, target in list.reorder(offsets, to: target, playlistID: id, app: app) }
             .dropDestination(for: PadEpisodeDrag.self) { drops, index in
                 _ = insert(drops, at: index, playlistID: id)
             }
@@ -235,23 +238,6 @@ struct PadEpisodes: View {
                       batch: batch(for: episode), drag: drag(for: episode, playlistID: playlistID)) { action in
             searchPresented = false
             perform(action, episode)
-        }
-    }
-
-    @ViewBuilder private func playlistHeader(_ id: String) -> some View {
-        if let library = app.library, let playlist = library.playlist(id) {
-            HStack {
-                if library.state.activePlaylistId == id {
-                    Label("Active", systemImage: "speaker.wave.2")
-                } else {
-                    Button(playlist.entries.isEmpty ? "Make Active" : "Play This") {
-                        Task { await app.editing?.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                Spacer()
-                if playlist.cursor == nil && !playlist.entries.isEmpty { Text("No current Entry").foregroundStyle(.secondary) }
-            }
         }
     }
 
@@ -272,16 +258,6 @@ struct PadEpisodes: View {
     private func endSelection() {
         editMode = .inactive
         selection = []
-    }
-
-    private func reorder(_ offsets: IndexSet, to boundary: Int, playlistID id: String) {
-        guard let entries = app.library?.playlist(id)?.entries,
-              boundary <= entries.count, offsets.allSatisfy({ list.episodes.indices.contains($0) }) else { return }
-        let moved = Set(offsets.map { list.episodes[$0].id })
-        // The boundary after a partial page is still before the next unloaded Entry.
-        let before = boundary < list.episodes.count ? list.episodes[boundary].id
-            : boundary < entries.count ? entries[boundary].episodeId : nil
-        Task { await app.editing?.move(moved, playlistID: id, before: before) }
     }
 
     /// A drop inserts at the boundary. A drag within the same Playlist moves
@@ -315,28 +291,9 @@ struct PadEpisodeRow: View {
     let batch: [String]?
     let drag: PadEpisodeDrag
     let perform: (BrowseEpisodeActions.Item) -> Void
-    @Environment(\.layoutDirection) private var layout
-    private var playlistPlay: PlaylistPlay { app.playChoices.playlistPlay }
     @Environment(\.editMode) private var editMode
 
-    private struct Input: Equatable {
-        let episode: BrowseEpisode
-        let swipes: EpisodeSwipeSettings
-        let layout: LayoutDirection
-        let playlistPlay: PlaylistPlay
-    }
-
-    private struct Availability: Equatable {
-        let canEdit: Bool
-        let canPlay: Bool
-        let download: EpisodeDownloadAction?
-    }
-
-    @State private var resolved: (Input, BrowseEpisodeActions)?
-
     var body: some View {
-        let input = Input(episode: episode, swipes: swipes, layout: layout, playlistPlay: playlistPlay)
-        let actions = resolved?.0 == input ? resolved?.1 : nil
         HStack(spacing: 4) {
             VStack(alignment: .leading) {
                 CompactEpisodeRow(episode: episode)
@@ -364,81 +321,10 @@ struct PadEpisodeRow: View {
         }
         .frame(minHeight: 56)
         .contentShape(Rectangle())
-        .swipeActions(edge: .leading) { swipeButton(actions?.leading) }
-        .swipeActions(edge: .trailing) { swipeButton(actions?.trailing) }
-        .contextMenu {
-            if let batch { batchActions(batch) } else { actionButtons(actions?.items ?? []); entryActions }
-        }
-        .accessibilityActions { actionButtons(actions?.items ?? []); entryActions }
+        .modifier(EpisodeRowActions(app: app, episode: episode, swipes: swipes, batch: batch, perform: perform))
         .draggable(drag) {
             Label(drag.title, systemImage: drag.ids.count > 1 ? "square.stack" : "waveform")
                 .padding(8).background(.regularMaterial, in: .rect(cornerRadius: 8))
-        }
-        .task(id: input) { await resolve(input) }
-    }
-
-    @ViewBuilder private func batchActions(_ ids: [String]) -> some View {
-        if let editing = app.editing {
-            Section("\(ids.count) Episodes") {
-                Button("Star", systemImage: "star") { Task { await editing.setStar(ids, starred: true) } }
-                Button("Unstar", systemImage: "star.slash") { Task { await editing.setStar(ids, starred: false) } }
-                Button("Mark Played", systemImage: "checkmark.circle") { Task { await editing.markPlayed(ids, played: true) } }
-                Button("Mark Unplayed", systemImage: "circle") { Task { await editing.markPlayed(ids, played: false) } }
-                if let id = episode.playlistID {
-                    Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
-                        Task { await editing.remove(ids, playlistID: id) }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var entryActions: some View {
-        if let id = episode.playlistID, let editing = app.editing, let lookup = app.library?.playlistEntries(id) {
-            if playlistPlay != .keep, app.playback != nil {
-                Button(EpisodeSwipeLabel.playFromHere.title, systemImage: EpisodeSwipeLabel.playFromHere.symbol) {
-                    Task { await editing.playFromHere(playlistID: id, episodeID: episode.id) }
-                }
-            }
-            if lookup.canMove([episode.id], down: false) {
-                Button("Move Up", systemImage: "arrow.up") { Task { await editing.move([episode.id], playlistID: id, down: false) } }
-            }
-            if lookup.canMove([episode.id], down: true) {
-                Button("Move Down", systemImage: "arrow.down") { Task { await editing.move([episode.id], playlistID: id, down: true) } }
-            }
-            Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
-                Task { await editing.remove([episode.id], playlistID: id) }
-            }
-        }
-    }
-
-    private func resolve(_ input: Input) async {
-        let changes = Observations {
-            let commands = PhoneEpisodeCommands(editing: app.editing, playback: app.playback)
-            let download: EpisodeDownloadAction? = commands.canEdit && app.supportsManualDownloads && !input.episode.isPlaceholder
-                ? .primary(for: app.downloadStatus(for: input.episode.id)?.phase) : nil
-            return Availability(canEdit: commands.canEdit, canPlay: commands.canPlay, download: download)
-        }
-        var previous: Availability?
-        for await availability in changes {
-            guard !Task.isCancelled else { return }
-            guard availability != previous else { continue }
-            previous = availability
-            resolved = (input, BrowseEpisodeActions(episode: input.episode, settings: input.swipes, layout: input.layout,
-                canEdit: availability.canEdit, canPlay: availability.canPlay, download: availability.download,
-                playlistPlay: input.playlistPlay))
-        }
-    }
-
-    @ViewBuilder private func swipeButton(_ item: BrowseEpisodeActions.Item?) -> some View {
-        if let item {
-            EpisodeSwipeButton(label: item.label) { perform(item) }
-        }
-    }
-
-    private func actionButtons(_ items: [BrowseEpisodeActions.Item]) -> some View {
-        ForEach(items) { item in
-            Button { perform(item) } label: { Label(item.label.title, systemImage: item.label.symbol) }
         }
     }
 }

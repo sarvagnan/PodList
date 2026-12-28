@@ -1,15 +1,10 @@
 import { expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: shared fixture helper
-import { startDemo } from "../ui-flows/demo.mjs"
+import { demoPerTest } from "./support/demo.ts"
 
 // The player from docs/performance/browser-renderer.md in the built app: only when asked for, and
 // never at the cost of an Episode that plays without it.
 
-let demo: { base: string; fixtures: string; stop: () => void }
-test.beforeEach(async () => {
-  demo = await startDemo()
-})
-test.afterEach(() => demo.stop())
+const demo = demoPerTest()
 
 const allowCors = (page: Page) =>
   page.route(`${demo.fixtures}/audio/**`, async (route) => {

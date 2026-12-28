@@ -11,7 +11,7 @@
 //! `audio_ended_after`. For any other engine `observe` and `audio_ended` go by
 //! IDs and Positions, which can't tell a repeated load or seek from the first.
 
-use super::{PlaybackSessionTracker, SessionReport};
+use super::{PlaybackSessionTracker, SessionReport, known_duration};
 
 mod replay;
 
@@ -426,10 +426,6 @@ impl PlaybackSession {
     fn is_track(&self, episode_id: &str, playlist_id: &str) -> bool {
         self.episode_id == episode_id && self.playlist_id == playlist_id
     }
-}
-
-fn known_duration(duration: Option<f64>) -> Option<f64> {
-    duration.filter(|d| d.is_finite() && *d > 0.0)
 }
 
 /// Where the previous or next Chapter command goes from `position`, if anywhere.

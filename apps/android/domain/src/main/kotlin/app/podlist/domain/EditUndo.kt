@@ -11,7 +11,7 @@ object EditUndo {
     }
     fun inverse(before: State, change: Change, at: Long, subscription: Subscription? = null): List<Change> = when (change) {
         is Change.SetStar -> listOf(Change.SetStar(change.episodeId, before.episodeStates[change.episodeId]?.starred == true))
-        is Change.MarkPlayed -> EpisodeActions.undoPlayed(before, listOf(change.episodeId), at)
+        is Change.PlayedChange -> EpisodeActions.undoPlayed(before, listOf(change.episodeId), at)
         is Change.MarkUnplayed -> EpisodeActions.undoPlayed(before, listOf(change.episodeId), at)
         is Change.RenamePlaylist -> before.playlists.find { it.id == change.playlistId }?.let { listOf(Change.RenamePlaylist(it.id, it.name)) }.orEmpty()
         is Change.SetAudioSettings -> listOf(change.copy(settings =

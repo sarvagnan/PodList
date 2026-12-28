@@ -27,6 +27,23 @@ fn wav(seconds: u32) -> Vec<u8> {
     out
 }
 
+fn episode(id: &str) -> Episode {
+    Episode {
+        id: id.into(),
+        subscription_id: "pod".into(),
+        guid: id.into(),
+        title: id.into(),
+        description: String::new(),
+        published: 0,
+        duration: None,
+        audio_url: format!("http://127.0.0.1:9/{id}.wav"),
+        website_url: None,
+        artwork: None,
+        chapters: Vec::new(),
+        audio_updated_at: None,
+    }
+}
+
 struct Held {
     actor: SessionActor,
     messages: async_channel::Receiver<InternalMsg>,
@@ -62,20 +79,7 @@ impl Held {
             playback_settings: Default::default(),
         }])
         .unwrap();
-        let episodes = ["a", "b"].map(|id| Episode {
-            id: id.into(),
-            subscription_id: "pod".into(),
-            guid: id.into(),
-            title: id.into(),
-            description: String::new(),
-            published: 0,
-            duration: None,
-            audio_url: format!("http://127.0.0.1:9/{id}.wav"),
-            website_url: None,
-            artwork: None,
-            chapters: Vec::new(),
-            audio_updated_at: None,
-        });
+        let episodes = ["a", "b"].map(episode);
         db.upsert_episodes(&episodes).unwrap();
         let mut state = State::initial(PlaybackSettings::default());
         state.playlists.push(Playlist {
@@ -91,6 +95,7 @@ impl Held {
                 })
                 .into(),
             cursor: Some("a".into()),
+            rewind_history: false,
             history: Vec::new(),
             timeline: Vec::new(),
             edits: None,
@@ -289,20 +294,7 @@ impl Held {
     /// in the Library only.
     fn at_the_second_of_three() -> Self {
         let mut h = Self::new(None);
-        let episodes = ["c", "d"].map(|id| Episode {
-            id: id.into(),
-            subscription_id: "pod".into(),
-            guid: id.into(),
-            title: id.into(),
-            description: String::new(),
-            published: 0,
-            duration: None,
-            audio_url: format!("http://127.0.0.1:9/{id}.wav"),
-            website_url: None,
-            artwork: None,
-            chapters: Vec::new(),
-            audio_updated_at: None,
-        });
+        let episodes = ["c", "d"].map(episode);
         let db = h.actor.db.as_mut().unwrap();
         db.upsert_episodes(&episodes).unwrap();
         h.actor.record_changes(vec![
@@ -602,7 +594,7 @@ impl Held {
 
     /// Pause, and answer where that was once `away` has gone by.
     fn pause_for(&mut self, away: i64) -> f64 {
-        self.actor.handle_toggle();
+        self.actor.toggle(true);
         self.say_stopped();
         self.actor.context.wait(away);
         self.actor.player.position
@@ -645,12 +637,12 @@ fn a_synced_finish_waits_for_pause_and_keeps_the_reset_position() {
     h.actor.state_pulled(true);
     assert!(h.actor.wants_playback());
     assert_eq!(h.actor.player.id, "a");
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     h.say_stopped();
     assert_eq!(h.actor.player.id, "b");
     assert!(!h.actor.wants_playback());
     assert_eq!(h.saved(), 0.0);
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     h.say_playing(0.0);
     h.deliver();
     assert_eq!(h.actor.player.id, "b");
@@ -708,7 +700,7 @@ fn a_replay_leaves_the_saved_position_until_a_report() {
     // A move of less than a second isn't worth a report.
     assert!((h.saved() - paused).abs() < 1.0);
     let before = h.actor.state.clone();
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     let from = paused - 10.0;
     assert_eq!(h.actor.player.position, from);
     h.say_playing(from + 0.5);
@@ -720,7 +712,7 @@ fn a_replay_leaves_the_saved_position_until_a_report() {
     // Pausing reports where the listener is, and doesn't go back again.
     let again = h.pause_for(LONG);
     assert!((h.saved() - again).abs() < 1.0 && again < paused - 5.0);
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, again);
 }
 
@@ -729,7 +721,7 @@ fn a_replay_that_buffers_is_not_a_stop_to_save() {
     let mut h = Held::in_context(70.0);
     let paused = h.pause_for(LONG);
     let before = h.actor.state.clone();
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     h.say_playing(paused - 9.9);
     let Some(PlaybackEvent::Snapshot(heard)) = h.said.back().cloned() else {
         panic!("a snapshot");
@@ -749,13 +741,13 @@ fn a_replay_that_buffers_is_not_a_stop_to_save() {
 fn a_short_pause_or_the_choice_turned_off_plays_on_in_place() {
     let mut h = Held::in_context(70.0);
     let paused = h.pause_for(5_000);
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, paused);
     h.say_playing(paused + 0.3);
     h.deliver();
     let paused = h.pause_for(LONG);
     h.actor.context.set(false);
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, paused);
 }
 
@@ -769,7 +761,7 @@ fn a_seek_while_paused_is_where_playback_goes_on() {
     // The start of its packet.
     let landed = h.actor.player.position;
     assert!((39.5..=40.0).contains(&landed), "{landed}");
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, landed);
 }
 
@@ -796,14 +788,14 @@ fn a_replay_stays_in_the_chapter_and_after_the_intro() {
             ..Default::default()
         })
         .into();
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, 65.0);
     h.say_playing(paused + 0.3);
     h.deliver();
     h.pause_for(LONG);
     h.actor.player.chapter_list.clear();
     h.actor.state.playback_settings.skip_intro = 67.0;
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, 67.0);
 }
 
@@ -818,7 +810,7 @@ fn a_replay_follows_a_stop_by_the_sleep_timer_but_not_the_end() {
     h.say_stopped();
     let slept = h.actor.player.position;
     h.actor.context.wait(LONG);
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, slept - 10.0);
 
     h.actor.handle_sleep("", -1.0);
@@ -827,7 +819,7 @@ fn a_replay_follows_a_stop_by_the_sleep_timer_but_not_the_end() {
     h.deliver();
     h.actor.context.wait(LONG);
     let ended = h.actor.player.position;
-    h.actor.handle_toggle();
+    h.actor.toggle(true);
     assert_eq!(h.actor.player.position, ended);
 }
 

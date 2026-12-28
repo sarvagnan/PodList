@@ -1,10 +1,11 @@
-//! Core wire-compatible PodList domain types (protocol v13).
+//! Core wire-compatible PodList domain types (protocol v14).
 
 use super::play_choices::PlayChoices;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const DEFAULT_PLAYLIST_ID: &str = "default";
+/// History display limit. Rewind can use older finishes within the Listening Timeline.
 pub const HISTORY_LIMIT: usize = 500;
 pub const DEFAULT_TRASH_DAYS: i64 = 30;
 pub const DEFAULT_FEED_REFRESH_MINUTES: i64 = 30;
@@ -238,7 +239,11 @@ pub struct Entry {
 pub struct HistoryItem {
     pub episode_id: String,
     pub finished_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_nullable"
+    )]
     pub followed_by: Option<Option<String>>,
 }
 
@@ -279,6 +284,9 @@ pub struct Playlist {
     pub cursor: Option<String>,
     #[serde(default)]
     pub history: Vec<HistoryItem>,
+    /// Once a v14 finish has been recorded, late v13 marks must keep the same window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind_history: bool,
     #[serde(default)]
     pub timeline: Vec<TimelinePoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +456,7 @@ impl State {
                 clear_on_played: true,
                 entries: Vec::new(),
                 cursor: None,
+                rewind_history: false,
                 history: Vec::new(),
                 timeline: Vec::new(),
                 edits: None,
@@ -481,41 +490,30 @@ impl State {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "_tag")]
+#[serde(tag = "_tag", rename_all_fields = "camelCase")]
 pub enum Change {
     AddEntry {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
         placement: Placement,
     },
     MoveEntry {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
         after: Option<String>,
     },
     RemoveEntry {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
     },
     SetCursor {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: Option<String>,
     },
     ReportPosition {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "episodeId")]
         episode_id: String,
         position: f64,
-        #[serde(rename = "listenedAt")]
         listened_at: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         listening: Option<Vec<ListeningAmount>>,
@@ -524,51 +522,43 @@ pub enum Change {
         amounts: Vec<ListeningAmount>,
     },
     MarkPlayed {
-        #[serde(rename = "episodeId")]
         episode_id: String,
         source: PlayedSource,
     },
+    FinishEntry {
+        episode_id: String,
+        playlist_id: String,
+    },
     MarkUnplayed {
-        #[serde(rename = "episodeId")]
         episode_id: String,
     },
     MarkSubscriptionPlayed {
-        #[serde(rename = "subscriptionId")]
         subscription_id: String,
     },
     SetStar {
-        #[serde(rename = "episodeId")]
         episode_id: String,
         starred: bool,
     },
     CreatePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
         name: String,
-        #[serde(rename = "clearOnPlayed")]
         clear_on_played: bool,
     },
     RenamePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
         name: String,
     },
     SetClearOnPlayed {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
-        #[serde(rename = "clearOnPlayed")]
         clear_on_played: bool,
     },
     DeletePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     PurgePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     RestorePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     SetTrashDays {
@@ -578,11 +568,9 @@ pub enum Change {
         minutes: i64,
     },
     SetActivePlaylist {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
     },
     Rewind {
-        #[serde(rename = "playlistId")]
         playlist_id: String,
         to: i64,
     },
@@ -590,37 +578,42 @@ pub enum Change {
         view: View,
     },
     DeleteView {
-        #[serde(rename = "viewId")]
         view_id: String,
     },
     SetDownloadRule {
         rule: DownloadRule,
     },
     SetAudioSettings {
-        #[serde(rename = "subscriptionId")]
         subscription_id: Option<String>,
         settings: AudioChoices,
     },
     /// Sets the choices given. With `if_unset`, only those that nobody has chosen yet.
     SetPlayChoices {
         choices: PlayChoices,
-        #[serde(rename = "ifUnset")]
         if_unset: bool,
     },
     SetPlaybackSettings {
         settings: PlaybackSettings,
     },
     SetSubscriptionOverrides {
-        #[serde(rename = "subscriptionId")]
         subscription_id: String,
-        #[serde(rename = "playbackSettings")]
         playback_settings: PlaybackSettingsOverride,
-        #[serde(rename = "playedThreshold")]
         played_threshold: Option<f64>,
     },
 }
 
 impl Change {
+    /// New playback finishes retain the anchors Rewind needs. Old marks replay as recorded.
+    pub fn mark_played(episode_id: String, source: PlayedSource) -> Self {
+        match source {
+            PlayedSource::Playback { playlist_id } => Self::FinishEntry {
+                episode_id,
+                playlist_id,
+            },
+            PlayedSource::User {} => Self::MarkPlayed { episode_id, source },
+        }
+    }
+
     /// These changes need ordered replay to retain Playlist history on transfer.
     #[cfg(feature = "storage")]
     pub(crate) fn affects_playlist_history(&self) -> bool {
@@ -632,6 +625,7 @@ impl Change {
                 | Self::SetCursor { .. }
                 | Self::ReportPosition { .. }
                 | Self::MarkPlayed { .. }
+                | Self::FinishEntry { .. }
                 | Self::MarkUnplayed { .. }
                 | Self::CreatePlaylist { .. }
                 | Self::RenamePlaylist { .. }
@@ -654,6 +648,7 @@ impl Change {
             Self::ReportPosition { .. } => "ReportPosition",
             Self::RecordListening { .. } => "RecordListening",
             Self::MarkPlayed { .. } => "MarkPlayed",
+            Self::FinishEntry { .. } => "FinishEntry",
             Self::MarkUnplayed { .. } => "MarkUnplayed",
             Self::MarkSubscriptionPlayed { .. } => "MarkSubscriptionPlayed",
             Self::SetStar { .. } => "SetStar",

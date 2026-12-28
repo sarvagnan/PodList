@@ -15,7 +15,6 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { connect, createServer as listen } from "node:net"
 import { tmpdir } from "node:os"
@@ -24,6 +23,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { seed, startFixtures } from "../../web/ui-flows/demo.mjs"
+import { freePort, spawnServer, waitForHealth } from "./server.mjs"
 
 const root = resolve(import.meta.dirname, "../../..")
 const playwright = createRequire(join(root, "packages/web/package.json"))("playwright")
@@ -44,42 +44,26 @@ const web = join(root, "packages/web/dist")
 readFileSync(join(web, "index.html"))
 if (values.shots) mkdirSync(values.shots, { recursive: true })
 
-const freePort = async () => {
-  const probe = createServer().listen(0, "127.0.0.1")
-  await once(probe, "listening")
-  const { port } = probe.address()
-  await new Promise((done) => probe.close(done))
-  return port
-}
 const port = await freePort()
 const origin = `http://127.0.0.1:${port}`
-const fixtures = await startFixtures(false)
+const fixtures = await startFixtures()
 
 let server
 const start = async () => {
-  server = spawn(
-    values.node ? process.execPath : (values.server ?? join(built, "podlist-server")),
-    values.node ? [join(root, "packages/server/src/main.ts")] : [],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOME: dir,
-        HOST: "127.0.0.1",
-        PORT: String(port),
-        DATABASE_PATH: db,
-        WEB_ROOT: web,
-        PODLIST_LOG: "quiet",
-        ITUNES_SEARCH_URL: `${fixtures.origin}/search`
-      },
-      stdio: ["ignore", "ignore", process.env.PLAYING_DEBUG ? "inherit" : "ignore"]
-    }
-  )
-  await until("the server answers", () =>
-    fetch(`${origin}/api/health`).then(
-      (r) => r.ok,
-      () => false
-    )
-  )
+  server = spawnServer({
+    node: values.node,
+    binary: values.server,
+    port,
+    db,
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      WEB_ROOT: web,
+      ITUNES_SEARCH_URL: `${fixtures.origin}/search`
+    },
+    stderr: process.env.PLAYING_DEBUG ? "inherit" : "ignore"
+  })
+  await waitForHealth(server, port, { interval: 50 })
 }
 const stop = async () => {
   if (server?.exitCode !== null || server.signalCode) return
@@ -813,7 +797,7 @@ scenario("podcast-speed", async () => {
   await plays(mac.page)
   const own = async () => {
     const at = `${origin}/api/reads/episodes/${episodeId}`
-    const headers = { "x-podlist-protocol-version": "13" }
+    const headers = { "x-podlist-protocol-version": "14" }
     return (await admin.request.get(at, { headers })).json()
   }
   const { subscriptionId } = await own()
@@ -1313,7 +1297,7 @@ scenario(
 
 const state = async () => {
   const answer = await admin.request.get(`${origin}/api/sync/pull?since=0`, {
-    headers: { "x-podlist-protocol-version": values.server ? "12" : "13" }
+    headers: { "x-podlist-protocol-version": values.server ? "12" : "14" }
   })
   const pulled = await answer.json()
   assert(pulled.snapshot, JSON.stringify(pulled).slice(0, 300))
@@ -1322,7 +1306,7 @@ const state = async () => {
 let sequence = 1000
 const push = async (changes) => {
   const answer = await admin.request.post(`${origin}/api/sync/push`, {
-    headers: { origin, "x-podlist-protocol-version": "13" },
+    headers: { origin, "x-podlist-protocol-version": "14" },
     data: {
       operations: changes.map((change) => ({
         id: `playing-${++sequence}`,

@@ -1,6 +1,6 @@
 //! Exercise the real client transports without OS secrets, desktop or mobile dependencies.
 use podlist_core::{
-    domain::types::Change,
+    domain::{protocol::PROTOCOL_VERSION, types::Change},
     platform::MemorySecretsStore,
     storage::LocalDatabase,
     sync::{
@@ -101,7 +101,7 @@ fn scenario(node: bool, proxy: Option<(String, u16)>) {
     );
     let mut a = LocalDatabase::open_in_memory().unwrap();
     let mut b = LocalDatabase::open_in_memory().unwrap();
-    assert_eq!(first.health(&a).unwrap().protocol_version, 13);
+    assert_eq!(first.health(&a).unwrap().protocol_version, PROTOCOL_VERSION);
     first.sync(&mut a, "A").unwrap();
     second.sync(&mut b, "B").unwrap();
     let (tx, rx) = mpsc::channel();

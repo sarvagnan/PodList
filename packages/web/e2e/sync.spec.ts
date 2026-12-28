@@ -1,8 +1,7 @@
 import { expect, type Page, test } from "@playwright/test"
-// @ts-expect-error: shared demo helper
-import { startDemo } from "../ui-flows/demo.mjs"
+import { type Demo, startDemo } from "../ui-flows/demo.mjs"
 
-let demo: { base: string; stop: () => void }
+let demo: Demo
 test.beforeEach(async () => {
   demo = await startDemo()
 })

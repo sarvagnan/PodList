@@ -1,5 +1,7 @@
+import { getCoreWasm } from "../platform/CoreWasm.ts"
 export interface NotePart {
   readonly text: string
+  readonly seconds?: number
   readonly href: string | null
 }
 
@@ -330,6 +332,16 @@ const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> =>
   let buffer = ""
   let bufferHref: string | null = null
 
+  const append = (raw: string, href: string | null) => {
+    const normalized = collapseSpaces(raw)
+    const prev = currentParts[currentParts.length - 1]
+    if (prev !== undefined && prev.href === href) {
+      prev.text += normalized
+    } else {
+      currentParts.push({ text: normalized, href })
+    }
+  }
+
   const pushSegment = (raw: string, href: string | null) => {
     if (raw.includes("\n")) {
       const pieces = raw.split(/\n[ \t\r\f\v\n]*\n/)
@@ -340,23 +352,11 @@ const parseShowNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> =>
         }
         const piece = pieces[i]!
         if (!piece) continue
-        const normalized = collapseSpaces(piece)
-        const prev = currentParts[currentParts.length - 1]
-        if (prev !== undefined && prev.href === href) {
-          prev.text += normalized
-        } else {
-          currentParts.push({ text: normalized, href })
-        }
+        append(piece, href)
       }
       return
     }
-    const normalized = collapseSpaces(raw)
-    const prev = currentParts[currentParts.length - 1]
-    if (prev !== undefined && prev.href === href) {
-      prev.text += normalized
-    } else {
-      currentParts.push({ text: normalized, href })
-    }
+    append(raw, href)
   }
 
   const flush = () => {
@@ -510,4 +510,47 @@ export const showNotes = (html: string): ReadonlyArray<ReadonlyArray<NotePart>> 
   }
   notesCache.set(html, parsed)
   return parsed
+}
+
+interface NoteTime {
+  start: number
+  end: number
+  seconds: number
+  title: string | null
+}
+
+const times = (text: string, duration: number | null) =>
+  text.includes(":")
+    ? (getCoreWasm()?.call<NoteTime[]>("note_times", { text, duration }) ?? [])
+    : []
+
+export function timedNotes(html: string, duration: number | null) {
+  return showNotes(html).map((parts) =>
+    parts.flatMap((part): NotePart[] => {
+      if (part.href) return [part]
+      const result: NotePart[] = []
+      let from = 0
+      for (const time of times(part.text, duration)) {
+        if (time.start > from) result.push({ text: part.text.slice(from, time.start), href: null })
+        result.push({
+          text: part.text.slice(time.start, time.end),
+          seconds: time.seconds,
+          href: null
+        })
+        from = time.end
+      }
+      if (from < part.text.length) result.push({ text: part.text.slice(from), href: null })
+      return result
+    })
+  )
+}
+
+export function noteChapters(html: string, duration: number | null) {
+  if (!html.includes(":")) return []
+  const text = showNotes(html)
+    .map((parts) => parts.map((part) => part.text).join(""))
+    .join("\n")
+  return times(text, duration).flatMap((t) =>
+    t.title ? [{ start: t.seconds, title: t.title, artworkUrl: null }] : []
+  )
 }

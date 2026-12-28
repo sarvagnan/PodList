@@ -1,14 +1,15 @@
 import { readFileSync } from "node:fs"
 import { assert, describe, expect, it, vi } from "@effect/vitest"
-import { feedPollDecision } from "@podlist/feeds/polling"
+import { backoffMillis, feedPollDecision } from "@podlist/feeds/polling"
 import { Operation } from "@podlist/domain"
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
 import vectors from "../../domain/protocol/feed-polling.json" with { type: "json" }
+import { Catalogue } from "../src/Catalogue.ts"
 import * as Database from "../src/Database.ts"
 import { Library } from "../src/Library.ts"
-import { backoffMillis, Poller } from "../src/Poller.ts"
+import { Poller } from "../src/Poller.ts"
 import { Subscriptions } from "../src/Subscriptions.ts"
 import { SyncStore } from "../src/SyncStore.ts"
 
@@ -393,7 +394,7 @@ it.effect.each(triggers)(
  * A publisher whose answers wait until `release` for the feeds in `held`. Each request is
  * recorded as it is made, before it waits, so a second fetch shows up at once.
  */
-const heldPublisher = (held: ReadonlySet<string>) =>
+const heldPublisher = (held: ReadonlySet<string>, status = 200) =>
   Effect.gen(function* () {
     const release = yield* Deferred.make<void>()
     const requested: string[] = []
@@ -404,7 +405,7 @@ const heldPublisher = (held: ReadonlySet<string>) =>
           const id = new URL(request.url).pathname.slice(1, -".xml".length)
           requested.push(id)
           if (held.has(id)) yield* Deferred.await(release)
-          return HttpClientResponse.fromWeb(request, new Response(xml, { status: 200 }))
+          return HttpClientResponse.fromWeb(request, new Response(xml, { status }))
         })
       )
     )
@@ -434,26 +435,39 @@ describe("overlapping checks fetch each feed once", () => {
     }).pipe(Effect.provide(services))
   )
 
-  it.effect("Subscribe does not expose the new feed before acquiring its lock", () =>
+  it.effect("a failed first Subscribe never reaches a mirror or succeeds for a second caller", () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient
-      const library = yield* Library
-      const beforeLock: string[] = []
-      const observed = Library.of({
-        ...library,
-        exclusive: (id) => (effect) =>
-          Effect.gen(function* () {
-            const rows = yield* sql`SELECT id FROM subscription WHERE id = ${id}`.pipe(Effect.orDie)
-            if (rows.length === 0) beforeLock.push(id)
-            return yield* library.exclusive(id)(effect)
-          })
-      })
-      const subscriptions = yield* Subscriptions.pipe(
-        Effect.provide(Subscriptions.layer.pipe(Layer.provide(Layer.succeed(Library, observed))))
+      const publisher = yield* heldPublisher(new Set(["first"]), 503)
+      yield* Effect.gen(function* () {
+        const subscriptions = yield* Subscriptions
+        const catalogue = yield* Catalogue
+        const poller = yield* Poller
+        const subscribe = subscriptions
+          .subscribe("https://example.test/first.xml")
+          .pipe(Effect.flip)
+        const first = yield* Effect.forkChild(subscribe)
+        yield* until(() => publisher.requested.length > 0)
+        const second = yield* Effect.forkChild(subscribe)
+        const sweep = yield* Effect.forkChild(poller.refreshAll)
+        yield* settle
+        expect(yield* subscriptions.list).toEqual([])
+        expect((yield* catalogue.changes(0)).subscriptions).toEqual([])
+        yield* publisher.release
+        expect((yield* Fiber.join(first)).message).toContain("503")
+        expect((yield* Fiber.join(second)).message).toContain("503")
+        expect((yield* Fiber.join(sweep)).skipped).toEqual([])
+        expect(publisher.requested).toEqual(["first"])
+        expect((yield* catalogue.changes(0)).cursor).toBe(0)
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(Subscriptions.layer, Catalogue.layer, Poller.layer).pipe(
+            Layer.provide(Library.layer),
+            Layer.provide(publisher.layer),
+            Layer.provide(Database.layer(":memory:"))
+          )
+        )
       )
-      const followed = yield* subscriptions.subscribe("https://example.test/new.xml")
-      expect(beforeLock).toEqual([followed.id])
-    }).pipe(Effect.provide(services))
+    })
   )
 
   it.effect("a sweep waits for Subscribe's first check and sees its result", () =>
@@ -462,14 +476,16 @@ describe("overlapping checks fetch each feed once", () => {
       yield* Effect.gen(function* () {
         const subscriptions = yield* Subscriptions
         const poller = yield* Poller
-        const first = yield* Effect.forkChild(
-          subscriptions.subscribe("https://example.test/first.xml")
-        )
+        const subscribe = subscriptions.subscribe("https://example.test/first.xml")
+        const first = yield* Effect.forkChild(subscribe)
         yield* until(() => publisher.requested.length > 0)
+        const second = yield* Effect.forkChild(subscribe)
         const sweep = yield* Effect.forkChild(poller.refreshAll)
         yield* settle
         yield* publisher.release
         const followed = yield* Fiber.join(first)
+        expect(followed.title).toBe("Night Shift Histories")
+        expect(yield* Fiber.join(second)).toEqual(followed)
         const summary = yield* Fiber.join(sweep)
         expect(summary.checked).toBe(0)
         expect(summary.skipped.map((s) => s.subscriptionId)).toEqual([followed.id])

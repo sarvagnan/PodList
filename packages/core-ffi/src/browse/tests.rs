@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
+use crate::test_support::{Home, NoSecrets};
 use crate::{
-    CoreCancelToken, CoreSearchIndexListener, CoreSearchIndexProgress, CoreSecretsStore,
-    CoreSyncEnd, CoreSyncListener, CoreSyncProgress, CoreSyncStep,
+    CoreCancelToken, CoreSearchIndexListener, CoreSearchIndexProgress, CoreSyncEnd,
+    CoreSyncListener, CoreSyncProgress, CoreSyncStep,
 };
 use podlist_core::domain::reducer::apply_operations;
 use podlist_core::domain::types::{
@@ -10,23 +11,9 @@ use podlist_core::domain::types::{
 };
 use podlist_core::sync::{SyncClient, SyncTransport};
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::sync::Condvar;
 use std::thread;
 use std::time::{Duration, Instant};
-
-struct NoSecrets;
-impl CoreSecretsStore for NoSecrets {
-    fn read(&self, _: String) -> Result<Option<String>, CoreFfiError> {
-        Ok(None)
-    }
-    fn write(&self, _: String, _: String) -> Result<(), CoreFfiError> {
-        panic!("browsing wrote a credential")
-    }
-    fn delete(&self, _: String) -> Result<(), CoreFfiError> {
-        panic!("browsing deleted a credential")
-    }
-}
 
 #[derive(Default)]
 struct Remote {
@@ -215,13 +202,7 @@ struct Phone {
     library: Arc<CoreLibrary>,
     browser: Arc<CoreLibraryBrowser>,
     server: Server,
-    directory: PathBuf,
-}
-
-impl Drop for Phone {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
-    }
+    _home: Home,
 }
 
 fn server_config() -> CoreBrowserServer {
@@ -234,22 +215,15 @@ fn server_config() -> CoreBrowserServer {
 
 impl Phone {
     fn new(episodes: usize) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = std::env::temp_dir().join(format!(
-            "podlist-ffi-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let path = directory.join("podlist.sqlite");
-        let library = CoreLibrary::open(path.to_str().unwrap().into(), Box::new(NoSecrets));
-        let (library, server) = (library.unwrap(), Server::with(episodes));
+        let home = Home::new();
+        let (library, server) = (home.open(), Server::with(episodes));
         let reads = ServerReads::new(Arc::new(server.clone()));
         let browser = CoreLibraryBrowser::new(&library, Some(server_config()), Some(reads));
         Self {
             library,
             browser,
             server,
-            directory,
+            _home: home,
         }
     }
 

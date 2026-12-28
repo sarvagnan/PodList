@@ -295,21 +295,12 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
         return try {
             block(statement)
         } finally {
-            var returned = false
-            try {
-                statement.reset()
-                statement.clearBindings()
-                if (statementCache.size >= MaxCachedStatements) {
-                    val eldest = statementCache.entries.iterator().next()
-                    statementCache.remove(eldest.key)
-                    runCatching { eldest.value.close() }
-                }
-                statementCache[sql] = statement
-                returned = true
-            } catch (_: Throwable) {
-                // Close broken statement handle below
+            statement.reset()
+            statement.clearBindings()
+            if (statementCache.size >= MaxCachedStatements) {
+                statementCache.remove(statementCache.keys.first())
             }
-            if (!returned) runCatching { statement.close() }
+            statementCache[sql] = statement
         }
     }
 
@@ -501,38 +492,30 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
         }
     }
 
-    private fun persistFullState(state: State) {
-        execSql("DELETE FROM playlist")
-        execSql("DELETE FROM entry_index")
-        for ((ordinal, p) in state.playlists.withIndex()) {
-            withStatement(SQL_INSERT_PLAYLIST) { stmt ->
-                stmt.bindText(1, p.id)
-                stmt.bindLong(2, ordinal.toLong())
-                stmt.bindText(3, ProtocolJson.encodeToString(p))
-                stmt.step()
-            }
-            for ((eOrd, e) in p.entries.withIndex()) {
-                insertEntryRow(p.id, e.episodeId, eOrd, e.position)
-            }
+    private fun insertPlaylist(p: Playlist, ordinal: Int) {
+        withStatement(SQL_INSERT_PLAYLIST) { stmt ->
+            stmt.bindText(1, p.id)
+            stmt.bindLong(2, ordinal.toLong())
+            stmt.bindText(3, ProtocolJson.encodeToString(p))
+            stmt.step()
         }
-
-        execSql("DELETE FROM view")
-        for ((ordinal, v) in state.views.withIndex()) {
-            withStatement(SQL_INSERT_VIEW) { stmt ->
-                stmt.bindText(1, v.id)
-                stmt.bindLong(2, ordinal.toLong())
-                stmt.bindText(3, ProtocolJson.encodeToString(v))
-                stmt.step()
-            }
+        for ((eOrd, e) in p.entries.withIndex()) {
+            insertEntryRow(p.id, e.episodeId, eOrd, e.position)
         }
+    }
 
-        execSql("DELETE FROM episode_state")
-        for (fact in state.episodeStates.values) {
-            upsertEpisodeStateRow(fact)
+    private fun insertView(v: View, ordinal: Int) {
+        withStatement(SQL_INSERT_VIEW) { stmt ->
+            stmt.bindText(1, v.id)
+            stmt.bindLong(2, ordinal.toLong())
+            stmt.bindText(3, ProtocolJson.encodeToString(v))
+            stmt.step()
         }
+    }
 
+    private fun replaceDownloadRules(rules: List<DownloadRule>) {
         execSql("DELETE FROM download_rule")
-        for (r in state.downloadRules) {
+        for (r in rules) {
             withStatement(SQL_INSERT_DOWNLOAD_RULE) { stmt ->
                 stmt.bindText(1, r.subscriptionId)
                 stmt.bindText(2, r.deviceId)
@@ -542,6 +525,26 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
                 stmt.step()
             }
         }
+    }
+
+    private fun persistFullState(state: State) {
+        execSql("DELETE FROM playlist")
+        execSql("DELETE FROM entry_index")
+        for ((ordinal, p) in state.playlists.withIndex()) {
+            insertPlaylist(p, ordinal)
+        }
+
+        execSql("DELETE FROM view")
+        for ((ordinal, v) in state.views.withIndex()) {
+            insertView(v, ordinal)
+        }
+
+        execSql("DELETE FROM episode_state")
+        for (fact in state.episodeStates.values) {
+            upsertEpisodeStateRow(fact)
+        }
+
+        replaceDownloadRules(state.downloadRules)
 
         execSql("DELETE FROM setting")
         state.listeningLog?.let { upsertSetting("listeningLog", ProtocolJson.encodeToString(it)) }
@@ -573,13 +576,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
                 nextIds.add(p.id)
                 val prev = prevById[p.id]
                 if (prev == null) {
-                    withStatement(SQL_INSERT_PLAYLIST) { stmt ->
-                        stmt.bindText(1, p.id)
-                        stmt.bindLong(2, ordinal.toLong())
-                        stmt.bindText(3, ProtocolJson.encodeToString(p))
-                        stmt.step()
-                    }
-                    for ((eOrd, e) in p.entries.withIndex()) insertEntryRow(p.id, e.episodeId, eOrd, e.position)
+                    insertPlaylist(p, ordinal)
                 } else {
                     val (prevOrd, prevP) = prev
                     if (prevP !== p && prevP != p) {
@@ -618,12 +615,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
                 nextIds.add(v.id)
                 val prev = prevById[v.id]
                 if (prev == null) {
-                    withStatement(SQL_INSERT_VIEW) { stmt ->
-                        stmt.bindText(1, v.id)
-                        stmt.bindLong(2, ordinal.toLong())
-                        stmt.bindText(3, ProtocolJson.encodeToString(v))
-                        stmt.step()
-                    }
+                    insertView(v, ordinal)
                 } else {
                     val (prevOrd, prevV) = prev
                     if (prevV !== v && prevV != v) {
@@ -668,17 +660,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
 
         // 4. Download rules
         if (previous.downloadRules !== next.downloadRules && previous.downloadRules != next.downloadRules) {
-            execSql("DELETE FROM download_rule")
-            for (r in next.downloadRules) {
-                withStatement(SQL_INSERT_DOWNLOAD_RULE) { stmt ->
-                    stmt.bindText(1, r.subscriptionId)
-                    stmt.bindText(2, r.deviceId)
-                    stmt.bindText(3, modeToDb(r.mode))
-                    bindNullableLong(stmt, 4, r.keepAtMost)
-                    bindNullableLong(stmt, 5, if (r.mode == DownloadMode.AllNew) r.since else null)
-                    stmt.step()
-                }
-            }
+            replaceDownloadRules(next.downloadRules)
         }
 
         // 5. Settings (6 keys)
@@ -837,24 +819,13 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
 
     @Synchronized
     fun loadState(): State {
-        if (transactionDepth > 0) {
-            checkExternalChanges()
-            cachedState?.let { return it }
-            val loaded = loadStateFromDb()
-            advanceDataVersion(readDataVersion())
-            cachedState = loaded
-            return loaded
-        }
         checkExternalChanges()
         cachedState?.let { return it }
-        return readTransaction {
-            checkExternalChanges()
-            cachedState?.let { return@readTransaction it }
-            val loaded = loadStateFromDb()
-            advanceDataVersion(readDataVersion())
-            cachedState = loaded
-            loaded
-        }
+        if (transactionDepth == 0) return readTransaction { loadState() }
+        val loaded = loadStateFromDb()
+        advanceDataVersion(readDataVersion())
+        cachedState = loaded
+        return loaded
     }
 
     @Synchronized
@@ -873,11 +844,7 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
         val state = loadState()
         if (getMeta("starterViewsMade") == null) {
             if (state.views.isEmpty()) {
-                val next = state.copy(views = listOf(
-                    View("starter-new-this-week", "New this week", ViewFilter(published = PublishedFilter.LastDays(7), played = PlayedFilter.Unplayed), ViewSort.PublishedDesc, null),
-                    View("starter-under-30", "Under 30 minutes", ViewFilter(played = PlayedFilter.Unplayed, maxDuration = 1800.0), ViewSort.DurationAsc, null),
-                    View("starter-starred", "Starred", ViewFilter(starred = true), ViewSort.PublishedDesc, null)
-                ))
+                val next = state.copy(views = starterViews())
                 persistState(state, next)
             }
             setMeta("starterViewsMade", "true")
@@ -1215,24 +1182,13 @@ class LocalDatabase(internal val path: String, internal val standalone: Boolean 
 
     @Synchronized
     fun confirmedState(): State? {
-        if (transactionDepth > 0) {
-            checkExternalChanges()
-            cachedConfirmedState?.let { return it }
-            val loaded = getMeta("confirmedState")?.let(State::decode)?.let(::snapshotState)
-            advanceDataVersion(readDataVersion())
-            cachedConfirmedState = loaded
-            return loaded
-        }
         checkExternalChanges()
         cachedConfirmedState?.let { return it }
-        return readTransaction {
-            checkExternalChanges()
-            cachedConfirmedState?.let { return@readTransaction it }
-            val loaded = getMeta("confirmedState")?.let(State::decode)?.let(::snapshotState)
-            advanceDataVersion(readDataVersion())
-            cachedConfirmedState = loaded
-            loaded
-        }
+        if (transactionDepth == 0) return readTransaction { confirmedState() }
+        val loaded = getMeta("confirmedState")?.let(State::decode)?.let(::snapshotState)
+        advanceDataVersion(readDataVersion())
+        cachedConfirmedState = loaded
+        return loaded
     }
 
     private fun loadSeenOperations(): Set<String> {

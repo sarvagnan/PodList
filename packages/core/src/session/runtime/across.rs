@@ -12,7 +12,7 @@ use crate::domain::playing::device::{
     PlayingView, ResumeReason, gone_on,
 };
 use crate::domain::playing::wire::{PlayingButton, PlayingItem, PlayingSleep};
-use crate::domain::types::{Change, DeviceKind, State};
+use crate::domain::types::{Change, DeviceKind, Entry, State};
 use crate::platform::{MediaControls, NowPlayingMetadata};
 use crate::playback::{PlaybackCommand, SleepMode};
 use crate::session::{Elsewhere, Event, PlaceOffer, PlayQuestion, Player};
@@ -692,6 +692,17 @@ impl SessionActor {
         order: PlayOrder,
         can_ask: bool,
     ) {
+        self.start_play_at(episode_id, playlist_id, order, can_ask, None);
+    }
+
+    pub(super) fn start_play_at(
+        &mut self,
+        episode_id: &str,
+        playlist_id: &str,
+        order: PlayOrder,
+        can_ask: bool,
+        position: Option<f64>,
+    ) {
         if episode_id.is_empty() {
             self.play_request = self.play_request.wrapping_add(1);
             return;
@@ -716,9 +727,15 @@ impl SessionActor {
             }
         };
         if is_shown {
+            if let Some(seconds) = position {
+                return self.press_place(seconds, can_ask);
+            }
             return self.toggle(can_ask);
         }
-        let item = self.item_for(episode_id, &playlist);
+        let mut item = self.item_for(episode_id, &playlist);
+        if let Some(seconds) = position {
+            item.position = seconds;
+        }
         self.across.pick = Some(Pick {
             episode_id: episode_id.to_owned(),
             playlist_id: playlist,
@@ -797,6 +814,15 @@ impl SessionActor {
     ) {
         let waits = result.is_ok() && PRESSES.contains(&tool);
         let (Some(client), true) = (&self.across.client, waits) else {
+            // Standalone picks run synchronously. The press has already reported
+            // whether the Playlist change could be saved.
+            if result.is_ok()
+                && matches!(tool, "play_episode" | "play_in_playlist")
+                && let Some(reason) = self.across.said.take()
+            {
+                let _ = reply.try_send(Err(reason));
+                return;
+            }
             let _ = reply.try_send(result);
             return;
         };
@@ -1117,7 +1143,7 @@ impl SessionActor {
         }
     }
 
-    fn entry(&self, playlist: &str, episode: &str) -> Option<&crate::domain::types::Entry> {
+    pub(super) fn entry(&self, playlist: &str, episode: &str) -> Option<&Entry> {
         let playlist = self.state.playlists.iter().find(|p| p.id == playlist)?;
         playlist.entries.iter().find(|e| e.episode_id == episode)
     }
@@ -1142,6 +1168,13 @@ impl SessionActor {
             at: Instant::now(),
         });
         self.say(PlayingEvent::Player { item, playing });
+    }
+
+    pub(super) fn play_save_failed(&mut self) {
+        if self.across.client.is_none() {
+            self.across.said = Some(super::SAVE_FAILED.into());
+        }
+        self.start_failed();
     }
 
     /// The engine couldn't play what it was told to.
@@ -1577,9 +1610,9 @@ impl SessionActor {
         })
     }
 
-    /// Asks the server for its version beside a sync, until it is one that shares the choices.
+    /// Refresh the version alongside sync until the server understands all our edits.
     pub(super) fn ask_version(&self) {
-        if self.across.version >= Some(SHARES_CHOICES) {
+        if self.across.version >= Some(crate::domain::protocol::PROTOCOL_VERSION) {
             return;
         }
         let Some(address) = self.server.clone() else {
@@ -1596,6 +1629,9 @@ impl SessionActor {
                 let Ok(health) = serde_json::from_str::<Health>(&text) else {
                     return;
                 };
+                if health.status != "ok" {
+                    return;
+                }
                 let _ = messages.try_send(InternalMsg::Task {
                     profile_epoch,
                     run: Box::new(move |session| session.server_is(health.protocol_version)),

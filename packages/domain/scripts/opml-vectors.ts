@@ -47,8 +47,11 @@ export function buildOpmlVectors() {
     ),
     "UTF-16LE with a BOM": bytes(
       [0xff, 0xfe],
-      utf16le(`<?xml version="1.0" encoding="UTF-16"?>
-<opml version="2.0"><body><outline text="Café" xmlUrl="https://example.test/café-16"/></body></opml>`)
+      Buffer.from(
+        `<?xml version="1.0" encoding="UTF-16"?>
+<opml version="2.0"><body><outline text="Café" xmlUrl="https://example.test/café-16"/></body></opml>`,
+        "utf16le"
+      )
     ),
     "invalid UTF-8 without a declaration": bytes(
       new TextEncoder().encode('<opml><body><outline text="Caf'),
@@ -87,14 +90,6 @@ function singleByte(text: string) {
     if (code > 0xff) throw new Error(`No single-byte form for ${char}`)
     return code
   })
-}
-function utf16le(text: string) {
-  const out = new Uint8Array(text.length * 2)
-  for (let i = 0; i < text.length; i++) {
-    out[i * 2] = text.charCodeAt(i) & 0xff
-    out[i * 2 + 1] = text.charCodeAt(i) >> 8
-  }
-  return out
 }
 function bytes(...parts: ReadonlyArray<ArrayLike<number>>) {
   return Uint8Array.from(parts.flatMap((part) => Array.from(part)))

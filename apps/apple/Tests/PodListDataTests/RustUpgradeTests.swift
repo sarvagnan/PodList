@@ -264,7 +264,7 @@ struct RustUpgradeTests {
         #expect(after.tables["_podlist_migrations"]?.contains {
             $0["scope"] == .text("conversion") && $0["id"] == .integer(1) && $0["name"] == .text("apple_library")
         } == true)
-        for table in ["outbox", "local_operation", "apple_migration"] + RustUpgradeHandoff.stateTables {
+        for table in ["outbox", "local_operation", "apple_migration"] + SharedLibraryHandoff.stateTables {
             #expect(after.tables[table] == before.tables[table], Comment(rawValue: table))
         }
         #expect(after.tables["feed_poll"]?.first?["etag"] == .text("\"etag\""))

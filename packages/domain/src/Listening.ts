@@ -3,7 +3,10 @@ import { SubscriptionId } from "./Ids.ts"
 import { Seconds } from "./Units.ts"
 
 /** Calendar dates are captured on the listening Device, never reinterpreted on replay. */
-export const Day = Schema.String.pipe(Schema.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)))
+// Effect exports patterns to the server and native schemas only in Unicode mode.
+export const Day = Schema.String.pipe(
+  Schema.check(Schema.isPattern(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u))
+)
 export const Log = Schema.Record(Day, Schema.Record(Schema.String, Seconds))
 export type Log = typeof Log.Type
 export const Amount = Schema.Struct({ day: Day, subscriptionId: SubscriptionId, seconds: Seconds })
@@ -80,21 +83,17 @@ export const stats = (
   let monthSeconds = 0
   let allTimeSeconds = 0
   const dayTotals = new Map<string, number>()
-  const dayHasPositive = new Set<string>()
   const podcasts = new Map<string, number>()
 
   // Single pass over the listening log for period totals, per-day cache, and podcast totals.
   // Another Device can already be on tomorrow’s date; all-time still includes its listen.
   for (const [day, amounts] of Object.entries(log)) {
     let daySum = 0
-    let positive = false
     for (const [id, seconds] of Object.entries(amounts)) {
       daySum += seconds
-      if (seconds > 0) positive = true
       podcasts.set(id, (podcasts.get(id) ?? 0) + seconds)
     }
     dayTotals.set(day, daySum)
-    if (positive) dayHasPositive.add(day)
     allTimeSeconds += daySum
     if (day <= today) {
       if (day >= weekDay) weekSeconds += daySum
@@ -129,7 +128,7 @@ export const stats = (
   })
 
   const cursor = new Date(year, monthIndex, dayOfMonth)
-  const heard = () => dayHasPositive.has(localDay(cursor))
+  const heard = () => (dayTotals.get(localDay(cursor)) ?? 0) > 0
   // Yesterday keeps the current streak alive until the user has had today to listen.
   if (!heard()) cursor.setDate(cursor.getDate() - 1)
   let streak = 0

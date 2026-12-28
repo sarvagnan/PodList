@@ -89,15 +89,13 @@ private extension SQLite {
                              entry: $0.int(2) == 1, played: $0.int(3) == 1, starred: $0.int(4) == 1), $0.text(5)!)
         }
         var rows = Dictionary(uniqueKeysWithValues: entries.map { ($0.0.id, $0) })
-        if let rule, rule.mode != .never {
-            if rule.mode == .allNew {
-                let fresh = try read("""
-                    \(details)
-                    WHERE e.subscription_id = ? AND e.published >= ? AND st.played_at IS NULL AND NOT \(entry)
-                    ORDER BY e.published DESC, e.id LIMIT ?
-                    """, [.text(subscription), .integer(rule.since ?? since), .integer(rule.keepAtMost ?? -1)], map: decode)
-                for row in fresh { rows[row.0.id] = row }
-            }
+        if let rule, rule.mode == .allNew {
+            let fresh = try read("""
+                \(details)
+                WHERE e.subscription_id = ? AND e.published >= ? AND st.played_at IS NULL AND NOT \(entry)
+                ORDER BY e.published DESC, e.id LIMIT ?
+                """, [.text(subscription), .integer(rule.since ?? since), .integer(rule.keepAtMost ?? -1)], map: decode)
+            for row in fresh { rows[row.0.id] = row }
         }
         // Stored Episodes that fell outside the candidate query still carry a Star.
         for start in stride(from: 0, to: storedIDs.count, by: 200) {

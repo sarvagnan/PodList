@@ -65,7 +65,7 @@ struct PadLibrary: View {
                 PadEpisodes(app: app, tab: navigation.tab, sections: sections, trail: $navigation[navigation.tab],
                             list: list, selection: $selection, editMode: $editMode, searchPresented: $searchPresented,
                             subscribe: subscribe, playlistPanel: { panel = $0 }, editView: editView,
-                            findEpisodes: showSearch, perform: perform)
+                            findEpisodes: showSearch, showPodcast: { show(.subscription($0)) }, perform: perform)
             } detail: {
                 NavigationStack { details }
             }
@@ -339,7 +339,6 @@ struct PadLibrary: View {
         let editing = app.editing != nil
         return PadCommandActions(
             show: { show($0) },
-            search: showSearch,
             newPlaylist: editing ? { panel = .create } : nil,
             newView: app.libraryEditing != nil ? { editView(nil, nil) } : nil,
             addPodcast: subscribe,

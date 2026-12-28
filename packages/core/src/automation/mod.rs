@@ -34,10 +34,35 @@ pub const CLI_TOOLS: [&str; 4] = ["redo", "seek", "set_speed", "undo"];
 
 impl Endpoint {
     pub fn catalog(self) -> Vec<Value> {
-        match self {
-            Self::Mcp => tool_catalog(),
-            Self::Cli => cli_tool_catalog(),
+        let mut tools = common_tools();
+        if self == Self::Cli {
+            tools.extend([
+                tool(
+                    "set_speed",
+                    "Set the playback speed.",
+                    json!({ "speed": { "type": "number", "minimum": 0.5, "maximum": 3.0 } }),
+                    &["speed"],
+                ),
+                tool(
+                    "seek",
+                    "Seek to a Position in seconds, or by a signed offset. Supply exactly one.",
+                    json!({
+                        "position": { "type": "number", "minimum": 0, "maximum": 1_000_000 },
+                        "offset": { "type": "number", "minimum": -1_000_000, "maximum": 1_000_000 }
+                    }),
+                    &[],
+                ),
+                tool("undo", "Undo the most recent edit.", json!({}), &[]),
+                tool(
+                    "redo",
+                    "Redo the most recently undone edit.",
+                    json!({}),
+                    &[],
+                ),
+            ]);
         }
+        tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        tools
     }
 
     fn file_stem(self) -> &'static str {
@@ -50,72 +75,34 @@ impl Endpoint {
 
 /// The MCP catalog plus the CLI-only tools, sorted by name.
 pub fn cli_tool_catalog() -> Vec<Value> {
-    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| -> Value {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false
-            }
-        })
-    };
-    let mut tools = tool_catalog();
-    tools.extend([
-        tool(
-            "set_speed",
-            "Set the playback speed.",
-            json!({ "speed": { "type": "number", "minimum": 0.5, "maximum": 3.0 } }),
-            &["speed"],
-        ),
-        tool(
-            "seek",
-            "Seek to a Position in seconds, or by a signed offset. Supply exactly one.",
-            json!({
-                "position": { "type": "number", "minimum": 0, "maximum": 1_000_000 },
-                "offset": { "type": "number", "minimum": -1_000_000, "maximum": 1_000_000 }
-            }),
-            &[],
-        ),
-        tool("undo", "Undo the most recent edit.", json!({}), &[]),
-        tool(
-            "redo",
-            "Redo the most recently undone edit.",
-            json!({}),
-            &[],
-        ),
-    ]);
-    tools.sort_by(|a, b| {
-        a.get("name")
-            .and_then(Value::as_str)
-            .cmp(&b.get("name").and_then(Value::as_str))
-    });
-    tools
+    Endpoint::Cli.catalog()
 }
 
 /// Returns the fixed sorted catalog of all 16 PodList MCP tools.
 pub fn tool_catalog() -> Vec<Value> {
+    Endpoint::Mcp.catalog()
+}
+
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
+        }
+    })
+}
+
+fn common_tools() -> Vec<Value> {
     let text = json!({ "type": "string", "minLength": 1 });
     let ids = json!({ "type": "array", "items": text, "minItems": 1, "maxItems": 200 });
     let page_offset = json!({ "type": "integer", "minimum": 0, "maximum": 1_000_000 });
     let page_limit = json!({ "type": "integer", "minimum": 1, "maximum": 200 });
 
-    let tool = |name: &str, description: &str, properties: Value, required: &[&str]| -> Value {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false
-            }
-        })
-    };
-
-    let mut tools = vec![
+    vec![
         tool("play", "Resume the Active Playlist.", json!({}), &[]),
         tool("pause", "Pause playback.", json!({}), &[]),
         tool("toggle", "Toggle playback.", json!({}), &[]),
@@ -206,14 +193,7 @@ pub fn tool_catalog() -> Vec<Value> {
             }),
             &["episode_ids", "played"],
         ),
-    ];
-
-    tools.sort_by(|a, b| {
-        a.get("name")
-            .and_then(Value::as_str)
-            .cmp(&b.get("name").and_then(Value::as_str))
-    });
-    tools
+    ]
 }
 
 /// Validate tool call arguments against the fixed MCP tool schema.
@@ -612,8 +592,11 @@ pub struct McpListenerHandle {
 
 impl McpListenerHandle {
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        remove_endpoint_files(&self.data_dir, self.endpoint);
+        // Only the handle unlinks these names. A replacement may be listening
+        // by the time the old accept loop exits or this handle is dropped.
+        if !self.stop.swap(true, Ordering::SeqCst) {
+            remove_endpoint_files(&self.data_dir, self.endpoint);
+        }
     }
 }
 
@@ -649,51 +632,42 @@ pub fn start_listener(
     data_dir: PathBuf,
     calls: async_channel::Sender<AutomationCall>,
 ) -> io::Result<McpListenerHandle> {
+    start_listener_with(endpoint, data_dir, move |call, _| {
+        calls.try_send(call).is_ok()
+    })
+}
+
+pub(crate) const LISTENER_STOPPED: &str = "This PodList connection was disabled.";
+
+/// The session checks the same stop flag again when it runs a queued call.
+pub(crate) fn start_listener_with(
+    endpoint: Endpoint,
+    data_dir: PathBuf,
+    forward: impl Fn(AutomationCall, Arc<AtomicBool>) -> bool + Clone + Send + 'static,
+) -> io::Result<McpListenerHandle> {
     fs::create_dir_all(&data_dir)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_flag = stop.clone();
-    let dir_clone = data_dir.clone();
+    let handle = McpListenerHandle {
+        stop: Arc::new(AtomicBool::new(false)),
+        data_dir,
+        endpoint,
+    };
+    let data_dir = &handle.data_dir;
+    let stop = handle.stop.clone();
 
     #[cfg(unix)]
-    {
+    let (listener, auth) = {
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
 
-        let sock_path = socket_path(&data_dir, endpoint);
+        let sock_path = socket_path(data_dir, endpoint);
         let _ = fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path)?;
         let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
-        listener.set_nonblocking(true)?;
-
-        thread::Builder::new()
-            .name(format!("{}-listener", endpoint.file_stem()))
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let calls = calls.clone();
-                            let _ = thread::Builder::new()
-                                .name("podlist-mcp-conn".into())
-                                .spawn(move || handle_stream(endpoint, stream, calls, None));
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(std::time::Duration::from_millis(25));
-                        }
-                        Err(_) => {
-                            if stop_flag.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            thread::sleep(std::time::Duration::from_millis(50));
-                        }
-                    }
-                }
-                let _ = fs::remove_file(socket_path(&dir_clone, endpoint));
-            })?;
-    }
+        (listener, None)
+    };
 
     #[cfg(not(unix))]
-    {
+    let (listener, auth) = {
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -703,52 +677,41 @@ pub fn start_listener(
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        fs::write(port_path(&data_dir, endpoint), port.to_string())?;
-        fs::write(token_path(&data_dir, endpoint), &token)?;
-        listener.set_nonblocking(true)?;
+        fs::write(port_path(data_dir, endpoint), port.to_string())?;
+        fs::write(token_path(data_dir, endpoint), &token)?;
+        (listener, Some(token))
+    };
 
-        thread::Builder::new()
-            .name(format!("{}-listener", endpoint.file_stem()))
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let calls = calls.clone();
-                            let expected = token.clone();
-                            let _ = thread::Builder::new()
-                                .name("podlist-mcp-conn".into())
-                                .spawn(move || {
-                                    handle_stream(endpoint, stream, calls, Some(expected))
-                                });
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(std::time::Duration::from_millis(25));
-                        }
-                        Err(_) => {
-                            if stop_flag.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            thread::sleep(std::time::Duration::from_millis(50));
-                        }
+    listener.set_nonblocking(true)?;
+    thread::Builder::new()
+        .name(format!("{}-listener", endpoint.file_stem()))
+        .spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let forward = forward.clone();
+                        let stopped = stop.clone();
+                        let auth = auth.clone();
+                        let _ = thread::Builder::new()
+                            .name("podlist-mcp-conn".into())
+                            .spawn(move || handle_stream(endpoint, stream, forward, stopped, auth));
                     }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(_) => thread::sleep(std::time::Duration::from_millis(50)),
                 }
-                let _ = fs::remove_file(port_path(&dir_clone, endpoint));
-                let _ = fs::remove_file(token_path(&dir_clone, endpoint));
-            })?;
-    }
-
-    Ok(McpListenerHandle {
-        stop,
-        data_dir,
-        endpoint,
-    })
+            }
+        })?;
+    Ok(handle)
 }
 
 fn handle_stream<S>(
     endpoint: Endpoint,
     mut stream: S,
-    calls: async_channel::Sender<AutomationCall>,
+    forward: impl Fn(AutomationCall, Arc<AtomicBool>) -> bool,
+    stopped: Arc<AtomicBool>,
     auth: Option<String>,
 ) where
     S: io::Read + io::Write,
@@ -765,7 +728,6 @@ fn handle_stream<S>(
         }
     }
 
-    let mut responses = Vec::new();
     let mut line = String::new();
     loop {
         line.clear();
@@ -777,33 +739,33 @@ fn handle_stream<S>(
                     continue;
                 }
                 if let Some(response) = handle_jsonrpc_line_for(endpoint, trimmed, |tool, args| {
+                    if stopped.load(Ordering::SeqCst) {
+                        return Err(LISTENER_STOPPED.to_owned());
+                    }
                     let (reply_tx, reply_rx) = async_channel::bounded(1);
-                    calls
-                        .try_send(AutomationCall {
-                            tool: tool.to_owned(),
-                            arguments: args,
-                            endpoint,
-                            reply: reply_tx,
-                        })
-                        .map_err(|_| "PodList is not running.".to_owned())?;
+                    let call = AutomationCall {
+                        tool: tool.to_owned(),
+                        arguments: args,
+                        endpoint,
+                        reply: reply_tx,
+                    };
+                    if !forward(call, stopped.clone()) {
+                        return Err("PodList is not running.".to_owned());
+                    }
                     reply_rx
                         .recv_blocking()
                         .unwrap_or_else(|_| Err("PodList closed before replying.".to_owned()))
                 }) {
-                    responses.push(response);
+                    let inner = reader.get_mut();
+                    if inner.write_all(response.as_bytes()).is_err()
+                        || inner.write_all(b"\n").is_err()
+                        || inner.flush().is_err()
+                    {
+                        return;
+                    }
                 }
             }
             Err(_) => break,
-        }
-        // Flush responses immediately for interactive stdio streaming.
-        let inner = reader.get_mut();
-        for resp in responses.drain(..) {
-            if inner.write_all(resp.as_bytes()).is_err()
-                || inner.write_all(b"\n").is_err()
-                || inner.flush().is_err()
-            {
-                return;
-            }
         }
     }
 }

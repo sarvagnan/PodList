@@ -1,24 +1,10 @@
 //! What a host saves for one Episode, and how it learns which side is too old. The servers and
 //! publishers are on 127.0.0.1 and every Library is made up.
+use crate::test_support::{NoSecrets, serve_with_etag};
 use crate::*;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
-
-struct NoSecrets;
-impl CoreSecretsStore for NoSecrets {
-    fn read(&self, _: String) -> Result<Option<String>, CoreFfiError> {
-        Ok(None)
-    }
-    fn write(&self, _: String, _: String) -> Result<(), CoreFfiError> {
-        panic!("a credential was written")
-    }
-    fn delete(&self, _: String) -> Result<(), CoreFfiError> {
-        panic!("a credential was deleted")
-    }
-}
 
 fn library() -> Arc<CoreLibrary> {
     CoreLibrary::open_in_memory(Box::new(NoSecrets)).unwrap()
@@ -76,39 +62,10 @@ type Answer = (u16, String);
 
 /// Answers every request with what `answer` says of its path.
 fn serve(answer: impl Fn(&str) -> Answer + Send + Sync + 'static) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let answer = Arc::new(answer);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let (mut stream, answer) = (stream.unwrap(), Arc::clone(&answer));
-            thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let path = line.split(' ').nth(1).unwrap().to_owned();
-                let mut length = 0;
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    let Some((name, value)) = header.trim().split_once(": ") else {
-                        break;
-                    };
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.parse().unwrap();
-                    }
-                }
-                reader.read_exact(&mut vec![0; length]).unwrap();
-                let (status, body) = answer(&path);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
-    });
-    origin
+    serve_with_etag(move |path| {
+        let (status, body) = answer(path);
+        (status, body, None)
+    })
 }
 
 struct Item {

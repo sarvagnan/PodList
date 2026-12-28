@@ -77,7 +77,7 @@ internal fun PlaylistPage(playlist: Playlist, data: ScreenData, session: Session
             val episodesById = data.episodesById
             LazyColumn(state = rememberBrowsingListState("history")) {
                 if (playlist.history.isEmpty()) item(key = "empty", contentType = "empty") { EmptyState(R.string.no_history, R.string.show_entries) { tab = 0 } }
-                itemsIndexed(playlist.history, key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }, contentType = { _, _ -> "history" }) { _, history ->
+                itemsIndexed(PlayedRules.visibleHistory(playlist), key = { index, history -> "${history.episodeId}:${history.finishedAt}:$index" }, contentType = { _, _ -> "history" }) { _, history ->
                     ListItem(
                         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                         modifier = Modifier.clickable { open("episode:${history.episodeId}") },
@@ -147,30 +147,33 @@ internal fun DownloadStatus(episode: String, session: Session, modifier: Modifie
 }
 
 @Composable
-internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKey? = null) {
+internal fun PlaybackSettingsEditor(settings: PlaybackSettings, field: SettingKey) {
     val model = LocalAppModel.current
-    var sheet by rememberSaveable { mutableStateOf<Int?>(null) }
-    val save = { next: PlaybackSettings ->
-        sheet = null
+    val title = stringResource(field.title())
+    var sheet by rememberSaveable(field) { mutableStateOf(false) }
+    fun save(next: PlaybackSettings) {
+        sheet = false
         if (next != settings) model.edit(Change.SetPlaybackSettings(next))
     }
-    Column(Modifier.fillMaxWidth()) {
-        if (field == null) Hint(stringResource(R.string.settings_inheritance))
-        if (field == null || field == SettingKey.Speed) ValueRow(stringResource(R.string.speed), speedSetting(settings.speed)) { sheet = 0 }
-        if (field == null || field == SettingKey.SkipIntro) ValueRow(stringResource(R.string.m4_skip_intro), secondsSetting(settings.skipIntro)) { sheet = 1 }
-        if (field == null || field == SettingKey.SkipOutro) ValueRow(stringResource(R.string.m4_skip_outro), secondsSetting(settings.skipOutro)) { sheet = 2 }
-        if (field == null || field == SettingKey.VolumeBoost) SwitchRow(stringResource(R.string.volume_boost), settings.volumeBoost) { model.edit(Change.SetPlaybackSettings(settings.copy(volumeBoost = it))) }
+    when (field) {
+        SettingKey.Speed -> ValueRow(title, speedSetting(settings.speed)) { sheet = true }
+        SettingKey.SkipIntro -> ValueRow(title, secondsSetting(settings.skipIntro)) { sheet = true }
+        SettingKey.SkipOutro -> ValueRow(title, secondsSetting(settings.skipOutro)) { sheet = true }
+        SettingKey.VolumeBoost -> SwitchRow(title, settings.volumeBoost) { save(settings.copy(volumeBoost = it)) }
+        else -> return
     }
-    val seconds = listOf(0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0)
-    sheet?.let { which -> EditorSheet(stringResource(listOf(R.string.speed, R.string.m4_skip_intro, R.string.m4_skip_outro)[which]), { sheet = null }, immediateChoice = true) {
-        when (which) {
-            0 -> ChoiceRows(PlaybackSpeeds.map { it to speedSetting(it) }, settings.speed) { save(settings.copy(speed = it)) }
-            1 -> ChoiceRows(seconds.map { it to secondsSetting(it) }, settings.skipIntro) { save(settings.copy(skipIntro = it)) }
-            else -> ChoiceRows(seconds.map { it to secondsSetting(it) }, settings.skipOutro) { save(settings.copy(skipOutro = it)) }
+    if (sheet) EditorSheet(title, { sheet = false }, immediateChoice = true) {
+        if (field == SettingKey.Speed) {
+            ChoiceRows(PlaybackSpeeds.map { it to speedSetting(it) }, settings.speed) { save(settings.copy(speed = it)) }
+        } else {
+            val intro = field == SettingKey.SkipIntro
+            val seconds = listOf(0.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0)
+            ChoiceRows(seconds.map { it to secondsSetting(it) }, if (intro) settings.skipIntro else settings.skipOutro) {
+                save(if (intro) settings.copy(skipIntro = it) else settings.copy(skipOutro = it))
+            }
         }
-    } }
+    }
 }
-
 
 private val localizedTimeFormatters = java.util.concurrent.ConcurrentHashMap<Pair<java.util.Locale, java.time.ZoneId>, java.time.format.DateTimeFormatter>()
 private data class DateTimeCacheKey(val locale: java.util.Locale, val zone: java.time.ZoneId, val currentYear: Int, val epochMinute: Long)

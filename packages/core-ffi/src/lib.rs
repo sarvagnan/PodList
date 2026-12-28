@@ -8,9 +8,7 @@
 use podlist_core::domain::artwork;
 use podlist_core::domain::downloads::{EpisodeFacts, RuleFacts, StoredFacts, plan_downloads};
 use podlist_core::domain::edit_history::inverse_changes;
-use podlist_core::domain::episode_identity::{
-    EpisodeCandidateIndex, EpisodeIdentity, match_episode,
-};
+use podlist_core::domain::episode_identity::{EpisodeIdentity, StoredItem, match_episodes};
 use podlist_core::domain::feeds::{feed_poll_decision, parse_duration, parse_feed};
 use podlist_core::domain::id3_chapters::{
     MAX_TAG_BYTES, id3_tag_byte_length, lookup_counts, lookup_time, parse_json_chapters,
@@ -32,9 +30,8 @@ use podlist_core::domain::reducer::{apply, apply_operations, resolve_audio_setti
 use podlist_core::domain::show_notes::plain_show_notes;
 use podlist_core::domain::types::{
     Artwork, AudioSettings, Change, Chapter, DeviceKind, ListeningLog, Operation, Played, State,
-    ViewFilter, ViewSort,
 };
-use podlist_core::domain::view_query::{self, CompileOptions, SqlParam, ViewQueryInput};
+use podlist_core::domain::view_query::{self, CompileOptions, ViewQueryInput};
 use podlist_core::platform::{SecretError, SecretsStore};
 use podlist_core::storage::{
     DownloadRecord, LocalDatabase, SqlBridgeValue, SqliteBridge, StorageError,
@@ -45,9 +42,7 @@ use podlist_core::sync::{
     refresh_due_feeds_with_db_mutex, refresh_feed_with_db_mutex, search_directory,
     subscribe_feed_with_db_mutex, unsubscribe_feed,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,6 +60,8 @@ mod playing;
 mod readers;
 mod server_reads;
 mod sync;
+#[cfg(test)]
+mod test_support;
 
 pub use browse::*;
 pub use cancel::CoreCancelToken;
@@ -184,6 +181,35 @@ pub fn core_fold_mentions(text: String) -> String {
     mentions::fold(&text)
 }
 
+#[derive(uniffi::Record)]
+pub struct CoreNoteTime {
+    pub start: i32,
+    pub end: i32,
+    pub seconds: i32,
+    pub title: Option<String>,
+}
+
+#[uniffi::export]
+pub fn core_note_times(text: String, duration: Option<f64>) -> Vec<CoreNoteTime> {
+    podlist_core::domain::show_notes::timestamps(&text, duration)
+        .into_iter()
+        .map(|m| CoreNoteTime {
+            start: m.start as i32,
+            end: m.end as i32,
+            seconds: m.seconds as i32,
+            title: m.title,
+        })
+        .collect()
+}
+
+#[uniffi::export]
+pub fn core_matching_podcasts(query: String, titles: Vec<String>) -> Vec<i32> {
+    mentions::matching_podcasts(&query, &titles)
+        .into_iter()
+        .map(|n| n as i32)
+        .collect()
+}
+
 #[uniffi::export]
 pub fn core_plain_show_notes(html: String) -> String {
     plain_show_notes(&html)
@@ -278,39 +304,9 @@ pub fn core_match_episodes_json(
     stored_json: String,
     complete_feed: bool,
 ) -> Result<String, CoreFfiError> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct StoredItem {
-        id: String,
-        #[serde(flatten)]
-        identity: EpisodeIdentity,
-    }
-    impl podlist_core::domain::episode_identity::HasEpisodeIdentity for StoredItem {
-        fn guid(&self) -> &str {
-            &self.identity.guid
-        }
-        fn audio_url(&self) -> &str {
-            &self.identity.audio_url
-        }
-        fn title(&self) -> &str {
-            &self.identity.title
-        }
-        fn published(&self) -> i64 {
-            self.identity.published
-        }
-    }
     let incoming: Vec<EpisodeIdentity> = serde_json::from_str(&incoming_json).map_err(err_msg)?;
     let stored: Vec<StoredItem> = serde_json::from_str(&stored_json).map_err(err_msg)?;
-    let guids: Option<HashSet<String>> =
-        complete_feed.then(|| incoming.iter().map(|e| e.guid.clone()).collect());
-    let index = EpisodeCandidateIndex::new(&stored);
-    let matched: Vec<Option<String>> = incoming
-        .iter()
-        .map(|ep| {
-            let cands = index.candidates(ep);
-            match_episode(ep, cands, guids.as_ref()).map(|m| m.id.clone())
-        })
-        .collect();
+    let matched = match_episodes(&incoming, &stored, complete_feed);
     serde_json::to_string(&matched).map_err(err_msg)
 }
 
@@ -399,14 +395,6 @@ pub fn core_inverse_changes_json(
     serde_json::to_string(&inv).map_err(err_msg)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewInputWire {
-    filter: ViewFilter,
-    sort: ViewSort,
-    limit: Option<i64>,
-}
-
 fn compile_view_inner(
     input_json: &str,
     now: i64,
@@ -414,12 +402,7 @@ fn compile_view_inner(
     all_subscribed: bool,
     count: bool,
 ) -> Result<String, CoreFfiError> {
-    let wire: ViewInputWire = serde_json::from_str(input_json).map_err(err_msg)?;
-    let input = ViewQueryInput {
-        filter: wire.filter,
-        sort: wire.sort,
-        limit: wire.limit,
-    };
+    let input: ViewQueryInput = serde_json::from_str(input_json).map_err(err_msg)?;
     let opts = CompileOptions {
         use_fts5,
         all_subscribed,
@@ -429,16 +412,7 @@ fn compile_view_inner(
     } else {
         view_query::compile(&input, now, &opts)
     };
-    let params: Vec<Value> = compiled
-        .params
-        .into_iter()
-        .map(|p| match p {
-            SqlParam::Text(s) => Value::String(s),
-            SqlParam::Int(i) => json!(i),
-            SqlParam::Float(f) => json!(f),
-        })
-        .collect();
-    Ok(json!({ "sql": compiled.sql, "params": params }).to_string())
+    serde_json::to_string(&compiled).map_err(err_msg)
 }
 
 #[uniffi::export]
@@ -520,31 +494,6 @@ pub fn core_chapter_lookup_time(now: i64) -> i64 {
     lookup_time(now)
 }
 
-fn serialize_stats(stats: listening::ListeningStats) -> Result<String, CoreFfiError> {
-    #[derive(Serialize)]
-    struct StatsOut {
-        totals: Vec<Value>,
-        days: Vec<Value>,
-        streak: usize,
-        podcasts: Vec<(String, f64)>,
-    }
-    let out = StatsOut {
-        totals: stats
-            .totals
-            .into_iter()
-            .map(|t| json!({ "seconds": t.seconds, "finished": t.finished }))
-            .collect(),
-        days: stats
-            .days
-            .into_iter()
-            .map(|d| json!({ "day": d.day, "seconds": d.seconds }))
-            .collect(),
-        streak: stats.streak,
-        podcasts: stats.podcasts,
-    };
-    serde_json::to_string(&out).map_err(err_msg)
-}
-
 #[uniffi::export]
 pub fn core_listening_stats_json(
     log_json: String,
@@ -555,7 +504,7 @@ pub fn core_listening_stats_json(
     let log: ListeningLog = serde_json::from_str(&log_json).map_err(err_msg)?;
     let played: Vec<Played> = serde_json::from_str(&played_json).map_err(err_msg)?;
     let dt: jiff::civil::DateTime = local_now.parse().map_err(err_msg)?;
-    serialize_stats(listening::stats(&log, &played, dt, offset_minutes))
+    serde_json::to_string(&listening::stats(&log, &played, dt, offset_minutes)).map_err(err_msg)
 }
 
 #[uniffi::export]
@@ -570,7 +519,7 @@ pub fn core_listening_stats_with_bounds_json(
     let log: ListeningLog = serde_json::from_str(&log_json).map_err(err_msg)?;
     let played: Vec<Played> = serde_json::from_str(&played_json).map_err(err_msg)?;
     let dt: jiff::civil::DateTime = local_now.parse().map_err(err_msg)?;
-    serialize_stats(listening::stats_with_bounds(
+    serde_json::to_string(&listening::stats_with_bounds(
         &log,
         &played,
         dt,
@@ -578,6 +527,7 @@ pub fn core_listening_stats_with_bounds_json(
         week_start_ms,
         month_start_ms,
     ))
+    .map_err(err_msg)
 }
 
 #[uniffi::export]
@@ -1047,12 +997,7 @@ impl CoreLibrary {
         now: i64,
         use_fts5: bool,
     ) -> Result<Vec<String>, CoreFfiError> {
-        let wire: ViewInputWire = serde_json::from_str(&input_json).map_err(err_msg)?;
-        let input = ViewQueryInput {
-            filter: wire.filter,
-            sort: wire.sort,
-            limit: wire.limit,
-        };
+        let input: ViewQueryInput = serde_json::from_str(&input_json).map_err(err_msg)?;
         let db = self.db.lock().map_err(err_msg)?;
         db.query_view_ids(&input, now, use_fts5).map_err(err_msg)
     }
@@ -1063,12 +1008,7 @@ impl CoreLibrary {
         now: i64,
         use_fts5: bool,
     ) -> Result<i64, CoreFfiError> {
-        let wire: ViewInputWire = serde_json::from_str(&input_json).map_err(err_msg)?;
-        let input = ViewQueryInput {
-            filter: wire.filter,
-            sort: wire.sort,
-            limit: wire.limit,
-        };
+        let input: ViewQueryInput = serde_json::from_str(&input_json).map_err(err_msg)?;
         let db = self.db.lock().map_err(err_msg)?;
         db.query_view_count(&input, now, use_fts5).map_err(err_msg)
     }
@@ -1316,27 +1256,50 @@ impl CoreLibrary {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use crate::test_support::NoSecrets;
 
-    struct MemSecrets(Mutex<HashMap<String, String>>);
+    #[test]
+    fn compiled_view_binds_json_primitives_in_order() {
+        let raw = core_compile_view_json(
+            r#"{"filter":{"text":"Cat","minDuration":3.5},"sort":"publishedDesc","limit":8}"#
+                .into(),
+            0,
+            false,
+            false,
+        )
+        .unwrap();
+        let query: Value = serde_json::from_str(&raw).unwrap();
+        assert!(query["sql"].as_str().unwrap().ends_with("LIMIT ?"));
+        assert_eq!(query["params"], json!(["%cat%", "%cat%", "%cat%", 3.5, 8]));
+    }
 
-    impl CoreSecretsStore for MemSecrets {
-        fn read(&self, account: String) -> Result<Option<String>, CoreFfiError> {
-            Ok(self.0.lock().unwrap().get(&account).cloned())
-        }
-        fn write(&self, account: String, secret: String) -> Result<(), CoreFfiError> {
-            self.0.lock().unwrap().insert(account, secret);
-            Ok(())
-        }
-        fn delete(&self, account: String) -> Result<(), CoreFfiError> {
-            self.0.lock().unwrap().remove(&account);
-            Ok(())
-        }
+    #[test]
+    fn listening_stats_keep_periods_days_and_podcast_pairs() {
+        let raw = core_listening_stats_json(
+            r#"{"2026-12-28":{"show":12.5}}"#.into(),
+            "[]".into(),
+            "2026-12-28T13:00:00".into(),
+            0,
+        )
+        .unwrap();
+        let stats: Value = serde_json::from_str(&raw).unwrap();
+        let total = json!({"seconds":12.5,"finished":0});
+        assert_eq!(stats["totals"], json!([total, total, total]));
+        assert_eq!(
+            stats["days"][29],
+            json!({"day":"2026-12-28","seconds":12.5})
+        );
+        assert_eq!(stats["podcasts"], json!([["show", 12.5]]));
+        assert_eq!(stats["streak"], 1);
     }
 
     #[test]
     fn ffi_domain_sqlite_bridge_and_library_roundtrip() {
-        assert_eq!(core_protocol_version(), 13);
+        assert_eq!(core_protocol_version(), 14);
+        assert_eq!(
+            core_minimum_protocol_version("FinishEntry".into()),
+            Some(14)
+        );
         assert_eq!(
             core_minimum_protocol_version("SetAudioSettings".into()),
             Some(12)
@@ -1376,8 +1339,7 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].table, "items");
 
-        let lib =
-            CoreLibrary::open_in_memory(Box::new(MemSecrets(Mutex::new(HashMap::new())))).unwrap();
+        let lib = CoreLibrary::open_in_memory(Box::new(NoSecrets)).unwrap();
         let state_json = lib
             .record_edit_json(
                 "dev-1".into(),

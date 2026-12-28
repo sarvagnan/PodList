@@ -3,21 +3,28 @@
 //! protocol against a temporary standalone Library and a local feed server.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/session.rs"]
+mod session;
+#[path = "support/session_events.rs"]
+mod session_events;
+
 use podlist_core::domain::opml::OpmlPodcast;
 use podlist_core::domain::types::Subscription;
 use podlist_core::session::{
     Command, Event, FeedCheck, FeedRefreshStatus, OpmlImportStatus, PanelState, PodcastPreview,
-    RefreshTally, RustSession, SessionBackend, SessionConfig, checked_ago, feed_refresh_message,
-    looks_like_feed, parse_directory_results, parse_refresh_result, parse_server_preview,
-    podcast_refresh_message,
+    RefreshTally, SessionBackend, checked_ago, feed_refresh_message, looks_like_feed,
+    parse_directory_results, parse_refresh_result, parse_server_preview, podcast_refresh_message,
 };
 use podlist_core::storage::LocalDatabase;
+use session::open_session;
+use session_events::wait_for;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const PATIENCE: Duration = Duration::from_secs(20);
 const MINUTE: i64 = 60_000;
 
 #[test]
@@ -275,19 +282,6 @@ fn feed_server() -> (String, Arc<Mutex<HashMap<String, usize>>>) {
     (base, hits)
 }
 
-fn wait_for(rx: &async_channel::Receiver<Event>, mut pred: impl FnMut(&Event) -> bool) -> Event {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Ok(evt) = rx.try_recv()
-            && pred(&evt)
-        {
-            return evt;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for event");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 fn opml(rx: &async_channel::Receiver<Event>, phase: &str) -> OpmlImportStatus {
     match wait_for(
         rx,
@@ -340,18 +334,12 @@ fn opml_import_refresh_cancel_and_preview_round_trip() {
     )
     .unwrap();
 
-    let opened = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    });
+    let opened = open_session(&dir);
     let (s, rx) = (&opened.backend, &opened.events);
     let send = |a: &str, i: &str, v: &str| s.send(Command::new(a, i, v, 0.0));
     send("start", "", "");
     send("standalone", "", "");
-    wait_for(rx, |e| matches!(e, Event::Library(l) if !l.busy));
+    session_events::library(rx, |l| !l.busy);
 
     // Opening a file reviews it in Settings; nothing is subscribed yet.
     send("importOpml", "", opml_path.to_str().unwrap());
@@ -514,18 +502,12 @@ fn refresh_now_reads_five_feeds_at_once() {
         })
         .collect();
     db.upsert_subscriptions(&held).unwrap();
-    let opened = RustSession::open_with_config(SessionConfig {
-        data_dir: Some(dir.clone()),
-        muted: true,
-        mcp_enabled: Some(false),
-        cli_enabled: None,
-        use_memory_secrets: true,
-    });
+    let opened = open_session(&dir);
     let (s, rx) = (&opened.backend, &opened.events);
     let send = |a: &str| s.send(Command::new(a, "", "", 0.0));
     send("start");
     send("standalone");
-    wait_for(rx, |e| matches!(e, Event::Library(l) if !l.busy));
+    session_events::library(rx, |l| !l.busy);
     send("refreshFeeds");
 
     // None of them answers yet, so all five wait together and the others haven't been asked.
@@ -592,18 +574,12 @@ fn unsubscribing_during_a_refresh_says_so_and_stays() {
             playback_settings: Default::default(),
         }])
         .unwrap();
-        let opened = RustSession::open_with_config(SessionConfig {
-            data_dir: Some(dir.clone()),
-            muted: true,
-            mcp_enabled: Some(false),
-            cli_enabled: None,
-            use_memory_secrets: true,
-        });
+        let opened = open_session(&dir);
         let (s, rx) = (&opened.backend, &opened.events);
         let send = |a: &str, i: &str| s.send(Command::new(a, i, "", 0.0));
         send("start", "");
         send("standalone", "");
-        wait_for(rx, |e| matches!(e, Event::Library(l) if !l.busy));
+        session_events::library(rx, |l| !l.busy);
         send("refreshFeeds", if all { "" } else { "held" });
         let until = |done: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);

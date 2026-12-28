@@ -24,6 +24,7 @@ public struct PodListTVRoot: View {
 struct TVLibrary: View {
     let app: ApplicationModel
     @State private var sections: [BrowseSection] = []
+    @State private var podcastQuery = ""
     @State private var nowPlaying = false
 
     var body: some View {
@@ -32,7 +33,14 @@ struct TVLibrary: View {
                 if app.playback?.hasDisplay == true {
                     Button("Now Playing", systemImage: "waveform") { nowPlaying = true }
                 }
-                ForEach(sections) { section in
+                if !podcastQuery.isEmpty, let shows = sections.first(where: { $0.kind == .subscriptions }) {
+                    Section("Podcasts") {
+                        ForEach(shows.items.matchingPodcasts(podcastQuery)) { item in
+                            NavigationLink(item.title, value: item)
+                        }
+                    }
+                }
+                ForEach(sections.filter { $0.kind != .subscriptions }) { section in
                     Section(section.title) {
                         ForEach(section.items) { item in
                             NavigationLink(item.title, value: item)
@@ -40,6 +48,7 @@ struct TVLibrary: View {
                     }
                 }
             }
+            .searchable(text: $podcastQuery, prompt: "Find a podcast")
             .navigationTitle("PodList")
             .navigationDestination(for: BrowseItem.self) { item in
                 TVEpisodeList(app: app, item: item) { nowPlaying = true }
@@ -49,7 +58,7 @@ struct TVLibrary: View {
             if let playback = app.playback { CompactNowPlaying(playback: playback) }
         }
         .onChange(of: app.library?.snapshotIdentity, initial: true) {
-            sections = app.browseSections([.views, .playlists])
+            sections = app.browseSections([.views, .playlists, .subscriptions])
         }
     }
 }

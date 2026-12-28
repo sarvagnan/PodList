@@ -161,7 +161,7 @@ pub enum StreamFailure {
 pub enum ResponseAction {
     /// Keep these bytes, which start where the request did and may be fewer than it asked for.
     UsePart(ByteRange),
-    /// The body is the entire file, whatever was asked for.
+    /// The body is the entire file. Compare earlier ranges before resuming playback.
     UseWhole,
     /// Parts can't be trusted. One request without `Range` gives one consistent file.
     RequestWhole,

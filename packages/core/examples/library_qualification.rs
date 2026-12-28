@@ -20,6 +20,9 @@ fn main() {
 }
 
 #[cfg(feature = "sync")]
+mod support;
+
+#[cfg(feature = "sync")]
 mod fixture {
     //! The rows of apps/gpui/bench/server-fixture.mjs, plus one word that occurs only in one
     //! old Episode's notes.
@@ -407,41 +410,12 @@ mod shapes {
 mod contents {
     //! Everything that a crash, an upgrade or a handover must keep, as comparable digests.
     use super::fixture;
+    use super::support::{of, rows};
     use podlist_core::domain::types::{EpisodeState, State};
     use podlist_core::storage::{EpisodeListQuery, LocalDatabase};
     use rusqlite::Connection;
     use serde_json::{Map, Value, json};
-    use sha2::{Digest, Sha256};
     use std::path::Path;
-
-    fn hex(hash: Sha256) -> String {
-        hash.finalize()[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
-
-    fn of(items: impl IntoIterator<Item = String>) -> Value {
-        let mut hash = Sha256::new();
-        let mut n = 0;
-        for item in items {
-            hash.update(item.as_bytes());
-            hash.update([0]);
-            n += 1;
-        }
-        json!(format!("{n}:{}", hex(hash)))
-    }
-
-    fn rows(conn: &Connection, sql: &str) -> Value {
-        let mut stmt = conn.prepare(sql).unwrap();
-        let columns = stmt.column_count();
-        let rows = stmt.query_map([], |r| {
-            Ok((0..columns)
-                .map(|i| format!("{:?}|", r.get_ref(i).unwrap()))
-                .collect::<String>())
-        });
-        of(rows.unwrap().map(Result::unwrap))
-    }
 
     /// Storage keeps no row for an Episode without facts, and a server may.
     pub fn facts(state: &State) -> Value {

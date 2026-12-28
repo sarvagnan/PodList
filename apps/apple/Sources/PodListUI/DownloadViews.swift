@@ -63,13 +63,10 @@ enum EpisodeDownloadAction: CaseIterable {
 struct EpisodeDownloadItems: SwiftUI.View {
     let ids: [String]
     @Bindable var app: ApplicationModel
-    var keyboardShortcuts = false
     var body: some SwiftUI.View {
         let available = EpisodeDownloadAction.available(in: ids, phase: { app.downloadStatuses[$0]?.phase })
-        ForEach(keyboardShortcuts ? EpisodeDownloadAction.allCases : available, id: \.self) { action in
+        ForEach(available, id: \.self) { action in
             Button(action.title) { action.perform(ids, app: app) }
-                .keyboardShortcut(action == .download && keyboardShortcuts ? PodListShortcut.download.shortcut : nil)
-                .disabled(!available.contains(action))
         }
     }
 }
@@ -213,9 +210,6 @@ private struct BulkDownloadRuleEditor: SwiftUI.View {
             if let failure = draft.failure { FailureFeedback(message: failure, retryTitle: "Retry Saving Download Rules", retry: apply).disabled(saving) }
         }
         .interactiveDismissDisabled(saving)
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .cancel: saving ? nil : { cancel() }, .save: saving ? nil : { apply() }
-        ].compactMapValues { $0 }))
     }
     private func cancel() { editing.drafts.remove(draft.field); dismiss() }
     private func apply() {

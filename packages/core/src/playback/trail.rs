@@ -143,10 +143,12 @@ impl Trail {
     /// The reader starts at this byte, whose frame is a guess. No later than `latest`.
     pub fn land(&mut self, byte: u64, latest: u64) -> Point {
         let frame = self.frame(byte as f64, latest).round().max(1.0) as u64;
-        let point = Point {
-            frame: frame.min(latest),
-            byte,
-        };
+        self.land_at(byte, frame.min(latest))
+    }
+
+    /// A new relative run, including when a local bitrate refined the map.
+    pub fn land_at(&mut self, byte: u64, frame: u64) -> Point {
+        let point = Point { frame, byte };
         self.guessed = vec![point];
         self.on_guess = true;
         self.tail = None;

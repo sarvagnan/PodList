@@ -1,6 +1,8 @@
 import type { EpisodeId } from "./Ids.ts"
 import {
   clonePlaylist,
+  historyLimit,
+  type HistoryItem,
   makePlaylistEdit,
   makeTimelinePoint,
   type Playlist,
@@ -21,6 +23,25 @@ const isSortedByAt = (items: ReadonlyArray<{ readonly at: number }>): boolean =>
   return true
 }
 
+/** Keep the display prefix even when old. Offline finishes arrive in replay order, not time order. */
+export const retainedHistory = (
+  history: ReadonlyArray<HistoryItem>,
+  timeline: ReadonlyArray<TimelinePoint>
+): ReadonlyArray<HistoryItem> => {
+  if (history.length <= historyLimit) return history
+  let newest = 0
+  for (const point of timeline) newest = Math.max(newest, point.at)
+  // A fast clock on a finish must not invalidate a still selectable Timeline point.
+  if (timeline.length === 0) {
+    for (const item of history) newest = Math.max(newest, item.finishedAt)
+  }
+  const cutoff = newest - retentionMillis
+  return history.filter((item, i) => i < historyLimit || item.finishedAt >= cutoff)
+}
+
+const withTimeline = (playlist: Playlist, timeline: ReadonlyArray<TimelinePoint>) =>
+  clonePlaylist(playlist, { timeline, history: retainedHistory(playlist.history, timeline) })
+
 /** Records where playback was. Reports may arrive out of order from several Devices. */
 export const record = (
   playlist: Playlist,
@@ -31,9 +52,7 @@ export const record = (
   const existing = playlist.timeline
   const len = existing.length
   if (len === 0) {
-    return clonePlaylist(playlist, {
-      timeline: [makeTimelinePoint({ at, episodeId, position })]
-    })
+    return withTimeline(playlist, [makeTimelinePoint({ at, episodeId, position })])
   }
   const sorted = isSortedByAt(existing)
   const last = existing[len - 1]!
@@ -50,7 +69,7 @@ export const record = (
     while (firstKeep < len && existing[firstKeep]!.at < cutoff) firstKeep++
     const point = makeTimelinePoint({ at, episodeId, position })
     const timeline = firstKeep === 0 ? [...existing, point] : [...existing.slice(firstKeep), point]
-    return clonePlaylist(playlist, { timeline })
+    return withTimeline(playlist, timeline)
   }
 
   // Out-of-order report or unsorted stored timeline: scan without spread to avoid stack overflow.
@@ -86,7 +105,7 @@ export const record = (
     timeline.push(point)
     timeline.sort((a, b) => a.at - b.at)
   }
-  return clonePlaylist(playlist, { timeline })
+  return withTimeline(playlist, timeline)
 }
 
 /** The last point at or before `to`, which is where a Rewind returns to. */

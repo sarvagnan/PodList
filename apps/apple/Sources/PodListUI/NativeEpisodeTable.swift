@@ -142,7 +142,6 @@ struct NativeEpisodeTable: NSViewRepresentable {
     var copyStoredRows: (([String]) -> Void)?
     var dragStoredRow: ((StoredEpisodeDrag) -> (any NSPasteboardWriting)?)?
     var activateStoredRows: (([String]) -> Void)?
-    var removeStoredRows: (([String]) -> Void)?
     var dropStoredRows: (([EpisodeTransfer], Int, Bool) -> Bool)?
     var accessibilityLabel: String?
     var dropSlotView: ((EpisodeDropSlot) -> AnyView)?
@@ -787,11 +786,9 @@ struct NativeEpisodeTable: NSViewRepresentable {
             pasteboard.writeObjects(items.map { $0.pasteboardItem() })
         }
 
-        func deleteSelection(in table: NSTableView) -> Bool {
-            if let delete = configuration?.deleteCommand { delete(); return true }
-            guard let rows = configuration?.rows as? StoreEpisodeRows,
-                  let remove = configuration?.removeStoredRows else { return false }
-            resolveSelectionCommand(in: table, rows: rows, perform: remove)
+        func deleteSelection() -> Bool {
+            guard let delete = configuration?.deleteCommand else { return false }
+            delete()
             return true
         }
 
@@ -955,7 +952,7 @@ final class NativeEpisodeNSTableView: NSTableView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if (event.keyCode == 51 || event.keyCode == 117), coordinator?.deleteSelection(in: self) == true { return }
+        if (event.keyCode == 51 || event.keyCode == 117), coordinator?.deleteSelection() == true { return }
         super.keyDown(with: event)
     }
 

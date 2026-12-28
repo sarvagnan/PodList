@@ -6,7 +6,7 @@ use scraper::{Html, Node};
 use std::ops::Range;
 
 #[derive(Default)]
-pub(super) struct NotesCache(RefCell<Vec<(String, Arc<Notes>)>>);
+pub(super) struct NotesCache(RefCell<Vec<(String, f64, Arc<Notes>)>>);
 
 #[derive(Default)]
 struct Notes {
@@ -112,6 +112,43 @@ impl Notes {
         notes
     }
 
+    fn add_times(&mut self, duration: f64) {
+        let marks = podlist_core::domain::show_notes::timestamps(&self.text, Some(duration));
+        if marks.is_empty() {
+            return;
+        }
+        let mut offset = 0;
+        let mut bytes = 0;
+        let mut to_byte = |index| {
+            while offset < index {
+                let Some(c) = self.text[bytes..].chars().next() else {
+                    break;
+                };
+                offset += c.len_utf16() as u32;
+                bytes += c.len_utf8();
+            }
+            bytes
+        };
+        let mut times = Vec::new();
+        for time in marks {
+            let range = to_byte(time.start)..to_byte(time.end);
+            let next = self
+                .links
+                .partition_point(|(link, _)| link.end <= range.start);
+            if self
+                .links
+                .get(next)
+                .is_some_and(|(link, _)| link.start < range.end)
+            {
+                continue;
+            }
+            // Web links are always validated absolute HTTP(S) URLs. Keep generated targets private.
+            times.push((range, format!("seek:{}", time.seconds)));
+        }
+        self.links.extend(times);
+        self.links.sort_by_key(|(range, _)| range.start);
+    }
+
     fn styled(&self, color: Hsla) -> StyledText {
         // StyledText requires ordered, disjoint byte ranges, including nested
         // emphasis inside links and multiple bare URLs in one text node.
@@ -119,7 +156,13 @@ impl Notes {
         let mut links = self.links.iter().peekable();
         for (span, style) in &self.spans {
             let mut from = span.start;
-            while let Some((range, _)) = links.next_if(|(r, _)| r.start < span.end) {
+            while let Some((range, _)) = links.peek().filter(|(r, _)| r.start < span.end) {
+                // A timestamp may span two pieces of styled text.
+                let continues = range.end > span.end;
+                let range = range.start.max(span.start)..range.end.min(span.end);
+                if !continues {
+                    links.next();
+                }
                 if from < range.start {
                     highlights.push((from..range.start, *style));
                 }
@@ -135,6 +178,9 @@ impl Notes {
                     },
                 ));
                 from = range.end;
+                if continues {
+                    break;
+                }
             }
             if from < span.end {
                 highlights.push((from..span.end, *style));
@@ -145,21 +191,26 @@ impl Notes {
 }
 
 impl Client {
-    pub(super) fn notes_body(&self, notes: &str) -> Div {
+    pub(super) fn notes_body(&self, notes: &str, id: &str, duration: f64) -> Div {
         let p = self.colors;
         let body = div()
             .text_size(p.row_text())
             .text_color(rgb(p.secondary))
             .line_height(px(22. * p.zoom));
         let mut cache = self.notes_cache.0.borrow_mut();
-        let parsed = if let Some((_, value)) = cache.iter().find(|(text, _)| text == notes) {
+        let parsed = if let Some((_, _, value)) = cache
+            .iter()
+            .find(|(text, length, _)| text == notes && *length == duration)
+        {
             value.clone()
         } else {
-            let value = Arc::new(Notes::parse(notes));
+            let mut parsed = Notes::parse(notes);
+            parsed.add_times(duration);
+            let value = Arc::new(parsed);
             if cache.len() == 2 {
                 cache.remove(0);
             }
-            cache.push((notes.to_owned(), value.clone()));
+            cache.push((notes.to_owned(), duration, value.clone()));
             value
         };
         if parsed.text.trim().is_empty() {
@@ -171,11 +222,19 @@ impl Client {
             .iter()
             .map(|(range, _)| range.clone())
             .collect();
+        let id = id.to_owned();
         body.child(InteractiveText::new("show-notes", styled).on_click(
             links,
             move |index, _, cx| {
                 if let Some((_, url)) = parsed.links.get(index) {
-                    cx.open_url(url);
+                    if let Some(seconds) = url
+                        .strip_prefix("seek:")
+                        .and_then(|t| t.parse::<f64>().ok())
+                    {
+                        send("playAt", &id, "", seconds);
+                    } else {
+                        cx.open_url(url);
+                    }
                 }
             },
         ))
@@ -185,6 +244,18 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::{Notes, web_url};
+
+    #[test]
+    fn timestamps_respect_links_and_multibyte_text() {
+        let mut notes =
+            Notes::parse(r#"🎧 0:<b>30</b> and <a href="https://example.org">1:00</a> or 2:00"#);
+        notes.add_times(100.);
+        assert_eq!(notes.links.len(), 2);
+        assert_eq!(&notes.text[notes.links[0].0.clone()], "0:30");
+        assert_eq!(notes.links[0].1, "seek:30");
+        assert_eq!(notes.links[1].1, "https://example.org/");
+        let _ = notes.styled(gpui::rgb(0xffffff).into());
+    }
 
     #[test]
     fn notes_preserve_unicode_ranges_and_only_offer_web_links() {

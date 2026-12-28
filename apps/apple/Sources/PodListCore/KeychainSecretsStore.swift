@@ -32,12 +32,9 @@ public final class KeychainCoreSecretsStore: CoreSecretsStore, @unchecked Sendab
     }
 
     public func write(account: String, secret: String) throws {
-        guard let data = secret.data(using: .utf8) else {
-            throw CoreFfiError.Message(detail: "Invalid UTF-8 secret")
-        }
         let query = baseQuery(account)
         let attrs: [String: Any] = [
-            kSecValueData as String: data,
+            kSecValueData as String: Data(secret.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)

@@ -64,10 +64,6 @@ export class BrowserDevice {
     })
   }
 
-  allocate(reserve: boolean): Promise<BrowserProfile> {
-    return this.allocateCount(reserve ? 1 : 0)
-  }
-
   allocateCount(count: number): Promise<BrowserProfile> {
     return new Promise((resolve, reject) => {
       const transaction = this.db.transaction("profile", "readwrite")

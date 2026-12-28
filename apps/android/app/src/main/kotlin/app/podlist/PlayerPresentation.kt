@@ -577,14 +577,13 @@ internal fun PlaybackSpeedSheet(now: PlaybackUi, session: Session, model: AppMod
     var draggingSpeed by remember(session, now.metadata.episodeId, scope) { mutableStateOf<Double?>(null) }
     // Another Device saves it the way a pick over there does, so only the speed goes there.
     val other = now.device
-    val effective = podcastOverride ?: globalSpeed
     // What plays can differ from both settings: an Episode that moved here brought its speed along.
     var picked by remember(scope) { mutableStateOf<Double?>(null) }
     LaunchedEffect(now.speed) { picked = null }
     LaunchedEffect(picked) { if (picked != null) { kotlinx.coroutines.delay(6_000); picked = null } }
     val applies = other != null || scope == SpeedScope.ThisPodcast || podcastOverride == null
     val selectedSpeed = picked ?: if (applies) Math.round(now.speed * 1000.0) / 1000.0
-        else if (scope == SpeedScope.AllPodcasts) globalSpeed else effective
+        else globalSpeed
     val shownSpeed = draggingSpeed ?: selectedSpeed
     val progress by model.playbackProgress.collectAsStateWithLifecycle()
     val position = if (progress.episodeId == now.metadata.episodeId) progress.position else now.position

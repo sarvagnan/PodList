@@ -31,6 +31,8 @@ pub(super) struct AudioHost {
 pub(super) enum Mode {
     /// Nothing. Audio fetched ahead of need isn't worth a whole file.
     Ranges,
+    /// The reader needs ranges from the same version as its seek index.
+    Indexed,
     RangesOrWhole,
     Whole,
 }
@@ -348,6 +350,11 @@ impl AudioHost {
                             if request.mode == Mode::Ranges =>
                         {
                             return Err(FetchError::NeedsWhole);
+                        }
+                        ResponseAction::UseWhole | ResponseAction::RequestWhole
+                            if request.mode == Mode::Indexed =>
+                        {
+                            return Err(FetchError::Changed);
                         }
                         ResponseAction::UseWhole => {
                             // Should it be cut, only another whole response can be

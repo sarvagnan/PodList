@@ -271,14 +271,6 @@ impl Palette {
             .on_click(move |_, _, _| send(action, &id, &value, n))
     }
 
-    fn simple(self, label: &'static str, action: &'static str) -> Stateful<Div> {
-        self.action(label, action, "", "", 0.)
-    }
-
-    pub(super) fn simple_pub(self, label: &'static str, action: &'static str) -> Stateful<Div> {
-        self.simple(label, action)
-    }
-
     /// The sidebar's uppercase section heading.
     fn heading(self, text: &'static str) -> Div {
         div()
@@ -287,6 +279,28 @@ impl Palette {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(self.secondary))
             .child(text.to_uppercase())
+    }
+}
+
+type DownloadAction = (&'static str, &'static str, &'static str, &'static str);
+
+/// Icon, accessible label, caption and command.
+pub(super) fn download_action(state: &str) -> DownloadAction {
+    match state {
+        "stored" => (
+            "circle-check",
+            "Remove download",
+            "Remove",
+            "removeDownload",
+        ),
+        "queued" | "transferring" => (
+            "loader-circle",
+            "Cancel download",
+            "Cancel",
+            "removeDownload",
+        ),
+        "failed" => ("refresh-cw", "Retry download", "Retry", "download"),
+        _ => ("download", "Download", "Download", "download"),
     }
 }
 
@@ -833,6 +847,11 @@ impl Client {
             }) * self.colors.zoom.max(1.)
     }
 
+    pub(super) fn matches_player(&self, id: &str) -> bool {
+        let playlist = self.playlist();
+        self.player.id == id && (playlist.is_empty() || self.player.key == playlist)
+    }
+
     fn row(&self, i: usize, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.colors;
         let height = px(76. * p.zoom.max(1.));
@@ -876,7 +895,8 @@ impl Client {
         if !self.multi.has(i) && self.selected != Some(i) {
             drag.rows = Selection::single(i);
         }
-        let playing = r.id == self.player.id && self.plays();
+        let is_player = self.matches_player(&r.id);
+        let playing = is_player && self.plays();
         let label = format!(
             "{}, {}, {}{}{}{}",
             r.title,
@@ -901,10 +921,15 @@ impl Client {
         let episode = r.id.clone();
         let playlist = self.playlist().to_owned();
         let starred = r.starred;
-        let position = if r.id == self.player.id {
+        let position = if is_player {
             self.player.position
         } else {
             r.position
+        };
+        let duration = if is_player && self.player.duration > 0. {
+            self.player.duration
+        } else {
+            r.duration
         };
         let show_podcast = self.library.scope != "podcast";
         let mut meta = div()
@@ -939,12 +964,12 @@ impl Client {
             facts.push(r.podcast.clone());
         }
         facts.push(r.date.clone());
-        if position > 0. && r.duration > position {
-            let left = format!("{} left", length(r.duration - position));
-            let guess = r.id == self.player.id && self.player.position_approximate;
+        if position > 0. && duration > position {
+            let left = format!("{} left", length(duration - position));
+            let guess = is_player && self.player.position_approximate;
             facts.push(marked(guess, left));
-        } else if r.duration > 0. {
-            facts.push(length(r.duration));
+        } else if duration > 0. {
+            facts.push(length(duration));
         }
         meta = meta.child(div().truncate().child(facts.join(" · ")));
         if playing || r.cursor {
@@ -967,12 +992,7 @@ impl Client {
         } else {
             String::new()
         };
-        let (download_icon, download_name, download_op) = match r.download.as_str() {
-            "stored" => ("circle-check", "Remove download", "removeDownload"),
-            "queued" | "transferring" => ("loader-circle", "Cancel download", "removeDownload"),
-            "failed" => ("refresh-cw", "Retry download", "download"),
-            _ => ("download", "Download", "download"),
-        };
+        let (download_icon, download_name, _, download_op) = download_action(&r.download);
         let act = |n: &str,
                    icon_name: &'static str,
                    name: &'static str,
@@ -1007,11 +1027,6 @@ impl Client {
         // Too narrow for every action: keep Star and Played, as the web keeps a menu.
         let wide_actions = self.wide_actions();
         let reorder = !self.playlist().is_empty() && self.library.query.is_empty();
-        let duration = if r.id == self.player.id && self.player.duration > 0. {
-            self.player.duration
-        } else {
-            r.duration
-        };
         let group = format!("row-{i}");
         let actions = div()
             .flex()
@@ -1079,6 +1094,7 @@ impl Client {
             let list = self.playlist().to_owned();
             div()
                 .id(("play", i))
+                .debug_selector(move || format!("episode-play-{i}"))
                 .when(self.selected == Some(i), |s| {
                     s.track_focus(&self.keys.actions[5])
                 })
@@ -1258,7 +1274,10 @@ impl Client {
                                         div()
                                             .h_full()
                                             .bg(rgb(p.accent))
-                                            .w(relative((position / duration) as f32)),
+                                            .w(relative((position / duration) as f32))
+                                            .debug_selector(move || {
+                                                format!("episode-progress-{i}")
+                                            }),
                                     ),
                             )
                         },
@@ -1524,6 +1543,28 @@ impl Client {
                     .child(div().flex_1())
                     .child(tools),
             )
+            .when(lib.scope == "all" && !lib.query.is_empty(), |s| {
+                let shows: Vec<_> = lib.items.iter().filter(|i| i.scope == "podcast").collect();
+                let names: Vec<_> = shows.iter().map(|i| i.name.clone()).collect();
+                let matches = podlist_core::domain::mentions::matching_podcasts(&lib.query, &names);
+                s.when(!matches.is_empty(), |s| {
+                    s.child(
+                        line()
+                            .id("matching-podcasts")
+                            .overflow_x_scroll()
+                            .px_5()
+                            .pb_2()
+                            .gap_2()
+                            .children(matches.into_iter().map(|index| {
+                                let show = shows[index as usize];
+                                let key = show.key.clone();
+                                p.button_with(("search-podcast", index as usize), show.name.clone())
+                                    .flex_none()
+                                    .on_click(move |_, _, _| send("browse", "podcast", &key, 0.))
+                            })),
+                    )
+                })
+            })
             .children(self.feed_refresh_line())
             .children(tabs)
     }
@@ -2015,9 +2056,6 @@ pub(super) struct Batch {
     pub(super) rows: Selection,
 }
 impl Batch {
-    pub(super) fn rows_count(&self) -> usize {
-        self.rows.count()
-    }
     pub(super) fn apply(&self, action: &str, target: &str, boundary: Option<usize>) {
         if self.rows.spans.is_empty() {
             return;

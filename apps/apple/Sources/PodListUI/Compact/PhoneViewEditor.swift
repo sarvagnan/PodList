@@ -247,16 +247,14 @@ struct PhoneViewEditor: SwiftUI.View {
         if let filter = value.filter.podcasts {
             NavigationLink("Selected Podcasts (\(filter.subscriptionIds.count))") {
                 List(app.library?.subscriptions ?? [], id: \.id) { sub in
-                    if sub.unsubscribedAt == nil {
-                        Toggle(sub.title, isOn: Binding(get: { value.filter.podcasts?.subscriptionIds.contains(sub.id) == true },
-                            set: { enabled in
-                                draft.edit(.podcasts) { view in
-                                    view.filter.podcasts?.subscriptionIds.removeAll { $0 == sub.id }
-                                    if enabled { view.filter.podcasts?.subscriptionIds.append(sub.id) }
-                                }
-                                changed()
-                            }))
-                    }
+                    Toggle(sub.title, isOn: Binding(get: { value.filter.podcasts?.subscriptionIds.contains(sub.id) == true },
+                        set: { enabled in
+                            draft.edit(.podcasts) { view in
+                                view.filter.podcasts?.subscriptionIds.removeAll { $0 == sub.id }
+                                if enabled { view.filter.podcasts?.subscriptionIds.append(sub.id) }
+                            }
+                            changed()
+                        }))
                 }.navigationTitle("Podcasts")
             }
         }

@@ -166,13 +166,7 @@ private struct PhoneOPMLFile: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 
     @concurrent static func read(_ url: URL) async throws -> [String] {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        let bytes = try file.read(upToCount: 8 * 1024 * 1024 + 1) ?? Data()
-        guard bytes.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
-        return try OPML.parse(OPML.decode(bytes))
+        try LibraryEditingModel.readOPMLFile(url)
     }
 
     @concurrent static func export(_ library: LibraryModel) async -> Self {
