@@ -53,10 +53,8 @@ struct SearchViewCreation: SwiftUI.View {
             if !naming { focus = .create }
         }
         .focusedSceneValue(\.podListSearchViewActions, MenuActionContext(actions: [
-            .createViewFromSearch: !naming && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? { beginNaming() } : nil,
-            .createView: naming && !saving ? { save() } : nil
+            .createViewFromSearch: !naming && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? { beginNaming() } : nil
         ].compactMapValues { $0 }))
-        .focusedSceneValue(\.podListPanelActions, naming ? MenuActionContext(actions: [.cancel: { cancelNaming() }]) : nil)
         .padding().onAppear {
             naming = editor.draft("searchView.open") == "true"
             name = editor.draft("searchView.name")

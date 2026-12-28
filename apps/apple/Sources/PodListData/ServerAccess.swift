@@ -1,36 +1,27 @@
 import Foundation
 import PodListCore
-import Security
 import Synchronization
 
 /// The pairing secret never enters the connection draft, SQLite or sync.
 public enum ServerAccess {
     struct Session: Codable, Sendable { let token, serverId: String }
     static let cache = Mutex<[String: Session]>([:])
-    private static func query(_ origin: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "app.podlist") + ".server",
-         kSecAttrAccount as String: origin]
-    }
+    private static let secrets = KeychainCoreSecretsStore()
+
     private static func lookup(_ origin: String) -> Session? {
         if let cached = cache.withLock({ $0[origin] }) { return cached }
-        var q = query(origin)
-        q[kSecReturnData as String] = true
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data,
-              let session = try? JSONDecoder().decode(Session.self, from: data) else { return nil }
+        guard let json = try? secrets.read(account: origin),
+              let session = try? JSONDecoder().decode(Session.self, from: Data(json.utf8)) else { return nil }
         cache.withLock { $0[origin] = session }
         return session
     }
     private static func save(_ session: Session, _ origin: String) throws {
         let data = try JSONEncoder().encode(session)
-        let q = query(origin)
-        let attributes: [String:Any] = [kSecValueData as String:data,
-                                      kSecAttrAccessible as String:kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        let status = SecItemUpdate(q as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            guard SecItemAdd(q.merging(attributes) { _, new in new } as CFDictionary, nil) == errSecSuccess else { throw Failure.storage }
-        } else if status != errSecSuccess { throw Failure.storage }
+        do {
+            try secrets.write(account: origin, secret: String(decoding: data, as: UTF8.self))
+        } catch {
+            throw Failure.storage
+        }
         cache.withLock { $0[origin] = session }
     }
     public enum Failure: Error, LocalizedError {

@@ -4,29 +4,18 @@ import PodListDomain
 import PodListData
 @testable import PodListUI
 
-@Test func donationPolicyRequiresReleaseAndNeitherTourSignal() {
-    for release in [false, true] {
-        for bundle: String? in [nil, "app.podlist.mac", "app.podlist.uitour.capture"] {
-            for directory: String? in [nil, "", "/tmp/tour"] {
-                let environment = directory.map { ["PODLIST_UI_DATA_DIRECTORY": $0] } ?? [:]
-                let expected = release && bundle != "app.podlist.uitour.capture" && directory == nil
-                #expect(ActionDonations.isEnabled(bundleIdentifier: bundle, environment: environment,
-                                                  isReleaseBuild: release) == expected)
-            }
-        }
-    }
-}
-
 @MainActor @Test func donationGateOnlyCallsItsHandlerForEligibleReleaseBuilds() {
     for release in [false, true] {
-        for bundle: String? in [nil, "app.podlist.mac", "app.podlist.uitour.test"] {
+        for bundle: String? in [nil, "app.podlist.mac", "app.podlist.uitour.test", "app.podlist.uitour.capture"] {
             for directory: String? in [nil, "", "/tmp/tour"] {
                 let environment = directory.map { ["PODLIST_UI_DATA_DIRECTORY": $0] } ?? [:]
                 let donations = ActionDonations(bundleIdentifier: bundle, environment: environment, isReleaseBuild: release)
                 var received: [ActionDonation] = []
                 donations.handler = { received.append($0) }
                 donations.record(.play)
-                let expected = release && bundle != "app.podlist.uitour.test" && directory == nil
+                let expected = release && (bundle == nil || bundle == "app.podlist.mac") && directory == nil
+                #expect(ActionDonations.isEnabled(bundleIdentifier: bundle, environment: environment,
+                                                  isReleaseBuild: release) == expected)
                 #expect(donations.isEnabled == expected)
                 #expect(received == (expected ? [.play] : []))
             }

@@ -20,15 +20,9 @@ struct SharedLibraryTests {
         func delete(account: String) throws { items.withLock { _ = $0.removeValue(forKey: account) } }
     }
 
-    private static func populated(standalone: Bool = false) async throws -> Profile {
-        let profile = try Profile(standalone: standalone)
-        try await profile.populate()
-        return profile
-    }
-
     @Test("An old Library is upgraded in place, and each cold launch goes on where the last one stopped", arguments: [false, true])
     func launches(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.populated(standalone: standalone)
         let state = try await profile.openSwift().loadState()
         let first = try await SharedLibrary.open(profile.handoff, secrets: Secrets())
         #expect(try first.state() == state)
@@ -55,7 +49,7 @@ struct SharedLibraryTests {
 
     @Test("Undo and Redo restore what an edit changed, and still do after the Library returns", arguments: [false, true])
     func undo(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.populated(standalone: standalone)
         let library = try await SharedLibrary.open(profile.handoff, secrets: Secrets())
         for change: Change in [
             .setStar(episodeId: "episode-10", starred: true),
@@ -96,7 +90,7 @@ struct SharedLibraryTests {
 
     @Test("A step of several edits is recorded, undone and redone whole, with the caller's ids", arguments: [false, true])
     func steps(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.populated(standalone: standalone)
         let library = try await SharedLibrary.open(profile.handoff, secrets: Secrets())
         let before = try library.state()
         let changes: [Change] = [
@@ -127,7 +121,7 @@ struct SharedLibraryTests {
 
     @Test("A step that fails partway changes nothing, and neither does an Undo", arguments: [false, true])
     func failedSteps(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.populated(standalone: standalone)
         let library = try await SharedLibrary.open(profile.handoff, secrets: Secrets())
         let star = Change.setStar(episodeId: "episode-14", starred: true)
         let sequence = { try library.core.getMeta(key: "nextSequence") }
@@ -173,7 +167,7 @@ struct SharedLibraryTests {
 
     @Test("Edits made offline survive launches and are sent once, in order, after the server is back")
     func reconnect() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         let pending = try await profile.openSwift().outbox()
         // Nothing listens on this port any more.
         let closed = try { try RustUpgradeServer(library: LibraryPage(cursor: 920, subscriptions: [], episodes: [], more: false), remote: []).api.address }()
@@ -206,7 +200,7 @@ struct SharedLibraryTests {
 
     @Test("Downloads that finish or are deleted while Rust has the Library are right on both sides")
     func downloads() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         let library = try await SharedLibrary.open(profile.handoff, secrets: Secrets())
         try library.update(downloads: DownloadManifest(profile.audio).statuses)
         #expect(try RustUpgradeTests.downloads(library.core) == ["episode-1": true, "episode-10": false])
@@ -228,7 +222,7 @@ struct SharedLibraryTests {
 
     @Test("A standalone Library and a paired one on the same Mac keep their own edits, credentials and Downloads")
     func isolation() async throws {
-        let (standalone, paired) = try await (Self.populated(standalone: true), Self.populated())
+        let (standalone, paired) = try await (Profile.populated(standalone: true), Profile.populated())
         let secrets = (Secrets(), Secrets())
         let untouched = try paired.contents()
         let alone = try await SharedLibrary.open(standalone.handoff, secrets: secrets.0)
@@ -257,7 +251,7 @@ struct SharedLibraryTests {
 
     @Test("A rehearsal finds both clients read the same Library, and leaves it with Swift", arguments: [false, true])
     func rehearsal(standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.populated(standalone: standalone)
         let state = try await profile.openSwift().loadState()
         #expect(try await profile.handoff.rehearse().differences == [])
         #expect(try await profile.openSwift().loadState() == state)
@@ -278,7 +272,7 @@ struct SharedLibraryTests {
 
     @Test("A rehearsal that can't run leaves the Library open to Swift, and never deletes a copy from a real loan")
     func failedRehearsal() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.populated()
         let backup = try profile.crashCopy()
         let before = try profile.contents()
         var handoff = profile.handoff

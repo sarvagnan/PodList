@@ -243,6 +243,33 @@ func playingARowFollowsItsOwnSettingAsOneUndoStep(play: PlaylistPlay) async thro
     #expect(try await db.loadState().playlists[0].cursor == "a")
 }
 
+@MainActor @Test(arguments: [true, false])
+func moveOneStepRecordsOnlyTheSelectedEntriesThatCanMove(down: Bool) async throws {
+    let (db, model) = try await editingFixture()
+    await model.add(["x", "y", "z", "w"], placement: .last)
+    let before = try await db.loadState().playlists[0]
+    let sent = try await db.outbox().count
+    let ids: Set<String> = down ? ["a", "pending", "y", "w"] : ["b", "a", "x", "y", "w"]
+    let moved = down ? ["a", "pending", "y"] : ["x", "y", "w"]
+    let order = down ? ["b", "x", "a", "pending", "z", "y", "w"] : ["b", "a", "x", "y", "pending", "w", "z"]
+
+    await model.move(ids, playlistID: "default", down: down)
+    let after = try await db.loadState().playlists[0]
+    #expect(after.entries.map(\.episodeId) == order)
+    #expect(after.cursor == before.cursor)
+    let changes = try await db.outbox().dropFirst(sent).map(\.change)
+    #expect(changes.count == moved.count)
+    #expect(changes.compactMap { change -> String? in
+        if case let .moveEntry(_, id, _) = change { return id }
+        return nil
+    }.sorted() == moved.sorted())
+    #expect(after.edits?.filter { $0.kind == "moved" }.map(\.episodeId).sorted() == moved.sorted())
+    await model.reverse()
+    #expect(try await db.loadState().playlists[0].entries == before.entries)
+    await model.reverse(redo: true)
+    #expect(try await db.loadState().playlists[0].entries == after.entries)
+}
+
 @MainActor @Test func reorderEditsRecordUndoHistoryWithoutStatusNotice() async throws {
     let (db, model) = try await editingFixture()
     var announcements: [String] = []

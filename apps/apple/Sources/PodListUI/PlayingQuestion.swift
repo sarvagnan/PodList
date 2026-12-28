@@ -1,6 +1,22 @@
 import PodListCore
 #if os(macOS)
 import AppKit
+
+/// The Add sheet stays open until its own Play Now succeeds. Carry its window
+/// with that pick, even if another window becomes key before the rules answer.
+@MainActor final class PlayingQuestionSheet {
+    @TaskLocal static var current: PlayingQuestionSheet?
+    private(set) weak var window: NSWindow?
+    weak var playing: PlayingDevice?
+
+    init(window: NSWindow?) { self.window = window }
+
+    func cancel() {
+        window = nil
+        if let playing, playing.questionSheet === self { playing.choose(.cancel) }
+        playing = nil
+    }
+}
 #elseif os(iOS)
 import UIKit
 #endif
@@ -28,13 +44,17 @@ import UIKit
 
     private var front: NSWindow? {
         guard !NSApp.isHidden else { return nil }
+        if let sheet = playing?.questionSheet {
+            guard let window = sheet.window, window.isVisible else { return nil }
+            return window
+        }
         let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
         guard let window, window.isVisible, !window.isMiniaturized else { return nil }
         return Self.sheetOwner(of: window)
     }
 
-    /// AppKit queues a second sheet on the same owner. Attaching to the key
-    /// sheet itself would put the playback question on top of another dialog.
+    /// Queue behind unrelated dialogs. Only a sheet waiting on this pick
+    /// presents its own playback question.
     static func sheetOwner(of window: NSWindow) -> NSWindow {
         var owner = window
         while let parent = owner.sheetParent { owner = parent }

@@ -72,12 +72,10 @@ struct EpisodeTransfer: Codable, Equatable, Sendable, Transferable {
 extension SwiftUI.View {
     /// A drag container supplies one transferable per selected row. Table
     /// cells in different columns share the same drag item ID.
-    @ViewBuilder func episodeDragSource(_ id: String?) -> some SwiftUI.View {
-        if let id {
-            frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .draggable(containerItemID: id)
-        } else { self }
+    func episodeDragSource(_ id: String) -> some SwiftUI.View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .draggable(containerItemID: id)
     }
 }
 

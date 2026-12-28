@@ -291,16 +291,14 @@ public actor PodcastLibrary {
     public func search(_ query: String) async throws -> [DirectoryPodcast] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
+        let lowercased = text.lowercased()
+        let isFeedAddress = lowercased.hasPrefix("http://") || lowercased.hasPrefix("https://")
         if let transport {
             let results = try ProtocolJSON.decode([DirectoryPodcast].self, from: await transport.request(method: "GET", path: "/api/directory/search?q=" + escaped(text), body: nil))
-            if results.isEmpty, text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://") {
-                // Directory lookup can swallow feed failures. The read endpoint preserves them.
-                let feed = try await readPodcast(text)
-                return [DirectoryPodcast(title: feed.title, author: feed.author, feedUrl: text, artworkUrl: feed.artworkUrl)]
-            }
-            return results
+            if !results.isEmpty || !isFeedAddress { return results }
+            // Directory lookup can swallow feed failures. The read endpoint preserves them.
         }
-        if text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://") {
+        if isFeedAddress {
             let feed = try await readPodcast(text)
             return [DirectoryPodcast(title: feed.title, author: feed.author, feedUrl: text, artworkUrl: feed.artworkUrl)]
         }
@@ -490,7 +488,8 @@ public actor PodcastLibrary {
             return RefreshSummary(checked: 0, updated: 0, notModified: 0, failed: 0,
                                   skipped: [SkippedFeed(subscriptionId: id, checkedAt: checkedAt)])
         }
-        let updated = try await poll(sub, state: state)
+        let outcome = try await Self.fetchFeed(sub, state: state, publisher: publisher)
+        let updated = try await finishPoll(outcome).get()
         return RefreshSummary(checked: 1, updated: updated ? 1 : 0, notModified: updated ? 0 : 1, failed: 0)
     }
 
@@ -589,20 +588,10 @@ public actor PodcastLibrary {
                 }
                 while let outcome = try await group.next() {
                     try Task.checkCancellation()
-                    switch outcome {
-                    case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
-                        do {
-                            try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
-                            if unchanged { notModified += 1 } else { updated += 1 }
-                        } catch {
-                            try Task.checkCancellation()
-                            if error is CancellationError { throw error }
-                            try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
-                            failed += 1
-                        }
-                    case let .failed(sub, errorDescription):
-                        try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
-                        failed += 1
+                    switch try await finishPoll(outcome) {
+                    case .success(true): updated += 1
+                    case .success(false): notModified += 1
+                    case .failure: failed += 1
                     }
                     await progress?(updated + notModified + failed + skipped.count, subscriptions.count)
                     if nextIndex < due.count {
@@ -618,23 +607,23 @@ public actor PodcastLibrary {
                               failed: failed, skipped: skipped)
     }
 
-    /// Fetches one feed; true when it changed, false for 304 Not Modified.
-    private func poll(_ sub: Subscription, state: FeedPollState) async throws -> Bool {
-        let outcome = try await Self.fetchFeed(sub, state: state, publisher: publisher)
+    /// Each recorded poll reports a change, a 304, or a failure. Cancellation and errors
+    /// saving the failure itself stop even a bulk refresh.
+    private func finishPoll(_ outcome: FeedFetchOutcome) async throws -> Result<Bool, any Error> {
         switch outcome {
         case let .fetched(sub, _, parsed, etag, lastModified, unchanged):
             do {
                 try await db.commitFeedPoll(sub, parsed: parsed, etag: etag, lastModified: lastModified, at: now())
-                return !unchanged
+                return .success(!unchanged)
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
                 try await db.failFeedPoll(sub.id, at: now(), error: String(describing: error))
-                throw error
+                return .failure(error)
             }
         case let .failed(sub, errorDescription):
             try await db.failFeedPoll(sub.id, at: now(), error: errorDescription)
-            throw FeedRefreshFailure.publisherFailed
+            return .failure(FeedRefreshFailure.publisherFailed)
         }
     }
 }

@@ -35,7 +35,7 @@ import Testing
     _ = cache.tablePublishedDate(june1Ms)
     _ = cache.timelineDate(june1Ms)
 
-    for ms in [jan15_0430ZMs, jan15_0530ZMs] {
+    for ms in [jan15_0430ZMs, jan15_0530ZMs, jan15_0530ZMs + 60_000] {
         let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
         #expect(cache.shortDate(ms) == date.formatted(expectedShort))
         #expect(cache.tablePublishedDate(ms) == date.formatted(expectedPublished))
@@ -129,18 +129,10 @@ private final class SinglePayloadPublisher: PublisherReader, Sendable {
     }
 }
 
-private func makeSolidPNG(width: Int, height: Int) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
-                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                               bytesPerRow: 0, bitsPerPixel: 0)!
-    memset(rep.bitmapData!, 200, rep.bytesPerRow * height)
-    return rep.representation(using: .png, properties: [:])!
-}
-
 @MainActor @Test func directArtworkPreviewDoesNotPreventOfflineLibraryPersistence() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("podlist-art-preview-\(UUID())", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let publisher = SinglePayloadPublisher(makeSolidPNG(width: 400, height: 400))
+    let publisher = SinglePayloadPublisher(png(width: 400, height: 400, fill: 200))
     let images = ArtworkImages(directory: dir, publisher: publisher)
     let url = URL(string: "https://publisher.example/cover.png")!
 

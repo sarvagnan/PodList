@@ -41,7 +41,12 @@ public enum ProtocolValidation {
             if let min = s["minimum"]?.number, n < min { return false }
             if let max = s["maximum"]?.number, n > max { return false }
         }
-        if case let .string(text) = value, let min = s["minLength"]?.number, Double(text.unicodeScalars.count) < min { return false }
+        if case let .string(text) = value {
+            if let min = s["minLength"]?.number, Double(text.unicodeScalars.count) < min { return false }
+            if let pattern = s["pattern"]?.string {
+                guard let regex = try? Regex(pattern), text.wholeMatch(of: regex) != nil else { return false }
+            }
+        }
         if let object = value.object {
             if let required = s["required"]?.array, required.contains(where: { object[$0.string ?? ""] == nil }) { return false }
             for (key, definition) in s["properties"]?.object ?? [:] {
@@ -59,7 +64,7 @@ public enum ProtocolValidation {
         return true
     }
 
-    private indirect enum Value: Codable, Equatable, Sendable {
+    private indirect enum Value: Decodable, Equatable, Sendable {
         case object([String: Value]), array([Value]), string(String), number(Double), bool(Bool), null
         var object: [String: Value]? { if case let .object(v) = self { v } else { nil } }
         var array: [Value]? { if case let .array(v) = self { v } else { nil } }
@@ -73,17 +78,6 @@ public enum ProtocolValidation {
             else if let v = try? c.decode(String.self) { self = .string(v) }
             else if let v = try? c.decode([Value].self) { self = .array(v) }
             else { self = .object(try c.decode([String: Value].self)) }
-        }
-        func encode(to encoder: any Encoder) throws {
-            var c = encoder.singleValueContainer()
-            switch self {
-            case let .object(v): try c.encode(v)
-            case let .array(v): try c.encode(v)
-            case let .string(v): try c.encode(v)
-            case let .number(v): try c.encode(v)
-            case let .bool(v): try c.encode(v)
-            case .null: try c.encodeNil()
-            }
         }
     }
 }

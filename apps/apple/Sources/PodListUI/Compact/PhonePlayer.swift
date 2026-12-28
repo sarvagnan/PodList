@@ -1,7 +1,6 @@
 #if os(iOS)
 import PodListCore
 import PodListData
-import enum PodListDomain.Change
 import SwiftUI
 import AVKit
 
@@ -362,15 +361,7 @@ struct PhonePlayerDrawer: View {
                 Button(item.title, systemImage: item.active ? "checkmark" : "music.note.list") {
                     guard case let .playlist(id) = item.destination, let editing = app.editing else { return }
                     Task {
-                        let changed = await editing.edit(name: "Switch Playlist", reload: true) { state in
-                            guard let target = state.playlists.first(where: { $0.id == id }) else { return [] }
-                            var changes: [PodListDomain.Change] = [.setActivePlaylist(playlistId: id)]
-                            if target.cursor == nil, let first = target.entries.first {
-                                changes.append(.setCursor(playlistId: id, episodeId: first.episodeId))
-                            }
-                            return changes
-                        }
-                        if changed { path = [] }
+                        if await editing.switchPlaylist(id) { path = [] }
                     }
                 }.disabled(item.active)
             }

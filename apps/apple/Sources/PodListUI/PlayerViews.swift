@@ -10,21 +10,15 @@ extension EnvironmentValues {
 
 private struct PlaybackBarScrollClearance: ViewModifier {
     @Environment(\.libraryPlaybackBarInset) private var inset
-    var usesNativeInsets = false
 
-    @ViewBuilder
     func body(content: Content) -> some SwiftUI.View {
-        if usesNativeInsets {
-            content.safeAreaPadding(.bottom, inset)
-        } else {
-            content.contentMargins(.bottom, inset, for: .scrollContent)
-        }
+        content.contentMargins(.bottom, inset, for: .scrollContent)
     }
 }
 
 extension SwiftUI.View {
-    func playbackBarScrollClearance(usesNativeInsets: Bool = false) -> some SwiftUI.View {
-        modifier(PlaybackBarScrollClearance(usesNativeInsets: usesNativeInsets))
+    func playbackBarScrollClearance() -> some SwiftUI.View {
+        modifier(PlaybackBarScrollClearance())
     }
 }
 
@@ -650,9 +644,6 @@ private struct PlaybackSeekSheet: SwiftUI.View {
             }
         }
         .onAppear { episodeID = controller.displayedEpisodeID }
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .cancel: { dismiss() }, .go: position == nil ? nil : { go() }
-        ].compactMapValues { $0 }))
     }
     private func go() { guard let position else { return }; controller.seek(position); dismiss() }
 }

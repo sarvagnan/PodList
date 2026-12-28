@@ -21,6 +21,61 @@ import UniformTypeIdentifiers
     #expect(PlayingQuestionPanel.sheetOwner(of: parent) === parent)
 }
 
+@MainActor @Test(arguments: ["c", "a"])
+func playNowFromAddAsksOnTheSheetAndDropsThePickWhenItCloses(replacement: String) async throws {
+    let bench = try await PlayingBench()
+    bench.hub.pixelPlays("b", at: 40); await bench.settle()
+    func addSheet() -> (NSWindow, NSWindow) {
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 320),
+                             styleMask: .titled, backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        sheet.isReleasedWhenClosed = false
+        HiddenTestWindows.orderIn(parent)
+        parent.beginSheet(sheet, completionHandler: nil)
+        return (parent, sheet)
+    }
+    func play(_ id: String, from request: PlayingQuestionSheet) -> Task<String?, Never> {
+        Task {
+            await PlayingQuestionSheet.$current.withValue(request) {
+                await bench.editing.add([id], to: "default", placement: .now)
+            }
+        }
+    }
+    let panel = PlayingQuestionPanel(for: bench.playing)
+    defer { withExtendedLifetime(panel) {} }
+    let (parent, sheet) = addSheet()
+    defer { parent.endSheet(sheet); HiddenTestWindows.close(parent) }
+    let request = PlayingQuestionSheet(window: sheet)
+    let adding = play("c", from: request)
+    await bench.until { bench.playing.question != nil }
+    #expect(parent.attachedSheet === sheet)
+    #expect(sheet.attachedSheet != nil)
+    let original = bench.playing.question
+
+    // The same Entry, or a different Episode with the same title.
+    let (other, second) = addSheet()
+    defer { other.endSheet(second); HiddenTestWindows.close(other) }
+    let next = PlayingQuestionSheet(window: second)
+    let replacing = play(replacement, from: next)
+    await bench.until { sheet.attachedSheet == nil && second.attachedSheet != nil }
+    #expect(sheet.attachedSheet == nil && second.attachedSheet != nil)
+    #expect(bench.playing.question == original)
+    request.cancel()
+    await bench.settle()
+    #expect(bench.playing.questionSheet === next && bench.playing.question != nil)
+    next.cancel()
+    await bench.settle()
+    #expect(bench.playing.view.question == nil && bench.playing.question == nil)
+    #expect(bench.playing.questionSheet == nil)
+    #expect(try await bench.order == ["a", "b"])
+    #expect(bench.sounding.isEmpty && bench.hub.owner == "pixel")
+    await bench.player.shutdown()
+    #expect(await adding.value == nil)
+    #expect(await replacing.value == nil)
+}
+
 @MainActor @Test func restoredEntriesCommandIsScopedToTheWindowAndRevealsTheAvailableEntries() async throws {
     let library = try await fixtureModel()
     let window = WindowModel()
@@ -216,7 +271,7 @@ import UniformTypeIdentifiers
     #expect(presentation.settingsRequest == previousRequest)
 }
 
-private func copyData(_ provider: NSItemProvider, type: UTType) async throws -> Data {
+@MainActor func copyData(_ provider: NSItemProvider, type: UTType) async throws -> Data {
     try await withCheckedThrowingContinuation { continuation in
         _ = provider.loadDataRepresentation(for: type) { data, error in
             if let data { continuation.resume(returning: data) }
@@ -225,7 +280,7 @@ private func copyData(_ provider: NSItemProvider, type: UTType) async throws -> 
     }
 }
 
-@Test func episodeCopyExportsTitleAndURLForBothPasteDestinations() async throws {
+@MainActor @Test func episodeCopyExportsTitleAndURLForBothPasteDestinations() async throws {
     let url = URL(string: "https://example.com/episodes/one")!
     let content = SelectionCopyContent(title: "Episode One", url: url)
     let provider = content.itemProvider()

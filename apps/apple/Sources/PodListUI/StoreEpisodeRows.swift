@@ -142,8 +142,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
     @ObservationIgnored var beforeViewportRead: (() async -> Void)?
     @ObservationIgnored var beforeChangeSubscription: (() async -> Void)?
     @ObservationIgnored var changeSubscriptionReady: (() -> Void)?
-    // The test can observe the publication alongside the table's observer.
-    @ObservationIgnored var didPublishOrder: (() -> Void)?
     func waitForViewport() async { await fillTask?.value }
     #endif
 
@@ -637,9 +635,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         if displayedCount != rows.count { displayedCount = rows.count }
         if self.loaded != loaded { self.loaded = loaded }
         event?(.order(change))
-        #if DEBUG
-        didPublishOrder?()
-        #endif
     }
 
     func loadRows(_ range: Range<Int>) {
@@ -688,8 +683,6 @@ final class StoreEpisodeRows: NativeEpisodeRows {
         summaries.pin(Set(positions.keys), for: .visible)
         summaries.fill(result, generation: generation)
     }
-
-    func readingID(at index: Int) -> String? { id(at: index) }
 
     func readingRows(_ range: Range<Int>, retaining retained: [Int: StoredReadingRow] = [:]) async -> [Int: StoredReadingRow]? {
         guard let store, let query, range.lowerBound >= 0, range.upperBound <= count else { return nil }

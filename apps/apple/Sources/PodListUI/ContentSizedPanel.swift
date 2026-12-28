@@ -7,8 +7,7 @@ import SwiftUI
 struct ContentSizedPanel<Content: SwiftUI.View, Footer: SwiftUI.View>: SwiftUI.View {
     let width: CGFloat
     var settings = false
-    var pane: String? = nil
-    var scrollIndicatorOverflowTolerance: CGFloat = 0.5
+    private let scrollIndicatorOverflowTolerance: CGFloat = 0.5
     @ViewBuilder let content: () -> Content
     @ViewBuilder let footer: () -> Footer
     @State private var contentHeight: CGFloat = 0
@@ -33,17 +32,7 @@ struct ContentSizedPanel<Content: SwiftUI.View, Footer: SwiftUI.View>: SwiftUI.V
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(width: width)
-        .preference(key: SettingsPaneHeights.self, value: pane.map { [$0: min(contentHeight + footerHeight, availableHeight)] } ?? [:])
         .background(PanelHeightReader(settings: settings) { availableHeight = $0 })
-    }
-}
-
-extension ContentSizedPanel where Footer == EmptyView {
-    init(width: CGFloat, settings: Bool = false, pane: String? = nil, scrollIndicatorOverflowTolerance: CGFloat = 0.5,
-         @ViewBuilder content: @escaping () -> Content) {
-        self.width = width; self.settings = settings; self.pane = pane
-        self.scrollIndicatorOverflowTolerance = scrollIndicatorOverflowTolerance
-        self.content = content; footer = { EmptyView() }
     }
 }
 

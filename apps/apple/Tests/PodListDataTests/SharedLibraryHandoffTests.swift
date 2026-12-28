@@ -13,14 +13,6 @@ struct SharedLibraryHandoffTests {
     typealias Profile = RustUpgradeProfile
     typealias Handoff = SharedLibraryHandoff
 
-    private static func populated(standalone: Bool = false) async throws -> Profile {
-        let profile = try Profile(standalone: standalone)
-        try await profile.populate()
-        // Swift notes how far it has checked `local_operation` when it opens a Library.
-        _ = try profile.openSwift()
-        return profile
-    }
-
     private static func star(_ id: String, _ profile: Profile) throws {
         let device = try #require(try profile.lentContents().meta("deviceId"))
         try profile.withLent {
@@ -51,7 +43,7 @@ struct SharedLibraryHandoffTests {
         while true { pause() }
     }
 
-    private static func refusal(_ body: () async throws -> Void) async -> Handoff.Refused.Reason? {
+    static func refusal(_ body: () async throws -> Void) async -> Handoff.Refused.Reason? {
         do { try await body() } catch { return (error as? Handoff.Refused)?.reason }
         return nil
     }
@@ -60,7 +52,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Another process can't write to a Library that is lent, and can again afterwards")
     func otherProcess() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let sqlite = "/usr/bin/sqlite3"
         let edit = "UPDATE sync_meta SET value = 'edited' WHERE key = 'serverOrigin'"
         try await profile.openSwift().setMeta("serverOrigin", "original")
@@ -85,7 +77,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A second copy of the app that has the Library open keeps every edit, and lending waits until it has ended", .timeLimit(.minutes(2)))
     func racingWriter() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let log = profile.directory.appendingPathComponent("accepted"), stop = profile.directory.appendingPathComponent("stop")
         try Data().write(to: log)
         async let writer: Void = {
@@ -142,7 +134,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Lending gets its turn from a writer that hardly ever lets go, and keeps the writer's edit")
     func starvingWriter() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let holder = try Holder(profile.path)
         try holder.edit("accepted")
         // In two seconds `sqlite3_busy_timeout` asks about 30 times. This lets go only after more.
@@ -163,7 +155,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Lending gives up on a writer that never lets go, changes nothing, and works afterwards", .timeLimit(.minutes(1)))
     func stuckWriter() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let holder = try Holder(profile.path)
         try holder.edit("accepted")
         let before = try profile.contents()
@@ -182,7 +174,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Only one process at a time moves a Library")
     func oneMove() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         do {
             let lock = try HandoffLock(library: profile.path)
             defer { withExtendedLifetime(lock) {} }
@@ -201,7 +193,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A move that has ended doesn't stay locked by a process that was starting meanwhile")
     func startingProcess() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         var inherited: Int32 = -1
         defer { close(inherited) }
         do {
@@ -226,7 +218,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A process killed while it lends leaves a Library that settles or lends again", arguments: Handoff.LendStep.allCases.indices)
     func killedLoan(at index: Int) async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let before = try profile.contents(), state = try await profile.openSwift().loadState()
         await #expect(processExitsWith: .signal(SIGKILL)) { [path = profile.path as String, audio = profile.audio as URL, index = index as Int] in
             var handoff = SharedLibraryHandoff(library: path, audio: audio, standalone: false)
@@ -251,7 +243,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A process killed while it takes a Library back loses no edit or Download", arguments: Handoff.ReturnStep.allCases.indices, [false, true])
     func killedReturn(at index: Int, standalone: Bool) async throws {
-        let profile = try await Self.populated(standalone: standalone)
+        let profile = try await Profile.relaunched(standalone: standalone)
         try profile.handoff.lend()
         try Self.star("episode-15", profile)
         try profile.withLent { try $0.deleteDownload(episodeId: "episode-1") }
@@ -281,7 +273,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Neither direction starts without room for both files and their journals")
     func noSpace() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let before = try profile.contents()
         var handoff = profile.handoff
         handoff.freeSpace = { _ in Handoff.reserve }
@@ -305,7 +297,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A volume that fills up during either direction loses nothing", .timeLimit(.minutes(2)))
     func fullVolume() async throws {
-        let source = try await Self.populated()
+        let source = try await Profile.relaunched()
         let image = source.directory.appendingPathComponent("disk.dmg").path, volume = source.directory.appendingPathComponent("volume")
         try #require(try Self.run("/usr/bin/hdiutil", ["create", "-quiet", "-size", "24m", "-fs", "HFS+", "-volname", "PodListTest", image]).status == 0)
         try #require(try Self.run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", volume.path, image]).status == 0)
@@ -352,7 +344,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A Library restored from before the loan is refused with a copy, opens without it, and keeps both")
     func restoredLibrary() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let backup = try profile.crashCopy()
         try profile.handoff.lend()
         try Self.star("episode-15", profile)
@@ -375,7 +367,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A copy from an earlier loan is refused, and only giving it up opens the Library")
     func restoredCopy() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         try profile.handoff.lend()
         let earlier = try profile.crashCopy()
         try await profile.handoff.takeBack()
@@ -398,7 +390,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A lent Library without its copy stays closed until the user gives the copy up")
     func missingCopy() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let state = try await profile.openSwift().loadState()
         try profile.handoff.lend()
         try Handoff.remove(profile.handoff.copy)
@@ -412,7 +404,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A copy without its Library is kept, and nothing opens an empty Library over it")
     func missingLibrary() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         try profile.handoff.lend()
         try Handoff.remove(profile.path)
         #expect(await Self.refusal { try profile.handoff.lend() } == .changed)
@@ -425,7 +417,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Settling a Library that was never lent changes no file")
     func nothingToSettle() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let names = { try FileManager.default.contentsOfDirectory(atPath: profile.directory.path).filter { !$0.hasSuffix("-shm") && !$0.hasSuffix("-wal") }.sorted() }
         let before = try (profile.contents(), names())
         try await profile.handoff.settle()
@@ -436,7 +428,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("A new copy finds the same Episodes before and after Rust indexes them, and comes back either way", arguments: [false, true])
     func indexedLater(first: Bool) async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let searches = ["marmalade", "quasarberry", "hlubině", "strasse CAFÉ", "zzzz"]
         let expected = try await { let db = try profile.openSwift(); var ids: [[String]] = []
             for text in searches { ids.append(try await RustUpgradeTests.swiftIDs(db, .init(text: text))) }
@@ -459,7 +451,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("An Episode without its notes stops the conversion instead of being left out")
     func missingNotes() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         try SQLite(path: profile.path).execute("DELETE FROM episode_notes WHERE episode_id = 'episode-7'")
         let before = try profile.contents()
         #expect(await Self.refusal { try profile.handoff.lend() } == .changed)
@@ -469,7 +461,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Episodes that Rust hasn't indexed yet come back, and Swift indexes them")
     func unindexed() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         try profile.handoff.lend()
         let storage = try SQLite(path: profile.handoff.copy)
         try storage.execute("UPDATE episode SET description = 'A note about bergamot' WHERE id = 'episode-2'")
@@ -483,7 +475,7 @@ struct SharedLibraryHandoffTests {
 
     @Test("Episodes that swapped their GUIDs while Rust had the Library come back")
     func swappedGuids() async throws {
-        let profile = try await Self.populated()
+        let profile = try await Profile.relaunched()
         let guids = { (path: String) in
             try SQLite(path: path).read("SELECT id, guid FROM episode ORDER BY id") { [$0.text(0)!, $0.text(1)!] }
         }

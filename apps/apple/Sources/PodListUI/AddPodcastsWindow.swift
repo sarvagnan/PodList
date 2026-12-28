@@ -127,7 +127,6 @@ struct AddPodcastsScreen: SwiftUI.View {
         // Let the window's initial focus evaluation choose the input after it becomes key.
         .defaultFocus($focused, true, priority: .userInitiated)
         .closesOnEscape(close)
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [.done: { close() }]))
         .focusedSceneValue(\.podListDiscoveryActions, MenuActionContext(actions: [
             .searchPodcasts: canSearch ? { search() } : nil
         ].compactMapValues { $0 }))

@@ -940,6 +940,7 @@ public final class PlaybackController {
 
     /// Whether this Episode may play here now. Another Device that plays changes the answer, or a person.
     func ask(_ id: String, in playlist: String?, at place: Double? = nil) async -> PickOutcome {
+        guard !Task.isCancelled else { return .dropped }
         guard let playing else { return .play(PlayGrant()) }
         if let there = playing.there, there.controlling, there.device.item.episodeId == id,
            playlist == nil || playlist == there.device.item.playlistId {
@@ -947,7 +948,16 @@ public final class PlaybackController {
             if !there.playing { playing.press(.play) }
             return .elsewhere
         }
-        guard let read = try? await db.readEntry(id, in: playlist) else { return .play(PlayGrant()) }
+        let read: EntryRead
+        do { read = try await db.readEntry(id, in: playlist) }
+        catch {
+            if !Task.isCancelled, !(error is CancellationError), self.playing === playing {
+                // Retry Playback would resume the previously loaded Episode.
+                notify(LibraryMessages.failure(error, operation: .playEpisode))
+            }
+            return .dropped
+        }
+        guard !Task.isCancelled, self.playing === playing else { return .dropped }
         let effective = PlaybackPolicy.settings(read.settings, override: read.metadata.subscription?.playbackSettings ?? .init())
         let length = read.metadata.episode?.duration
         let position = place ?? PlaybackPolicy.startPosition(read.entry?.position ?? 0, duration: length, skipIntro: effective.skipIntro)

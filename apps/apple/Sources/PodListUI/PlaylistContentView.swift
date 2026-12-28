@@ -88,7 +88,7 @@ struct PlaylistContentView: SwiftUI.View {
                         rowAction: { id, action in
                             if action == .play { playRow([id]) }
                             else { presentation.present(.add([id], false), from: origin) }
-                        }, playlistID: playlist.id, playlistPlay: playlistPlay, remove: { _ in removeSelection(rows) },
+                        }, playlistID: playlist.id, playlistPlay: playlistPlay,
                         drop: { values, index in
                             _ = drop(values, before: rows.boundaryID(at: index), optionCopy: NSEvent.modifierFlags.contains(.option))
                         }, dropSlotView: { AnyView(placeholder($0)) }, dropSlotMenu: dropSlotMenu,
@@ -106,7 +106,7 @@ struct PlaylistContentView: SwiftUI.View {
                             },
                             copyStoredRows: { EpisodePasteboardProvider.copy(ids: $0, rows: rows) },
                             dragStoredRow: { EpisodePasteboardProvider.drag($0, playlistID: playlist.id) },
-                            activateStoredRows: activateEntries, removeStoredRows: removeEntries,
+                            activateStoredRows: activateEntries,
                             dropStoredRows: { values, index, copy in
                                 drop(values, before: rows.boundaryID(at: index), optionCopy: copy)
                             }, accessibilityLabel: "Playlist Entries in order; drag to reorder or use Move Up and Move Down in the Episode menu",
@@ -365,18 +365,9 @@ struct PlaylistContentView: SwiftUI.View {
 
 }
 
-/// One intrinsically sized control, independent of the current section.
-struct PlaylistToolbar: SwiftUI.View {
-    @Binding var selection: PlaylistTab
-
-    var body: some SwiftUI.View {
-        PlaylistSectionPicker(selection: $selection).fixedSize()
-    }
-}
-
 /// AppKit's fitted distribution keeps the long Timeline title readable without
 /// assigning that same width to Entries and History, leaving room for Search.
-private struct PlaylistSectionPicker: NSViewRepresentable {
+struct PlaylistSectionPicker: NSViewRepresentable {
     @Binding var selection: PlaylistTab
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
     func makeNSView(context: Context) -> NSSegmentedControl {
@@ -436,10 +427,6 @@ struct RewindSheet: SwiftUI.View {
             if let problem { FailureFeedback(message: problem, announcements: editing.announcements, retryTitle: "Retry Rewinding Playlist", retry: rewind) }
         }.interactiveDismissDisabled(editing.busy)
         .task(id: reloadPreview) { await load() }
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .cancel: { dismiss() },
-            .rewind: !editing.busy && preview != nil ? { rewind() } : nil
-        ].compactMapValues { $0 }))
     }
     private func rewind() {
         guard !editing.busy, let expected = preview?.effects else { return }

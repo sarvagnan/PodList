@@ -9,7 +9,6 @@ struct PodListSheet<Content: SwiftUI.View, Status: SwiftUI.View, Secondary: Swif
     let actionTitle: String
     var actionEnabled = true
     var floating = false
-    var defaultShortcut = true
     var cancelTitle: String? = "Cancel"
     var cancelEnabled = true
     let cancel: () -> Void
@@ -19,14 +18,14 @@ struct PodListSheet<Content: SwiftUI.View, Status: SwiftUI.View, Secondary: Swif
     let secondary: () -> Secondary
 
     init(title: String, width: CGFloat, actionTitle: String, actionEnabled: Bool = true,
-         floating: Bool = false, defaultShortcut: Bool = true, cancelTitle: String? = "Cancel", cancelEnabled: Bool = true,
+         floating: Bool = false, cancelTitle: String? = "Cancel", cancelEnabled: Bool = true,
          cancel: @escaping () -> Void, action: @escaping () -> Void,
          @ViewBuilder content: @escaping () -> Content,
          @ViewBuilder status: @escaping () -> Status = { EmptyView() },
          @ViewBuilder secondary: @escaping () -> Secondary = { EmptyView() }) {
         self.title = title; self.width = width; self.actionTitle = actionTitle
         self.floating = floating
-        self.actionEnabled = actionEnabled; self.defaultShortcut = defaultShortcut
+        self.actionEnabled = actionEnabled
         self.cancelTitle = cancelTitle; self.cancelEnabled = cancelEnabled
         self.cancel = cancel; self.action = action; self.content = content
         self.status = status; self.secondary = secondary
@@ -39,9 +38,8 @@ struct PodListSheet<Content: SwiftUI.View, Status: SwiftUI.View, Secondary: Swif
             VStack(spacing: 0) {
                 status().padding(.horizontal, 24)
                 PodListSheetFooter(actionTitle: actionTitle, actionEnabled: actionEnabled, floating: floating,
-                                   defaultShortcut: defaultShortcut, cancelTitle: cancelTitle,
-                                   cancelEnabled: cancelEnabled, cancel: cancel, action: action,
-                                   secondary: secondary)
+                                   cancelTitle: cancelTitle, cancelEnabled: cancelEnabled,
+                                   cancel: cancel, action: action, secondary: secondary)
             }
         }
     }
@@ -169,25 +167,13 @@ struct PodListSheetSectionHeading: SwiftUI.View {
 /// Keeps default actions consistent across PodList sheets.
 struct PodListSheetFooter<Secondary: SwiftUI.View>: SwiftUI.View {
     let actionTitle: String
-    var actionEnabled = true
-    var floating = false
-    var defaultShortcut = true
-    var cancelTitle: String? = "Cancel"
-    var cancelEnabled = true
+    let actionEnabled: Bool
+    let floating: Bool
+    let cancelTitle: String?
+    let cancelEnabled: Bool
     let cancel: () -> Void
     let action: () -> Void
     let secondary: () -> Secondary
-
-    init(actionTitle: String, actionEnabled: Bool = true, floating: Bool = false, defaultShortcut: Bool = true,
-         cancelTitle: String? = "Cancel", cancelEnabled: Bool = true,
-         cancel: @escaping () -> Void, action: @escaping () -> Void,
-         @ViewBuilder secondary: @escaping () -> Secondary = { EmptyView() }) {
-        self.floating = floating
-        self.actionTitle = actionTitle; self.actionEnabled = actionEnabled
-        self.defaultShortcut = defaultShortcut; self.cancelTitle = cancelTitle
-        self.cancelEnabled = cancelEnabled; self.cancel = cancel; self.action = action
-        self.secondary = secondary
-    }
 
     var body: some SwiftUI.View {
         Group {
@@ -214,7 +200,7 @@ struct PodListSheetFooter<Secondary: SwiftUI.View>: SwiftUI.View {
                 Button(cancelTitle, action: cancel).buttonStyle(.bordered).tint(nil).keyboardShortcut(.cancelAction).disabled(!cancelEnabled)
             }
             Button(actionTitle, action: action)
-                .keyboardShortcut(defaultShortcut ? .defaultAction : (cancelTitle == nil ? .cancelAction : nil))
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(MacDefaultButtonStyle()).disabled(!actionEnabled)
         }
     }

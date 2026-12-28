@@ -5,7 +5,6 @@ import Foundation
 /// retains completed fields/attributes but drops the final unfinished text run.
 internal final class FeedXML {
     private let xml: [UInt8]
-    private var pos = 0
 
     init(_ source: String) {
         let utf8 = source.utf8
@@ -44,22 +43,13 @@ internal final class FeedXML {
         return base.distance(to: ptr.assumingMemoryBound(to: UInt8.self))
     }
 
-    private static func findAfterCommentEnd(_ base: UnsafePointer<UInt8>, from start: Int, count: Int) throws -> Int {
+    // Comments and CDATA end with a doubled byte followed by ">".
+    private static func findAfterEnd(_ base: UnsafePointer<UInt8>, from start: Int, count: Int, repeated byte: UInt8) throws -> Int {
         var i = start
         while i + 2 < count {
-            guard let dash = findByte(base, from: i, count: count - 2, byte: 45) else { break }
-            if base[dash + 1] == 45 && base[dash + 2] == 62 { return dash + 3 }
-            i = dash + 1
-        }
-        throw FeedFailure(reason: "Unclosed XML token")
-    }
-
-    private static func findAfterCDATAEnd(_ base: UnsafePointer<UInt8>, from start: Int, count: Int) throws -> Int {
-        var i = start
-        while i + 2 < count {
-            guard let bracket = findByte(base, from: i, count: count - 2, byte: 93) else { break }
-            if base[bracket + 1] == 93 && base[bracket + 2] == 62 { return bracket + 3 }
-            i = bracket + 1
+            guard let match = findByte(base, from: i, count: count - 2, byte: byte) else { break }
+            if base[match + 1] == byte && base[match + 2] == 62 { return match + 3 }
+            i = match + 1
         }
         throw FeedFailure(reason: "Unclosed XML token")
     }
@@ -86,7 +76,7 @@ internal final class FeedXML {
                 continue
             }
             if c == 60 && pos + 2 < count && base[pos] == 33 && base[pos + 1] == 45 && base[pos + 2] == 45 {
-                pos = try findAfterCommentEnd(base, from: pos + 3, count: count)
+                pos = try findAfterEnd(base, from: pos + 3, count: count, repeated: 45)
                 continue
             }
             switch c {
@@ -134,7 +124,7 @@ internal final class FeedXML {
                 }
             }
 
-            var p = pos
+            var p = 0
             while p < count {
                 if base[p] != 60 {
                     let start = p
@@ -163,10 +153,10 @@ internal final class FeedXML {
                     if let name = stack.popLast() { close(name) }
                 } else if next == 33 { // "<!"
                     if p + 3 < count && base[p + 2] == 45 && base[p + 3] == 45 { // "<!--"
-                        p = try Self.findAfterCommentEnd(base, from: p + 4, count: count)
+                        p = try Self.findAfterEnd(base, from: p + 4, count: count, repeated: 45)
                     } else if p + 9 <= count && memcmp(base.advanced(by: p), Self.cdataMarker, 9) == 0 {
                         flush()
-                        let end = try Self.findAfterCDATAEnd(base, from: p + 9, count: count)
+                        let end = try Self.findAfterEnd(base, from: p + 9, count: count, repeated: 93)
                         text(makeString(p + 9, end - 3))
                         p = end
                     } else {
@@ -225,7 +215,6 @@ internal final class FeedXML {
                     if selfClosing { close(name) } else { stack.append(name) }
                 }
             }
-            pos = p
             // The reference parser never saves its final pending text at EOF.
             while let name = stack.popLast() { close(name) }
         }
@@ -267,50 +256,27 @@ internal final class FeedXML {
                     let first = base[j]
                     if first == 35 { // '#'
                         j += 1
-                        if j < count && (base[j] == 120 || base[j] == 88) { // 'x' or 'X'
+                        let hex = j < count && (base[j] == 120 || base[j] == 88) // 'x' or 'X'
+                        if hex { j += 1 }
+                        let radix: UInt32 = hex ? 16 : 10
+                        let digitsStart = j
+                        var cp: UInt32 = 0
+                        while j < count {
+                            let b = base[j]
+                            let digit: UInt32
+                            if b >= 48 && b <= 57 { digit = UInt32(b - 48) }
+                            else if hex && b >= 65 && b <= 70 { digit = UInt32(b - 55) }
+                            else if hex && b >= 97 && b <= 102 { digit = UInt32(b - 87) }
+                            else { break }
+                            if cp <= 0x10ffff { cp = cp * radix + digit }
                             j += 1
-                            let hexStart = j
-                            var cp: UInt32 = 0
-                            var overflow = false
-                            while j < count {
-                                let b = base[j]
-                                let digit: UInt32
-                                if b >= 48 && b <= 57 { digit = UInt32(b - 48) }
-                                else if b >= 65 && b <= 70 { digit = UInt32(b - 55) }
-                                else if b >= 97 && b <= 102 { digit = UInt32(b - 87) }
-                                else { break }
-                                if cp > 0x10ffff { overflow = true } else { cp = (cp << 4) | digit }
-                                j += 1
-                            }
-                            if j > hexStart && j < count && base[j] == 59 { // ';'
-                                matchedEnd = j + 1
-                                if !overflow && cp <= 0x10ffff {
-                                    if cp == 0 || (0xd800...0xdfff).contains(cp) || (cp < 32 && cp != 9 && cp != 10 && cp != 13) {
-                                        decoded = []
-                                    } else if let scalar = UnicodeScalar(cp) {
-                                        decoded = Array(scalar.utf8)
-                                    }
-                                }
-                            }
-                        } else {
-                            let decStart = j
-                            var cp: UInt32 = 0
-                            var overflow = false
-                            while j < count {
-                                let b = base[j]
-                                guard b >= 48 && b <= 57 else { break }
-                                if cp > 0x10ffff { overflow = true } else { cp = cp * 10 + UInt32(b - 48) }
-                                j += 1
-                            }
-                            if j > decStart && j < count && base[j] == 59 { // ';'
-                                matchedEnd = j + 1
-                                if !overflow && cp <= 0x10ffff {
-                                    if cp == 0 || (0xd800...0xdfff).contains(cp) || (cp < 32 && cp != 9 && cp != 10 && cp != 13) {
-                                        decoded = []
-                                    } else if let scalar = UnicodeScalar(cp) {
-                                        decoded = Array(scalar.utf8)
-                                    }
-                                }
+                        }
+                        if j > digitsStart && j < count && base[j] == 59 { // ';'
+                            matchedEnd = j + 1
+                            if (0xd800...0xdfff).contains(cp) || (cp < 32 && cp != 9 && cp != 10 && cp != 13) {
+                                decoded = []
+                            } else if let scalar = UnicodeScalar(cp) {
+                                decoded = Array(scalar.utf8)
                             }
                         }
                     } else if (first >= 65 && first <= 90) || (first >= 97 && first <= 122) {

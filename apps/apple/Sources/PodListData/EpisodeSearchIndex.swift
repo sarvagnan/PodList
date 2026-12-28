@@ -37,28 +37,19 @@ extension LocalDatabase {
                     }).first else {
                     continue
                 }
+                let existingFolded: String? = switch row.existingFolded {
+                case let .text(existing) where !existing.isEmpty: existing
+                case let .blob(packed): try SQLite.unpackFoldedNotes(packed)
+                default: nil
+                }
                 let foldedPlain: String
-                switch row.existingFolded {
-                case .text(""):
-                    foldedPlain = Mentions.fold(row.description)
-                    let stored = SQLite.packFoldedNotes(description: row.description, folded: foldedPlain)
-                    try storage.execute(
-                        "UPDATE episode_notes SET description_folded = ?, search_pending = 0 WHERE search_id = ?",
-                        [stored, .integer(searchID)]
-                    )
-                case let .text(existing):
-                    foldedPlain = existing
+                if let existingFolded {
+                    foldedPlain = existingFolded
                     try storage.execute(
                         "UPDATE episode_notes SET search_pending = 0 WHERE search_id = ?",
                         [.integer(searchID)]
                     )
-                case let .blob(packed):
-                    foldedPlain = try SQLite.unpackFoldedNotes(packed)
-                    try storage.execute(
-                        "UPDATE episode_notes SET search_pending = 0 WHERE search_id = ?",
-                        [.integer(searchID)]
-                    )
-                default:
+                } else {
                     foldedPlain = Mentions.fold(row.description)
                     let stored = SQLite.packFoldedNotes(description: row.description, folded: foldedPlain)
                     try storage.execute(

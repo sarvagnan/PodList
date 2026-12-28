@@ -33,8 +33,7 @@ enum PlayerControlPolicy {
     }
 
     static func chapterTarget(_ chapters: [Chapter], index: Int?, position: Double, next: Bool) -> Int? {
-        if index == nil { return next && !chapters.isEmpty ? 0 : nil }
-        guard let index else { return nil }
+        guard let index else { return next && !chapters.isEmpty ? 0 : nil }
         let target = next ? index + 1 : (position - chapters[index].start > 3 ? index : index - 1)
         return chapters.indices.contains(target) ? target : nil
     }

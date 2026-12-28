@@ -465,7 +465,7 @@ private struct PhoneTabContent: View {
             else if list.failed { CompactPageFooter(app: app, list: list) }
             else if case let .playlist(id) = destination {
                 VStack {
-                    playlistHeader(id).padding()
+                    CompactPlaylistHeader(app: app, id: id).padding()
                     ContentUnavailableView {
                         Label("Empty Playlist", systemImage: "music.note.list")
                     } description: { Text("No current Entry.") } actions: { Button("Find Episodes", action: findEpisodes) }
@@ -508,7 +508,7 @@ private struct PhoneTabContent: View {
                         }
                     }
                 }
-                if case let .playlist(id) = destination { playlistHeader(id) }
+                if case let .playlist(id) = destination { CompactPlaylistHeader(app: app, id: id) }
                 ForEach(list.episodes) { episode in
                     if selecting {
                         Button {
@@ -536,7 +536,10 @@ private struct PhoneTabContent: View {
                         .moveDisabled(tab != .playlists)
                     }
                 }
-                .onMove { offsets, target in reorder(offsets, to: target) }
+                .onMove { offsets, target in
+                    guard case let .playlist(id) = trail.destination else { return }
+                    list.reorder(offsets, to: target, playlistID: id, app: app)
+                }
                 .listRowInsets(.vertical, 6)
                 CompactPageFooter(app: app, list: list)
             }
@@ -557,36 +560,9 @@ private struct PhoneTabContent: View {
         }
     }
 
-    @ViewBuilder private func playlistHeader(_ id: String) -> some View {
-        if let library = app.library, let playlist = library.playlist(id) {
-            HStack {
-                if library.state.activePlaylistId == id {
-                    Label("Active", systemImage: "speaker.wave.2")
-                } else {
-                    Button(playlist.entries.isEmpty ? "Make Active" : "Play This") {
-                        Task { await app.editing?.playFromHere(playlistID: id, episodeID: playlist.cursor ?? playlist.entries.first?.episodeId) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                Spacer()
-                if playlist.cursor == nil && !playlist.entries.isEmpty { Text("No current Entry").foregroundStyle(.secondary) }
-            }
-        }
-    }
-
     private func endSelection() {
         selected.removeAll()
         selecting = false
-    }
-
-    private func reorder(_ offsets: IndexSet, to boundary: Int) {
-        guard case let .playlist(id) = trail.destination, let entries = app.library?.playlist(id)?.entries,
-              boundary <= entries.count, offsets.allSatisfy({ list.episodes.indices.contains($0) }) else { return }
-        let moved = Set(offsets.map { list.episodes[$0].id })
-        // The boundary after a partial page is still before the next unloaded Entry.
-        let before = boundary < list.episodes.count ? list.episodes[boundary].id
-            : boundary < entries.count ? entries[boundary].episodeId : nil
-        Task { await app.editing?.move(moved, playlistID: id, before: before) }
     }
 
     private func updateDetails() {

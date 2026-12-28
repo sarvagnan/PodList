@@ -91,7 +91,7 @@ extension LibraryEditingModel {
                 let incoming: [String]
                 switch item {
                 case let .feed(url): incoming = [url.absoluteString]
-                case let .opml(url): incoming = try OPML.parse(Self.readDroppedOPML(url))
+                case let .opml(url): incoming = try Self.readOPMLFile(url)
                 }
                 feeds += incoming.filter { seen.insert($0).inserted }
             } catch {
@@ -106,16 +106,6 @@ extension LibraryEditingModel {
         // Use the same versioned selection and known-subscription accounting as File > Import.
         let problem = failures.isEmpty ? nil : "\(feeds.count) unique feed addresses ready; \(failures.count) dropped items failed.\n" + failures.joined(separator: "\n")
         await selectImportFeeds(feeds, name: name, droppedBatch: true, selectionError: problem)
-    }
-
-    private static func readDroppedOPML(_ url: URL) throws -> String {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        let bytes = try file.read(upToCount: 8 * 1024 * 1024 + 1) ?? Data()
-        guard bytes.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
-        return try OPML.decode(bytes)
     }
 }
 #endif

@@ -135,12 +135,8 @@ class NativeEpisodeCell: NSTableCellView {
     /// Only attached cells watch live values. Uses explicit cancellable observer registration
     /// on `LibraryValue` instead of permanent one-shot `withObservationTracking` closures so
     /// detaching or recycling removes every observer in O(1).
-    func observe<Value: Sendable>(_ read: (@MainActor () -> Value)?,
+    func observe<Value: Sendable>(_ read: @escaping @MainActor () -> Value,
                                   update: @escaping @MainActor (NativeEpisodeCell, Value) -> Void) {
-        guard let read else {
-            stopObservation()
-            return
-        }
         observeTick = { [weak self] token in
             guard let self, self.observationToken == token, self.window != nil else { return }
             self.cancelSubscriptions()
@@ -738,39 +734,36 @@ final class NativeEpisodeTitleCell: NativeEpisodeCell {
         let enabled = podcastClickable && openPodcast != nil
         textContainer.usesPodcastButton = enabled
         if enabled {
-            let emphasized = lastInk?.emphasized == true
-            let selected = lastInk?.selected == true
-            let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
-            let secondary = selected || emphasized ? primary : Self.secondaryInk
-            let accent = emphasized ? primary : Self.rowAccent
-            textContainer.podcastButton.configure(
-                text: lastPodcast,
-                font: podcast.font ?? NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-                color: secondary,
-                hoverColor: accent
-            )
+            let colors = palette(for: lastInk)
+            configurePodcastButton(color: colors.secondary, hoverColor: colors.accent)
         }
+    }
+
+    private func palette(for ink: InkState?) -> (primary: NSColor, secondary: NSColor, accent: NSColor) {
+        let emphasized = ink?.emphasized == true
+        let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
+        return (primary, ink?.selected == true || emphasized ? primary : Self.secondaryInk,
+                emphasized ? primary : Self.rowAccent)
+    }
+
+    private func configurePodcastButton(color: NSColor, hoverColor: NSColor) {
+        textContainer.podcastButton.configure(
+            text: lastPodcast,
+            font: podcast.font ?? NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            color: color,
+            hoverColor: hoverColor
+        )
     }
 
     private func updateInk() {
         let next = InkState(emphasized: backgroundStyle == .emphasized, selected: rowSelected, hovered: rowHovered)
         guard next != lastInk else { return }
         lastInk = next
-        let emphasized = next.emphasized
-        let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
-        let secondary = next.selected || emphasized ? primary : Self.secondaryInk
-        let accent = emphasized ? primary : Self.rowAccent
+        let (primary, secondary, accent) = palette(for: next)
         label.textColor = primary
         ordinal.textColor = secondary
         podcast.textColor = secondary
-        if textContainer.usesPodcastButton {
-            textContainer.podcastButton.configure(
-                text: lastPodcast,
-                font: podcast.font ?? NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-                color: secondary,
-                hoverColor: accent
-            )
-        }
+        if textContainer.usesPodcastButton { configurePodcastButton(color: secondary, hoverColor: accent) }
         playback.contentTintColor = secondary
         downloaded.contentTintColor = primary
         textContainer.setAccentColor(accent)

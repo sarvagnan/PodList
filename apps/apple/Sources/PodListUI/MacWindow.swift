@@ -253,7 +253,6 @@ public struct PodListWindow: SwiftUI.View {
                 } secondary: {
                     if editor.importReady { Button("Choose a Different File…") { LibraryFileActions.importOPML(app) } }
                 }
-                .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [.done: { editor.importPresented = false }]))
                 .onExitCommand { editor.importPresented = false }
             }
         }
@@ -275,7 +274,7 @@ public struct PodListWindow: SwiftUI.View {
         .onChange(of: app.playback?.hasDisplay) { _, hasDisplay in
             if hasDisplay != true { window.nowPlaying.close() }
         }
-        .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, library: library, clock: app.episodeCountClock) }
+        .task(id: sidebarInput) { await sidebarCounts.run(sidebarInput, clock: app.episodeCountClock) }
         .task(id: StoreTaskIdentity(request: storeRequest, origin: window.restorationOrigin)) {
             guard let storeRequest else { storeRows.deactivate(); return }
             await storeRows.run(storeRequest.query(now: library.now), database: storeRequest.database,
@@ -454,7 +453,8 @@ public struct PodListWindow: SwiftUI.View {
     }
 
     private func playlistSections(isTrashed: Bool) -> some SwiftUI.View {
-        PlaylistToolbar(selection: Binding(get: { window.playlistTab }, set: window.showPlaylistTab))
+        PlaylistSectionPicker(selection: Binding(get: { window.playlistTab }, set: window.showPlaylistTab))
+            .fixedSize()
             .disabled(isTrashed)
     }
 
@@ -490,10 +490,6 @@ public struct PodListWindow: SwiftUI.View {
         var actions = app.editing?.busy == false ? followUp.enabledActions : []
         if !window.search.isEmpty { actions.insert(.clearSearch) }
         if isPodcastPage { actions.insert(.backToLibrary) }
-        if let editor = app.libraryEditing {
-            if editor.busy || !editor.importFeeds.isEmpty || editor.importReady { actions.insert(.showImport) }
-            if !editor.busy && !editor.importFailed.isEmpty { actions.insert(.retryImport) }
-        }
         return actions
     }
 
@@ -504,9 +500,6 @@ public struct PodListWindow: SwiftUI.View {
         switch action {
         case .clearSearch: window.search = ""
         case .backToLibrary: backToLibrary()
-        case .showImport: app.libraryEditing?.importPresented = true
-        case .retryImport:
-            if let editor = app.libraryEditing { EditOrigin.start(editOrigin(in: library)) { await editor.retryImport() } }
         default: followUp[action]?()
         }
     }
@@ -683,7 +676,7 @@ public struct PodListWindow: SwiftUI.View {
         .focusedSceneValue(\.podListPodcast, subscriptionCommands(library))
         .sheet(isPresented: $showSubscriptionSettings) {
             if let subscription = selectedSubscription(library), let editor = app.libraryEditing {
-                SubscriptionSettingsScreen(subscription: subscription, library: library, app: app, editor: editor)
+                SubscriptionSettingsScreen(subscription: subscription, library: library, editor: editor)
             }
         }
     }
@@ -908,9 +901,9 @@ private struct MacSidebarSections: SwiftUI.View {
                 else { window.collapsedSidebarSections.insert(section.id) }
             })) {
                 switch section.name {
-                case "Views": sidebarCommand("New View…", help: "Create a view", action: newView)
-                case "Playlists": sidebarCommand("New Playlist…", help: "Create a playlist", action: newPlaylist)
-                case "Library": sidebarCommand("Add Podcasts…", help: "Find and add podcasts", action: addPodcasts)
+                case "Views": SidebarCommandButton(title: "New View…", help: "Create a view", action: newView)
+                case "Playlists": SidebarCommandButton(title: "New Playlist…", help: "Create a playlist", action: newPlaylist)
+                case "Library": SidebarCommandButton(title: "Add Podcasts…", help: "Find and add podcasts", action: addPodcasts)
                 default: EmptyView()
                 }
                 if section.rows.isEmpty {
@@ -927,10 +920,6 @@ private struct MacSidebarSections: SwiftUI.View {
                 }
             } header: { MacSidebarSectionHeader(section.name) }
         }
-    }
-
-    private func sidebarCommand(_ title: String, help: String, action: @escaping () -> Void) -> some SwiftUI.View {
-        SidebarCommandButton(title: title, help: help, action: action)
     }
 }
 

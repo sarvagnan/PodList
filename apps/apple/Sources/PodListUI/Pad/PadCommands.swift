@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 /// shows a Library, so the menu bar and the Command-key overlay act on that window.
 struct PadCommandActions {
     var show: (PhoneTab) -> Void
-    var search: () -> Void
     var newPlaylist: (() -> Void)?
     var newView: (() -> Void)?
     var addPodcast: (() -> Void)?
@@ -53,11 +52,9 @@ public struct PadCommands: Commands {
         }
         CommandMenu("Go") {
             ForEach(PhoneTab.allCases, id: \.self) { tab in
-                Button(tab.rawValue) {
-                    if tab == .search { actions?.search() } else { actions?.show(tab) }
-                }
-                .keyboardShortcut(tab.shortcut)
-                .disabled(actions == nil)
+                Button(tab.rawValue) { actions?.show(tab) }
+                    .keyboardShortcut(tab.shortcut)
+                    .disabled(actions == nil)
             }
             Divider()
             Button("Refresh") { actions?.refresh?() }

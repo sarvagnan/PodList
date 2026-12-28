@@ -185,7 +185,7 @@ final class SidebarCounts {
         return count
     }
 
-    func run(_ input: Input, library: LibraryModel, clock: EpisodeCountClock = .system) async {
+    func run(_ input: Input, clock: EpisodeCountClock = .system) async {
         guard !Task.isCancelled else { return }
         generation &+= 1
         let generation = generation

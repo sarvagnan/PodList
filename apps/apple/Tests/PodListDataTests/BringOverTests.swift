@@ -55,14 +55,13 @@ private actor BringOverServer: SyncTransport {
     var imports: [String] = []
     var pushes: [String] = []
     var registered = Set<String>()
-    var failFeeds: Set<String> = []
     var loseImport = false
     var losePush = false
     var oldServer = false
     var purgeSupported = false
     func enablePurge() { purgeSupported = true }
-    func configure(failFeeds: Set<String> = [], loseImport: Bool = false, losePush: Bool = false, oldServer: Bool = false) {
-        self.failFeeds = failFeeds; self.loseImport = loseImport; self.losePush = losePush; self.oldServer = oldServer
+    func configure(loseImport: Bool = false, losePush: Bool = false, oldServer: Bool = false) {
+        self.loseImport = loseImport; self.losePush = losePush; self.oldServer = oldServer
     }
     func seed(collision: Bool = false, removed: Bool = false) {
         var sub = transferSubscription("s1", removed: removed); sub.id = "server-s1"; subscriptions = [sub]
@@ -85,7 +84,6 @@ private actor BringOverServer: SyncTransport {
             let subs = metadata["subscriptions"] as! [[String: Any]]
             let feed = subs[0]["feedUrl"] as! String
             imports.append(feed)
-            if failFeeds.contains(feed) { throw URLError(.networkConnectionLost) }
             for var value in subs {
                 if subscriptions.contains(where: { $0.feedUrl == value["feedUrl"] as? String }) { continue }
                 value["id"] = "server-" + String(subscriptions.count + 1)

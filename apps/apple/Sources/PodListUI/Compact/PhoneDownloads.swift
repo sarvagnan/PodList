@@ -10,18 +10,12 @@ struct PhoneDownloads: SwiftUI.View {
     @State private var mode: DownloadMode = .never
     @State private var cap: Int64?
     @State private var selection: Set<String> = []
-    @State private var groups: [Group] = []
+    @State private var groups: [SubscriptionGroup] = []
     @State private var names: [String: String] = [:]
     @State private var ids: [String] = []
     @State private var total = ""
     @State private var working = false
     @State private var failure: String?
-
-    private struct Group: Identifiable {
-        let id: DownloadMode
-        let name: String
-        let items: [Subscription]
-    }
 
     var body: some SwiftUI.View {
         Form {
@@ -47,8 +41,9 @@ struct PhoneDownloads: SwiftUI.View {
                 if let failure { Text(failure).foregroundStyle(.red) }
             }
             ForEach(groups) { group in
-                Section(group.name) {
-                    ForEach(group.items, id: \.id) { show in
+                let title = group.mode == .never ? "Stream" : group.mode == .onEntry ? "When Added to a Playlist" : "As Published"
+                Section(title) {
+                    ForEach(group.subscriptions, id: \.id) { show in
                         Button {
                             if !selection.insert(show.id).inserted { selection.remove(show.id) }
                         } label: {
@@ -66,13 +61,8 @@ struct PhoneDownloads: SwiftUI.View {
         }
         .navigationTitle("Downloads")
         .onChange(of: library.snapshotIdentity, initial: true) {
-            let shows = library.subscriptions.filter { $0.unsubscribedAt == nil }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-            selection.formIntersection(shows.map(\.id))
-            groups = DownloadMode.allCases.compactMap { value in
-                let items = shows.filter { (library.downloadRule($0.id)?.mode ?? .never) == value }
-                let name = value == .never ? "Stream" : value == .onEntry ? "When Added to a Playlist" : "As Published"
-                return items.isEmpty ? nil : Group(id: value, name: name, items: items)
-            }
+            selection.formIntersection(library.activeSubscriptionIDs)
+            groups = library.subscriptionGroups()
         }
     }
 

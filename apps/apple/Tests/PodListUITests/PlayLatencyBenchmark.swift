@@ -69,7 +69,7 @@ struct PlayLatencyBenchmark {
                 press()
                 while audio.heard == nil, start.duration(to: .now) < .seconds(5) { await Task.yield() }
                 let heard = try #require(audio.heard)
-                times.append(Double(start.duration(to: heard).components.attoseconds) / 1e15)
+                times.append(start.duration(to: heard) / .milliseconds(1))
                 await player.settle()
                 while editing.busy { await Task.yield() }
             }

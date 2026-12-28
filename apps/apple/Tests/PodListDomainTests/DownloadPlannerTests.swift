@@ -2,9 +2,6 @@ import ProtocolTestSupport
 import Testing
 import PodListDomain
 
-private func downloadEpisode(_ id: String, published: Int64 = 100, entry: Bool = false, played: Bool = false, starred: Bool = false) -> DownloadEpisode {
-    .init(id: id, subscriptionId: "s", published: published, entry: entry, played: played, starred: starred)
-}
 @Test(arguments: try Fixtures.document("downloads.json")["cases"].array)
 func sharedDownloadPlan(_ vector: JSON) throws {
     let fixture = try Fixtures.document("downloads.json")
@@ -20,12 +17,13 @@ func sharedDownloadPlan(_ vector: JSON) throws {
     #expect(try plan.discard == vector["expected"]["discard"].decode([String].self))
 }
 @Test func downloadPlannerPreservesLegacySinceAndRetiresItAfterModeTransition() {
+    let episode = DownloadEpisode(id: "new", subscriptionId: "s", published: 150, entry: false, played: false, starred: false)
     let rule = DownloadRule(subscriptionId: "s", deviceId: "mac", mode: .allNew, keepAtMost: nil)
-    let plan = DownloadPlanner.plan(deviceId: "mac", rules: [rule], episodes: [downloadEpisode("new", published: 150)], stored: [], legacySince: ["s": 100], now: 200)
+    let plan = DownloadPlanner.plan(deviceId: "mac", rules: [rule], episodes: [episode], stored: [], legacySince: ["s": 100], now: 200)
     #expect(plan.fetch == ["new"] && plan.legacySince == ["s": 100])
     let off = DownloadPlanner.plan(deviceId: "mac", rules: [], episodes: [], stored: [], legacySince: plan.legacySince, now: 300)
     #expect(off.legacySince.isEmpty)
-    let fresh = DownloadPlanner.plan(deviceId: "mac", rules: [rule], episodes: [downloadEpisode("new", published: 150)], stored: [], legacySince: off.legacySince, now: 300)
+    let fresh = DownloadPlanner.plan(deviceId: "mac", rules: [rule], episodes: [episode], stored: [], legacySince: off.legacySince, now: 300)
     #expect(fresh.fetch.isEmpty && fresh.legacySince == ["s": 300])
 }
 @Test func downloadProgressHandlesUnknownAndLargeLengths() {

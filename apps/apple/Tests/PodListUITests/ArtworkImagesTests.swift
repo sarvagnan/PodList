@@ -7,19 +7,12 @@ import Testing
 import PodListData
 @testable import PodListUI
 
-private func png(width: Int, height: Int) -> Data {
+/// A fill of 255 is opaque but retains an alpha channel, as many publishers' PNGs do.
+func png(width: Int, height: Int, fill: UInt8 = 0) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                bytesPerRow: 0, bitsPerPixel: 0)!
-    return rep.representation(using: .png, properties: [:])!
-}
-
-/// An opaque image that still has an alpha channel, as many publishers' PNGs do.
-private func opaquePNG(width: Int, height: Int) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
-                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                               bytesPerRow: 0, bitsPerPixel: 0)!
-    memset(rep.bitmapData!, 255, rep.bytesPerRow * height)
+    memset(rep.bitmapData!, Int32(fill), rep.bytesPerRow * height)
     return rep.representation(using: .png, properties: [:])!
 }
 
@@ -77,7 +70,7 @@ private final class Publisher: PublisherReader, Sendable {
         await gate.wait()
         switch answer.withLock({ $0 }) {
         case .transparent: return png(width: 1500, height: 1000)
-        case .opaque: return opaquePNG(width: 1500, height: 1000)
+        case .opaque: return png(width: 1500, height: 1000, fill: 255)
         case .broken: throw SyncResponseFailure("Could not read the feed. Try again")
         case .offline: throw URLError(.notConnectedToInternet)
         case .notAnImage: return Data("<html>Not found</html>".utf8)
@@ -180,7 +173,7 @@ private let art = URL(string: "https://publisher.example/art.png")!
 }
 
 @Test func storedArtworkIsJPEGUnlessItIsTransparent() throws {
-    let opaque = try #require(ArtworkImages.downscale(opaquePNG(width: 600, height: 600), to: 256))
+    let opaque = try #require(ArtworkImages.downscale(png(width: 600, height: 600, fill: 255), to: 256))
     #expect(isJPEG(opaque))
     let transparent = try #require(ArtworkImages.downscale(png(width: 600, height: 600), to: 256))
     #expect(isPNG(transparent))
@@ -296,7 +289,7 @@ private let art = URL(string: "https://publisher.example/art.png")!
     let directory = temporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let image = opaquePNG(width: 1500, height: 1000), file = directory.appendingPathComponent("audio")
+    let image = png(width: 1500, height: 1000, fill: 255), file = directory.appendingPathComponent("audio")
     try (Data(count: 100) + image + Data(count: 100)).write(to: file)
     let publisher = Publisher(.opaque)
     let images = ArtworkImages(directory: directory, publisher: publisher, server: { _ in Issue.record("No server"); return Data() })

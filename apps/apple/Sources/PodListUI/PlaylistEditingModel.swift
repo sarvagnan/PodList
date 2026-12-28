@@ -212,7 +212,7 @@ public final class PlaylistEditingModel {
                              build: @escaping @Sendable (State) throws -> [Change]) async -> Bool {
         guard !busy, !ended else { return false }
         let origin = EditOrigin.current
-        var grant: PlayGrant?
+        let grant: PlayGrant?
         if start, let pick, let player = player() {
             // This can wait for an answer to a question, so other edits go on.
             switch await player.ask(pick.episodeID, in: pick.playlistID, at: pick.place) {
@@ -220,6 +220,8 @@ public final class PlaylistEditingModel {
             case .elsewhere: return true
             case .dropped: return false
             }
+        } else {
+            grant = nil
         }
         var recorded = false
         defer {
@@ -582,15 +584,23 @@ public final class PlaylistEditingModel {
     public func move(_ ids: Set<String>, playlistID: String, down: Bool) async {
         _ = await performEdit(name: down ? "Move Down" : "Move Up", message: nil, reload: false, start: false,
                               undoManager: nil, notify: false, playlistTarget: .id(playlistID)) { state in
-            guard let playlist = state.playlists.first(where: { $0.id == playlistID }),
-                  EpisodeActions.canMove(ids, in: playlist, down: down) else { return [] }
+            guard let playlist = state.playlists.first(where: { $0.id == playlistID }) else { return [] }
             var order = playlist.entries.map(\.episodeId)
+            var changes: [Change] = []
+            // Walk each selected run from its leading edge so every move crosses
+            // the same unselected neighbor. Runs against the boundary stay put.
             if down {
-                for index in order.indices.reversed() where index + 1 < order.count && ids.contains(order[index]) && !ids.contains(order[index + 1]) { order.swapAt(index, index + 1) }
+                for index in order.indices.dropLast().reversed() where ids.contains(order[index]) && !ids.contains(order[index + 1]) {
+                    changes.append(.moveEntry(playlistId: playlistID, episodeId: order[index], after: order[index + 1]))
+                    order.swapAt(index, index + 1)
+                }
             } else {
-                for index in order.indices where index > 0 && ids.contains(order[index]) && !ids.contains(order[index - 1]) { order.swapAt(index, index - 1) }
+                for index in order.indices.dropFirst() where ids.contains(order[index]) && !ids.contains(order[index - 1]) {
+                    changes.append(.moveEntry(playlistId: playlistID, episodeId: order[index], after: index > 1 ? order[index - 2] : nil))
+                    order.swapAt(index, index - 1)
+                }
             }
-            return order.enumerated().map { .moveEntry(playlistId: playlistID, episodeId: $0.element, after: $0.offset > 0 ? order[$0.offset - 1] : nil) }
+            return changes
         }
     }
     /// Switch queues at the stored cursor, without issuing a Play request.

@@ -3,12 +3,6 @@ import Observation
 import PodListData
 import PodListDomain
 
-public enum LibraryMessages {
-    public static func failure(_ error: any Error) -> String {
-        libraryFailure(error)
-    }
-}
-
 public enum ViewNames {
     public static func problem(_ name: String, views: [PodListDomain.View], excluding id: String? = nil) -> String? {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -250,6 +244,15 @@ public final class LibraryEditingModel {
     }
     func run(origin: EditOrigin?, _ action: @escaping @MainActor () async throws -> Void) {
         EditOrigin.start(origin) { do { try await action(); self.error = nil } catch { self.error = LibraryMessages.failure(error) } }
+    }
+    nonisolated static func readOPMLFile(_ url: URL) throws -> [String] {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let bytes = try file.read(upToCount: 8 * 1024 * 1024 + 1) ?? Data()
+        guard bytes.count <= 8 * 1024 * 1024 else { throw OPMLFailure.tooLarge }
+        return try OPML.parse(OPML.decode(bytes))
     }
     public func selectOPML(_ xml: String, name: String) async {
         guard !busy else { return }

@@ -25,10 +25,6 @@ struct NewPlaylistSheet: SwiftUI.View {
         } status: {
             EditingFeedback(editing: editing, retry: submit, reservesSpace: false)
         }.interactiveDismissDisabled(editing.busy).task { focused = true }
-            .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-                .cancel: editing.busy ? nil : { dismiss() },
-                .createPlaylist: problem == nil && !editing.busy ? { submit() } : nil
-            ].compactMapValues { $0 }))
             .onChange(of: nameValidation.message(problem)) { _, message in editing.announcements.error(message) }
             #if DEBUG || PODLIST_UI_TOUR
             .tourWindowResponse(.playlist)
@@ -49,18 +45,18 @@ struct AddPlaylistSheet: SwiftUI.View {
     let editing: PlaylistEditingModel
     let origin: EditOrigin?
     private let preserveActiveCursor: Bool
-    var cancelled: (() -> Void)? = nil
     let done: () -> Void
     @State private var target = ""
     @State private var attemptedPlacement: Placement = .last
+    @State private var playRequest: PlayingQuestionSheet?
     @State private var nameValidation = FormValidationVisibility()
     @Environment(\.dismiss) private var dismiss
     @StateObject private var draftPrefix: SheetState<String>
     private var prefix: String { draftPrefix.value }
     init(ids: [String], preferNew: Bool, app: ApplicationModel, editing: PlaylistEditingModel,
-         origin: EditOrigin?, preserveActiveCursor: Bool = false, cancelled: (() -> Void)? = nil, done: @escaping () -> Void) {
+         origin: EditOrigin?, preserveActiveCursor: Bool = false, done: @escaping () -> Void) {
         self.ids = ids; self.preferNew = preferNew; self.app = app; self.editing = editing
-        self.origin = origin; self.preserveActiveCursor = preserveActiveCursor; self.cancelled = cancelled; self.done = done
+        self.origin = origin; self.preserveActiveCursor = preserveActiveCursor; self.done = done
         _draftPrefix = StateObject(wrappedValue: SheetState("add/" + ((try? JSONEncoder().encode(ids))?.base64EncodedString() ?? "")))
     }
     private var name: Binding<String> { Binding(get: { editing.drafts[prefix + "/name"] }, set: { nameValidation.edited(from: editing.drafts[prefix + "/name"], to: $0); editing.drafts[prefix + "/name"] = $0; editing.drafts[prefix + "/open"] = "true" }) }
@@ -72,21 +68,17 @@ struct AddPlaylistSheet: SwiftUI.View {
         let problem = problem
         fields(problem: problem)
         .interactiveDismissDisabled(editing.busy)
-        .focusedSceneValue(\.podListPanelActions, MenuActionContext(actions: [
-            .cancel: editing.busy ? nil : { if let cancelled { cancelled() } else { dismiss() } },
-            .playNow: problem == nil && !editing.busy ? { submit(.now) } : nil,
-            .playNext: problem == nil && !editing.busy ? { submit(.next) } : nil,
-            .playLast: problem == nil && !editing.busy ? { submit(.last) } : nil
-        ].compactMapValues { $0 }))
         .onChange(of: nameValidation.message(problem)) { _, message in editing.announcements.error(message) }
         .onAppear {
             target = editing.drafts.addTarget(prefix: prefix, active: app.library?.state.activePlaylistId ?? "", playlists: playlists, preferNew: preferNew)
         }
+        .onDisappear { playRequest?.cancel() }
     }
     private func fields(problem: String?) -> some SwiftUI.View {
-        PodListSheet(title: "Add \(CountText.format(ids.count, .episode)) to a Playlist", width: 540,
-                     actionTitle: "Add", actionEnabled: problem == nil && !editing.busy,
-                     cancelEnabled: !editing.busy, cancel: { if let cancelled { cancelled() } else { dismiss() } },
+        let canSubmit = problem == nil && !editing.busy && playRequest == nil
+        return PodListSheet(title: "Add \(CountText.format(ids.count, .episode)) to a Playlist", width: 540,
+                     actionTitle: "Add", actionEnabled: canSubmit,
+                     cancelEnabled: !editing.busy, cancel: cancel,
                      action: { submit(.last) }) {
             VStack(alignment: .leading, spacing: 16) {
                 Picker("Playlist", selection: Binding(get: { target }, set: { target = $0; editing.drafts[prefix + "/target"] = $0; editing.drafts[prefix + "/open"] = "true" })) {
@@ -105,21 +97,32 @@ struct AddPlaylistSheet: SwiftUI.View {
                     }
                     if let problem = nameValidation.message(problem) { Text(problem).macContentFont(.caption).foregroundStyle(Color.podListError) }
                 }
-            }
+            }.disabled(playRequest != nil)
         } status: {
             EditingFeedback(editing: editing, retry: { submit(attemptedPlacement) }, reservesSpace: false)
         } secondary: {
-            Button("Play Now") { submit(.now) }.disabled(problem != nil || editing.busy)
-            Button("Play Next") { submit(.next) }.disabled(problem != nil || editing.busy)
+            Button("Play Now") { submit(.now) }.disabled(!canSubmit)
+            Button("Play Next") { submit(.next) }.disabled(!canSubmit)
         }
+    }
+    private func cancel() {
+        playRequest?.cancel()
+        dismiss()
     }
     private func submit(_ placement: Placement) {
         attemptedPlacement = placement
         nameValidation.submitted()
-        guard problem == nil, !editing.busy else { return }
+        guard problem == nil, !editing.busy, playRequest == nil else { return }
+        let key = NSApp.keyWindow ?? NSApp.mainWindow
+        let request = placement == .now ? PlayingQuestionSheet(window: key?.attachedSheet ?? key) : nil
+        playRequest = request
         EditOrigin.start(origin) {
-            if await editing.add(ids, to: target == "new" ? nil : target, newName: target == "new" ? name.wrappedValue : nil, placement: placement,
-                                 preserveActiveCursor: preserveActiveCursor) != nil {
+            let added = await PlayingQuestionSheet.$current.withValue(request) {
+                await editing.add(ids, to: target == "new" ? nil : target, newName: target == "new" ? name.wrappedValue : nil,
+                                  placement: placement, preserveActiveCursor: preserveActiveCursor)
+            }
+            playRequest = nil
+            if added != nil {
                 editing.drafts.remove(prefix + "/name"); editing.drafts.remove(prefix + "/target"); editing.drafts.remove(prefix + "/open"); done()
             }
         }
@@ -192,7 +195,6 @@ struct PlaylistSettingsSheet: SwiftUI.View {
                 editing.drafts.remove("rename/\(id)"); editing.drafts.remove("rename-open/\(id)")
             }
         }
-        .focusedSceneValue(\.podListPanelActions, panelActions)
         .onChange(of: presentation.settingsRequest) { _, request in
             guard let request, request.playlistID == id else { return }
             switch request.action {
@@ -203,17 +205,6 @@ struct PlaylistSettingsSheet: SwiftUI.View {
             }
         }
         .onChange(of: stagedNameProblem) { _, message in editing.announcements.error(message) }
-    }
-    private var panelActions: MenuActionContext {
-        var actions: [MenuAction: () -> Void] = [:]
-        if !editing.busy {
-            if isDeleted { actions[.close] = done }
-            else {
-                actions[.cancel] = dismissSettings
-                if canSave { actions[.save] = apply }
-            }
-        }
-        return MenuActionContext(actions: actions)
     }
     @ViewBuilder private var settingsFields: some SwiftUI.View {
         if let playlist = playlist ?? trashedPlaylist {
@@ -305,9 +296,6 @@ struct PlaylistTrashView: SwiftUI.View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .focusedSceneValue(\.podListRestore, restoreAction)
         .focusedSceneValue(\.podListDeletePermanently, deletePermanentlyAction)
-        .focusedSceneValue(\.podListPanelActions, deleting == nil ? nil : MenuActionContext(actions: [
-            .cancel: { deleting = nil }, .deletePermanently: editing.busy ? nil : { deleteConfirmed() }
-        ].compactMapValues { $0 }))
         .confirmationDialog("Delete “\(deleting?.name ?? "Playlist")” Permanently?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete Permanently", role: .destructive, action: deleteConfirmed)
             Button("Cancel", role: .cancel) { deleting = nil }

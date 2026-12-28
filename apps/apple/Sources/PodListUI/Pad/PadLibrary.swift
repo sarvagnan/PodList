@@ -339,7 +339,6 @@ struct PadLibrary: View {
         let editing = app.editing != nil
         return PadCommandActions(
             show: { show($0) },
-            search: showSearch,
             newPlaylist: editing ? { panel = .create } : nil,
             newView: app.libraryEditing != nil ? { editView(nil, nil) } : nil,
             addPodcast: subscribe,

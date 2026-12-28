@@ -112,7 +112,7 @@ import Testing
     #expect(rows.selection.ids.isEmpty && !rows.hasSelectionCommand)
 }
 
-private struct StoreFixtureRandom {
+struct StoreFixtureRandom {
     var seed: UInt64
     mutating func next(_ count: Int) -> Int {
         seed = seed &* 6_364_136_223_846_793_005 &+ 1

@@ -352,7 +352,6 @@ struct NowPlayingQueue: SwiftUI.View {
         }
         .padding(.horizontal, 5).padding(.vertical, 4)
         .background { if current && !chosen { RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.14)) } }
-        .macRowActions(isSelected: chosen)
     }
 
     private func playlistChoices(_ choices: [Choice]) -> some SwiftUI.View {

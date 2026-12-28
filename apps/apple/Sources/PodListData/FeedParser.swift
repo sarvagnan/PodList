@@ -125,21 +125,8 @@ public enum FeedParser {
             guard i + 1 == end else { return nil }
             tzOffsetSeconds = 0
         } else if tzByte == 0x2B || tzByte == 0x2D { // '+' or '-'
-            let sign: Int64 = tzByte == 0x2B ? 1 : -1
-            let rem = end - (i + 1)
-            if rem == 5 && bytes[i + 3] == 0x3A { // ±HH:MM
-                guard let tzH = parseFixedDigits(bytes, at: i + 1, count: 2),
-                      let tzM = parseFixedDigits(bytes, at: i + 4, count: 2),
-                      tzH <= 23, tzM <= 59 else { return nil }
-                tzOffsetSeconds = sign * Int64(tzH * 3600 + tzM * 60)
-            } else if rem == 4 { // ±HHMM
-                guard let tzH = parseFixedDigits(bytes, at: i + 1, count: 2),
-                      let tzM = parseFixedDigits(bytes, at: i + 3, count: 2),
-                      tzH <= 23, tzM <= 59 else { return nil }
-                tzOffsetSeconds = sign * Int64(tzH * 3600 + tzM * 60)
-            } else {
-                return nil
-            }
+            guard let offset = parseRFC2822TimeZone(bytes, start: i, end: end) else { return nil }
+            tzOffsetSeconds = offset
         } else {
             return nil
         }

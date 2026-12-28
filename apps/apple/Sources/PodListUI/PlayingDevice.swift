@@ -321,20 +321,44 @@ public final class PlayingDevice {
 
     // MARK: Picks
 
-    private final class Pick {
+    @MainActor private final class Pick {
+        #if os(macOS)
+        let sheet = PlayingQuestionSheet.current
+        #endif
         let item: CorePlayingItem
         var asked = false
         let answer: CheckedContinuation<PickOutcome, Never>
         init(_ item: CorePlayingItem, _ answer: CheckedContinuation<PickOutcome, Never>) { self.item = item; self.answer = answer }
     }
 
+    #if os(macOS)
+    var questionSheet: PlayingQuestionSheet? { pick?.sheet }
+    #endif
+
     /// An Episode was picked. Returns once it may play here, or won't.
     func pick(_ item: CorePlayingItem, exact: Bool) async -> PickOutcome {
+        #if os(macOS)
+        if let sheet = PlayingQuestionSheet.current {
+            guard sheet.window != nil else { return .dropped }
+            sheet.playing = self
+        }
+        #endif
         drop()
         guard link != nil else { return .play(PlayGrant()) }
         return await withCheckedContinuation { answer in
             let pick = Pick(item, answer)
             self.pick = pick
+            #if os(macOS)
+            if let previous = view.question, asking != nil {
+                // Close the old alert even if both Episodes have the same title.
+                // For an identical pick the rules may send no new view at all.
+                ask(nil)
+                if previous.here == item, PlayPress.canAsk, canShowQuestion() {
+                    pick.asked = true
+                    prepareToAsk(previous)
+                }
+            }
+            #endif
             press(.playEntry(item: item), exact: exact)
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))

@@ -2727,13 +2727,11 @@ final class PodListUITour: XCTestCase {
             XCUIElement.ElementType.radioButton.rawValue, XCUIElement.ElementType.button.rawValue, name)).firstMatch
     }
 
-    /// Sheet headings and button titles are matched case-insensitively by prefix, so title-case
-    /// and trailing-ellipsis changes in the app don't break the tour.
     private func sheet(_ heading: String) throws {
-        try ready(library.sheets.firstMatch)
-        try ready(library.sheets.firstMatch.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@ OR title CONTAINS[c] %@", heading, heading, heading)).firstMatch)
-        assertNoHistoryButtons(in: library.sheets.firstMatch)
+        let sheet = library.sheets.firstMatch
+        try ready(sheet)
+        try ready(text(heading, in: sheet))
+        assertNoHistoryButtons(in: sheet)
     }
 
     private func assertNoHistoryButtons(in root: XCUIElement) {
@@ -3005,33 +3003,26 @@ final class PodListUITour: XCTestCase {
 
     private func assertSheetAtBothTextSizes(file: StaticString = #filePath, line: UInt = #line) throws {
         let sheet = library.sheets.firstMatch
-        let width = sheet.frame.width
-        // One accessibility snapshot per check; querying each field's frame separately
-        // took most of the tour's time.
-        func fields() throws -> [XCUIElementSnapshot] {
-            var found: [XCUIElementSnapshot] = []
-            func walk(_ node: XCUIElementSnapshot) {
-                if [.textField, .popUpButton, .checkBox, .staticText].contains(node.elementType), !node.frame.isEmpty { found.append(node) }
-                node.children.forEach(walk)
+        func assertHorizontalBounds(_ snapshot: XCUIElementSnapshot) -> CGFloat {
+            let fields = descendants(snapshot).filter {
+                [.textField, .popUpButton, .checkBox, .staticText].contains($0.elementType) && !$0.frame.isEmpty
             }
-            walk(try sheet.snapshot())
-            return found
-        }
-        func assertHorizontalBounds() throws -> CGFloat {
-            let snapshot = try fields()
-            XCTAssertFalse(snapshot.isEmpty, file: file, line: line)
-            for field in snapshot {
-                XCTAssertGreaterThanOrEqual(field.frame.minX, sheet.frame.minX, "Clipped label or control: \(field.label)", file: file, line: line)
-                XCTAssertLessThanOrEqual(field.frame.maxX, sheet.frame.maxX, "Clipped label or control: \(field.label)", file: file, line: line)
+            XCTAssertFalse(fields.isEmpty, file: file, line: line)
+            for field in fields {
+                XCTAssertGreaterThanOrEqual(field.frame.minX, snapshot.frame.minX, "Clipped label or control: \(field.label)", file: file, line: line)
+                XCTAssertLessThanOrEqual(field.frame.maxX, snapshot.frame.maxX, "Clipped label or control: \(field.label)", file: file, line: line)
                 if field.elementType != .staticText { XCTAssertFalse(field.label.isEmpty, "Every field needs an accessible name", file: file, line: line) }
             }
-            return snapshot.filter { $0.elementType == .staticText }.map(\.frame.height).max() ?? 0
+            return fields.filter { $0.elementType == .staticText }.map(\.frame.height).max() ?? 0
         }
-        let textHeight = try assertHorizontalBounds()
+        let initial = try sheet.snapshot()
+        let width = initial.frame.width
+        let textHeight = assertHorizontalBounds(initial)
         // View › Bigger is ⌘+ (menu path checked once in captureMenus); ten steps reach 200%.
         for _ in 0..<10 { app.typeKey("+", modifierFlags: .command) }
-        XCTAssertEqual(sheet.frame.width, width, accuracy: 1, "Text Size must not widen the sheet", file: file, line: line)
-        XCTAssertGreaterThan(try assertHorizontalBounds(), textHeight * 1.4, "⌘+ must enlarge sheet text", file: file, line: line)
+        let enlarged = try sheet.snapshot()
+        XCTAssertEqual(enlarged.frame.width, width, accuracy: 1, "Text Size must not widen the sheet", file: file, line: line)
+        XCTAssertGreaterThan(assertHorizontalBounds(enlarged), textHeight * 1.4, "⌘+ must enlarge sheet text", file: file, line: line)
         app.typeKey("0", modifierFlags: .command)
         XCTAssertEqual(sheet.frame.width, width, accuracy: 1, file: file, line: line)
     }
@@ -3397,11 +3388,6 @@ extension PodListUITour {
         }
     }
 
-    private func syncOpenPlayer() throws -> XCUIElement {
-        try openNowPlaying()
-        return playerBar
-    }
-
     private func syncSeconds(_ slider: XCUIElement) -> Double? {
         guard slider.exists, let value = slider.value else { return nil }
         let string = String(describing: value)
@@ -3461,7 +3447,8 @@ extension PodListUITour {
             try ready(syncEpisodeRow(syncNotebook).staticTexts[clock], timeout: 60)
         }
         try click(library.buttons["Play from Here: \(syncNotebook)"])
-        let player = try syncOpenPlayer()
+        try openNowPlaying()
+        let player = playerBar
         try ready(text(syncNotebook, in: player))
         let position = player.sliders["Position"]
         let expected = resume ?? 0

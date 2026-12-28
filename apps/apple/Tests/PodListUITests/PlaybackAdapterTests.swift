@@ -426,20 +426,7 @@ struct PlaybackAdapterTests {
         let folder = FileManager.default.temporaryDirectory.appending(path: "podlist-adapter-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let db = try LocalDatabase(path: ":memory:")
-        var state = State.initial()
-        state.playlists[0].entries = ["a", "b"].map { .init(episodeId: $0, position: 0, positionAt: 0) }
-        state.playlists[0].cursor = "a"
-        var podcast = subscription(); podcast.playedThreshold = 0; podcast.playbackSettings = .init()
-        try await db.saveState(state)
-        var episodes: [Episode] = []
-        for (id, seconds) in [("a", 6.0), ("b", 20.0)] {
-            let file = folder.appending(path: id + ".wav")
-            try writeSilence(seconds, to: file)
-            var item = episode(id, duration: seconds); item.audioUrl = file.absoluteString; item.chapters = []
-            episodes.append(item)
-        }
-        try await db.upsertLibrary(subscriptions: [podcast], episodes: episodes)
+        let db = try await localPlaybackDatabase(in: folder, fileExtension: "wav", write: writeSilence)
         let output = AVPlayer(); output.isMuted = true
         let player = PlaybackController(database: db, origin: nil, audio: AVPlayerAudio(player: output),
                                         systemIntegration: false, chapters: { _, _ in [] })
@@ -467,6 +454,25 @@ struct PlaybackAdapterTests {
         await player.shutdown()
         #expect(output.currentItem == nil)
     }
+}
+
+@MainActor
+func localPlaybackDatabase(in folder: URL, fileExtension: String, write: (Double, URL) throws -> Void) async throws -> LocalDatabase {
+    let db = try LocalDatabase(path: ":memory:")
+    var state = State.initial()
+    state.playlists[0].entries = ["a", "b"].map { .init(episodeId: $0, position: 0, positionAt: 0) }
+    state.playlists[0].cursor = "a"
+    var podcast = subscription(); podcast.playedThreshold = 0; podcast.playbackSettings = .init()
+    try await db.saveState(state)
+    var episodes: [Episode] = []
+    for (id, seconds) in [("a", 6.0), ("b", 20.0)] {
+        let file = folder.appending(path: id).appendingPathExtension(fileExtension)
+        try write(seconds, file)
+        var item = episode(id, duration: seconds); item.audioUrl = file.absoluteString; item.chapters = []
+        episodes.append(item)
+    }
+    try await db.upsertLibrary(subscriptions: [podcast], episodes: episodes)
+    return db
 }
 
 private func writeSilence(_ seconds: Double, to file: URL) throws {
