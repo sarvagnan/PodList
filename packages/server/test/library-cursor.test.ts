@@ -351,17 +351,18 @@ describe("library cursor during a feed check", () => {
     }).pipe(Effect.provide(services))
   )
 
+  const running = HttpRouter.serve(LiveRoute).pipe(
+    Layer.provideMerge(
+      NodeHttpServer.layer(createServer, {
+        port: 0,
+        host: "127.0.0.1",
+        websocket: liveWebSocketOptions()
+      })
+    ),
+    Layer.provideMerge(services)
+  )
+
   it.live("keeps the live socket on the held cursor and notifies once when the check ends", () => {
-    const running = HttpRouter.serve(LiveRoute).pipe(
-      Layer.provideMerge(
-        NodeHttpServer.layer(createServer, {
-          port: 0,
-          host: "127.0.0.1",
-          websocket: liveWebSocketOptions()
-        })
-      ),
-      Layer.provideMerge(services)
-    )
     return Effect.gen(function* () {
       const server = yield* HttpServer.HttpServer
       const origin = HttpServer.formatAddress(server.address)
@@ -403,16 +404,6 @@ describe("library cursor during a feed check", () => {
   })
 
   it.live("never tells a connection less than it has, and resets only on the real cursors", () => {
-    const running = HttpRouter.serve(LiveRoute).pipe(
-      Layer.provideMerge(
-        NodeHttpServer.layer(createServer, {
-          port: 0,
-          host: "127.0.0.1",
-          websocket: liveWebSocketOptions()
-        })
-      ),
-      Layer.provideMerge(services)
-    )
     const first = (url: string, origin: string) =>
       Effect.callback<{ library: number; reset: boolean }>((resume) => {
         const socket = new NodeWS.WebSocket(url, { headers: { origin } })

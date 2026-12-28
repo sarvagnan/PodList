@@ -4,6 +4,7 @@ import { extname, join, normalize, sep } from "node:path"
 import { Effect } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { matchesIfNoneMatch } from "./ConditionalGet.ts"
+import { acceptsToken, fileEtags } from "./StaticAssets.ts"
 
 // Serves the built web app from the same origin as the API, so the PWA, its service
 // worker, the API and the audio proxy share one address on the tailnet (no CORS).
@@ -43,37 +44,6 @@ const incompressible = new Set([
 
 type ContentEncoding = "br" | "gzip"
 
-interface CachedEtag {
-  readonly size: bigint
-  readonly mtimeNs: bigint
-  readonly etag: string
-}
-
-const maxCachedEtags = 1024
-
-/** Returns true when Accept-Encoding allows `encoding` (respecting ;q=0 exclusions). */
-const acceptsEncoding = (header: string | undefined, encoding: ContentEncoding): boolean => {
-  if (!header) return false
-  for (const part of header.split(",")) {
-    const segments = part.split(";")
-    const token = segments[0]?.trim().toLowerCase()
-    if (token !== encoding) continue
-    let quality = 1
-    for (let i = 1; i < segments.length; i++) {
-      const param = segments[i]?.trim()
-      if (!param) continue
-      const eq = param.indexOf("=")
-      if (eq === -1) continue
-      if (param.slice(0, eq).trim().toLowerCase() === "q") {
-        const parsed = Number(param.slice(eq + 1).trim())
-        if (Number.isFinite(parsed)) quality = parsed
-      }
-    }
-    return quality > 0
-  }
-  return false
-}
-
 /** Hashed build assets never change; the shell and service worker must always be fresh. */
 const cacheControl = (path: string) =>
   path.startsWith(`assets${sep}`) ? "public, max-age=31536000, immutable" : "no-cache"
@@ -84,15 +54,7 @@ const computeEtag = (bytes: Uint8Array, encoding: ContentEncoding | undefined): 
 }
 
 export const route = (root: string) => {
-  const etagCache = new Map<string, CachedEtag>()
-
-  const rememberEtag = (fullPath: string, entry: CachedEtag) => {
-    if (etagCache.size >= maxCachedEtags && !etagCache.has(fullPath)) {
-      const oldest = etagCache.keys().next().value
-      if (oldest !== undefined) etagCache.delete(oldest)
-    }
-    etagCache.set(fullPath, entry)
-  }
+  const etags = fileEtags(1024)
 
   const findVariant = async (
     logicalPath: string,
@@ -112,10 +74,10 @@ export const route = (root: string) => {
       readonly encoding: ContentEncoding | undefined
     }> = []
     if (compressible) {
-      if (acceptsEncoding(acceptEncoding, "br")) {
+      if (acceptsToken(acceptEncoding, "br")) {
         candidates.push({ filePath: `${logicalPath}.br`, encoding: "br" })
       }
-      if (acceptsEncoding(acceptEncoding, "gzip")) {
+      if (acceptsToken(acceptEncoding, "gzip")) {
         candidates.push({ filePath: `${logicalPath}.gz`, encoding: "gzip" })
       }
     }
@@ -151,58 +113,28 @@ export const route = (root: string) => {
       const variant = await findVariant(logicalPath, compressible, acceptEncoding)
       if (variant === undefined) throw new Error("Not found")
 
-      const control = cacheControl(logicalPath)
-      const cached = etagCache.get(variant.fullPath)
-      if (
-        cached !== undefined &&
-        cached.size === variant.size &&
-        cached.mtimeNs === variant.mtimeNs
-      ) {
-        if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
-          return HttpServerResponse.empty({
-            status: 304,
-            headers: {
-              etag: cached.etag,
-              "cache-control": control,
-              ...(compressible ? { vary: "Accept-Encoding" } : {})
-            }
-          })
-        }
-        const bytes = await readFile(variant.fullPath)
-        return HttpServerResponse.uint8Array(new Uint8Array(bytes), {
-          contentType: types[ext] ?? "application/octet-stream",
-          headers: {
-            etag: cached.etag,
-            "cache-control": control,
-            ...(variant.encoding === undefined ? {} : { "content-encoding": variant.encoding }),
-            ...(compressible ? { vary: "Accept-Encoding" } : {})
-          }
-        })
+      const headers = {
+        "cache-control": cacheControl(logicalPath),
+        ...(compressible ? { vary: "Accept-Encoding" } : {})
       }
+      const notModified = (etag: string) =>
+        HttpServerResponse.empty({ status: 304, headers: { ...headers, etag } })
+      const cached = etags.get(variant.fullPath, variant)
+      if (cached !== undefined && matchesIfNoneMatch(ifNoneMatch, cached))
+        return notModified(cached)
 
-      const bytes = await readFile(variant.fullPath)
-      const data = new Uint8Array(bytes)
-      const etag = computeEtag(data, variant.encoding)
-      rememberEtag(variant.fullPath, { size: variant.size, mtimeNs: variant.mtimeNs, etag })
-
-      if (matchesIfNoneMatch(ifNoneMatch, etag)) {
-        return HttpServerResponse.empty({
-          status: 304,
-          headers: {
-            etag,
-            "cache-control": control,
-            ...(compressible ? { vary: "Accept-Encoding" } : {})
-          }
-        })
+      const data = new Uint8Array(await readFile(variant.fullPath))
+      const etag = cached ?? computeEtag(data, variant.encoding)
+      if (cached === undefined) {
+        etags.set(variant.fullPath, { size: variant.size, mtimeNs: variant.mtimeNs, etag })
+        if (matchesIfNoneMatch(ifNoneMatch, etag)) return notModified(etag)
       }
-
       return HttpServerResponse.uint8Array(data, {
         contentType: types[ext] ?? "application/octet-stream",
         headers: {
+          ...headers,
           etag,
-          "cache-control": control,
-          ...(variant.encoding === undefined ? {} : { "content-encoding": variant.encoding }),
-          ...(compressible ? { vary: "Accept-Encoding" } : {})
+          ...(variant.encoding === undefined ? {} : { "content-encoding": variant.encoding })
         }
       })
     })

@@ -14,8 +14,6 @@ export const pollInterval = Duration.millis(pollIntervalMillis)
 /** At most this many feeds are fetched at once. */
 export const concurrency = 5
 
-export { backoffMillis } from "@podlist/feeds/polling"
-
 /** A feed a refresh left alone because its interval (or backoff) hasn't passed yet. */
 export interface SkippedFeed {
   readonly subscriptionId: string
@@ -103,6 +101,9 @@ export class Poller extends Context.Service<
       const refreshAll = Effect.gen(function* () {
         const interval = yield* intervalMillis
         const now = Date.now()
+        // Snapshot first fetches before reading the catalogue, but let unrelated checks
+        // proceed while those fetches finish.
+        const pending = library.pendingSubscriptions()
         const rows = yield* sql<FeedRow>`
             SELECT s.id, f.failures, f.checked_at
             FROM subscription s LEFT JOIN feed_state f ON f.subscription_id = s.id
@@ -116,8 +117,7 @@ export class Poller extends Context.Service<
         const due = rows.filter((row) => isDue(row, interval, now))
         const results = yield* Effect.forEach(
           due,
-          // Subscribe may have rolled back its first fetch, or the user may have
-          // removed an unchecked feed, while we waited for the lock.
+          // The user may have removed an unchecked feed while we waited for the lock.
           (r) =>
             Effect.exit(
               check(r.id, library.refresh(r.id)).pipe(
@@ -133,6 +133,16 @@ export class Poller extends Context.Service<
           else if (exit.value === null) continue
           else if (exit.value._tag !== "NotDue") ok.push(exit.value)
           else skipped.push({ subscriptionId: due[i]?.id ?? "", checkedAt: exit.value.checkedAt })
+        }
+        if (pending.length > 0) {
+          const seen = new Set(rows.map((row) => row.id))
+          for (const follow of pending) {
+            const result = yield* Effect.exit(follow)
+            if (Exit.isFailure(result)) continue
+            const { subscriptionId, checkedAt } = result.value
+            if (checkedAt !== null && !seen.has(subscriptionId))
+              skipped.push({ subscriptionId, checkedAt })
+          }
         }
         return {
           checked: ok.length + failed,

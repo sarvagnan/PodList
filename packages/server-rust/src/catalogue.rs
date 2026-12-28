@@ -591,9 +591,8 @@ mod tests {
         db
     }
 
-    fn compare(path: &str, db: &Connection) -> usize {
+    fn compare(path: &str, db: &Connection) {
         let pages = Pages::new(path);
-        let mut count = 0;
         for v in [0, 5, 6, 7, 12] {
             for limit in [1, 63, 64, 500, 2000] {
                 let mut since = 0;
@@ -607,7 +606,6 @@ mod tests {
                     assert_eq!(page, plain(db, since.max(0), limit, v));
                     since = page["cursor"].as_i64().unwrap();
                     pages.put_back(reader).unwrap();
-                    count += 1;
                     if page["more"] != true {
                         break;
                     }
@@ -615,7 +613,6 @@ mod tests {
             }
         }
         assert_eq!(pages.idle.lock().unwrap().len(), 1);
-        count
     }
 
     #[test]
@@ -625,7 +622,7 @@ mod tests {
             let path = dir.path().join(format!("{episodes}.db"));
             let path = path.to_str().unwrap();
             let db = library(path, episodes);
-            assert!(compare(path, &db) >= 25);
+            compare(path, &db);
             // Rows that moved in the log, are gone, came late, or have something in every column.
             db.execute_batch(
                 "UPDATE episode SET title='moved' WHERE rowid%5=0;

@@ -1,17 +1,12 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Operation, PlaybackSettings, State, Units } from "../src/index.ts"
+import { initialState } from "../scripts/protocol.ts"
+import { Operation, State, Units } from "../src/index.ts"
 
 // Trash (CONTEXT.md): a deleted Playlist goes there with its History and Listening
 // Timeline, can be restored for a number of days (30 unless set), then is gone.
 
 const day = 86_400_000
-const defaults = new PlaybackSettings.PlaybackSettings({
-  speed: 1,
-  skipIntro: Units.Seconds.make(0),
-  skipOutro: Units.Seconds.make(0),
-  volumeBoost: false
-})
 const decodeChange = Schema.decodeUnknownSync(Operation.Change)
 const at = (t: number) => ({ at: Units.EpochMillis.make(t) })
 const run = (state: State.State, t: number, ...changes: Array<unknown>) =>
@@ -19,7 +14,7 @@ const run = (state: State.State, t: number, ...changes: Array<unknown>) =>
 
 const withReplay = () =>
   run(
-    State.initial(defaults),
+    initialState(),
     1_000,
     { _tag: "CreatePlaylist", playlistId: "replay", name: "Replay", clearOnPlayed: false },
     { _tag: "AddEntry", playlistId: "replay", episodeId: "e1", placement: "last" },
@@ -61,7 +56,7 @@ describe("Trash", () => {
     const deleted = run(withReplay(), 0, { _tag: "DeletePlaylist", playlistId: "replay" })
     const late = run(deleted, 40 * day, { _tag: "RestorePlaylist", playlistId: "replay" })
     expect(late.playlists.map((p) => p.id)).toEqual(["default"])
-    const s = State.initial(defaults)
+    const s = initialState()
     expect(run(s, 0, { _tag: "DeletePlaylist", playlistId: "default" })).toBe(s)
   })
 })

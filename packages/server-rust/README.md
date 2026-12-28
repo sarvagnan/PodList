@@ -69,6 +69,12 @@ bin=packages/server-rust/target/release/podlist-server
 
 Library backups exclude device credentials, setup codes, management tickets and artwork. A restored path initially requires fresh pairing. Stop the service before redirecting it to the new path. Keep the old directory intact for recovery. Preserve current credentials for a normal in-place binary switch by keeping the original `DATABASE_PATH` and its `.access` database together. Never restore stale access records over later revocations. For emergency recovery after loss of every administrator, stop both server implementations, ensure `DATABASE_PATH` points to the intended library, then run `"$bin" --revoke-all` with that variable exported as the service user. This explicitly invalidates every device, invitation and recovery code and issues a fresh setup file.
 
+Older Rust releases could accept invalid listening days. Before switching servers, run
+`sqlite3 -readonly -nullvalue snapshot "$new_backup" < packages/server-rust/qualify/listening-days.sql`
+from the repository root. A clean backup prints nothing. Each result identifies an operation sequence
+or the snapshot with an unreadable day. Preserve the backup and investigate those rows before switching.
+Only the listening device knows the local day.
+
 ## Release and rollback
 
 For routine releases use [deploy/deploy](../../deploy/README.md#deploy-from-the-mac).

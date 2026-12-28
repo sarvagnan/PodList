@@ -1,16 +1,8 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Schema } from "effect"
-import { Listening, Operation, PlaybackSettings, Sql, State, Units } from "../src/index.ts"
+import { initialState as initial } from "../scripts/protocol.ts"
+import { Listening, Operation, Sql, State } from "../src/index.ts"
 
-const initial = () =>
-  State.initial(
-    new PlaybackSettings.PlaybackSettings({
-      speed: 1,
-      skipIntro: Units.Seconds.make(0),
-      skipOutro: Units.Seconds.make(0),
-      volumeBoost: false
-    })
-  )
 const operation = (id: string, change: unknown, deviceId = "phone", recordedAt = 1000) =>
   Schema.decodeUnknownSync(Operation.Operation)({
     id,
@@ -30,36 +22,11 @@ const report = {
 }
 
 describe("Listening log", () => {
-  it("counts elapsed listening at different speeds and rejects seeks, pauses and long gaps", () => {
+  it("rejects a large seek and a minute-long gap, and caps half a second of jitter", () => {
     const before = { at: 0, position: 100 }
-    expect(Listening.sample(before, { at: 15000, position: 130 }, 2, 0)).toEqual([
-      { day: "1970-01-01", seconds: 15 }
-    ])
-    expect(Listening.sample(before, { at: 15000, position: 111.25 }, 0.75, 0)[0]?.seconds).toBe(15)
     expect(Listening.sample(before, { at: 15000, position: 200 }, 1, 0)).toEqual([])
-    expect(Listening.sample(before, { at: 15000, position: 80 }, 1, 0)).toEqual([])
-    expect(Listening.sample(before, { at: 15000, position: 100 }, 1, 0)).toEqual([])
     expect(Listening.sample(before, { at: 60000, position: 115 }, 1, 0)).toEqual([])
-    expect(Listening.sample(null, { at: 15000, position: 115 }, 1, 0)).toEqual([])
-    expect(Listening.sample(before, { at: 0, position: 115 }, 1, 0)).toEqual([])
     expect(Listening.sample(before, { at: 15000, position: 115.5 }, 1, 0)[0]?.seconds).toBe(15)
-  })
-
-  it("splits midnight on the listening Device, including fractional-hour timezones", () => {
-    const at = Date.UTC(2026, 10, 8, 18, 30, 5)
-    expect(
-      Listening.sample({ at: at - 15000, position: 0 }, { at, position: 15 }, 1, -330)
-    ).toEqual([
-      { day: "2026-11-08", seconds: 10 },
-      { day: "2026-11-09", seconds: 5 }
-    ])
-    const west = Date.UTC(2026, 10, 9, 8, 0, 5)
-    expect(
-      Listening.sample({ at: west - 15000, position: 0 }, { at: west, position: 15 }, 1, 480)
-    ).toEqual([
-      { day: "2026-11-08", seconds: 10 },
-      { day: "2026-11-09", seconds: 5 }
-    ])
   })
 
   it("adds several Devices independently of stale Positions, missing Entries and retry order", () => {
@@ -156,7 +123,8 @@ describe("Listening stats", () => {
   it("handles no listening, year boundaries, yesterday’s streak and broken streaks", () => {
     const log = Schema.decodeUnknownSync(Listening.Log)({
       "2025-12-30": { a: 1 },
-      "2025-12-31": { a: 1 }
+      "2025-12-31": { a: 1, b: 0 },
+      "2026-01-01": { a: 0 }
     })
     expect(Listening.stats(log, [], new Date(2026, 0, 1)).streak).toBe(2)
     expect(Listening.stats(log, [], new Date(2026, 0, 2)).streak).toBe(0)

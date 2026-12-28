@@ -20,13 +20,12 @@ import {
 } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { SqlClient } from "effect/sql"
+import { cancelBody } from "./ResponseBody.ts"
 
 // Chapters (Q35) are resolved when an Episode is first opened or played rather than for
 // a whole Back Catalogue at once. Podcasting 2.0 JSON chapters are preferred; otherwise
 // ID3 CHAP frames are read from the start of the MP3 using a two-stage adaptive Range
 // probe. The result is stored on the Episode, so clients receive it through catalogue sync.
-
-export { type ChapterData, fromId3, id3TagByteLength, initialProbeBytes } from "@podlist/feeds/id3"
 
 export class EpisodeNotFound extends Data.TaggedError("EpisodeNotFound")<{ readonly id: string }> {}
 
@@ -113,11 +112,6 @@ export const readPrefix = (
   response: HttpClientResponse.HttpClientResponse,
   limit: number
 ): Effect.Effect<Uint8Array, unknown> => {
-  if (limit <= 0) {
-    const web = HttpClientResponse.toWeb(response)
-    if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
-    return Effect.succeed(new Uint8Array(0))
-  }
   const web = HttpClientResponse.toWeb(response)
   if (Option.isSome(web)) {
     const body = web.value.body
@@ -139,11 +133,6 @@ export const readPrefix = (
       return prefix.bytes
     })
   )
-}
-
-const cancelBody = (response: HttpClientResponse.HttpClientResponse) => {
-  const web = HttpClientResponse.toWeb(response)
-  if (Option.isSome(web)) void web.value.body?.cancel().catch(() => undefined)
 }
 
 const readBoundedJsonText = (
@@ -267,13 +256,14 @@ export class Chapters extends Context.Service<
           // An empty list would say that there are none, and clients keep that.
           if (found === null) return yield* new ChaptersUnavailable()
           const chapters = toDomain(found)
-          yield* sql`UPDATE episode SET
+          const [saved] = yield* sql`UPDATE episode SET
               chapters = ${JSON.stringify(Schema.encodeSync(Schema.Array(Domain.Chapter))(chapters))},
               chapters_fetched_at = ${Date.now()}
             WHERE id = ${episodeId} AND audio_url = ${row.audio_url}
-              AND chapters_url IS ${row.chapters_url} AND audio_updated_at IS ${row.audio_updated_at}`.pipe(
-            Effect.orDie
-          )
+              AND chapters_url IS ${row.chapters_url} AND audio_updated_at IS ${row.audio_updated_at}
+            RETURNING id`.pipe(Effect.orDie)
+          // A concurrent feed update can replace this recording while the probe is in flight.
+          if (saved === undefined) return yield* new ChaptersUnavailable()
           return chapters
         })
 

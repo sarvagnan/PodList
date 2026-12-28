@@ -11,16 +11,15 @@
 // --switch also stops Rust, runs Node on the same library and access store with the
 // same browser profile, then returns to Rust (both server directions).
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createServer } from "node:http"
-import { createServer as netServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import { createRequire } from "node:module"
+import { freePort, spawnServer, waitForHealth } from "./server.mjs"
 
 const root = resolve(import.meta.dirname, "../../..")
 const { chromium } = createRequire(join(root, "packages/web/package.json"))("playwright")
@@ -76,53 +75,27 @@ await once(upstream, "listening")
 const up = "http://127.0.0.1:" + upstream.address().port
 const feedUrl = up + "/rss"
 
-async function freePort() {
-  const s = netServer().listen(0, "127.0.0.1")
-  await once(s, "listening")
-  const p = s.address().port
-  await new Promise((r) => s.close(r))
-  return p
-}
 const port = values.port ? Number(values.port) : await freePort()
 const direct = "http://127.0.0.1:" + port
 const origin = values.origin ?? direct
 let server
 async function start(kind) {
-  server = spawn(
-    kind === "node"
-      ? process.execPath
-      : join(root, "packages/server-rust/target/release/podlist-server"),
-    kind === "node" ? [join(root, "packages/server/src/main.ts")] : [],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        HOST: "127.0.0.1",
-        PORT: String(port),
-        DATABASE_PATH: db,
-        WEB_ROOT: webRoot,
-        PODLIST_LOG: "quiet",
-        ITUNES_SEARCH_URL: up + "/itunes",
-        ...(values.origin ? { PODLIST_ORIGIN: values.origin } : {})
-      },
-      stdio: ["ignore", "ignore", "inherit"]
+  server = spawnServer({
+    node: kind === "node",
+    port,
+    db,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      WEB_ROOT: webRoot,
+      ITUNES_SEARCH_URL: up + "/itunes",
+      ...(values.origin ? { PODLIST_ORIGIN: values.origin } : {})
     }
-  )
-  for (let n = 0; n < 400; n++) {
-    if (server.exitCode !== null) throw Error(kind + " failed to start")
-    if (
-      await fetch(direct + "/api/health").then(
-        (r) => r.ok,
-        () => false
-      )
-    )
-      return
-    await delay(25)
-  }
-  throw Error(kind + " did not become healthy")
+  })
+  await waitForHealth(server, port)
 }
 async function stop() {
-  if (server?.exitCode === null) {
+  if (server?.exitCode === null && !server.signalCode) {
     const exit = once(server, "exit")
     server.kill("SIGTERM")
     await exit

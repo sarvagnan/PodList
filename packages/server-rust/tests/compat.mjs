@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite"
 import { setTimeout as wait } from "node:timers/promises"
 import { gzipSync } from "node:zlib"
 import { randomBytes } from "node:crypto"
+import { freePort, rust, spawnServer, waitForHealth } from "./server.mjs"
 
 const root = resolve(import.meta.dirname, "../../..")
 const dir = mkdtempSync(join(tmpdir(), "podlist-compat-"))
@@ -78,30 +79,15 @@ const upstream = createServer((req, res) => {
 await once(upstream, "listening")
 const origin = "http://127.0.0.1:" + upstream.address().port
 const feedUrl = origin + "/redirect"
-const rust = join(root, "packages/server-rust/target/release/podlist-server")
 async function serve(kind, file, fn, extra = {}) {
-  const portServer = createServer().listen(0, "127.0.0.1")
-  await once(portServer, "listening")
-  const port = portServer.address().port
-  await new Promise((r) => portServer.close(r))
+  const port = await freePort()
   const base = "http://127.0.0.1:" + port
-  const child = spawn(
-    kind === "node" ? process.execPath : rust,
-    kind === "node" ? [join(root, "packages/server/src/main.ts")] : [],
-    {
-      env: {
-        PATH: process.env.PATH,
-        HOST: "127.0.0.1",
-        PORT: String(port),
-        DATABASE_PATH: file,
-        WEB_ROOT: web,
-        PODLIST_LOG: "quiet",
-        ITUNES_SEARCH_URL: origin + "/itunes",
-        ...extra
-      },
-      stdio: ["ignore", "ignore", "inherit"]
-    }
-  )
+  const child = spawnServer({
+    node: kind === "node",
+    port,
+    db: file,
+    env: { PATH: process.env.PATH, WEB_ROOT: web, ITUNES_SEARCH_URL: origin + "/itunes", ...extra }
+  })
   const exit = once(child, "exit")
   const raw = (path, body, token, headers = {}, method = body === undefined ? "GET" : "POST") =>
     fetch(base + path, {
@@ -123,17 +109,7 @@ async function serve(kind, file, fn, extra = {}) {
     return data ? JSON.parse(data) : null
   }
   try {
-    for (let n = 0; ; n++) {
-      if (child.exitCode !== null || n === 300) throw Error(kind + " startup failed")
-      if (
-        await raw("/api/health").then(
-          (r) => r.ok,
-          () => false
-        )
-      )
-        break
-      await wait(30)
-    }
+    await waitForHealth(child, port, { timeout: 9000, interval: 30 })
     await fn({ base, raw, call, child })
   } finally {
     if (child.exitCode === null) child.kill()
@@ -209,6 +185,22 @@ try {
         result.push(data)
         return data
       }
+      assert.deepEqual(await api(pull), saved)
+      const amounts = [{ day: "today", subscriptionId: subscription.id, seconds: 5 }]
+      for (const change of [
+        { _tag: "RecordListening", amounts },
+        {
+          _tag: "ReportPosition",
+          playlistId: "default",
+          episodeId: episode.id,
+          position: 5,
+          listenedAt: 5000,
+          listening: amounts
+        }
+      ]) {
+        await api(push, { operations: [op("bad-day", change)] }, 400)
+      }
+      assert.deepEqual((await api("/sync/pull?since=" + saved.cursor)).operations, [])
       assert.deepEqual(await api(pull), saved)
       await api("/devices", { id: "tablet", kind: "pwa", name: "Tablet", registeredAt: 5 })
       await api(push, { operations: [op("test", { _tag: "SetTrashDays", days: 0 })] }, 400)
@@ -494,6 +486,27 @@ try {
   assert.equal(cli("backup", db, second), 0)
   assert.equal(cli("restore", second, restored), 0)
   assert.notEqual(cli("restore", second, restored), 0)
+  // A pre-fix Rust server could have written these days to either durable representation.
+  const legacy = new DatabaseSync(second)
+  const badDays = legacy.prepare(
+    readFileSync(join(root, "packages/server-rust/qualify/listening-days.sql"), "utf8")
+  )
+  assert.deepEqual(badDays.all(), [])
+  legacy.exec(`
+    UPDATE operation_log SET operation = json_set(operation, '$.change.amounts[0].day', 'today')
+    WHERE change_tag = 'RecordListening' AND json_array_length(operation, '$.change.amounts') > 0;
+    UPDATE operation_log SET operation = json_set(operation, '$.change.listening[0].day', '２０２６-12-28')
+    WHERE change_tag = 'ReportPosition' AND json_array_length(operation, '$.change.listening') > 0;
+    UPDATE setting SET value = '{"today":{"pod":5}}' WHERE key = 'listeningLog';
+  `)
+  const detected = badDays.all()
+  assert(detected.some((row) => row.seq === null))
+  const tag = legacy.prepare("SELECT change_tag FROM operation_log WHERE seq = ?")
+  assert.deepEqual(
+    new Set(detected.filter((row) => row.seq !== null).map((row) => tag.get(row.seq).change_tag)),
+    new Set(["RecordListening", "ReportPosition"])
+  )
+  legacy.close()
   let previous
   await serve("rust", restored, async ({ call }) => {
     await call(pull, undefined, admin.token, 401)

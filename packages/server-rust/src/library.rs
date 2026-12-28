@@ -77,7 +77,7 @@ fn by_id(db: &Connection, id: &str, v: i64) -> Result<Value> {
         .ok_or_else(missing)
 }
 pub async fn list(State(app): State<Shared>, h: HeaderMap) -> Result<Response> {
-    run(app, move |s| {
+    query(app, move |s| {
         Ok(Json(
             s.db.prepare("SELECT * FROM subscription ORDER BY title")?
                 .query_map([], |r| sub(r, version(&h)))?
@@ -92,7 +92,7 @@ pub async fn unsubscribe(
     Path(id): Path<String>,
     h: HeaderMap,
 ) -> Result<Response> {
-    run(app, move |s| {
+    query(app, move |s| {
         s.db.execute(
             "UPDATE subscription SET unsubscribed_at=coalesce(unsubscribed_at,?) WHERE id=?",
             params![now_ms(), id],
@@ -103,7 +103,7 @@ pub async fn unsubscribe(
     .await
 }
 pub async fn export(State(app): State<Shared>) -> Result<Response> {
-    run(app, |s| {
+    query(app, |s| {
         let sql =
             "SELECT feed_url,title FROM subscription WHERE unsubscribed_at IS NULL ORDER BY title";
         let podcasts =
@@ -121,7 +121,7 @@ pub async fn export(State(app): State<Shared>) -> Result<Response> {
 }
 pub async fn bring(State(app): State<Shared>, Json(body): Json<Value>) -> Result<Response> {
     let body: Value = decode("bring", body)?;
-    run(app, move |s| {
+    query(app, move |s| {
         let tx = s.db.transaction()?;
         for row in body["subscriptions"].as_array().ok_or(bad())? {
             tx.prepare_cached(
@@ -510,7 +510,7 @@ pub async fn episode(State(app): State<Shared>, Json(body): Json<Value>) -> Resu
         Ok(r) => r.feed.ok_or(bad())?,
         Err(e) => return Ok(feed_error(&e)),
     };
-    run(app, move |s| {
+    query(app, move |s| {
         let Some(e) = f.episodes.iter().find(|e| e.guid == guid) else {
             return Ok(feed_error("Episode is no longer in this feed"));
         };
@@ -774,11 +774,9 @@ async fn directory_json(req: reqwest::RequestBuilder) -> Option<Value> {
     let r = req.timeout(Duration::from_secs(10)).send().await.ok()?;
     serde_json::from_slice(&bytes(r, 2 * 1024 * 1024).await?).ok()
 }
-async fn search(q: &str) -> Option<Value> {
-    let url = q.trim();
-    if (url.starts_with("https://") || url.starts_with("http://"))
-        && !url.contains(char::is_whitespace)
-    {
+async fn search(q: &str, direct: bool) -> Option<Value> {
+    if direct {
+        let url = q.trim();
         let f = tokio::time::timeout(Duration::from_secs(10), fetch(url, None))
             .await
             .ok()?
@@ -843,9 +841,9 @@ pub async fn apple(q: &str, limit: &str) -> Option<Vec<feeds::AppleDirectoryResu
 pub async fn directory(Query(q): Query<HashMap<String, String>>) -> Result<Response> {
     let q = q.get("q").filter(|s| !s.is_empty()).ok_or(bad())?;
     let trimmed = q.trim();
-    let key = if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
-        && !trimmed.contains(char::is_whitespace)
-    {
+    let direct = (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && !trimmed.contains(char::is_whitespace);
+    let key = if direct {
         trimmed.to_owned()
     } else {
         trimmed.to_lowercase()
@@ -853,7 +851,7 @@ pub async fn directory(Query(q): Query<HashMap<String, String>>) -> Result<Respo
     if let Some(hit) = DIRECTORY.get(&key) {
         return Ok(Json(hit.as_ref()).into_response());
     }
-    let Some(data) = search(q).await else {
+    let Some(data) = search(q, direct).await else {
         return Ok(Json(json!([])).into_response());
     };
     let data = Arc::new(data);

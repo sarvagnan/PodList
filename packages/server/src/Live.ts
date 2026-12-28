@@ -122,23 +122,19 @@ export const makeLiveRoute = (
                                 : yield* Queue.take(queue).pipe(
                                     Effect.timeoutOption(Duration.millis(remainingMs))
                                   )
-                            if (Option.isSome(taken)) {
-                              const next = LibraryCursor.noticeFromSnapshot(taken.value, last)
-                              if (
-                                next.state !== last.state ||
-                                next.library !== last.library ||
-                                next.reset
-                              ) {
-                                yield* writer.write(JSON.stringify(next))
-                                last = { state: next.state, library: next.library }
-                                lastSentAt = Date.now()
-                              }
-                            } else {
-                              const next = yield* current(last)
-                              yield* writer.write(JSON.stringify(next))
-                              last = { state: next.state, library: next.library }
-                              lastSentAt = Date.now()
-                            }
+                            const next = Option.isSome(taken)
+                              ? LibraryCursor.noticeFromSnapshot(taken.value, last)
+                              : yield* current(last)
+                            if (
+                              Option.isSome(taken) &&
+                              !next.reset &&
+                              next.state === last.state &&
+                              next.library === last.library
+                            )
+                              continue
+                            yield* writer.write(JSON.stringify(next))
+                            last = { state: next.state, library: next.library }
+                            lastSentAt = Date.now()
                           }
                         }).pipe(Effect.ensuring(Effect.sync(unsubscribe)))
                       })

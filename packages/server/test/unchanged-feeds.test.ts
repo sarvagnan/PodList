@@ -70,6 +70,22 @@ const run = <E>(
     )
   })
 
+it.effect("a fresh Subscribe seeds the digest for the first identical poll", () =>
+  run(({ subscriptions, library, advance }) =>
+    Effect.gen(function* () {
+      const sub = yield* subscriptions.subscribe(`${url}?new`)
+      advance()
+      const parse = vi.spyOn(Parser, "parseFeed")
+      try {
+        expect(yield* library.refresh(sub.id)).toEqual(updated)
+        expect(parse).not.toHaveBeenCalled()
+      } finally {
+        parse.mockRestore()
+      }
+    })
+  )
+)
+
 it.effect(
   "a due identical 200 skips parsing, renews the preview and records the new response",
   () =>

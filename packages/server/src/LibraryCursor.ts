@@ -86,11 +86,7 @@ export const noticeFromSnapshot = (
  * It resets only when the server's real cursors are below that.
  */
 export const announceTo = (last: { readonly state: number; readonly library: number }) =>
-  Effect.gen(function* () {
-    const real = yield* latest
-    const held = (yield* announce(real)).library
-    return noticeFromSnapshot({ real, held }, last)
-  })
+  Effect.map(snapshot, (current) => noticeFromSnapshot(current, last))
 
 type Listener = (snapshot: CursorSnapshot) => void
 

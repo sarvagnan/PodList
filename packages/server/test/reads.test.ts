@@ -119,25 +119,20 @@ describe("online View parity", () => {
             view,
             Units.EpochMillis.make(vector.now ?? vectors.now)
           )
-          const expected = local
-            .prepare(compiled.sql)
-            .all(...compiled.params)
-            .map((r) => r.id)
+          const localRows = local.prepare(compiled.sql).all(...compiled.params)
+          const expected = localRows.map((r) => r.id)
           expect(expected).toEqual(vector.expected)
-          const localItems = local
-            .prepare(compiled.sql)
-            .all(...compiled.params)
-            .map((r) => ({
-              id: r.id,
-              subscriptionId: r.subscription_id,
-              title: r.title,
-              podcast: r.podcast,
-              published: r.published,
-              duration: r.duration,
-              artworkUrl: r.artwork_url ?? r.podcast_artwork_url,
-              played: r.played_at !== null,
-              starred: r.starred === 1
-            }))
+          const localItems = localRows.map((r) => ({
+            id: r.id,
+            subscriptionId: r.subscription_id,
+            title: r.title,
+            podcast: r.podcast,
+            published: r.published,
+            duration: r.duration,
+            artworkUrl: r.artwork_url ?? r.podcast_artwork_url,
+            played: r.played_at !== null,
+            starred: r.starred === 1
+          }))
           const collect = (saved: boolean) =>
             Effect.gen(function* () {
               const items: Reads.ViewEpisode[] = []

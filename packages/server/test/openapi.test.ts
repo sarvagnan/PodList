@@ -2,36 +2,12 @@ import { readFileSync } from "node:fs"
 import { assert, expect, it, vi } from "@effect/vitest"
 import { Protocol } from "@podlist/domain"
 import { Effect, Layer } from "effect"
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientResponse,
-  HttpRouter,
-  HttpServer
-} from "effect/http"
-import { Catalogue } from "../src/Catalogue.ts"
-import { Chapters } from "../src/Chapters.ts"
-import * as Database from "../src/Database.ts"
-import { Directory } from "../src/Directory.ts"
+import { HttpClient, HttpClientResponse, HttpRouter, HttpServer } from "effect/http"
 import { ApiRoutes } from "../src/Http.ts"
-import { Library } from "../src/Library.ts"
-import { Poller } from "../src/Poller.ts"
-import { Subscriptions } from "../src/Subscriptions.ts"
-import { SyncStore } from "../src/SyncStore.ts"
+import { serverServices } from "../src/Services.ts"
 
-const createAPI = (network: Layer.Layer<HttpClient.HttpClient> = FetchHttpClient.layer) => {
-  const services = Layer.mergeAll(
-    SyncStore.layer,
-    Poller.layer,
-    Subscriptions.layer,
-    Catalogue.layer,
-    Directory.layer,
-    Chapters.layer
-  ).pipe(
-    Layer.provideMerge(Library.layer),
-    Layer.provide(network),
-    Layer.provideMerge(Database.layer(":memory:"))
-  )
+const createAPI = (network?: Layer.Layer<HttpClient.HttpClient>) => {
+  const services = serverServices(":memory:", network)
   return HttpRouter.toWebHandler(
     ApiRoutes.pipe(Layer.provide(services), Layer.provide(HttpServer.layerServices)),
     { disableLogger: true }
@@ -103,7 +79,7 @@ it("serves Library and preview links only to readers declaring protocol v6 or la
   }
 })
 
-it("reports feeds a refresh skipped only to readers declaring protocol v8 or later", async () => {
+const countedFeedAPI = () => {
   const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
   let fetches = 0
   const network = Layer.succeed(
@@ -115,7 +91,11 @@ it("reports feeds a refresh skipped only to readers declaring protocol v8 or lat
       })
     )
   )
-  const { handler, dispose } = createAPI(network)
+  return { ...createAPI(network), fetchCount: () => fetches }
+}
+
+it("reports feeds a refresh skipped only to readers declaring protocol v8 or later", async () => {
+  const { handler, dispose, fetchCount } = countedFeedAPI()
   const request = (path: string, version?: string, payload?: unknown) =>
     handler(
       new Request(`http://podlist.test/api/${path}`, {
@@ -132,7 +112,7 @@ it("reports feeds a refresh skipped only to readers declaring protocol v8 or lat
     const followed = (await request("subscriptions", "8", {
       feedUrl: "https://example.test/night.xml"
     }).then((r) => r.json())) as { id: string }
-    expect(fetches).toBe(1)
+    expect(fetchCount()).toBe(1)
     const one = (await request(`subscriptions/${followed.id}/refresh`, "8").then((r) =>
       r.json()
     )) as { _tag: string; checkedAt: number }
@@ -161,36 +141,25 @@ it("reports feeds a refresh skipped only to readers declaring protocol v8 or lat
       await request(forced, version)
     }
     expect(await request(refresh, "10").then((r) => r.json())).toMatchObject({ _tag: "NotDue" })
-    expect(fetches).toBe(1)
+    expect(fetchCount()).toBe(1)
     for (const count of [2, 3]) {
       expect(await request(forced, "10").then((r) => r.json())).toMatchObject({
         _tag: "Updated",
         added: 0
       })
-      expect(fetches).toBe(count)
+      expect(fetchCount()).toBe(count)
     }
     expect(await request("library/refresh", "10").then((r) => r.json())).toMatchObject({
       checked: 0
     })
-    expect(fetches).toBe(3)
+    expect(fetchCount()).toBe(3)
   } finally {
     await dispose()
   }
 })
 
 it("skips a due but unfollowed feed when a stale client asks for a refresh", async () => {
-  const xml = readFileSync(new URL("fixtures/night-shift.xml", import.meta.url), "utf8")
-  let fetches = 0
-  const network = Layer.succeed(
-    HttpClient.HttpClient,
-    HttpClient.make((request) =>
-      Effect.sync(() => {
-        fetches++
-        return HttpClientResponse.fromWeb(request, new Response(xml))
-      })
-    )
-  )
-  const { handler, dispose } = createAPI(network)
+  const { handler, dispose, fetchCount } = countedFeedAPI()
   const request = (method: string, path: string, version: string, payload?: unknown) =>
     handler(
       new Request(`http://localhost/api/subscriptions${path}`, {
@@ -205,13 +174,13 @@ it("skips a due but unfollowed feed when a stale client asks for a refresh", asy
     const followed = await request("POST", "", "8", { feedUrl: "https://feed.example/one" })
     expect(followed.status).toBe(200)
     const { id } = (await followed.json()) as { id: string }
-    expect(fetches).toBe(1)
+    expect(fetchCount()).toBe(1)
 
     clock.mockReturnValue(checkedAt + 48 * 60 * 60_000)
     expect((await request("DELETE", `/${id}`, "8")).status).toBe(200)
 
     const refresh = await request("POST", `/${id}/refresh`, "8")
-    expect(fetches).toBe(1)
+    expect(fetchCount()).toBe(1)
     expect(refresh.status).toBe(200)
     expect(await refresh.json()).toEqual({ _tag: "NotDue", checkedAt })
     expect(await request("POST", `/${id}/refresh`, "7").then((r) => r.json())).toEqual({
@@ -247,7 +216,7 @@ it("skips a due but unfollowed feed when a stale client asks for a refresh", asy
     const neverChecked = rows.find((row) => row.title === "Imported")
     assert.isDefined(neverChecked)
     expect((await request("POST", `/${neverChecked.id}/refresh`, "8")).status).toBe(404)
-    expect(fetches).toBe(1)
+    expect(fetchCount()).toBe(1)
   } finally {
     clock.mockRestore()
     await dispose()
