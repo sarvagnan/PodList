@@ -522,11 +522,13 @@ mod hybrid_tests {
                 [value, value * 0.8]
             })
             .collect();
-        let run = |speed, block, hybrid| {
-            let mut scaler = WsolaTimeScaler::new(rate, speed);
-            if hybrid {
-                scaler.set_experimental_hybrid(true);
-            }
+        // Miri can round cos() differently on each call. Compare runs with
+        // the same Hann window; finish resets the stream between runs.
+        let mut scaler = WsolaTimeScaler::new(rate, 1.);
+        assert!(!scaler.hybrid);
+        let mut run = |speed, block, hybrid| {
+            scaler.set_speed(speed);
+            scaler.set_experimental_hybrid(hybrid);
             let mut out = Vec::new();
             let keep = scaler.reserve_frames() * 2;
             let (body, end) = input.split_at(input.len() - keep);
