@@ -746,6 +746,20 @@ Round 1's failures were fixed in pod-apx.4.15; the owner then removed the confir
 
 ## Mac app
 
+**[Round 29 · 27 December 2026](docs/ui-grade/mac-round-29/README.md)** is the final Mac grade for this pass. Opus scored 7.6, Astra 6.9 and Neon 7.8. All four native UI cases passed. Stability scored at least 8.2 in both appearances. The scores apply to the build before the menu, sheet, player and contrast fixes.
+
+**[Round 28 · 27 December 2026](docs/ui-grade/mac-round-28/README.md)** was withheld from grading. In both appearances ⌘F left focus in the local filter. Light also lost the expected Commute row after the menu capture.
+
+**[Round 27 · 27 December 2026](docs/ui-grade/mac-round-27/README.md)** scored 7.3 from Opus, 6.9 from Astra and 7.1 from Neon. Stability scored 8.2–8.5 in both appearances. The remaining concerns include response time, command coverage, the Details title at minimum width and contrast.
+
+**[Round 26 · 27 December 2026](docs/ui-grade/mac-round-26/README.md)** scored 7.5 from Opus, 6.6 from Astra and 7.4 from Neon. The player controls grew and restored Entries kept the Inspector open. Pending edits, navigation from the Episode menu, the Played state and wrapping at minimum width remained open.
+
+**[Round 25 · 27 December 2026](docs/ui-grade/mac-round-25/README.md)** scored 7.3 from Opus, 6.8 from Astra and 7.4 from Neon. Search stayed available during delayed Undo. Reviewers flagged small player controls, the Played accessibility state, Episode menu coverage and Dark Settings contrast.
+
+**[Round 24 · 27 December 2026](docs/ui-grade/mac-round-24/README.md)** evaluated the original merged Mac app at `2cb8fe03`. [Opus](docs/ui-grade/mac-round-24/opus.md) scored it 6.7, [Astra](docs/ui-grade/mac-round-24/astra.md) 6.5 and [Neon](docs/ui-grade/mac-round-24/neon.md) 6.7. All three flagged toolbar overflow, movement of controls and text contrast. The [brief](docs/ui-grade/mac-round-24/BRIEF.md) stopped at recommendations. The preceding Mac scores were 7.3 and 6.9. The December 19 scores of 8.2–8.5 cover Android.
+
+### Mac rounds 1–23
+
 The native SwiftUI app (`apps/apple`, ADR 0011), graded as its own target against the guide's Mac signals, with two fresh independent graders on one brief (Opus, and Codex gpt-6.1-sol at high reasoning). Evidence for round 1: the development bundle on the demo server, every screen in light and Dark (Appearance setting) at 2× with its accessibility tree, and the menu bar with shortcuts, captured with throwaway accessibility scripts. From round 2 captures come from a standard XCUITest UI test target (pod-apx.5.19).
 
 | Round | Date | Commit | Opus | Codex | Reports |
