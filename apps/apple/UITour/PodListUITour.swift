@@ -2674,7 +2674,10 @@ final class PodListUITour: XCTestCase {
         XCTAssertGreaterThanOrEqual(clear.frame.height, 20)
         XCTAssertLessThanOrEqual(field.frame.maxX, clear.frame.minX)
         XCTAssertTrue(library.frame.contains(clear.frame))
-        try click(clear)
+        XCTAssertTrue(clear.isEnabled)
+        // In the narrow toolbar XCTest's default click lands on the button's excluded right edge.
+        clear.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        assertSearchValue(field, "", "The clear button must empty the query")
         assertKeyboardFocus(field)
         XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
     }
