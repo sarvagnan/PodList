@@ -115,80 +115,75 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("podlist-log-{}", std::process::id()));
         let path = dir.join("library.sqlite");
         let db = LocalDatabase::open(&path).unwrap();
-        // Waiting here is no reason for imports in other tests to give way.
-        let plain = |conn: &Connection| conn.busy_timeout(Duration::from_secs(20)).unwrap();
-        plain(db.connection());
         let reader = LocalDatabase::open_read_only(&path).unwrap();
-        let commits = 40_i64;
-        let done = std::sync::atomic::AtomicBool::new(false);
+        let editor = LocalDatabase::open(&path).unwrap();
+        // Only the keeper should checkpoint these writes.
+        editor
+            .connection()
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        let auto_checkpoint = || {
+            db.connection()
+                .pragma_query_value(None, "wal_autocheckpoint", |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        // Observe the log without helping the keeper copy it.
+        let frames = || {
+            db.connection()
+                .query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| {
+                    Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                })
+                .unwrap()
+        };
+        let before = auto_checkpoint();
+        assert!(before > 0);
         std::thread::scope(|scope| {
-            // Somebody is always reading, so the log never starts again by chance: whoever starts
-            // to read does so before the last one ends.
-            scope.spawn(|| {
-                let read = |conn: &Connection| {
-                    conn.execute_batch("BEGIN").unwrap();
-                    conn.query_row("SELECT count(*) FROM sync_meta", [], |r| r.get::<_, i64>(0))
-                        .unwrap();
-                };
-                let readers = [(); 2].map(|()| LocalDatabase::open_read_only(&path).unwrap());
-                let [mut one, mut next] = readers.each_ref().map(|db| db.connection());
-                read(one);
-                while !done.load(std::sync::atomic::Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(10));
-                    read(next);
-                    one.execute_batch("COMMIT").unwrap();
-                    std::mem::swap(&mut one, &mut next);
-                }
-                one.execute_batch("COMMIT").unwrap();
-            });
-            scope.spawn(|| {
-                let editor = LocalDatabase::open(&path).unwrap();
-                plain(editor.connection());
-                let mut n = 0;
-                while !done.load(std::sync::atomic::Ordering::Acquire) {
-                    n += 1;
-                    let started = std::time::Instant::now();
-                    editor.set_meta("edit", &n.to_string()).unwrap();
-                    // On a slow disk an edit takes long, and with no rest it would hold the Library
-                    // nearly all the time.
-                    let rest = (Duration::from_millis(1), Duration::from_millis(20));
-                    std::thread::sleep(started.elapsed().clamp(rest.0, rest.1));
-                }
-            });
             let mut log = LogKeeper::start(scope, &db).unwrap().unwrap();
-            for n in 0..commits {
-                // 16 MB, which would make a log of 640 MB.
-                db.set_meta(
-                    "filler",
-                    &format!("{n}").repeat((16 << 20) / format!("{n}").len()),
-                )
-                .unwrap();
-                log.committed().unwrap();
-                let filler = reader.get_meta("filler").unwrap().unwrap();
-                assert!(filler.starts_with(&n.to_string()));
+            assert_eq!(auto_checkpoint(), 0);
+
+            // Pin a snapshot across the first restart attempt. The editor can still
+            // commit, but the keeper cannot copy past this reader's snapshot.
+            db.set_meta("edit", "before").unwrap();
+            reader.connection().execute_batch("BEGIN").unwrap();
+            assert_eq!(reader.get_meta("edit").unwrap().as_deref(), Some("before"));
+            // Exceed the 64 MiB restart threshold.
+            let filler = "x".repeat(16 << 20);
+            for n in 0..5 {
+                db.set_meta(&format!("page-{n}"), &filler).unwrap();
             }
+            log.committed().unwrap();
+            editor.set_meta("edit", "during").unwrap();
+            db.set_meta("page", "1").unwrap();
+            log.committed().unwrap();
+            assert!(
+                !log.copying,
+                "an oversized log must wait for a restart attempt"
+            );
+            let (pinned, copied) = frames();
+            assert!(pinned > copied);
+            assert_eq!(reader.get_meta("edit").unwrap().as_deref(), Some("before"));
+
+            // The next passive copy still sees the oversized log. Give the retry
+            // an explicit quiet moment, independent of disk and thread speed.
+            db.set_meta("page", "2").unwrap();
+            log.committed().unwrap();
+            db.set_meta("page", "3").unwrap();
+            reader.connection().execute_batch("COMMIT").unwrap();
+            log.committed().unwrap();
+            let (written, copied) = frames();
+            assert!(written >= pinned);
+            assert_eq!(copied, written);
+
+            db.set_meta("page", "4").unwrap();
+            assert!(frames().0 < pinned, "the writer must reuse the log");
+            assert_eq!(reader.get_meta("edit").unwrap().as_deref(), Some("during"));
+            assert_eq!(reader.get_meta("page").unwrap().as_deref(), Some("4"));
             log.stop(&db).unwrap();
-            done.store(true, std::sync::atomic::Ordering::Release);
         });
-        let size = std::fs::metadata(path.with_extension("sqlite-wal"))
-            .unwrap()
-            .len() as i64;
-        // A moment can be missed on a slow disk. Without any the log has nearly all of it.
-        assert!(size < (commits << 24) / 4 * 3, "{size}");
-        let every: i64 = db
-            .connection()
-            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
-            .unwrap();
-        assert!(every > 0);
-        // All of it is in the database: the log isn't needed any more.
-        let left: (i64, i64) = db
-            .connection()
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
-                Ok((r.get(1)?, r.get(2)?))
-            })
-            .unwrap();
-        assert_eq!(left.0, left.1);
-        drop((db, reader));
+        assert_eq!(auto_checkpoint(), before);
+        let (written, copied) = frames();
+        assert_eq!(copied, written);
+        drop((db, reader, editor));
         std::fs::remove_dir_all(dir).unwrap();
         let memory = LocalDatabase::open_in_memory().unwrap();
         std::thread::scope(|scope| {
