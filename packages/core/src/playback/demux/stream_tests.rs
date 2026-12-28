@@ -5,6 +5,7 @@
 use super::vbr::{DELAY, FRAME, RATE, adts_passages, constant, passages, with_xing};
 use super::*;
 use crate::playback::stream::{StreamCache, StreamRequest};
+use std::time::Duration;
 
 #[path = "../../../tests/audio_fixtures/host.rs"]
 #[allow(dead_code)]
@@ -93,6 +94,11 @@ impl Player {
     fn is_guess(&self) -> bool {
         self.demuxer.clock().approximate.position
     }
+
+    // Exercise the byte limit independently of disk and loopback speed on CI.
+    fn allow_full_scan(&mut self) {
+        self.demuxer.arrival.as_mut().unwrap().scan_budget = Duration::from_secs(10);
+    }
 }
 
 /// Every frame, wherever a seek went, is exact or says that it isn't, for a few chunks.
@@ -157,6 +163,7 @@ fn a_constant_start_does_not_make_an_untagged_mp3_constant() {
 
     // No rate sample saw the advert. The cached player counts through it.
     let mut cached = Player::cached(&hidden, FRAME);
+    cached.allow_full_scan();
     for _ in 0..2 {
         let (sent, error) = cached.seek(900.);
         println!("MP3 cached hidden advert {sent} bytes, {error} s off");
@@ -424,11 +431,26 @@ fn reopening_a_cached_recording_keeps_only_counted_positions() {
 }
 
 #[test]
+fn an_expired_scan_leaves_the_jump_approximate() {
+    let bytes = passages(&[(120., 160), (1200., 64), (210., 160)]);
+    let mut player = Player::cached(&bytes, FRAME);
+    player.play(90.);
+    player.demuxer.arrival.as_mut().unwrap().scan_budget = Duration::ZERO;
+    player.seek(760.);
+    assert!(player.is_guess());
+
+    player.allow_full_scan();
+    let (_, error) = player.seek(760.);
+    assert!(!player.is_guess() && error.abs() < EXACT);
+}
+
+#[test]
 fn a_far_jump_counts_the_gap_and_reuses_it() {
     let parts = [(120., 160), (1200., 64), (210., 160)];
     for (bytes, samples) in [(passages(&parts), FRAME), (adts_passages(&parts), AAC)] {
         let mut player = Player::cached(&bytes, samples);
         player.play(90.);
+        player.allow_full_scan();
         let began = std::time::Instant::now();
         let (sent, error) = player.seek(760.);
         println!(
@@ -472,6 +494,7 @@ fn a_stalled_gap_never_becomes_an_anchor() {
     let mut player = Player::cached(&bytes, FRAME);
     player.host.allow(48 * CHUNK as usize);
     let arrival = player.demuxer.arrival.as_ref().unwrap();
+    until("the first 2,000 frames", || arrival.holds(0..8 * CHUNK));
     let began = std::time::Instant::now();
     {
         let mut reader = player.demuxer.source.media();
@@ -482,6 +505,7 @@ fn a_stalled_gap_never_becomes_an_anchor() {
     }
     player.host.allow_all();
     assert!(began.elapsed() < std::time::Duration::from_secs(1));
+    player.allow_full_scan();
     let (_, error) = player.seek(760.);
     assert!(!player.is_guess() && error.abs() < EXACT);
 }
@@ -491,6 +515,7 @@ fn another_jump_can_replace_an_earlier_estimate() {
     for (bytes, samples) in [(passages(&MUSIC), FRAME), (adts_passages(&MUSIC), AAC)] {
         let mut player = Player::cached(&bytes, samples);
         // More than one scan budget from the beginning in both encodings.
+        player.allow_full_scan();
         let (sent, error) = player.seek(1100.);
         println!("{samples} beyond budget {sent} bytes, {error} s off");
         assert!(player.is_guess());
