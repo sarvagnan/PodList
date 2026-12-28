@@ -96,7 +96,7 @@ export function useNextLastTarget() {
 /** Edits wait for State and a reachable server. */
 export const useCanEdit = () => {
   const status = AsyncResult.getOrElse(useAtomValue(syncStatusAtom), () => null)
-  return status?.writable === undefined ? true : status.ready && status.writable
+  return status?.ready === true && status.writable !== false
 }
 
 export function useShownQueue(current: ReturnType<typeof useShown>) {
